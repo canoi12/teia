@@ -1,4 +1,4 @@
--- Chat Completions (formato OpenAI) com streaming.
+-- Chat Completions (OpenAI format) with streaming.
 local core = require("mico.core")
 local future = require("mico.future")
 local util = require("mico.util")
@@ -9,7 +9,7 @@ local MAX_TRIES = 4
 local function str(v) return type(v) == "string" and v or nil end
 local function tbl(v) return type(v) == "table" and v or {} end
 
--- Junta os deltas do stream em uma mensagem.
+-- Joins the stream's deltas into one message.
 local function collector(on_text)
   local c = { text = {}, reasoning = {}, calls = {}, by_index = {} }
 
@@ -19,7 +19,7 @@ local function collector(on_text)
     if index then
       call = c.by_index[index]
     elseif not str(d.id) then
-      call = c.calls[#c.calls] -- servidores que omitem index continuam a ultima chamada
+      call = c.calls[#c.calls] -- servers that omit index are continuing the last call
     end
     if not call then
       call = { name = "", args = {} }
@@ -38,14 +38,14 @@ local function collector(on_text)
 
   function c.event(ev)
     if ev.error ~= nil and ev.error ~= core.null then
-      c.err = str(tbl(ev.error).message) or str(ev.error) or "erro do provider"
+      c.err = str(tbl(ev.error).message) or str(ev.error) or "provider error"
       return
     end
     if type(ev.usage) == "table" then
       c.usage = { input = tonumber(ev.usage.prompt_tokens), output = tonumber(ev.usage.completion_tokens) }
     end
     local choice = tbl(tbl(ev.choices)[1])
-    local d = tbl(choice.delta or choice.message) -- message: servidor que ignorou stream=true
+    local d = tbl(choice.delta or choice.message) -- message: a server that ignored stream=true
     if str(d.content) and d.content ~= "" then
       c.text[#c.text + 1] = d.content
       on_text(d.content)
@@ -64,7 +64,7 @@ local function http_error(status, body)
   return ("HTTP %d: %s"):format(status, msg)
 end
 
--- Uma tentativa. Devolve collector ou nil, erro, { status, retry_after, started }.
+-- One attempt. Returns collector, err or nil, { status, retry_after, started }.
 local function attempt(provider, body, turn, on_text)
   local done, raw, pending, started = future.new(), {}, "", false
   local c = collector(function(s) started = true; on_text(s) end)
@@ -106,33 +106,33 @@ local function attempt(provider, body, turn, on_text)
   off()
   local r = done.value
   r.started = started
-  if r.cancelled then return c, "cancelado", r end
+  if r.cancelled then return c, "cancelled", r end
   if r.err then return c, r.err, r end
   if r.status ~= 200 then return c, http_error(r.status, table.concat(raw)), r end
   if pending ~= "" then line(pending) end
   if not c.sse then
     local ev = core.json_decode(table.concat(raw))
-    if type(ev) ~= "table" then return c, "resposta que nao entendi: " .. util.oneline(table.concat(raw), 200), r end
+    if type(ev) ~= "table" then return c, "unrecognized response: " .. util.oneline(table.concat(raw), 200), r end
     c.event(ev)
   end
   if c.err then return c, c.err, r end
-  if not c.finish then return c, "a conexao caiu no meio da resposta", r end
+  if not c.finish then return c, "the connection dropped mid-response", r end
   return c, nil, r
 end
 
 local function retryable(r)
-  if r.started or r.cancelled then return false end -- nunca repete texto ja mostrado
+  if r.started or r.cancelled then return false end -- never repeat text already shown
   return r.status == 0 or r.status == 408 or r.status == 429 or r.status >= 500
 end
 
 -- opts = { turn, on_text, on_retry }
--- Devolve mensagem (formato da API), info { usage, finish }  ou  nil, erro, texto_parcial.
+-- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
   local req = { model = provider.model, messages = messages, stream = true, stream_options = { include_usage = true } }
   if tools and #tools > 0 then req.tools = tools end
   for k, v in pairs(provider.extra or {}) do req[k] = v end
   local body, e = core.json_encode(req)
-  if not body then return nil, "mensagem sem representacao em JSON: " .. e, "" end
+  if not body then return nil, "message has no JSON representation: " .. e, "" end
 
   local c, err, r
   for try = 1, MAX_TRIES do
@@ -146,7 +146,7 @@ function M.complete(provider, messages, tools, opts)
     local off = opts.turn:on_cancel(function() pause:resolve(false) end)
     pause:wait_done()
     off()
-    if not pause.value then return nil, "cancelado", "" end
+    if not pause.value then return nil, "cancelled", "" end
   end
   local text = table.concat(c.text)
   if err then return nil, err, text end
@@ -161,13 +161,13 @@ function M.complete(provider, messages, tools, opts)
         ["function"] = { name = call.name, arguments = table.concat(call.args) },
       }
     end
-    -- Alguns modelos exigem o raciocinio de volta enquanto o ciclo de ferramentas dura.
+    -- Some models require their reasoning back for as long as the tool cycle lasts.
     if #c.reasoning > 0 then msg.reasoning_content = table.concat(c.reasoning) end
   end
   return msg, { usage = c.usage, finish = c.finish }
 end
 
--- Ids que o provider anuncia em GET /models. Devolve lista ou nil, erro.
+-- Ids the provider lists in GET /models. Returns a list or nil, err.
 function M.models(provider)
   local done, out, headers = future.new(), {}, {}
   if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end

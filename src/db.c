@@ -1,4 +1,4 @@
-/* SQLite minimo: db:exec(sql) e db:query(sql, ...) -> linhas. */
+/* Minimal SQLite: db:exec(sql) and db:query(sql, ...) -> rows. */
 #include "mico.h"
 #include <math.h>
 #include <sqlite3.h>
@@ -8,7 +8,7 @@ typedef struct { sqlite3 *h; } db_ud;
 
 static sqlite3 *check(lua_State *L) {
   db_ud *u = luaL_checkudata(L, 1, DB_MT);
-  if (!u->h) luaL_error(L, "banco fechado");
+  if (!u->h) luaL_error(L, "database is closed");
   return u->h;
 }
 
@@ -46,7 +46,7 @@ static int l_query(lua_State *L) {
     return luaL_error(L, "sqlite: %s", sqlite3_errmsg(h));
   if (sqlite3_bind_parameter_count(st) != nargs) {
     sqlite3_finalize(st);
-    return luaL_error(L, "sqlite: numero errado de parametros");
+    return luaL_error(L, "sqlite: wrong number of parameters");
   }
   for (int i = 1; i <= nargs; i++) {
     int a = i + 2;

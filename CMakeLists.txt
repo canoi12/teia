@@ -17,9 +17,9 @@ add_custom_command(
           "-DROOT=${CMAKE_SOURCE_DIR}/runtime" "-DFILES=${MICO_LUA_ARG}"
           -P "${CMAKE_SOURCE_DIR}/cmake/embed.cmake"
   DEPENDS ${MICO_LUA_ABS} cmake/embed.cmake
-  COMMENT "Embutindo runtime Lua" VERBATIM)
+  COMMENT "Embedding Lua runtime" VERBATIM)
 
-add_executable(mico src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c "${CMAKE_BINARY_DIR}/embedded.c")
+add_executable(mico src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c "${CMAKE_BINARY_DIR}/embedded.c")
 target_include_directories(mico PRIVATE src)
 target_compile_definitions(mico PRIVATE _GNU_SOURCE MICO_VERSION="${PROJECT_VERSION}")
 set_target_properties(mico PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
@@ -30,7 +30,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   target_link_options(mico PRIVATE -static-libgcc)
 endif()
 
-option(MICO_SANITIZE "ASan + UBSan no codigo do mico" OFF)
+option(MICO_SANITIZE "ASan + UBSan on mico's own code" OFF)
 if(MICO_SANITIZE)
   target_compile_options(mico PRIVATE -fsanitize=address,undefined -g -fno-omit-frame-pointer)
   target_link_options(mico PRIVATE -fsanitize=address,undefined)

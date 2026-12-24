@@ -1,7 +1,7 @@
 local core = require("mico.core")
 local M = {}
 
--- Troca bytes que nao formam UTF-8 valido; JSON nao aceita o resto.
+-- Replaces bytes that are not valid UTF-8; JSON does not accept them.
 function M.utf8(s)
   if core.json_encode(s) then return s end
   local out, i, n = {}, 1, #s
@@ -20,12 +20,12 @@ function M.utf8(s)
   return table.concat(out)
 end
 
--- Texto de modelos e workers nao pode mandar sequencias de escape ao terminal.
+-- Text from models and workers must not send escape sequences to the terminal.
 function M.printable(s)
   return (tostring(s):gsub("[%z\1-\8\11-\31\127]", ""):gsub("\194[\128-\159]", ""))
 end
 
--- Corta em ate n bytes sem partir um caractere.
+-- Cuts to at most n bytes without splitting a character.
 function M.cut(s, n)
   if #s <= n then return s, false end
   while n > 0 and s:byte(n + 1) >= 0x80 and s:byte(n + 1) < 0xC0 do n = n - 1 end
@@ -35,6 +35,24 @@ end
 function M.oneline(s, n)
   local c, was_cut = M.cut(M.printable(s or ""):gsub("%s+", " "), n)
   return was_cut and c .. "..." or c
+end
+
+-- Joins chunks and delivers complete lines.
+function M.line_splitter(fn)
+  local parts = {}
+  return function(chunk)
+    local from = 1
+    while true do
+      local nl = chunk:find("\n", from, true)
+      if not nl then break end
+      parts[#parts + 1] = chunk:sub(from, nl - 1)
+      fn((table.concat(parts):gsub("\r$", "")))
+      parts, from = {}, nl + 1
+    end
+    if from <= #chunk then parts[#parts + 1] = chunk:sub(from) end
+  end, function()
+    if parts[1] then fn(table.concat(parts)); parts = {} end
+  end
 end
 
 function M.which(bin)

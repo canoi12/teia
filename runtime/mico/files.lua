@@ -1,0 +1,145 @@
+-- File reading under mico's access rules. Returns data; formatting is up to the caller.
+local core = require("mico.core")
+local future = require("mico.future")
+local util = require("mico.util")
+
+local M = {}
+local MAX_FILE, MAX_VISIT = 2 * 1024 * 1024, 50000
+local SKIP = {}
+for _, d in ipairs({ ".git", ".hg", ".svn", "node_modules", "target", "build", "dist", "__pycache__", ".venv", "venv", ".cache" }) do SKIP[d] = true end
+
+-- What is read goes to the provider; anything that looks secret needs approval first.
+local function secret(path)
+  local name = path:match("[^/]*$"):lower()
+  if name:match("^%.env") and not name:match("example$") and not name:match("sample$") then return true end
+  return name:match("%.pem$") or name:match("%.key$") or name:match("^id_%w+$") or name:match("credentials")
+    or name:match("^secrets?%.") or name == ".netrc" or name == ".npmrc" or name == ".pgpass"
+    or path:find("/.ssh/", 1, true) or path:find("/.gnupg/", 1, true) or path:find("/.aws/", 1, true)
+end
+
+local function inside(path, root)
+  return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
+end
+
+-- Real path (links resolved), with approval when it leaves the project or looks secret.
+function M.resolve(path, ctx, verb)
+  path = path or "."
+  if path:find("%z") then error("invalid path", 0) end
+  if path:sub(1, 2) == "~/" then path = os.getenv("HOME") .. path:sub(2) end
+  if path:sub(1, 1) ~= "/" then path = ctx.cwd .. "/" .. path end
+  local real, err = core.realpath(path)
+  if not real then error(err, 0) end
+  local why = not inside(real, assert(core.realpath(ctx.cwd))) and "outside the project" or secret(real) and "looks like it holds secrets"
+  if why and not ctx.approve(("%s %s (%s)?"):format(verb or "Read", real, why), "read") then
+    error("the user did not authorize access to " .. real .. " (" .. why .. ")", 0)
+  end
+  return real
+end
+
+local function sorted(dir)
+  local list, err = core.scandir(dir)
+  if not list then return nil, err end
+  table.sort(list, function(a, b) return a.name < b.name end)
+  return list
+end
+
+-- Visits files depth-first. visit(path, relative) returns true to stop.
+local function walk(root, ctx, visit)
+  local n, stopped = 0, false
+  local function go(dir, rel)
+    for _, e in ipairs(sorted(dir) or {}) do
+      if stopped then return end
+      local p, r = dir .. "/" .. e.name, rel .. e.name
+      if e.type == "dir" then
+        if not SKIP[e.name] then go(p, r .. "/") end
+      elseif e.type == "file" then
+        n = n + 1
+        if n % 200 == 0 then future.sleep(0) end -- yield to the event loop
+        if ctx.turn.cancelled then error("cancelled", 0) end
+        if n > MAX_VISIT or visit(p, r) then stopped = true end
+      end
+    end
+  end
+  go(root, "")
+  return n > MAX_VISIT
+end
+
+local function slurp(path)
+  local st, err = core.stat(path)
+  if not st then return nil, err end
+  if st.type ~= "file" then return nil, "not a regular file" end
+  if st.size > MAX_FILE then return nil, ("file too large (%d bytes)"):format(st.size) end
+  local f, e = io.open(path, "rb")
+  if not f then return nil, e end
+  local s = f:read("*a") or ""
+  f:close()
+  if s:sub(1, 8000):find("%z") then return nil, "binary file" end
+  return s
+end
+
+function M.lines(s) return (s == "" or s:sub(-1) == "\n") and s:gmatch("([^\n]*)\n") or (s .. "\n"):gmatch("([^\n]*)\n") end
+
+-- The functions below take paths already approved by M.resolve.
+function M.read(path)
+  local s, err = slurp(path)
+  if not s then error(path .. ": " .. err, 0) end
+  return s
+end
+
+function M.list(path)
+  local list, err = sorted(path)
+  if not list then error(err, 0) end
+  return list
+end
+
+-- List of paths relative to root; second return value: true if it stopped at the limit.
+function M.find(name, root, ctx, limit)
+  local want, out = name:lower(), {}
+  local partial = walk(root, ctx, function(_, rel)
+    if rel:lower():find(want, 1, true) then out[#out + 1] = rel end
+    return #out >= limit
+  end)
+  return out, partial or #out >= limit
+end
+
+-- o = { root, name?, ignore_case?, limit, max_bytes }
+-- Returns { { file, line, text } }, hit_limit, secrets_skipped.
+function M.search(query, o, ctx)
+  if query == "" then error("query is empty", 0) end
+  local function fold(s) return o.ignore_case and s:lower() or s end
+  local q, name = fold(query), o.name and o.name:lower()
+  local out, size, skipped = {}, 0, 0
+  local function full() return #out >= o.limit or size > o.max_bytes end
+  local function visit(path, rel)
+    if name and not rel:lower():find(name, 1, true) then return end
+    if secret(path) then skipped = skipped + 1; return end
+    local s = slurp(path)
+    if not s or not fold(s):find(q, 1, true) then return end
+    local n = 0
+    for l in M.lines(s) do
+      n = n + 1
+      if fold(l):find(q, 1, true) then
+        local text = util.utf8((util.cut(l, 300)))
+        out[#out + 1] = { file = rel, line = n, text = text }
+        size = size + #rel + #text
+        if full() then return true end
+      end
+    end
+  end
+  local partial
+  if core.stat(o.root).type == "file" then
+    local s = M.read(o.root) -- file requested by name: approval already happened
+    local n = 0
+    for l in M.lines(s) do
+      n = n + 1
+      if fold(l):find(q, 1, true) and not full() then
+        out[#out + 1] = { file = o.root:match("[^/]*$"), line = n, text = util.utf8((util.cut(l, 300))) }
+      end
+    end
+  else
+    partial = walk(o.root, ctx, visit)
+  end
+  return out, partial or full(), skipped
+end
+
+return M

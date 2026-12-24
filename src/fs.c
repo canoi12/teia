@@ -1,4 +1,4 @@
-/* Arquivos (stat, scandir, realpath) e leitura assincrona da entrada padrao. */
+/* Files (stat, scandir, realpath) and asynchronous reading of standard input. */
 #include "mico.h"
 #include <errno.h>
 #include <string.h>
@@ -36,7 +36,7 @@ static int l_realpath(lua_State *L) {
   return 1;
 }
 
-static int l_scandir(lua_State *L) { /* lista de { name, type = file|dir|link|other } */
+static int l_scandir(lua_State *L) { /* list of { name, type = file|dir|link|other } */
   const char *p = luaL_checkstring(L, 1);
   uv_fs_t q;
   uv_dirent_t d;
@@ -72,18 +72,18 @@ static void in_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
   else lua_pushlstring(mico.L, b->base, (size_t)n);
   mico_call(mico.L, 1);
 }
-/* core.stdin(fn): fn(pedaco) a cada leitura e fn(nil) no fim. Uma vez por processo. */
+/* core.stdin(fn): fn(chunk) on every read and fn(nil) at the end. Once per process. */
 static int l_stdin(lua_State *L) {
   luaL_checktype(L, 1, LUA_TFUNCTION);
-  if (in_open) return luaL_error(L, "a entrada padrao ja esta em uso");
+  if (in_open) return luaL_error(L, "standard input is already in use");
   in_open = 1;
   lua_settop(L, 1);
   uv_handle_type t = uv_guess_handle(0);
   int rc;
-  /* O libuv reabre o terminal, entao o modo nao bloqueante nao vaza para o shell. */
+  /* libuv reopens the terminal, so non-blocking mode does not leak into the shell. */
   if (t == UV_TTY) rc = uv_tty_init(&mico.loop, &in.tty, 0, 0);
   else if (t == UV_NAMED_PIPE) rc = uv_pipe_init(&mico.loop, &in.pipe, 0) ? : uv_pipe_open(&in.pipe, 0);
-  else { /* arquivo ou /dev/null: ler nao bloqueia */
+  else { /* file or /dev/null: reading does not block */
     char buf[65536];
     ssize_t n;
     while ((n = read(0, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR)) {
@@ -96,7 +96,7 @@ static int l_stdin(lua_State *L) {
     lua_call(L, 1, 0);
     return 0;
   }
-  if (rc) return luaL_error(L, "entrada padrao: %s", uv_strerror(rc));
+  if (rc) return luaL_error(L, "standard input: %s", uv_strerror(rc));
   in_ref = luaL_ref(L, LUA_REGISTRYINDEX);
   uv_read_start((uv_stream_t *)&in, in_alloc, in_read);
   return 0;

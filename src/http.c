@@ -1,4 +1,4 @@
-/* HTTP assincrono: libcurl (multi) sobre o loop do libuv. */
+/* Asynchronous HTTP: libcurl (multi) on top of the libuv loop. */
 #include "mico.h"
 #include <curl/curl.h>
 #include <stdlib.h>
@@ -13,7 +13,7 @@ struct req {
   struct curl_slist *headers;
   char *body;
   char err[CURL_ERROR_SIZE];
-  char *buf; /* recebido e ainda nao entregue ao Lua */
+  char *buf; /* received but not yet delivered to Lua */
   size_t len, cap, total;
   int finished, too_big;
   CURLcode rc;
@@ -45,8 +45,8 @@ static void drop(req *r) {
   free(r);
 }
 
-/* O Lua so roda aqui, fora de qualquer callback do curl: assim ele pode abrir ou
- * cancelar requisicoes a vontade. Cada chamada pode mudar a lista, entao recomeca. */
+/* Lua only runs here, outside any curl callback, so it is free to open or
+ * cancel requests. Each call may change the list, hence the restart. */
 static void deliver(void) {
   static int active;
   if (active) return;
@@ -76,7 +76,7 @@ static void deliver(void) {
       curl_easy_getinfo(r->e, CURLINFO_RETRY_AFTER, &retry);
       lua_rawgeti(L, LUA_REGISTRYINDEX, r->ref_done);
       lua_pushinteger(L, status);
-      if (r->too_big) lua_pushliteral(L, "resposta grande demais");
+      if (r->too_big) lua_pushliteral(L, "response too large");
       else if (r->rc) lua_pushstring(L, r->err[0] ? r->err : curl_easy_strerror(r->rc));
       else lua_pushnil(L);
       lua_pushnumber(L, (lua_Number)retry);
@@ -149,7 +149,7 @@ static size_t on_write(char *p, size_t s, size_t n, void *u) {
   return n;
 }
 
-/* Cada distro guarda os certificados em um lugar; o binario precisa servir em todas. */
+/* Every distro keeps certificates somewhere else; the binary must work on all of them. */
 static const char *ca_bundle(void) {
   static const char *const paths[] = {
     "/etc/ssl/certs/ca-certificates.crt",                /* Debian, Ubuntu, Arch, Alpine */
@@ -195,9 +195,9 @@ static int l_http(lua_State *L) {
   const char *body = lua_tolstring(L, 4, &blen);
 
   req *r = calloc(1, sizeof *r);
-  if (!r || !(r->e = curl_easy_init())) { free(r); return luaL_error(L, "sem memoria"); }
+  if (!r || !(r->e = curl_easy_init())) { free(r); return luaL_error(L, "out of memory"); }
   if (body) {
-    if (!(r->body = malloc(blen + 1))) { curl_easy_cleanup(r->e); free(r); return luaL_error(L, "sem memoria"); }
+    if (!(r->body = malloc(blen + 1))) { curl_easy_cleanup(r->e); free(r); return luaL_error(L, "out of memory"); }
     memcpy(r->body, body, blen + 1);
     curl_easy_setopt(r->e, CURLOPT_POSTFIELDS, r->body);
     curl_easy_setopt(r->e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)blen);
@@ -221,7 +221,7 @@ static int l_http(lua_State *L) {
   curl_easy_setopt(r->e, CURLOPT_CONNECTTIMEOUT_MS, (long)luaL_optinteger(L, 8, 10000));
   curl_easy_setopt(r->e, CURLOPT_LOW_SPEED_LIMIT, 1L);
   curl_easy_setopt(r->e, CURLOPT_LOW_SPEED_TIME, (long)luaL_optinteger(L, 9, 300));
-  /* Sem redirecionamento: a chave de API nunca segue para outro host. */
+  /* No redirects: the API key never follows to another host. */
   const char *ca = ca_bundle();
   if (ca) curl_easy_setopt(r->e, CURLOPT_CAINFO, ca);
 

@@ -1,0 +1,96 @@
+# Working on mico
+
+mico is an agent orchestrator: a small C core plus a Lua (LuaJIT) runtime embedded in one static
+binary. [README.md](README.md) covers usage. This file is for agents that change the code.
+
+## Rules
+
+- **Everything in the repository is in English**: comments, messages, prompts, docs, tests, commits.
+- **C provides mechanisms, Lua decides policy.** Before adding C, check that Lua cannot do it with
+  what `mico.core` already offers. C only knows callbacks; coroutines live in `future.lua`.
+- **Hard limits live in C** (`src/mico.h`). Lua may tighten them, never loosen them.
+- **No new dependencies without the user's approval**, and nothing from the system: libraries are
+  vendored in `third_party/`. Do not edit code under `third_party/`.
+- Keep it small. Prefer deleting or reusing code to adding layers. Comments explain why, not what.
+- Do not commit, push or change files outside the task unless the user asked for it.
+
+## Build and test
+
+```sh
+cmake -S . -B build && cmake --build build --target mico -j
+ctest --test-dir build --output-on-failure -j3
+```
+
+A change to C also needs a clean run under ASan and UBSan:
+
+```sh
+cmake -S . -B build-asan -DMICO_SANITIZE=ON && cmake --build build-asan --target mico -j
+ctest --test-dir build-asan --output-on-failure -j3
+```
+
+`MICO_RUNTIME=$PWD/runtime build/mico ...` loads the Lua files from disk, so Lua changes need no
+rebuild while you iterate. Rebuild before finishing: the tests use the embedded copy.
+
+Set `MICO_DB` to a scratch file (or `:memory:`) and `MICO_CONFIG_DIR` to an empty directory when you
+try things by hand, so you do not touch the user's history or depend on their configuration.
+
+| Suite | Covers |
+|---|---|
+| `tests/run.lua` | Runtime: JSON, workers, limits, concurrency, `run_lua`, CLI output parsers |
+| `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
+| `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
+
+The tests never call a real model. If you change an agent profile or a prompt, also try it against
+the real CLI and say so in your report.
+
+## Map
+
+| Path | Role |
+|---|---|
+| `src/main.c` | Startup, event loop, signals, timers, embedded module loader |
+| `src/process.c` | Child processes: groups, timeouts, output limits |
+| `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
+| `src/sandbox.c` | `mico --sandbox`: seccomp jail for untrusted Lua |
+| `runtime/mico/boot.lua` | Command line |
+| `runtime/mico/init.lua` | Public script API (`mico.*`) |
+| `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
+| `runtime/mico/worker.lua` | Queue and lifecycle of external agents |
+| `runtime/mico/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
+| `runtime/mico/config.lua` | Built-in plus user providers and agents |
+| `runtime/mico/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
+| `runtime/mico/tools*.lua` | Tools offered to the model |
+| `runtime/mico/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` |
+| `runtime/mico/agents/`, `providers/` | One file per built-in |
+
+## Security invariants
+
+Changes that touch these need a test that tries to break them.
+
+- The boundary of `run_lua` is the **process**, not the Lua environment. Treat every message from the
+  child as hostile and validate it in `runlua.lua`. If the lockdown fails, nothing runs.
+- Every path from a model goes through `files.resolve`; every delegation through `delegation.plan`
+  and `delegation.authorize`. Do not add a second way in.
+- Approval is asked on the terminal. With no terminal, the answer is no.
+- Text from models and workers goes through `util.printable` before it reaches the terminal, and
+  through `util.utf8` before it reaches JSON.
+- API keys come from environment variables. Never print, store or pass them to workers explicitly.
+
+## Pitfalls
+
+- `error("message", 0)` is for the user or the model and shows no traceback. Plain `error("message")`
+  adds `file:line:` and is for bugs.
+- Functions that wait (`mico.sleep`, `w:wait`, `Future:wait_done`) only work inside a task started by
+  `future.go` / `mico.go`.
+- An error inside a C callback ends the process on purpose. Catch it in Lua if it is expected.
+- A `tool_call` without an answer makes providers reject the history; see `repair` in `agent.lua`.
+- Schema changes in `store.lua` must bump `VERSION` and upgrade old databases.
+
+## Skills
+
+`.agents/skills/` holds step-by-step guides (`.claude/skills` links to the same directory):
+
+- `mico-cli`: run mico from another agent and read its results
+- `mico-scripts`: write orchestration scripts
+- `mico-extend`: add an agent, a provider or a tool
+
+Update the skill, README.md and this file when you change behavior they describe.

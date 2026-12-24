@@ -3,12 +3,12 @@ local core = require("mico.core")
 
 return {
   bin = "opencode",
-  description = "OpenCode; bom para implementacao e tarefas gerais de codigo",
+  description = "OpenCode; good at implementation and general coding tasks",
   command = function(o)
-    if o.max_cost_usd then error("opencode nao oferece limite de custo (max_cost_usd)", 0) end
+    if o.max_cost_usd then error("opencode has no cost limit (max_cost_usd)", 0) end
     local argv = { "opencode", "run", "--format", "json" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
-    -- "plan" e o agente somente leitura do opencode; --auto aprova o que nao foi negado.
+    -- "plan" is opencode's read-only agent; --auto approves whatever is not denied.
     if o.mode == "read" then add("--agent", "plan") else add("--auto") end
     if o.model then add("--model", o.model) end
     if o.session then add("--session", o.session) end
@@ -21,7 +21,7 @@ return {
     if type(ev.sessionID) == "string" then r.session_id = ev.sessionID end
     local part = type(ev.part) == "table" and ev.part or {}
     if ev.type == "step_start" then
-      r.text = nil -- so o texto do ultimo passo e a resposta final
+      r.text = nil -- only the last step's text is the final answer
     elseif ev.type == "text" and type(part.text) == "string" then
       r.text = r.text and (r.text .. "\n" .. part.text) or part.text
     elseif ev.type == "step_finish" then
@@ -34,7 +34,7 @@ return {
     elseif ev.type == "error" then
       local e = type(ev.error) == "table" and ev.error or {}
       local data = type(e.data) == "table" and e.data or {}
-      r.error = tostring(e.message or data.message or e.name or "erro do opencode")
+      r.error = tostring(e.message or data.message or e.name or "opencode error")
     end
   end,
 }

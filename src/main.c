@@ -1,4 +1,4 @@
-/* Nucleo do mico: event loop + mecanismos. Toda a politica mora em runtime/ (Lua). */
+/* mico core: event loop + mechanisms. All policy lives in runtime/ (Lua). */
 #include "mico.h"
 #include "embed.h"
 #include <errno.h>
@@ -22,7 +22,7 @@ void mico_call(lua_State *L, int nargs) {
   lua_pushcfunction(L, traceback);
   lua_insert(L, base);
   if (lua_pcall(L, nargs, 0, base)) {
-    fprintf(stderr, "mico: erro interno: %s\n", lua_tostring(L, -1));
+    fprintf(stderr, "mico: internal error: %s\n", lua_tostring(L, -1));
     lua_pop(L, 1);
     mico_stop(70);
   }
@@ -38,9 +38,9 @@ void mico_stop(int code) {
   if (mico_live_procs() == 0) uv_stop(&mico.loop);
 }
 
-/* Primeiro sinal: encerra os workers com calma. Segundo: SIGKILL. */
+/* First signal: stop the workers gracefully. Second: SIGKILL. */
 static int interrupt_ref = LUA_NOREF;
-static int l_on_interrupt(lua_State *L) { /* fn() devolve true se tratou o Ctrl-C */
+static int l_on_interrupt(lua_State *L) { /* fn() returns true if it handled Ctrl-C */
   luaL_checktype(L, 1, LUA_TFUNCTION);
   lua_settop(L, 1);
   luaL_unref(L, LUA_REGISTRYINDEX, interrupt_ref);
@@ -75,7 +75,7 @@ static int l_timer(lua_State *L) { /* core.timer(ms, fn) */
   lua_Number ms = luaL_checknumber(L, 1);
   luaL_checktype(L, 2, LUA_TFUNCTION);
   timer_req *r = malloc(sizeof *r);
-  if (!r) return luaL_error(L, "sem memoria");
+  if (!r) return luaL_error(L, "out of memory");
   uv_timer_init(&mico.loop, &r->t);
   r->t.data = r;
   lua_settop(L, 2);
@@ -92,7 +92,7 @@ static int l_now(lua_State *L) {
   lua_pushnumber(L, (lua_Number)t.tv_sec * 1000.0 + t.tv_usec / 1000);
   return 1;
 }
-static int l_hrtime(lua_State *L) { lua_pushnumber(L, (lua_Number)uv_hrtime() / 1e6); return 1; }
+int mico_hrtime(lua_State *L) { lua_pushnumber(L, (lua_Number)uv_hrtime() / 1e6); return 1; }
 static int l_pid(lua_State *L) { lua_pushinteger(L, uv_os_getpid()); return 1; }
 static int l_alive(lua_State *L) {
   lua_pushboolean(L, uv_kill(luaL_checkint(L, 1), 0) != UV_ESRCH);
@@ -100,15 +100,15 @@ static int l_alive(lua_State *L) {
 }
 static int l_cwd(lua_State *L) {
   char buf[4096]; size_t n = sizeof buf;
-  if (uv_cwd(buf, &n)) return luaL_error(L, "nao foi possivel ler o diretorio atual");
+  if (uv_cwd(buf, &n)) return luaL_error(L, "cannot read the current directory");
   lua_pushlstring(L, buf, n);
   return 1;
 }
-static int l_mkdir(lua_State *L) { /* cria os pais; so o dono acessa */
+static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
   char p[4096];
   size_t n;
   const char *s = luaL_checklstring(L, 1, &n);
-  if (n >= sizeof p) return luaL_error(L, "caminho longo demais");
+  if (n >= sizeof p) return luaL_error(L, "path too long");
   memcpy(p, s, n + 1);
   for (char *c = p + 1;; c++) {
     if (*c != '/' && *c) continue;
@@ -127,7 +127,7 @@ static int l_mkdir(lua_State *L) { /* cria os pais; so o dono acessa */
 
 static const luaL_Reg core[] = {
   {"process", mico_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
-  {"hrtime", l_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd},
+  {"hrtime", mico_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd},
   {"mkdir", l_mkdir}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
@@ -138,7 +138,7 @@ static int open_core(lua_State *L) {
   mico_db_init(L);
   mico_http_init(L);
   mico_fs_init(L);
-  lua_newtable(L); /* modulos embutidos, para descobrir providers e agentes */
+  lua_newtable(L); /* embedded modules, used to discover providers and agents */
   for (int i = 0; mico_embedded[i].mod; i++) {
     lua_pushstring(L, mico_embedded[i].mod);
     lua_rawseti(L, -2, i + 1);
@@ -149,7 +149,7 @@ static int open_core(lua_State *L) {
   return 1;
 }
 
-/* Modulo embutido, ou o equivalente em $MICO_RUNTIME durante o desenvolvimento. */
+/* Embedded module, or its counterpart in $MICO_RUNTIME during development. */
 static int load_embedded(lua_State *L) {
   const mico_embed *e = lua_touserdata(L, lua_upvalueindex(1));
   const char *dir = getenv("MICO_RUNTIME");
@@ -167,10 +167,7 @@ static int load_embedded(lua_State *L) {
   return 1;
 }
 
-static int setup(lua_State *L) {
-  int argc = (int)lua_tointeger(L, 1);
-  char **argv = lua_touserdata(L, 2);
-  luaL_openlibs(L);
+void mico_preload(lua_State *L, lua_CFunction open_core) {
   lua_getglobal(L, "package");
   lua_getfield(L, -1, "preload");
   lua_pushcfunction(L, open_core);
@@ -180,6 +177,14 @@ static int setup(lua_State *L) {
     lua_pushcclosure(L, load_embedded, 1);
     lua_setfield(L, -2, e->mod);
   }
+  lua_pop(L, 2);
+}
+
+static int setup(lua_State *L) {
+  int argc = (int)lua_tointeger(L, 1);
+  char **argv = lua_touserdata(L, 2);
+  luaL_openlibs(L);
+  mico_preload(L, open_core);
   lua_getglobal(L, "require");
   lua_pushliteral(L, "mico.boot");
   lua_call(L, 1, 1);
@@ -195,6 +200,7 @@ static int setup(lua_State *L) {
 int main(int argc, char **argv) {
   static uv_signal_t sigs[3];
   static const int signums[] = {SIGINT, SIGTERM, SIGHUP};
+  if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return mico_sandbox_main();
   argv = uv_setup_args(argc, argv);
   signal(SIGPIPE, SIG_IGN);
   const char *d = getenv("MICO_DEPTH");
@@ -207,16 +213,16 @@ int main(int argc, char **argv) {
     uv_unref((uv_handle_t *)&sigs[i]);
   }
   lua_State *L = mico.L = luaL_newstate();
-  if (!L) return fputs("mico: sem memoria\n", stderr), 70;
+  if (!L) return fputs("mico: out of memory\n", stderr), 70;
 
   lua_pushcfunction(L, setup);
   lua_pushinteger(L, argc);
   lua_pushlightuserdata(L, argv);
   mico_call(L, 2);
-  /* uv_stop antes do uv_run seria consumido por uma iteracao; checa explicitamente. */
+  /* A uv_stop before uv_run would be consumed by one iteration; check explicitly. */
   if (!(mico.stopping && mico_live_procs() == 0)) uv_run(&mico.loop, UV_RUN_DEFAULT);
   if (!mico.stopping) {
-    fputs("mico: o script ficou esperando algo que nunca vai acontecer\n", stderr);
+    fputs("mico: the script is waiting for something that will never happen\n", stderr);
     mico.exit_code = 70;
   }
   fflush(stdout);

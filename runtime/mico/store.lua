@@ -1,10 +1,10 @@
--- Registro duravel de execucoes, tarefas e eventos.
+-- Durable record of runs, tasks and events.
 local core = require("mico.core")
 
 local M = {}
 local db, run_id
 
--- So cria o que falta, entao tambem serve para atualizar um banco antigo.
+-- Only creates what is missing, so it also upgrades an old database.
 local VERSION = 2
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
@@ -33,7 +33,7 @@ PRAGMA user_version = 2;
 local function default_path()
   local base = os.getenv("XDG_STATE_HOME")
   if not base or base == "" then
-    base = assert(os.getenv("HOME"), "defina HOME ou MICO_DB") .. "/.local/state"
+    base = assert(os.getenv("HOME"), "set HOME or MICO_DB") .. "/.local/state"
   end
   local dir = base .. "/mico"
   assert(core.mkdir(dir))
@@ -48,10 +48,10 @@ local function conn()
   h:query("PRAGMA journal_mode = WAL")
   h:exec("PRAGMA synchronous = NORMAL")
   local version = h:query("PRAGMA user_version")[1].user_version
-  if version > VERSION then error("banco criado por uma versao mais nova do mico: " .. path, 0) end
+  if version > VERSION then error("database created by a newer version of mico: " .. path, 0) end
   if version < VERSION then h:exec(SCHEMA) end
   db = h
-  -- Um mico morto (kill -9, queda de energia) deixa tarefas "running" para tras.
+  -- A dead mico (kill -9, power loss) leaves "running" tasks behind.
   for _, run in ipairs(h:query("SELECT id, pid FROM runs WHERE status = 'running'")) do
     if not core.alive(run.pid) then
       h:query("UPDATE tasks SET status = 'interrupted', ended_at = ? WHERE run_id = ? AND status IN ('queued','running')",

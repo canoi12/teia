@@ -1,0 +1,58 @@
+-- Delegation rules, shared by the delegate tool and run_lua.
+local core = require("mico.core")
+local files = require("mico.files")
+local store = require("mico.store")
+local util = require("mico.util")
+local worker = require("mico.worker")
+local M = {}
+
+local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string",
+  continue_task = "number", timeout = "number", idle_timeout = "number" }
+
+-- Model request -> worker.spawn options. Only what is in FIELDS gets through.
+function M.plan(t, ctx)
+  if type(t) ~= "table" then error("each task must be an object", 0) end
+  local o = {}
+  for k, want in pairs(FIELDS) do
+    local v = t[k]
+    if v ~= nil and v ~= core.null and v ~= "" then
+      if type(v) ~= want then error(("%s must be a %s"):format(k, want), 0) end
+      if want == "number" and v <= 0 then error(k .. " must be positive", 0) end
+      o[k] = v
+    end
+  end
+  o.mode = o.mode or "read"
+  if o.continue_task then
+    local old = store.query("SELECT agent, session_id, cwd, model FROM tasks WHERE id = ?", o.continue_task)[1]
+    if not old or not old.session_id then error(("task %d has no session to continue"):format(o.continue_task), 0) end
+    o.agent, o.session, o.cwd, o.model = old.agent, old.session_id, old.cwd, o.model or old.model
+    o.continue_task = nil
+  end
+  if not o.cwd then o.cwd = ctx.cwd elseif o.cwd:sub(1, 1) ~= "/" then o.cwd = ctx.cwd .. "/" .. o.cwd end
+  worker.validate(o.agent, o)
+  return o
+end
+
+-- Working outside the project needs approval in any mode (files.resolve asks or fails).
+function M.authorize(o, ctx)
+  o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
+  return o.mode ~= "edit"
+    or ctx.approve(("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt), "edit")
+end
+
+-- Starts it, reports on screen and cancels it along with the turn.
+function M.start(o, ctx)
+  if ctx.turn.cancelled then error("cancelled", 0) end
+  local w = worker.spawn(o.agent, o)
+  local off = ctx.turn:on_cancel(function() w:cancel() end)
+  ctx.notify(("-> #%d %s (%s): %s"):format(w.id, o.agent, o.mode, util.oneline(o.prompt, 90)))
+  w.future:on_done(function()
+    off()
+    local r = w.result
+    ctx.notify(("<- #%d %s: %s in %.0fs%s%s"):format(r.id, r.agent, r.status, r.duration,
+      r.cost_usd and (", $%.4f"):format(r.cost_usd) or "", r.error and " - " .. util.oneline(r.error, 120) or ""))
+  end)
+  return w
+end
+
+return M

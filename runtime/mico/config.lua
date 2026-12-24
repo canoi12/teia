@@ -1,9 +1,9 @@
--- Configuracao modular, em ~/.config/mico (ou $MICO_CONFIG_DIR):
---   config.lua            geral: { model = "provider/modelo", max_parallel = 4 }
---   providers/<nome>.lua  um provider por arquivo
---   agents/<nome>.lua     um agente por arquivo
--- Cada arquivo devolve uma tabela. Com o nome de um embutido, so troca os campos
--- informados; com `base = "outro"`, parte de outro item e cria um novo.
+-- Modular configuration, in ~/.config/mico (or $MICO_CONFIG_DIR):
+--   config.lua            general: { model = "provider/model", max_parallel = 4 }
+--   providers/<name>.lua  one provider per file
+--   agents/<name>.lua     one agent per file
+-- Each file returns a table. Named after a built-in, it only overrides the fields
+-- given; with `base = "other"`, it starts from another item and creates a new one.
 local core = require("mico.core")
 local M = {}
 
@@ -18,10 +18,10 @@ end
 
 local function load_table(path)
   local chunk, err = loadfile(path)
-  if not chunk then error("configuracao invalida: " .. err, 0) end
+  if not chunk then error("invalid configuration: " .. err, 0) end
   local ok, t = pcall(chunk)
-  if not ok then error("configuracao invalida: " .. tostring(t), 0) end
-  if type(t) ~= "table" then error("configuracao invalida: " .. path .. " deve devolver uma tabela", 0) end
+  if not ok then error("invalid configuration: " .. tostring(t), 0) end
+  if type(t) ~= "table" then error("invalid configuration: " .. path .. " must return a table", 0) end
   return t
 end
 
@@ -33,15 +33,15 @@ function M.general()
   local t = core.stat(path) and load_table(path) or {}
   for k, v in pairs(t) do
     if not GENERAL[k] then
-      error(("%s: campo desconhecido: %s (providers e agentes ficam em providers/*.lua e agents/*.lua)"):format(path, tostring(k)), 0)
+      error(("%s: unknown field: %s (providers and agents belong in providers/*.lua and agents/*.lua)"):format(path, tostring(k)), 0)
     end
-    if type(v) ~= GENERAL[k] then error(("%s: %s deve ser %s"):format(path, k, GENERAL[k]), 0) end
+    if type(v) ~= GENERAL[k] then error(("%s: %s must be a %s"):format(path, k, GENERAL[k]), 0) end
   end
   general = t
   return t
 end
 
--- Junta embutidos e arquivos do usuario de um tipo ("providers" ou "agents").
+-- Merges built-ins and user files of one kind ("providers" or "agents").
 local function collect(kind)
   local builtin, user, out = {}, {}, {}
   for _, mod in ipairs(core.modules) do
@@ -55,14 +55,14 @@ local function collect(kind)
   end
   local function resolve(name, seen)
     if out[name] then return out[name] end
-    if seen[name] then error(("%s/%s.lua: base circular"):format(dir, name), 0) end
+    if seen[name] then error(("%s/%s.lua: circular base"):format(dir, name), 0) end
     seen[name] = true
     local t = {}
     local own = user[name]
     local parent = builtin[name]
     if own and own.base then
       if not (builtin[own.base] or user[own.base]) then
-        error(("%s/%s.lua: base desconhecida: %s"):format(dir, name, tostring(own.base)), 0)
+        error(("%s/%s.lua: unknown base: %s"):format(dir, name, tostring(own.base)), 0)
       end
       parent = own.base == name and builtin[name] or resolve(own.base, seen)
     end
@@ -95,7 +95,7 @@ end
 
 function M.agents() return all("agents") end
 
--- Lista ordenada para exibicao: { name, base_url, model, description, key_env, ready }
+-- Sorted list for display: { name, base_url, model, description, key_env, ready }
 function M.providers()
   local out, ps = {}, all("providers")
   for _, name in ipairs(sorted_names(ps)) do
@@ -106,40 +106,40 @@ function M.providers()
   return out
 end
 
--- Provider pronto para uso, sem exigir modelo.
+-- Provider ready to use, without requiring a model.
 function M.provider(name)
   local p = all("providers")[name]
   if not p then
-    error(("provider desconhecido: %s (disponiveis: %s)"):format(tostring(name), table.concat(sorted_names(all("providers")), ", ")), 0)
+    error(("unknown provider: %s (available: %s)"):format(tostring(name), table.concat(sorted_names(all("providers")), ", ")), 0)
   end
-  if type(p.base_url) ~= "string" then error("o provider " .. name .. " precisa de base_url", 0) end
+  if type(p.base_url) ~= "string" then error("provider " .. name .. " needs base_url", 0) end
   local out = {}
   for k, v in pairs(p) do out[k] = v end
   if p.api_key_env then
     out.api_key = env(p.api_key_env)
-    if not out.api_key then error(("o provider %s precisa da variavel de ambiente %s"):format(name, p.api_key_env), 0) end
+    if not out.api_key then error(("provider %s needs the environment variable %s"):format(name, p.api_key_env), 0) end
   end
   out.base_url = p.base_url:gsub("/+$", "")
   return out
 end
 
--- "provider/modelo" (o modelo pode conter /), ou so "provider" se ele tiver modelo padrao.
--- Sem ref: MICO_MODEL, depois `model` de config.lua.
+-- "provider/model" (the model may contain /), or just "provider" if it has a default model.
+-- Without ref: MICO_MODEL, then `model` from config.lua.
 function M.model(ref)
   local base = env("MICO_BASE_URL")
-  if not ref and base then -- atalho sem nenhum arquivo
-    local model = env("MICO_MODEL") or error("MICO_BASE_URL tambem exige MICO_MODEL", 0)
+  if not ref and base then -- shortcut that needs no files
+    local model = env("MICO_MODEL") or error("MICO_BASE_URL also requires MICO_MODEL", 0)
     return { name = "env", base_url = (base:gsub("/+$", "")), model = model, api_key = env("MICO_API_KEY"), ref = "env/" .. model }
   end
   ref = ref or env("MICO_MODEL") or M.general().model
   if not ref then
-    error("escolha um modelo em " .. M.dir() .. '/config.lua:\n\n  return { model = "ollama/qwen3:8b" }\n\n'
-      .. "ou use -m provider/modelo. Veja `mico providers` e `mico models <provider>`.", 0)
+    error("choose a model in " .. M.dir() .. '/config.lua:\n\n  return { model = "ollama/qwen3:8b" }\n\n'
+      .. "or use -m provider/model. See `mico providers` and `mico models <provider>`.", 0)
   end
   local name, model = ref:match("^([^/]+)/(.+)$")
   local p = M.provider(name or ref)
   p.model = model or p.model
-  if not p.model then error(("informe o modelo: %s/<modelo> (veja `mico models %s`)"):format(ref, ref), 0) end
+  if not p.model then error(("missing model: use %s/<model> (see `mico models %s`)"):format(ref, ref), 0) end
   p.ref = p.name .. "/" .. p.model
   return p
 end

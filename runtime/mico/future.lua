@@ -1,9 +1,9 @@
--- Futures e o escalonador de corrotinas. O C so conhece callbacks; a parte
--- "parece sincrono" acontece inteira aqui.
+-- Futures and the coroutine scheduler. C only knows callbacks; the part that
+-- "looks synchronous" happens entirely here.
 local core = require("mico.core")
 
 local M = {}
-local tasks = setmetatable({}, { __mode = "k" }) -- corrotinas criadas por M.go
+local tasks = setmetatable({}, { __mode = "k" }) -- coroutines created by M.go
 local ready, draining = {}, false
 
 local Future = {}
@@ -14,7 +14,7 @@ function M.new()
   return setmetatable({ done = false, callbacks = {} }, Future)
 end
 
--- Fila FIFO: head aponta o proximo, tail o ultimo.
+-- FIFO queue: head points at the next item, tail at the last.
 local head, tail = 1, 0
 local function enqueue(fn, arg)
   tail = tail + 1
@@ -45,11 +45,11 @@ function Future:resolve(value)
   drain()
 end
 
--- Suspende a corrotina atual ate `subscribe` chamar wake(valor).
+-- Suspends the current coroutine until `subscribe` calls wake(value).
 local function suspend(subscribe)
   local co = coroutine.running()
   if not co or not tasks[co] then
-    error("esta funcao so pode esperar dentro de uma tarefa do mico (mico.go)", 3)
+    error("this function can only wait inside a mico task (mico.go)", 3)
   end
   local woken = false
   subscribe(function(value)
@@ -63,10 +63,10 @@ end
 
 function M.resume(co, value)
   local ok, err = coroutine.resume(co, value)
-  if not ok then error(err, 0) end -- M.go ja captura erros da tarefa; aqui e bug
+  if not ok then error(err, 0) end -- M.go already catches task errors; this is a bug
 end
 
--- Espera qualquer future por ate `timeout` segundos. true se terminou.
+-- Waits for a future for up to `timeout` seconds. true if it finished.
 function Future:wait_done(timeout)
   if self.done then return true end
   return suspend(function(wake)
@@ -79,12 +79,12 @@ function M.sleep(seconds)
   suspend(function(wake) core.timer(seconds * 1000, wake) end)
 end
 
--- Roda fn em uma corrotina. O valor do future e { ok, ... } ou { false, erro }.
+-- Runs fn in a coroutine. The future's value is { ok, ... } or { false, err }.
 function M.go(fn, ...)
   local future, args, n = M.new(), { ... }, select("#", ...)
   local co = coroutine.create(function()
     future:resolve({ xpcall(function() return fn(unpack(args, 1, n)) end, function(e)
-      -- Mensagem sem "arquivo:linha:" veio de error(msg, 0): e para o usuario, sem traceback.
+      -- A message without "file:line:" came from error(msg, 0): it is for the user, no traceback.
       if type(e) ~= "string" or not e:find("^[^\n]-:%d+: ") then return e end
       return debug.traceback(e, 2)
     end) })

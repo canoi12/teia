@@ -5,24 +5,26 @@
 #include <lualib.h>
 #include <uv.h>
 
-/* Limites aplicados pelo nucleo; o Lua pode apertar, nunca afrouxar. */
+/* Limits enforced by the core; Lua may tighten them, never loosen them. */
 #define MICO_MAX_PROCS 64
 #define MICO_MAX_DEPTH 3
 #define MICO_MAX_OUTPUT (64u * 1024 * 1024)
 #define MICO_KILL_GRACE_MS 2000
 #define MICO_DRAIN_MS 500
+#define MICO_SANDBOX_CPU_S 20
+#define MICO_SANDBOX_MEM (512ul * 1024 * 1024)
 
 typedef struct {
   uv_loop_t loop;
   lua_State *L;
-  int depth;         /* quantos micos existem acima deste */
-  int stopping;      /* nao aceita processos novos; sai quando todos terminarem */
+  int depth;         /* how many micos are above this one */
+  int stopping;      /* accepts no new processes; exits once all have finished */
   int exit_code;
 } mico_t;
 
 extern mico_t mico;
 
-/* Chama a funcao no topo com nargs argumentos. Erro em callback e bug: encerra. */
+/* Calls the function on top with nargs arguments. An error in a callback is a bug: exits. */
 void mico_call(lua_State *L, int nargs);
 void mico_stop(int exit_code);
 
@@ -33,6 +35,10 @@ void mico_process_init(lua_State *L);
 
 void mico_json_init(lua_State *L);     /* core.json_* */
 void mico_db_init(lua_State *L);       /* core.db */
+int mico_hrtime(lua_State *L);
+void mico_preload(lua_State *L, lua_CFunction open_core); /* embedded modules */
+int mico_sandbox_main(void);           /* mico --sandbox */
+
 void mico_http_init(lua_State *L);     /* core.http */
 void mico_http_close(void);
 void mico_fs_init(lua_State *L);       /* core.stat, scandir, realpath, stdin... */

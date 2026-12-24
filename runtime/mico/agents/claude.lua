@@ -3,7 +3,7 @@ local core = require("mico.core")
 
 return {
   bin = "claude",
-  description = "Claude Code; bom para codigo complexo, revisao e investigacao",
+  description = "Claude Code; good at complex code, review and investigation",
   command = function(o)
     local argv = { "claude", "-p", "--output-format", "stream-json", "--verbose" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
@@ -32,7 +32,7 @@ return {
         }
       end
       if ev.is_error == true or (type(ev.subtype) == "string" and ev.subtype ~= "success") then
-        r.error = r.text or ev.subtype or "erro do claude"
+        r.error = r.text or ev.subtype or "claude error"
       end
     end
   end,

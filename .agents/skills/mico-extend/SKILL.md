@@ -1,0 +1,99 @@
+---
+name: mico-extend
+description: Extend mico itself with a new agent CLI, LLM provider or model-facing tool. Use when asked to support another coding agent or API in mico, or to give mico a new capability.
+---
+
+# Extending mico
+
+Read [AGENTS.md](../../../AGENTS.md) first. Then decide where the change belongs:
+
+- **Only for this user:** a file in `~/.config/mico/providers/` or `~/.config/mico/agents/`. No rebuild.
+  Ask before writing there.
+- **For everyone:** the same kind of file in `runtime/mico/providers/` or `runtime/mico/agents/`. The
+  build embeds it and mico finds it by file name.
+
+## Provider
+
+It must speak OpenAI's Chat Completions format with streaming and tools.
+
+```lua
+-- providers/acme.lua  ->  acme/<model>
+return { base_url = "https://api.acme.com/v1", api_key_env = "ACME_API_KEY", description = "Acme" }
+```
+
+Optional: `model` (default), `headers`, `extra` (additional body fields), `idle_timeout`. Never write
+the key in the file. Check with `mico providers`, `mico models acme` and
+`mico ask -m acme/<model> "Which files are in this directory?"`, which also exercises tool calls.
+
+## Agent
+
+To change the defaults of an existing CLI, or add a variant of it, `base` is enough:
+
+```lua
+return { base = "claude", model = "opus", description = "careful code review" }
+```
+
+For a new CLI, look for its headless mode and JSON output, then write a profile:
+
+```lua
+local core = require("mico.core")
+return {
+  bin = "acme",                        -- used to check that it is installed
+  description = "Acme; good at X",     -- the model reads this to choose an agent
+  command = function(o)                -- o: prompt, mode, model, session, cwd, max_cost_usd
+    if o.max_cost_usd then error("acme has no cost limit (max_cost_usd)", 0) end
+    local argv = { "acme", "run", "--json" }
+    if o.mode == "read" then argv[#argv + 1] = "--read-only" end
+    return { argv = argv, stdin = o.prompt }
+  end,
+  on_line = function(line, r)          -- one stdout line at a time; fill in r
+    local ev = core.json_decode(line)
+    if type(ev) ~= "table" then return end
+    if ev.type == "final" then r.text = ev.text elseif ev.type == "error" then r.error = ev.message end
+  end,
+}
+```
+
+- `mode = "read"` must be **enforced by the CLI**, not requested in the prompt. If it cannot be
+  enforced, or an option is not supported, fail with `error(msg, 0)`.
+- Prefer `stdin` for the prompt. If it must be an argument, put `--` before it.
+- In `on_line`, set `r.text` (final answer only), `r.error`, `r.session_id`, `r.cost_usd` and
+  `r.usage = { input =, output = }`. Ignore lines you do not recognize. Without `on_line`, all of stdout
+  is the answer.
+- Capture real output with `mico events <id>` and add a parser test with those lines to `tests/run.lua`.
+- With the real CLI, check: a read, a refused write in read mode, an edit, a resumed session, a failure.
+
+## Tool
+
+Tools are what the model inside mico can call. Add one only if `read_file`, `delegate` or `run_lua`
+cannot do the job: each tool costs context in every request.
+
+```lua
+-- runtime/mico/tools_acme.lua
+local files = require("mico.files")
+local tools = require("mico.tools")
+
+tools.register({
+  name = "count_lines",
+  description = "Counts the lines of a text file.",
+  parameters = { path = { type = "string", description = "Path, absolute or relative to the project" } },
+  required = { "path" },
+  run = function(args, ctx)            -- returns text; error(msg, 0) goes back to the model
+    local n = 0
+    for _ in files.lines(files.read(files.resolve(args.path, ctx))) do n = n + 1 end
+    return tostring(n)
+  end,
+})
+```
+
+1. Load it in `runtime/mico/boot.lua`, next to the other `require("mico.tools_...")` lines.
+2. Send every path through `files.resolve` and every delegation through `delegation.lua`.
+3. Ask with `ctx.approve(question)` before any effect outside mico. It returns false without a terminal.
+4. Cap the size of the output and say how to get the rest.
+5. For long work, register an undo with `ctx.turn:on_cancel(fn)` so Ctrl-C stops it.
+6. In `tests/agent.py`, add the name to the expected set in `simple_answer` and test the tool,
+   including its refusals.
+7. Add it to the table in README.md.
+
+To expose something to `run_lua` scripts, add a method in `runlua.lua` (which validates it) and its
+counterpart in `sandbox.lua`, and describe it in `tools_lua.lua`.

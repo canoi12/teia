@@ -1,4 +1,4 @@
--- Terminal: `mico chat` (conversa) e `mico ask` (uma pergunta).
+-- Terminal: `mico chat` (conversation) and `mico ask` (one question).
 local agent = require("mico.agent")
 local config = require("mico.config")
 local core = require("mico.core")
@@ -9,7 +9,7 @@ local util = require("mico.util")
 
 local M = {}
 
--- Entrada por linhas. Quem espera recebe a proxima linha; nil no fim.
+-- Line-based input. The waiter gets the next line; nil at the end.
 local lines, waiter, eof, started, partial = {}, nil, false, false, ""
 local function start_input()
   if started then return end
@@ -36,7 +36,7 @@ end
 local function read_line(turn)
   if not turn and lines[1] then return table.remove(lines, 1) end
   if eof and not lines[1] then return nil end
-  -- Com turn (aprovacao), linhas digitadas antes da pergunta nao valem como resposta.
+  -- With turn (approval), lines typed before the question do not count as an answer.
   local held = lines
   lines = {}
   local f = future.new()
@@ -51,7 +51,7 @@ end
 
 local function make_ui(opts)
   local color = core.isatty(2) and not os.getenv("NO_COLOR")
-  local fresh = true -- o cursor esta no inicio da linha?
+  local fresh = true -- is the cursor at the start of a line?
   local function info(s)
     if not fresh then io.stdout:write("\n"); fresh = true end
     io.stdout:flush()
@@ -69,9 +69,9 @@ local function make_ui(opts)
   function ui.finish() if not fresh then io.stdout:write("\n"); io.stdout:flush(); fresh = true end end
   function ui.tool(name, args) if name ~= "delegate" then info(("* %s %s"):format(name, util.oneline(args, 100))) end end
   function ui.tool_error(name, msg) info(("! %s: %s"):format(name, util.oneline(msg, 200))) end
-  function ui.retry(err, s) info(("! %s; tentando de novo em %.0fs"):format(util.oneline(err, 200), s)) end
+  function ui.retry(err, s) info(("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)) end
 
-  -- Ferramentas rodam em paralelo; as perguntas, uma por vez.
+  -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
   last:resolve(true)
   function ui.approve(question, kind)
@@ -82,17 +82,17 @@ local function make_ui(opts)
     local answer
     if not turn.cancelled then
       info("")
-      io.stderr:write("? ", util.printable(question), " [s/N] ")
+      io.stderr:write("? ", util.printable(question), " [y/N] ")
       answer = read_line(turn)
     end
     mine:resolve(true)
     answer = (answer or ""):lower():match("^%s*(%S*)")
-    return answer == "s" or answer == "sim" or answer == "y" or answer == "yes"
+    return answer == "y" or answer == "yes"
   end
   return ui
 end
 
-local current -- turno em andamento
+local current -- turn in progress
 local function run_turn(session, input, ui)
   current = Turn.new()
   local turn = current
@@ -100,31 +100,31 @@ local function run_turn(session, input, ui)
   current = nil
   ui.finish()
   if not ok then error(text, 0) end
-  if err then ui.info(err == "cancelado" and "(interrompido)" or "erro: " .. err) end
+  if err then ui.info(err == "cancelled" and "(interrupted)" or "error: " .. err) end
   return text
 end
 
 local function interrupts()
   core.on_interrupt(function()
-    if not current or current.cancelled then return false end -- sem turno, ou segundo Ctrl-C: sai
+    if not current or current.cancelled then return false end -- no turn, or second Ctrl-C: exit
     current:cancel()
     return true
   end)
 end
 
 local HELP = [[
-/limpar          comeca uma conversa nova
-/modelo [provider/modelo]   mostra ou troca o modelo
-/sair            termina (ou Ctrl-D)
-Ctrl-C interrompe o turno; fora de um turno, sai.]]
+/clear                    start a new conversation
+/model [provider/model]   show or change the model
+/quit                     exit (or Ctrl-D)
+Ctrl-C interrupts the turn; outside a turn, it exits.]]
 
 function M.chat(args)
   local resume, ref
   local i = 2
   while args[i] do
-    if args[i] == "-c" or args[i] == "--continuar" then resume = true
-    elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m precisa de provider/modelo", 0)
-    else error("opcao desconhecida: " .. args[i], 0) end
+    if args[i] == "-c" or args[i] == "--continue" then resume = true
+    elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
+    else error("unknown option: " .. args[i], 0) end
     i = i + 1
   end
   local cwd = core.cwd()
@@ -132,19 +132,19 @@ function M.chat(args)
   local ui = make_ui({ interactive = tty, turn = function() return current end })
   local chat, used
   if resume then chat, used = store.last_chat(cwd) end
-  -- Uma conversa retomada segue no modelo em que estava, se ele ainda existir.
+  -- A resumed conversation stays on its model, if that still exists.
   local provider
   if used and not ref and not os.getenv("MICO_BASE_URL") then
     local ok, p = pcall(config.model, used)
-    if ok then provider = p else ui.info("! " .. tostring(p) .. "; usando o modelo padrao") end
+    if ok then provider = p else ui.info("! " .. tostring(p) .. "; using the default model") end
   end
   provider = provider or config.model(ref)
-  if resume and not chat then ui.info("nenhuma conversa anterior neste diretorio; comecando uma nova") end
+  if resume and not chat then ui.info("no previous conversation in this directory; starting a new one") end
   local session = agent.new({ provider = provider, cwd = cwd, resume = chat })
   interrupts()
   ui.info(("mico %s - %s - %s%s"):format(core.version, provider.ref, cwd,
-    chat and (" - continuando (%d mensagens)"):format(#session.messages) or ""))
-  if tty then ui.info("/ajuda mostra os comandos") end
+    chat and (" - resuming (%d messages)"):format(#session.messages) or ""))
+  if tty then ui.info("/help lists the commands") end
   while true do
     if tty then io.stdout:write("\n> "); io.stdout:flush() end
     local line = read_line()
@@ -152,33 +152,33 @@ function M.chat(args)
     local cmd, rest = line:match("^/(%S*)%s*(.-)%s*$")
     if not cmd then
       if line:match("%S") then run_turn(session, line, ui) end
-    elseif cmd == "sair" or cmd == "quit" or cmd == "exit" then break
-    elseif cmd == "limpar" or cmd == "clear" then
+    elseif cmd == "quit" or cmd == "exit" then break
+    elseif cmd == "clear" then
       session = agent.new({ provider = provider, cwd = cwd })
-      ui.info("conversa nova")
-    elseif cmd == "modelo" or cmd == "model" then
+      ui.info("new conversation")
+    elseif cmd == "model" then
       if rest ~= "" then
         local ok, p = pcall(config.model, rest)
-        if ok then provider = p; session:set_provider(p) else ui.info("erro: " .. tostring(p)) end
+        if ok then provider = p; session:set_provider(p) else ui.info("error: " .. tostring(p)) end
       end
-      ui.info("modelo: " .. provider.ref)
+      ui.info("model: " .. provider.ref)
     else ui.info(HELP) end
   end
   if tty then io.stdout:write("\n") end
 end
 
--- Sai com 0 se houve resposta. Sem terminal para perguntar, edicao exige --editar.
+-- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit.
 function M.ask(args)
   local words, approve_edits, ref = {}, false, nil
   local i = 2
   while args[i] do
-    if args[i] == "--editar" then approve_edits = true
-    elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m precisa de provider/modelo", 0)
+    if args[i] == "--edit" then approve_edits = true
+    elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
     else words[#words + 1] = args[i] end
     i = i + 1
   end
   local prompt = table.concat(words, " ")
-  if prompt == "" then error("uso: mico ask [-m provider/modelo] [--editar] \"pergunta\"", 0) end
+  if prompt == "" then error("usage: mico ask [-m provider/model] [--edit] \"question\"", 0) end
   local ui = make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
   local session = agent.new({ provider = config.model(ref), cwd = core.cwd() })
   interrupts()

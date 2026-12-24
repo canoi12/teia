@@ -1,10 +1,10 @@
--- Um turno do agente: guarda o que precisa ser desfeito se o usuario cancelar.
+-- One agent turn: keeps what must be undone if the user cancels.
 local Turn = {}
 Turn.__index = Turn
 
 function Turn.new() return setmetatable({ cancelled = false, hooks = {} }, Turn) end
 
--- Devolve uma funcao que desregistra.
+-- Returns a function that unregisters it.
 function Turn:on_cancel(fn)
   self.hooks[fn] = true
   return function() self.hooks[fn] = nil end

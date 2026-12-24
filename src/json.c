@@ -1,4 +1,4 @@
-/* JSON <-> Lua sobre o yyjson. */
+/* JSON <-> Lua on top of yyjson. */
 #include "mico.h"
 #include <math.h>
 #include <stdlib.h>
@@ -12,7 +12,7 @@ static void push_null(lua_State *L) { lua_pushlightuserdata(L, &null_key); }
 
 static void push_val(lua_State *L, yyjson_val *v, int depth) {
   if (depth > MAX_NEST || !lua_checkstack(L, 6)) {
-    lua_pushnil(L); /* o chamador ja recusou documentos fundos demais */
+    lua_pushnil(L); /* the caller already rejected documents that are too deep */
     return;
   }
   switch (yyjson_get_type(v)) {
@@ -56,13 +56,13 @@ static int l_decode(lua_State *L) {
   yyjson_doc *doc = yyjson_read_opts((char *)s, len, 0, NULL, &e);
   if (!doc) {
     lua_pushnil(L);
-    lua_pushfstring(L, "JSON invalido na posicao %d: %s", (int)e.pos, e.msg);
+    lua_pushfstring(L, "invalid JSON at position %d: %s", (int)e.pos, e.msg);
     return 2;
   }
   if (nesting(yyjson_doc_get_root(doc), 0) > MAX_NEST) {
     yyjson_doc_free(doc);
     lua_pushnil(L);
-    lua_pushliteral(L, "JSON aninhado demais");
+    lua_pushliteral(L, "JSON nested too deeply");
     return 2;
   }
   push_val(L, yyjson_doc_get_root(doc), 0);
@@ -70,23 +70,23 @@ static int l_decode(lua_State *L) {
   return 1;
 }
 
-/* Devolve NULL e preenche *err em caso de erro (sem longjmp, para nao vazar o doc). */
+/* Returns NULL and sets *err on failure (no longjmp, so the doc does not leak). */
 static yyjson_mut_val *to_val(lua_State *L, int idx, yyjson_mut_doc *d, int depth, const char **err) {
   size_t len; const char *s;
   if (idx < 0) idx = lua_gettop(L) + idx + 1;
-  if (depth > MAX_NEST || !lua_checkstack(L, 6)) { *err = "tabela aninhada demais ou ciclica"; return NULL; }
+  if (depth > MAX_NEST || !lua_checkstack(L, 6)) { *err = "table is cyclic or nested too deeply"; return NULL; }
   switch (lua_type(L, idx)) {
     case LUA_TNIL: return yyjson_mut_null(d);
     case LUA_TBOOLEAN: return yyjson_mut_bool(d, lua_toboolean(L, idx));
     case LUA_TNUMBER: {
       double n = lua_tonumber(L, idx);
-      if (!isfinite(n)) { *err = "numero nao finito"; return NULL; }
+      if (!isfinite(n)) { *err = "non-finite number"; return NULL; }
       if (n == floor(n) && fabs(n) < 9007199254740992.0) return yyjson_mut_sint(d, (int64_t)n);
       return yyjson_mut_real(d, n);
     }
     case LUA_TSTRING:
       s = lua_tolstring(L, idx, &len);
-      return yyjson_mut_strn(d, s, len); /* a string segue viva na tabela de origem */
+      return yyjson_mut_strn(d, s, len); /* the string stays alive in the source table */
     case LUA_TLIGHTUSERDATA:
       if (lua_touserdata(L, idx) == &null_key) return yyjson_mut_null(d);
       break;
@@ -101,7 +101,7 @@ static yyjson_mut_val *to_val(lua_State *L, int idx, yyjson_mut_doc *d, int dept
       if (is_array) {
         size_t total = 0;
         for (lua_pushnil(L); lua_next(L, idx); lua_pop(L, 1)) total++;
-        if (total != n) { *err = "tabela mistura lista e objeto"; return NULL; }
+        if (total != n) { *err = "table mixes list and object"; return NULL; }
         yyjson_mut_val *a = yyjson_mut_arr(d);
         for (size_t i = 1; i <= n; i++) {
           lua_rawgeti(L, idx, (int)i);
@@ -114,7 +114,7 @@ static yyjson_mut_val *to_val(lua_State *L, int idx, yyjson_mut_doc *d, int dept
       }
       yyjson_mut_val *o = yyjson_mut_obj(d);
       for (lua_pushnil(L); lua_next(L, idx); lua_pop(L, 1)) {
-        if (lua_type(L, -2) != LUA_TSTRING) { *err = "chave de objeto deve ser string"; lua_pop(L, 2); return NULL; }
+        if (lua_type(L, -2) != LUA_TSTRING) { *err = "object keys must be strings"; lua_pop(L, 2); return NULL; }
         s = lua_tolstring(L, -2, &len);
         yyjson_mut_val *x = to_val(L, -1, d, depth + 1, err);
         if (!x) { lua_pop(L, 2); return NULL; }
@@ -124,7 +124,7 @@ static yyjson_mut_val *to_val(lua_State *L, int idx, yyjson_mut_doc *d, int dept
     }
     default: break;
   }
-  *err = "tipo sem representacao em JSON";
+  *err = "type has no JSON representation";
   return NULL;
 }
 
@@ -139,7 +139,7 @@ static int l_encode(lua_State *L) {
     yyjson_write_err e = {0};
     yyjson_mut_doc_set_root(d, v);
     out = yyjson_mut_write_opts(d, lua_toboolean(L, 2) ? YYJSON_WRITE_PRETTY_TWO_SPACES : 0, NULL, &len, &e);
-    if (!out) err = e.msg ? e.msg : "falha ao escrever JSON";
+    if (!out) err = e.msg ? e.msg : "failed to write JSON";
   }
   yyjson_mut_doc_free(d);
   if (!out) {

@@ -1,147 +1,156 @@
 # mico
 
-Orquestrador de agentes: um núcleo pequeno em C (event loop, processos, HTTP, limites, SQLite)
-e toda a lógica em Lua (LuaJIT). O mico lê e investiga o projeto por conta própria, e delega a outros
-agentes o que exige editar ou rodar comandos.
+An agent orchestrator: a small C core (event loop, processes, HTTP, limits, SQLite) with all the
+logic in Lua (LuaJIT). mico reads and investigates the project itself, and delegates to other agents
+whatever requires editing files or running commands.
 
 ## Build
 
-Precisa só de CMake, `make` e um compilador C. As dependências estão em
-[third_party/](third_party/README.md) e são ligadas estaticamente.
+All you need is CMake, `make` and a C compiler. The dependencies live in
+[third_party/](third_party/README.md) and are linked statically.
 
 ```sh
 cmake -S . -B build
 cmake --build build --target mico -j
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -j3
 ```
 
-O binário `build/mico` leva o runtime Lua embutido e depende apenas da libc. Ele exige uma
-glibc igual ou mais nova que a da máquina de build: para distribuir, compile em uma distro antiga.
+The `build/mico` binary embeds the Lua runtime and depends only on libc. It needs a glibc at least
+as new as the build machine's: to distribute it, build on an old distro.
 
 ## Chat
 
 ```sh
-mico chat                                # conversa; -c continua a última deste diretório
-mico chat -m openrouter/vendor/modelo    # escolhe provider e modelo
-mico ask "..."                           # uma pergunta só; --editar aprova as edições delegadas
+mico chat                                # conversation; -c resumes the last one in this directory
+mico chat -m openrouter/vendor/model     # choose provider and model
+mico ask "..."                           # a single question; --edit approves delegated edits
 ```
 
-No chat, `/modelo provider/modelo` troca no meio da conversa, sem perder o histórico.
+In the chat, `/model provider/model` switches models mid-conversation and keeps the history.
 
-| Ferramenta | O que faz |
+| Tool | What it does |
 |---|---|
-| `read_file`, `list_dir`, `find_files`, `search_text` | Leitura direta pelo mico |
-| `delegate` | Até 8 tarefas em paralelo para claude, opencode ou codex |
-| `read_task` | Resposta completa de uma tarefa anterior |
+| `read_file`, `list_dir`, `find_files`, `search_text` | Direct reading by mico |
+| `delegate` | Up to 8 parallel tasks for claude, opencode or codex |
+| `read_task` | Full answer of an earlier task |
+| `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
 
-O chat pede sua aprovação antes de delegar uma edição, ler fora do projeto ou ler um arquivo com cara
-de segredo (`.env`, chaves, credenciais). Sem terminal, a resposta é não. Isso vale para as
-ferramentas do mico; um agente delegado segue as regras da própria CLI. O que o mico lê é enviado ao
-provider configurado.
+The chat asks for approval before delegating an edit, working or reading outside the project, or
+reading a file that looks secret (`.env`, keys, credentials). Without a terminal, the answer is no.
+This covers mico's own tools; a delegated agent follows its own CLI's rules. Whatever mico reads is
+sent to the configured provider.
 
-Ctrl-C interrompe o turno e os workers dele. Ainda não há compactação: quando a conversa passar da
-janela do modelo, use `/limpar`.
+Ctrl-C interrupts the turn and its workers. There is no compaction yet: when the conversation
+outgrows the model's window, use `/clear`.
 
-## Configuração
+### `run_lua` isolation
 
-Fica em `~/.config/mico` (ou `$MICO_CONFIG_DIR`), com um arquivo por provider e por agente:
+The script runs in a child process that, before receiving the code, uses seccomp to give up
+everything except computing and exchanging messages with mico: no files, network, other processes or
+executable memory. The child does not get your environment variables (or keys). Reading files and
+delegating are requests to mico, under the same approvals as the other tools. Limits per script:
+20 s of CPU, 512 MB, 32 workers and 1 hour. Whatever is still running at the end is cancelled.
+
+It works on Linux x86-64 and ARM64. Where isolation is unavailable, the script does not run.
+
+## Configuration
+
+It lives in `~/.config/mico` (or `$MICO_CONFIG_DIR`), with one file per provider and per agent:
 
 ```
 config.lua            return { model = "ollama/qwen3:8b", max_parallel = 4 }
-providers/<nome>.lua
-agents/<nome>.lua
+providers/<name>.lua
+agents/<name>.lua
 ```
 
-Um arquivo com o nome de um item embutido troca só os campos informados. Com `base`, ele parte de
-outro item e cria um novo. `enabled = false` esconde o item.
+A file named after a built-in item overrides only the fields it sets. With `base`, it starts from
+another item and creates a new one. `enabled = false` hides the item.
 
-**Providers.** Qualquer serviço no formato Chat Completions da OpenAI que aceite ferramentas. Já vêm
-prontos `ollama`, `openai`, `openrouter`, `deepseek`, `groq` e `gemini`; basta definir a variável da chave.
+**Providers.** Any service that speaks OpenAI's Chat Completions format and supports tools. `ollama`,
+`openai`, `openrouter`, `deepseek`, `groq` and `gemini` are built in; just set the key's variable.
 
 ```lua
--- providers/trabalho.lua  ->  use como trabalho/<modelo>
+-- providers/work.lua  ->  use it as work/<model>
 return {
-  base_url = "https://llm.exemplo.com/v1",
-  api_key_env = "TRABALHO_API_KEY",    -- nome da variável; a chave não fica no arquivo
-  model = "modelo-padrao",             -- opcional: permite usar só "trabalho"
-  headers = { ["X-Time"] = "infra" },  -- opcional
-  extra = { temperature = 0.2 },       -- opcional: campos adicionais do corpo
+  base_url = "https://llm.example.com/v1",
+  api_key_env = "WORK_API_KEY",        -- variable name; the key itself stays out of the file
+  model = "default-model",             -- optional: allows plain "work"
+  headers = { ["X-Team"] = "infra" },  -- optional
+  extra = { temperature = 0.2 },       -- optional: additional body fields
 }
 ```
 
-**Agentes.** `claude`, `opencode` e `codex` vêm prontos. Os campos que não são do perfil (`bin`,
-`description`, `command`, `on_line`) viram padrões do `mico.spawn`.
+**Agents.** `claude`, `opencode` and `codex` are built in. Fields that are not part of the profile
+(`bin`, `description`, `command`, `on_line`) become defaults for `mico.spawn`.
 
 ```lua
--- agents/opencode.lua: muda os padrões do embutido
-return { model = "provedor/modelo", timeout = 900 }
+-- agents/opencode.lua: changes the built-in's defaults
+return { model = "provider/model", timeout = 900 }
 
--- agents/revisor.lua: segundo agente sobre a mesma CLI
-return { base = "claude", model = "opus", description = "revisão cuidadosa de código" }
+-- agents/reviewer.lua: a second agent on top of the same CLI
+return { base = "claude", model = "opus", description = "careful code review" }
 ```
 
-A `description` aparece para o modelo e o ajuda a escolher a quem delegar. Para uma CLI nova, defina
-`command`; os exemplos são os de `runtime/mico/agents/`.
+The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
+`command`; see `runtime/mico/agents/` for examples.
 
-`mico providers`, `mico agents` e `mico models <provider>` mostram o que está disponível.
+`mico providers`, `mico agents` and `mico models <provider>` show what is available.
 
-O modelo é escolhido nesta ordem: `-m`, o da conversa retomada, `$MICO_MODEL`, `config.lua`. Sem
-arquivo nenhum, `MICO_BASE_URL`, `MICO_MODEL` e `MICO_API_KEY` definem um provider avulso.
+The model is chosen in this order: `-m`, the resumed conversation's, `$MICO_MODEL`, `config.lua`.
+With no files at all, `MICO_BASE_URL`, `MICO_MODEL` and `MICO_API_KEY` define a one-off provider.
 
 ## Scripts
 
 ```lua
-local a = mico.spawn("claude",   { prompt = "Onde fica o parser?", cwd = repo })
-local b = mico.spawn("opencode", { prompt = "Liste os testes",     cwd = repo })
+local a = mico.spawn("claude",   { prompt = "Where is the parser?", cwd = repo })
+local b = mico.spawn("opencode", { prompt = "List the tests",       cwd = repo })
 for _, r in ipairs(mico.wait_all({ a, b })) do print(r.agent, r.status, r.text or r.error) end
 ```
 
 ```sh
-mico script.lua args...   # roda um script
-mico tasks                # últimas tarefas
-mico show 12              # uma tarefa e a resposta
-mico events 12            # saída bruta do agente
+mico script.lua args...   # run a script
+mico tasks                # latest tasks
+mico show 12              # one task and its answer
+mico events 12            # the agent's raw output
 ```
 
 ### API
 
-| Função | O que faz |
+| Function | What it does |
 |---|---|
-| `mico.spawn(agente, opts)` | Inicia (ou enfileira) um worker |
-| `w:wait([s])`, `w:cancel()` | Resultado, ou `nil, "timeout"`; cancela |
-| `mico.wait_all(ws, {timeout=})`, `mico.wait_any(...)` | Espera todos / o primeiro |
-| `mico.go(fn, ...)`, `mico.sleep(s)` | Tarefas Lua concorrentes |
-| `mico.exec(argv, opts)` | Comando comum: git, testes... |
-| `mico.agent.register(nome, perfil)` | Novo agente; veja `runtime/mico/agents/` |
-| `mico.tool.register(t)` | Nova ferramenta para o agente; veja `runtime/mico/tools_fs.lua` |
-| `mico.set_parallel(n)` | Workers simultâneos (padrão 4) |
+| `mico.spawn(agent, opts)` | Starts (or queues) a worker |
+| `w:wait([s])`, `w:cancel()` | Result, or `nil, "timeout"`; cancels |
+| `mico.wait_all(ws, {timeout=})`, `mico.wait_any(...)` | Waits for all / the first |
+| `mico.go(fn, ...)`, `mico.sleep(s)` | Concurrent Lua tasks |
+| `mico.exec(argv, opts)` | Plain command: git, tests... |
+| `mico.agent.register(name, profile)` | New agent; see `runtime/mico/agents/` |
+| `mico.set_parallel(n)` | Simultaneous workers (default 4) |
 | `mico.json.encode/decode` | JSON |
 
-`opts`: `prompt`, `cwd`, `mode`, `model`, `session` (continua uma sessão), `timeout` (1800 s),
-`idle_timeout` (600 s sem saída), `max_cost_usd` (só claude), `on_line`.
+`opts`: `prompt`, `cwd`, `mode`, `model`, `session` (continues a session), `timeout` (1800 s),
+`idle_timeout` (600 s without output), `max_cost_usd` (claude only), `on_line`.
 
-Resultado: `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,
+Result: `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,
 `cancelled`), `text`, `error`, `session_id`, `cost_usd`, `usage`, `duration`.
 
-### Permissões
+### Permissions
 
-`mode = "read"` é o padrão e usa a restrição de cada CLI: ferramentas só de leitura no claude,
-agente `plan` no opencode e sandbox `read-only` no codex. `mode = "edit"` libera edição; no
-opencode isso é `--auto`, que aprova tudo o que a sua configuração não negar. O mico repassa
-essas opções, mas ainda não isola os workers por conta própria.
+`mode = "read"` is the default and relies on each CLI's own restriction: read-only tools in claude,
+the `plan` agent in opencode and the `read-only` sandbox in codex. `mode = "edit"` allows edits; in
+opencode that is `--auto`, which approves everything your configuration does not deny. mico passes
+these options along but does not isolate workers itself yet.
 
-### Garantias do núcleo
+### Core guarantees
 
-- Cada worker roda no próprio grupo de processos; timeout, cancelamento, Ctrl-C e fim do script
-  encerram o grupo inteiro (SIGTERM e, 2 s depois, SIGKILL).
-- No máximo 64 processos, 64 MB de saída por processo e 3 níveis de mico dentro de mico.
-- Prompts, conversas, respostas e saída bruta ficam em `~/.local/state/mico/mico.db` (ou `$MICO_DB`), em
-  texto puro. Tarefas de um mico que morreu aparecem como `interrupted`.
+- Each worker runs in its own process group; timeout, cancellation, Ctrl-C and script end stop the
+  whole group (SIGTERM and, 2 s later, SIGKILL).
+- At most 64 processes, 64 MB of output per process and 3 levels of mico inside mico.
+- Prompts, conversations, answers and raw output are stored in `~/.local/state/mico/mico.db` (or
+  `$MICO_DB`) as plain text. Tasks of a mico that died show up as `interrupted`.
 
-Limitações: um laço infinito no seu script Lua não responde a Ctrl-C (use Ctrl-\), e um
-`kill -9` no mico deixa os workers em andamento rodando.
+Limitations: an infinite loop in your own Lua script does not respond to Ctrl-C (use Ctrl-\), and a
+`kill -9` on mico leaves the workers in progress running.
 
-## Desenvolvimento
+## Development
 
-`MICO_RUNTIME=$PWD/runtime build/mico ...` usa os arquivos Lua do disco, sem recompilar.
-`-DMICO_SANITIZE=ON` liga ASan e UBSan.
+See [AGENTS.md](AGENTS.md). It is written for AI agents and applies to people too.

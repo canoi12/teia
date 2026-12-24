@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loop do agente e chat contra um servidor falso no formato OpenAI. Uso: agent.py <mico>"""
+"""Agent loop and chat against a fake OpenAI-format server. Usage: agent.py <mico>"""
 import http.server, json, os, pty, re, select, signal, subprocess, sys, tempfile, threading, time
 
 MICO = os.path.abspath(sys.argv[1])
@@ -9,15 +9,15 @@ os.makedirs(P + "/src"); os.makedirs(P + "/bin")
 def put(path, s, mode=0o644):
     with open(path, "w") as f: f.write(s)
     os.chmod(path, mode)
-put(P + "/src/a.lua", "um\ndois AGULHA\ntres\n")
-put(P + "/.env", "SEGREDO=abc123 AGULHA\n")
-put(T.name + "/fora.txt", "conteudo de fora\n")
-# Um "opencode" falso: grava o que recebeu e responde no formato real.
+put(P + "/src/a.lua", "one\ntwo NEEDLE\nthree\n")
+put(P + "/.env", "SECRET=abc123 NEEDLE\n")
+put(T.name + "/outside.txt", "outside content\n")
+# A fake "opencode" that answers in the real format.
 put(P + "/bin/opencode", """#!/bin/sh
 for a; do p=$a; done
-case "$p" in *DORMIR*) echo $$ > "$PIDFILE"; exec sleep 30;; *EDITAR*) echo ok > editado.txt;; esac
+case "$p" in *SLEEP*) echo $$ > "$PIDFILE"; exec sleep 30;; *EDIT*) echo ok > edited.txt;; esac
 echo '{"type":"step_start","sessionID":"s1"}'
-echo '{"type":"text","sessionID":"s1","part":{"text":"feito pelo worker"}}'
+echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
 """, 0o755)
 
 requests, hits = [], {}
@@ -26,7 +26,7 @@ def call(name, args, id="c1", index=0):
     return {"tool_calls": [{"index": index, "id": id, "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}}]}
 
 def script(body):
-    """Decide a resposta: (status, lista de deltas, finish) a partir da conversa."""
+    """Picks the answer, (status, list of deltas, finish), from the conversation."""
     msgs = body["messages"]
     user = [m["content"] for m in msgs if m["role"] == "user"][-1]
     last = msgs[-1]
@@ -35,23 +35,23 @@ def script(body):
         for m in reversed(msgs):
             if m["role"] != "tool": break
             tail.insert(0, m["content"])
-        return 200, [text("RESULTADO<" + "|".join(tail) + ">")], "stop"
+        return 200, [text("RESULT<" + "|".join(tail) + ">")], "stop"
     n = hits[user] = hits.get(user, 0) + 1
-    if user == "retry" and n < 3: return 503, {"error": {"message": "ocupado"}}, None
-    if user == "401": return 401, {"error": {"message": "chave ruim"}}, None
-    if user == "cai": return 200, [text("parcial")], None
-    if user == "lento": return 200, [text("comecou "), 30, text("fim")], "stop"
+    if user == "retry" and n < 3: return 503, {"error": {"message": "busy"}}, None
+    if user == "401": return 401, {"error": {"message": "bad key"}}, None
+    if user == "drop": return 200, [text("partial")], None
+    if user == "slow": return 200, [text("started "), 30, text("end")], "stop"
     if user == "esc": return 200, [text("a\x1b[31mb\u009bc\u00e7")], "stop"
     if user.startswith("tool "):
         _, name, args = user.split(" ", 2)
         return 200, [call(name, args)], "tool_calls"
-    if user == "partido":
+    if user == "split":
         a = '{"path":"src/a.lua","offset":2,"limit":1}'
         ds = [call("read_file", a[:9])] + [{"tool_calls": [{"index": 0, "function": {"arguments": c}}]} for c in a[9:]]
         return 200, ds + [call("list_dir", {}, "c2", 1)], "tool_calls"
-    if user == "pensa": return 200, [{"reasoning_content": "hmm"}, call("list_dir", {})], "tool_calls"
-    if user == "truncado": return 200, [call("read_file", '{"path":"sr')], "length"
-    return 200, [text("eco: "), text(user)], "stop"
+    if user == "think": return 200, [{"reasoning_content": "hmm"}, call("list_dir", {})], "tool_calls"
+    if user == "truncated": return 200, [call("read_file", '{"path":"sr')], "length"
+    return 200, [text("echo: "), text(user)], "stop"
 
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -78,7 +78,7 @@ srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 PIDFILE = T.name + "/pid"
-env = dict(os.environ, MICO_DB=T.name + "/m.db", MICO_CONFIG_DIR=T.name + "/conf", MICO_MODEL="falso", MICO_API_KEY="k123",
+env = dict(os.environ, MICO_DB=T.name + "/m.db", MICO_CONFIG_DIR=T.name + "/conf", MICO_MODEL="fake", MICO_API_KEY="k123",
            MICO_BASE_URL=f"http://127.0.0.1:{srv.server_port}/v1/", PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE)
 env.pop("MICO_DEPTH", None)
 
@@ -91,54 +91,89 @@ def check(cond, what):
 def test(fn): fn(); print("ok ", fn.__name__); return fn
 
 @test
-def resposta_simples():
-    rc, out, _ = ask("oi mundo")
-    check(rc == 0 and out == "eco: oi mundo\n", out)
+def simple_answer():
+    rc, out, _ = ask("hi world")
+    check(rc == 0 and out == "echo: hi world\n", out)
     h, b = requests[-1]
-    check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "falso", h)
-    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task"}, b["tools"])
+    check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
+    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "run_lua"}, b["tools"])
 @test
-def erros_do_provider():
-    rc, out, err = ask("401"); check(rc == 1 and "chave ruim" in err and hits["401"] == 1, err)
-    rc, out, err = ask("retry"); check(rc == 0 and "eco: retry" in out and hits["retry"] == 3, err)
-    rc, out, err = ask("cai"); check(rc == 1 and "caiu no meio" in err and hits["cai"] == 1, err)
+def provider_errors():
+    rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
+    rc, out, err = ask("retry"); check(rc == 0 and "echo: retry" in out and hits["retry"] == 3, err)
+    rc, out, err = ask("drop"); check(rc == 1 and "dropped mid-response" in err and hits["drop"] == 1, err)
 @test
-def escapes_nao_chegam_ao_terminal():
+def escapes_do_not_reach_the_terminal():
     check(ask("esc")[1] == "a[31mbcç\n", "escape")
 @test
-def ferramentas_de_leitura():
-    out = ask("partido")[1]
-    check("2\tdois AGULHA" in out and "offset=3" in out and "src/" in out and "|" in out, out)
+def read_tools():
+    out = ask("split")[1]
+    check("2\ttwo NEEDLE" in out and "offset=3" in out and "src/" in out and "|" in out, out)
     ids = [m.get("tool_call_id") for m in requests[-1][1]["messages"] if m["role"] == "tool"]
     check(ids == ["c1", "c2"], ids)
-    out = tool("search_text", query="agulha", ignore_case=True)
-    check("src/a.lua:2:" in out and "abc123" not in out and "1 arquivos com cara de segredo" in out, out)
+    out = tool("search_text", query="needle", ignore_case=True)
+    check("src/a.lua:2:" in out and "abc123" not in out and "1 files that look secret" in out, out)
     check("src/a.lua" in tool("find_files", name="A.LUA"), "find")
 @test
-def leitura_protegida():
-    for p in [".env", "../fora.txt", T.name + "/fora.txt", "/etc/hostname"]:
-        check("nao autorizou" in tool("read_file", path=p), p)
-    os.symlink(T.name + "/fora.txt", P + "/link")
-    check("nao autorizou" in tool("read_file", path="link"), "link")
+def protected_reads():
+    for p in [".env", "../outside.txt", T.name + "/outside.txt", "/etc/hostname"]:
+        check("did not authorize" in tool("read_file", path=p), p)
+    os.symlink(T.name + "/outside.txt", P + "/link")
+    check("did not authorize" in tool("read_file", path="link"), "link")
     os.unlink(P + "/link")
-    check("nao autorizou" in ask("--editar", 'tool read_file {"path":".env"}')[1], "--editar nao libera segredo")
+    check("did not authorize" in ask("--edit", 'tool read_file {"path":".env"}')[1], "--edit does not unlock secrets")
 @test
-def argumentos_invalidos_voltam_ao_modelo():
-    check("falta o argumento" in tool("read_file"), "falta")
-    check("deve ser string" in tool("read_file", path=3), "tipo")
-    check("desconhecida" in tool("nao_existe"), "nome")
-    check("JSON valido" in ask("tool read_file {ruim")[1], "json")
-    check([m for m in requests[-1][1]["messages"] if m.get("tool_calls")][0]["tool_calls"][0]["function"]["arguments"] == "{}", "saneado")
-    check("limite de tokens" in ask("truncado")[1], "truncado")
+def invalid_arguments_go_back_to_the_model():
+    check("missing required argument" in tool("read_file"), "missing")
+    check("must be of type string" in tool("read_file", path=3), "type")
+    check("unknown tool" in tool("does_not_exist"), "name")
+    check("valid JSON" in ask("tool read_file {bad")[1], "json")
+    check([m for m in requests[-1][1]["messages"] if m.get("tool_calls")][0]["tool_calls"][0]["function"]["arguments"] == "{}", "sanitized")
+    check("token limit" in ask("truncated")[1], "truncated")
 @test
-def delegacao():
+def delegation():
     out = tool("delegate", tasks=[{"agent": "opencode", "prompt": "a"}, {"agent": "opencode", "prompt": "b"}])
-    check(out.count("feito pelo worker") == 2, out)
-    out = tool("delegate", tasks=[{"agent": "opencode", "prompt": "a"}, {"agent": "opencode", "prompt": "EDITAR", "mode": "edit"}])
-    check("nao autorizou" in out and not os.path.exists(P + "/editado.txt"), out)
-    ask("--editar", 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDITAR","mode":"edit"}]}')
-    check(os.path.exists(P + "/editado.txt"), "--editar"); os.unlink(P + "/editado.txt")
-    check("agente desconhecido" in tool("delegate", tasks=[{"agent": "x", "prompt": "a"}]), "agente")
+    check(out.count("done by the worker") == 2, out)
+    out = tool("delegate", tasks=[{"agent": "opencode", "prompt": "a"}, {"agent": "opencode", "prompt": "EDIT", "mode": "edit"}])
+    check("did not authorize" in out and not os.path.exists(P + "/edited.txt"), out)
+    ask("--edit", 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}')
+    check(os.path.exists(P + "/edited.txt"), "--edit"); os.unlink(P + "/edited.txt")
+    check("unknown agent" in tool("delegate", tasks=[{"agent": "x", "prompt": "a"}]), "agent")
+
+@test
+def run_lua_from_the_conversation():
+    out = tool("run_lua", code='local r = mico.spawn("opencode", { prompt = "x" }):wait(); print(r.text); return #mico.find("a.lua")')
+    check("done by the worker" in out and "[return value]\n1" in out, out)
+    check("error: " in tool("run_lua", code="error('x')"), "error")
+    check("did not authorize" in tool("run_lua", code='return mico.read(".env")'), "secret")
+
+@test
+def lua_escape_is_stopped_by_the_kernel():
+    """Assumes the worst: hostile code with access to everything inside the child process."""
+    import shutil
+    rt = T.name + "/rt"; shutil.copytree(os.path.dirname(os.path.abspath(__file__)) + "/../runtime", rt)
+    put(rt + "/mico/sandbox.lua", """
+local core = require("mico.core")
+core.lockdown()
+local r = {}
+local function try(name, ...) r[#r + 1] = name .. "=" .. tostring((...)) end
+try("execute", os.execute("touch TARGET"))
+try("loadfile", loadfile("/etc/passwd"))
+try("remove", os.remove("VICTIM"))
+try("rename", os.rename("VICTIM", "TARGET"))
+try("cpath", package.loadlib("libz.so.1", "*"))
+try("lockdown", pcall(core.lockdown))
+core.write_line(table.concat(r, " "))
+""".replace("TARGET", T.name + "/target").replace("VICTIM", T.name + "/outside.txt"))
+    r = subprocess.run([MICO, "--sandbox"], env=dict(env, MICO_RUNTIME=rt), input="", capture_output=True, text=True, timeout=10)
+    check(re.fullmatch(r"execute=(-1|nil|\d+) loadfile=nil remove=nil rename=nil cpath=nil lockdown=false\n", r.stdout) and "execute=0" not in r.stdout, (r.stdout, r.stderr))
+    check(os.path.exists(T.name + "/outside.txt") and not os.path.exists(T.name + "/target"), "files untouched")
+    # infinite loop: the CPU limit stops it (lowered here with ulimit)
+    r = subprocess.run(["sh", "-c", 'ulimit -t 1; exec "$0" --sandbox', MICO], input='{"code":"while true do end"}\n', capture_output=True, text=True, timeout=15)
+    check(r.returncode < 0, r.returncode)
+    # dead core: the child notices and exits
+    r = subprocess.run([MICO, "--sandbox"], input='{"code":"mico.sleep(99)"}\n', capture_output=True, text=True, timeout=5)
+    check(r.returncode == 0, r)
 
 class Term:
     def __init__(self, *args):
@@ -150,9 +185,9 @@ class Term:
         end = time.time() + t
         while not re.search(pat, self.buf):
             left = end - time.time()
-            if left <= 0 or not select.select([self.fd], [], [], left)[0]: check(False, f"esperava {pat!r}, veio {self.buf[-600:]!r}")
+            if left <= 0 or not select.select([self.fd], [], [], left)[0]: check(False, f"expected {pat!r}, got {self.buf[-600:]!r}")
             try: self.buf += os.read(self.fd, 65536).decode(errors="replace")
-            except OSError: check(False, f"terminou antes de {pat!r}: {self.buf[-600:]!r}")
+            except OSError: check(False, f"ended before {pat!r}: {self.buf[-600:]!r}")
         m = re.search(pat, self.buf); got = self.buf[:m.end()]; self.buf = self.buf[m.end():]
         return got
     def send(self, s): os.write(self.fd, s.encode())
@@ -164,98 +199,98 @@ class Term:
             except OSError: pass
             pid, st = os.waitpid(self.pid, os.WNOHANG)
             if pid: os.close(self.fd); return os.waitstatus_to_exitcode(st)
-        check(False, "chat nao terminou")
+        check(False, "chat did not end")
 PROMPT = r"\n> "
 
 @test
-def chat_e_continuacao():
-    t = Term(); t.until(PROMPT); t.send("primeira\n"); t.until("eco: primeira"); t.until(PROMPT)
-    t.send("segunda\n"); t.until("eco: segunda"); t.until(PROMPT); t.send("\x04"); check(t.close() == 0, "ctrl-d")
-    check([m["role"] for m in requests[-1][1]["messages"]] == ["system", "user", "assistant", "user"], "historico")
-    t = Term("-c"); t.until("continuando \\(4"); t.until(PROMPT); t.send("terceira\n"); t.until("eco: terceira"); t.until(PROMPT)
-    check(len(requests[-1][1]["messages"]) == 6, "retomada")
-    t.send("/limpar\n"); t.until(PROMPT); t.send("nova\n"); t.until("eco: nova"); check(len(requests[-1][1]["messages"]) == 2, "limpar")
-    t.until(PROMPT); t.send("/sair\n"); check(t.close() == 0, "sair")
+def chat_and_resume():
+    t = Term(); t.until(PROMPT); t.send("first\n"); t.until("echo: first"); t.until(PROMPT)
+    t.send("second\n"); t.until("echo: second"); t.until(PROMPT); t.send("\x04"); check(t.close() == 0, "ctrl-d")
+    check([m["role"] for m in requests[-1][1]["messages"]] == ["system", "user", "assistant", "user"], "history")
+    t = Term("-c"); t.until("resuming \\(4"); t.until(PROMPT); t.send("third\n"); t.until("echo: third"); t.until(PROMPT)
+    check(len(requests[-1][1]["messages"]) == 6, "resumed")
+    t.send("/clear\n"); t.until(PROMPT); t.send("new\n"); t.until("echo: new"); check(len(requests[-1][1]["messages"]) == 2, "clear")
+    t.until(PROMPT); t.send("/quit\n"); check(t.close() == 0, "quit")
 @test
-def aprovacao_no_terminal():
-    edit = 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDITAR","mode":"edit"}]}\n'
+def terminal_approval():
+    edit = 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}\n'
     t = Term(); t.until(PROMPT)
-    t.send(edit); t.until(r"EDITAR \[s/N\] "); t.send("\n"); t.until("nao autorizou"); t.until(PROMPT)
-    check(not os.path.exists(P + "/editado.txt"), "enter nega")
-    t.send(edit); t.until(r"\[s/N\] "); t.send("s\n"); t.until("feito pelo worker"); t.until(PROMPT)
-    check(os.path.exists(P + "/editado.txt"), "s aprova"); os.unlink(P + "/editado.txt")
-    t.send('tool read_file {"path":".env"}\n'); t.until(r"segredos\)\? \[s/N\] "); t.send("\x03"); t.until("interrompido"); t.until(PROMPT)
-    t.send("depois\n"); t.until("eco: depois"); t.until(PROMPT); t.send("/sair\n"); t.close()
+    t.send(edit); t.until(r"EDIT \[y/N\] "); t.send("\n"); t.until("did not authorize"); t.until(PROMPT)
+    check(not os.path.exists(P + "/edited.txt"), "enter denies")
+    t.send(edit); t.until(r"\[y/N\] "); t.send("y\n"); t.until("done by the worker"); t.until(PROMPT)
+    check(os.path.exists(P + "/edited.txt"), "y approves"); os.unlink(P + "/edited.txt")
+    t.send('tool read_file {"path":".env"}\n'); t.until(r"secrets\)\? \[y/N\] "); t.send("\x03"); t.until("interrupted"); t.until(PROMPT)
+    t.send("after\n"); t.until("echo: after"); t.until(PROMPT); t.send("/quit\n"); t.close()
 @test
 def ctrl_c():
-    t = Term(); t.until(PROMPT); t.send("lento\n"); t.until("comecou"); t.send("\x03"); t.until("interrompido"); t.until(PROMPT)
-    t.send("segue\n"); t.until("eco: segue"); t.until(PROMPT)
-    check("comecou [interrompido" in requests[-1][1]["messages"][2]["content"], requests[-1][1]["messages"])
-    t.send('tool delegate {"tasks":[{"agent":"opencode","prompt":"DORMIR"}]}\n'); t.until("-> #")
+    t = Term(); t.until(PROMPT); t.send("slow\n"); t.until("started"); t.send("\x03"); t.until("interrupted"); t.until(PROMPT)
+    t.send("next\n"); t.until("echo: next"); t.until(PROMPT)
+    check("started [interrupted" in requests[-1][1]["messages"][2]["content"], requests[-1][1]["messages"])
+    t.send('tool delegate {"tasks":[{"agent":"opencode","prompt":"SLEEP"}]}\n'); t.until("-> #")
     while not (os.path.exists(PIDFILE) and open(PIDFILE).read().strip()): time.sleep(0.02)
-    pid = int(open(PIDFILE).read()); t.send("\x03"); t.until("interrompido"); t.until(PROMPT)
-    try: os.kill(pid, 0); check(False, "worker sobreviveu")
+    pid = int(open(PIDFILE).read()); t.send("\x03"); t.until("interrupted"); t.until(PROMPT)
+    try: os.kill(pid, 0); check(False, "worker survived")
     except ProcessLookupError: pass
-    t.send("fim\n"); t.until("eco: fim"); t.until(PROMPT)
+    t.send("end\n"); t.until("echo: end"); t.until(PROMPT)
     ms = requests[-1][1]["messages"]; ids = {c["id"] for m in ms for c in m.get("tool_calls") or []}
-    check(ids == {m["tool_call_id"] for m in ms if m["role"] == "tool"}, "historico valido")
-    t.send("\x03"); check(t.close() == 130, "ctrl-c no prompt sai")
+    check(ids == {m["tool_call_id"] for m in ms if m["role"] == "tool"}, "valid history")
+    t.send("\x03"); check(t.close() == 130, "ctrl-c at the prompt exits")
 @test
-def queda_no_meio_da_ferramenta():
+def crash_in_the_middle_of_a_tool():
     os.unlink(PIDFILE)
-    t = Term(); t.until(PROMPT); t.send('tool delegate {"tasks":[{"agent":"opencode","prompt":"DORMIR"}]}\n')
+    t = Term(); t.until(PROMPT); t.send('tool delegate {"tasks":[{"agent":"opencode","prompt":"SLEEP"}]}\n')
     while not (os.path.exists(PIDFILE) and open(PIDFILE).read().strip()): time.sleep(0.02)
     os.kill(t.pid, signal.SIGKILL); os.kill(int(open(PIDFILE).read()), signal.SIGKILL); t.close()
-    t = Term("-c"); t.until(PROMPT); t.send("voltei\n"); t.until("eco: voltei"); t.until(PROMPT)
-    check("interrompido antes" in requests[-1][1]["messages"][3]["content"], requests[-1][1]["messages"])
-    t.send("/sair\n"); t.close()
+    t = Term("-c"); t.until(PROMPT); t.send("back\n"); t.until("echo: back"); t.until(PROMPT)
+    check("interrupted before" in requests[-1][1]["messages"][3]["content"], requests[-1][1]["messages"])
+    t.send("/quit\n"); t.close()
 
 @test
-def configuracao_modular():
+def modular_config():
     global env
     old, c = env, T.name + "/conf"
     env = {k: v for k, v in env.items() if k not in ("MICO_BASE_URL", "MICO_MODEL", "MICO_API_KEY")}
     def run(*a):
         r = subprocess.run([MICO, *a], cwd=P, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
         return r.returncode, r.stdout + r.stderr
-    rc, out = run("ask", "oi"); check(rc == 1 and "escolha um modelo" in out and "traceback" not in out, out)
+    rc, out = run("ask", "oi"); check(rc == 1 and "choose a model" in out and "traceback" not in out, out)
     os.makedirs(c + "/providers"); os.makedirs(c + "/agents")
     url = f"http://127.0.0.1:{srv.server_port}/v1"
-    put(c + "/config.lua", 'return { model = "um/org/modelo-a" }')
-    put(c + "/providers/um.lua", f'return {{ base_url = "{url}", api_key_env = "CHAVE_UM", headers = {{ ["X-Teste"] = "1" }} }}')
-    put(c + "/providers/dois.lua", 'return { base = "um", api_key_env = "CHAVE_DOIS", model = "padrao", extra = { temperature = 0.5 } }')
-    rc, out = run("ask", "oi"); check(rc == 1 and "CHAVE_UM" in out, out)
-    env.update(CHAVE_UM="k1", CHAVE_DOIS="k2")
+    put(c + "/config.lua", 'return { model = "one/org/model-a" }')
+    put(c + "/providers/one.lua", f'return {{ base_url = "{url}", api_key_env = "KEY_ONE", headers = {{ ["X-Test"] = "1" }} }}')
+    put(c + "/providers/two.lua", 'return { base = "one", api_key_env = "KEY_TWO", model = "default", extra = { temperature = 0.5 } }')
+    rc, out = run("ask", "oi"); check(rc == 1 and "KEY_ONE" in out, out)
+    env.update(KEY_ONE="k1", KEY_TWO="k2")
     rc, out = run("ask", "oi"); h, b = requests[-1]
-    check(rc == 0 and b["model"] == "org/modelo-a" and h["Authorization"] == "Bearer k1" and h["X-Teste"] == "1", (out, h))
-    run("ask", "-m", "dois", "oi"); h, b = requests[-1]
-    check(b["model"] == "padrao" and h["Authorization"] == "Bearer k2" and b["temperature"] == 0.5, (h, b))
-    check("provider desconhecido: x" in run("ask", "-m", "x/y", "oi")[1], "provider")
-    rc, out = run("providers"); check(re.search(r"dois +pronto", out) and "ollama" in out and "k1" not in out, out)
-    rc, out = run("models", "um"); check(rc == 0 and out == "um/m1\num/m2\n", out)
+    check(rc == 0 and b["model"] == "org/model-a" and h["Authorization"] == "Bearer k1" and h["X-Test"] == "1", (out, h))
+    run("ask", "-m", "two", "oi"); h, b = requests[-1]
+    check(b["model"] == "default" and h["Authorization"] == "Bearer k2" and b["temperature"] == 0.5, (h, b))
+    check("unknown provider: x" in run("ask", "-m", "x/y", "oi")[1], "provider")
+    rc, out = run("providers"); check(re.search(r"two +ready", out) and "ollama" in out and "k1" not in out, out)
+    rc, out = run("models", "one"); check(rc == 0 and out == "one/m1\none/m2\n", out)
 
-    put(c + "/agents/rapido.lua", 'return { base = "opencode", model = "glm", description = "o rapido" }')
-    put(c + "/agents/eco.lua", 'return { bin = "sh", command = function(o) return { argv = { "echo", o.prompt, o.model or "-" } } end }')
+    put(c + "/agents/fast.lua", 'return { base = "opencode", model = "glm", description = "the fast one" }')
+    put(c + "/agents/echo.lua", 'return { bin = "sh", command = function(o) return { argv = { "echo", o.prompt, o.model or "-" } } end }')
     put(c + "/agents/codex.lua", "return { enabled = false }")
-    rc, out = run("agents"); check("rapido" in out and "[glm]" in out and "eco" in out and "codex" not in out, out)
-    rc, out = run("ask", 'tool delegate {"tasks":[{"agent":"eco","prompt":"aqui"},{"agent":"rapido","prompt":"x"}]}')
-    check("aqui -" in out and "feito pelo worker" in out, out)
-    check("- rapido: o rapido" in requests[-1][1]["messages"][0]["content"], "prompt de sistema")
-    put(c + "/agents/ruim.lua", "return {"); rc, out = run("ask", "oi"); check(rc == 2 and "agents/ruim.lua" in out, out)
-    check(run("tasks")[0] == 0, "tasks nao depende da configuracao")
-    put(c + "/agents/ruim.lua", 'return { base = "ruim2" }'); check("base desconhecida" in run("agents")[1], "base")
-    put(c + "/agents/ruim.lua", 'return { base = "ruim2" }'); put(c + "/agents/ruim2.lua", 'return { base = "ruim" }')
-    check("circular" in run("agents")[1], "ciclo"); os.unlink(c + "/agents/ruim.lua"); os.unlink(c + "/agents/ruim2.lua")
+    rc, out = run("agents"); check("fast" in out and "[glm]" in out and "echo" in out and "codex" not in out, out)
+    rc, out = run("ask", 'tool delegate {"tasks":[{"agent":"echo","prompt":"here"},{"agent":"fast","prompt":"x"}]}')
+    check("here -" in out and "done by the worker" in out, out)
+    check("- fast: the fast one" in requests[-1][1]["messages"][0]["content"], "system prompt")
+    put(c + "/agents/broken.lua", "return {"); rc, out = run("ask", "oi"); check(rc == 2 and "agents/broken.lua" in out, out)
+    check(run("tasks")[0] == 0, "tasks does not depend on the config")
+    put(c + "/agents/broken.lua", 'return { base = "broken2" }'); check("unknown base" in run("agents")[1], "base")
+    put(c + "/agents/broken.lua", 'return { base = "broken2" }'); put(c + "/agents/broken2.lua", 'return { base = "broken" }')
+    check("circular" in run("agents")[1], "cycle"); os.unlink(c + "/agents/broken.lua"); os.unlink(c + "/agents/broken2.lua")
 
-    t = Term(); t.until("um/org/modelo-a"); t.until(PROMPT); t.send("pensa\n"); t.until("RESULTADO"); t.until(PROMPT)
-    check(any(m.get("reasoning_content") == "hmm" for m in requests[-1][1]["messages"]), "raciocinio volta ao mesmo provider")
-    t.send("/modelo nada/x\n"); t.until("provider desconhecido"); t.until("modelo: um/"); t.until(PROMPT)
-    t.send("/modelo dois/outro\n"); t.until("modelo: dois/outro"); t.until(PROMPT); t.send("oi\n"); t.until("eco: oi"); t.until(PROMPT)
-    h, b = requests[-1]; check(b["model"] == "outro" and h["Authorization"] == "Bearer k2", b["model"])
-    check(not any("reasoning_content" in m or "mico_provider" in m for m in b["messages"]), "raciocinio nao vaza")
-    t.send("/sair\n"); t.close()
-    t = Term("-c"); t.until("dois/outro"); t.until(PROMPT); t.send("/sair\n"); t.close()
+    t = Term(); t.until("one/org/model-a"); t.until(PROMPT); t.send("think\n"); t.until("RESULT"); t.until(PROMPT)
+    check(any(m.get("reasoning_content") == "hmm" for m in requests[-1][1]["messages"]), "reasoning goes back to the same provider")
+    t.send("/model nothing/x\n"); t.until("unknown provider"); t.until("model: one/"); t.until(PROMPT)
+    t.send("/model two/other\n"); t.until("model: two/other"); t.until(PROMPT); t.send("oi\n"); t.until("echo: oi"); t.until(PROMPT)
+    h, b = requests[-1]; check(b["model"] == "other" and h["Authorization"] == "Bearer k2", b["model"])
+    check(not any("reasoning_content" in m or "mico_provider" in m for m in b["messages"]), "reasoning does not leak")
+    t.send("/quit\n"); t.close()
+    t = Term("-c"); t.until("two/other"); t.until(PROMPT); t.send("/quit\n"); t.close()
     env = old
 
 stall.set()
-print("agente ok")
+print("agent ok")

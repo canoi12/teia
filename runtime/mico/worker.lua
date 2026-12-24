@@ -1,4 +1,4 @@
--- Workers: um agente externo rodando uma tarefa em um processo filho.
+-- Workers: an external agent running one task in a child process.
 local core = require("mico.core")
 local future = require("mico.future")
 local store = require("mico.store")
@@ -13,13 +13,13 @@ local STDERR_TAIL = 4096
 
 -- profile = {
 --   command = function(opts) -> { argv = {...}, stdin = string?, env = {...}? }
---   on_line = function(line, result)   -- opcional; sem ele, stdout inteiro vira result.text
+--   on_line = function(line, result)   -- optional; without it, all of stdout becomes result.text
 -- }
--- opts.mode chega como "read" ou "edit"; o perfil deve recusar (error) o que nao
--- conseguir garantir.
+-- opts.mode arrives as "read" or "edit"; the profile must refuse (error) whatever
+-- it cannot guarantee.
 function M.register(name, profile)
-  assert(type(name) == "string" and name ~= "", "nome de agente invalido")
-  assert(type(profile) == "table" and type(profile.command) == "function", "perfil precisa de command(opts)")
+  assert(type(name) == "string" and name ~= "", "invalid agent name")
+  assert(type(profile) == "table" and type(profile.command) == "function", "profile needs command(opts)")
   profiles[name] = profile
 end
 
@@ -30,7 +30,7 @@ function M.names()
   return out
 end
 
--- Agente vindo da configuracao: campos de perfil de um lado, o resto e padrao de spawn.
+-- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true }
 local META = { name = true, enabled = true }
 function M.configure(name, conf)
@@ -39,12 +39,12 @@ function M.configure(name, conf)
     if PROFILE[k] then profile[k] = v elseif not META[k] then profile.defaults[k] = v end
   end
   if type(profile.command) ~= "function" then
-    error(('agente %s: defina command(opts) ou base = "claude", por exemplo'):format(name), 0)
+    error(('agent %s: define command(opts) or, for example, base = "claude"'):format(name), 0)
   end
   M.register(name, profile)
 end
 
--- Agentes cujo binario existe nesta maquina.
+-- Agents whose binary exists on this machine.
 function M.available()
   local out = {}
   for _, name in ipairs(M.names()) do
@@ -52,24 +52,6 @@ function M.available()
     if not p.bin or util.which(p.bin) then out[#out + 1] = { name = name, description = p.description, bin = p.bin, defaults = p.defaults } end
   end
   return out
-end
-
--- Junta pedacos e entrega linhas completas.
-local function line_splitter(fn)
-  local parts = {}
-  return function(chunk)
-    local from = 1
-    while true do
-      local nl = chunk:find("\n", from, true)
-      if not nl then break end
-      parts[#parts + 1] = chunk:sub(from, nl - 1)
-      fn((table.concat(parts):gsub("\r$", "")))
-      parts, from = {}, nl + 1
-    end
-    if from <= #chunk then parts[#parts + 1] = chunk:sub(from) end
-  end, function()
-    if parts[1] then fn(table.concat(parts)); parts = {} end
-  end
 end
 
 local Worker = {}
@@ -92,20 +74,20 @@ local function start(w)
   local result, plain, errtail = {}, {}, ""
   local parse_error
 
-  local on_out, flush_out = line_splitter(function(line)
+  local on_out, flush_out = util.line_splitter(function(line)
     store.event(w.id, "stdout", line)
     if not profile.on_line then
       plain[#plain + 1] = line
     elseif not parse_error then
       local ok, err = pcall(profile.on_line, line, result)
-      if not ok then parse_error = "erro ao interpretar a saida: " .. tostring(err) end
+      if not ok then parse_error = "cannot parse the output: " .. tostring(err) end
     end
     if opts.on_line then
       local ok, err = pcall(opts.on_line, line)
       if not ok then io.stderr:write("mico: on_line: ", tostring(err), "\n") end
     end
   end)
-  local on_err, flush_err = line_splitter(function(line)
+  local on_err, flush_err = util.line_splitter(function(line)
     store.event(w.id, "stderr", line)
     errtail = (errtail .. line .. "\n"):sub(-STDERR_TAIL)
   end)
@@ -125,16 +107,16 @@ local function start(w)
       if not profile.on_line then result.text = table.concat(plain, "\n") end
       if reason then
         result.status = reason
-        result.error = "encerrado pelo mico: " .. reason
+        result.error = "stopped by mico: " .. reason
       else
         if signal ~= 0 then
-          result.error = "processo morto pelo sinal " .. signal
+          result.error = "process killed by signal " .. signal
         elseif parse_error then
           result.error = parse_error
         elseif not result.error and code ~= 0 then
-          result.error = "saiu com codigo " .. code
+          result.error = "exited with code " .. code
         elseif not result.error and profile.on_line and result.text == nil then
-          result.error = "o agente terminou sem resposta final"
+          result.error = "the agent finished without a final answer"
         end
         result.status = result.error and "failed" or "succeeded"
       end
@@ -156,20 +138,20 @@ function pump()
   end
 end
 
--- Completa e confere as opcoes sem iniciar nada. Erra com mensagem clara.
+-- Fills in and checks the options without starting anything. Fails with a clear message.
 function M.validate(agent, opts)
   local profile = profiles[agent]
   if not profile then
-    error(("agente desconhecido: %s (disponiveis: %s)"):format(tostring(agent), table.concat(M.names(), ", ")), 0)
+    error(("unknown agent: %s (available: %s)"):format(tostring(agent), table.concat(M.names(), ", ")), 0)
   end
   local o = {}
   for k, v in pairs(profile.defaults or {}) do o[k] = v end
   for k, v in pairs(opts or {}) do o[k] = v end
   o.mode = o.mode or "read"
-  if not MODES[o.mode] then error('mode deve ser "read" ou "edit"', 0) end
-  if type(o.prompt) ~= "string" or o.prompt == "" then error("prompt e obrigatorio", 0) end
+  if not MODES[o.mode] then error('mode must be "read" or "edit"', 0) end
+  if type(o.prompt) ~= "string" or o.prompt == "" then error("prompt is required", 0) end
   o.cwd = o.cwd or core.cwd()
-  if o.timeout == nil then o.timeout = 1800 end -- `false` desliga
+  if o.timeout == nil then o.timeout = 1800 end -- `false` disables it
   if o.idle_timeout == nil then o.idle_timeout = 600 end
   return o, profile, profile.command(o)
 end
@@ -186,7 +168,7 @@ function M.spawn(agent, opts)
   return w
 end
 
--- Sem timeout: devolve o resultado. Com timeout estourado: nil, "timeout" (o worker segue).
+-- Without timeout: returns the result. When the timeout expires: nil, "timeout" (the worker goes on).
 function Worker:wait(timeout)
   if self.future:wait_done(timeout) then return self.result end
   return nil, "timeout"
@@ -195,14 +177,14 @@ end
 function Worker:cancel()
   if self.result then return false end
   if self.proc then return self.proc:kill() end
-  finish(self, { status = "cancelled", error = "cancelado antes de iniciar" })
+  finish(self, { status = "cancelled", error = "cancelled before starting" })
   return true
 end
 
--- Na saida do mico, o que nem comecou tambem precisa de um estado final.
+-- When mico exits, tasks that never started need a final state too.
 function M.cancel_queued()
   for _, w in ipairs(queue) do
-    if not w.result then finish(w, { status = "cancelled", error = "o mico encerrou antes de iniciar" }) end
+    if not w.result then finish(w, { status = "cancelled", error = "mico exited before it started" }) end
   end
   queue = {}
 end
