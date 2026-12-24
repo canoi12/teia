@@ -171,19 +171,22 @@ local function origin(url) return url:lower():match("^https?://[^/?#]+") end
 
 -- Ids the provider lists in GET /models, or in models_url under the key models_list, for providers
 -- whose /models is not the list to use. Returns a list or nil, err.
-function M.models(provider)
+function M.models(provider, opts)
   local done, out, headers = future.new(), {}, {}
   local url = provider.models_url or provider.base_url .. "/models"
   if origin(url) == origin(provider.base_url) then -- the key and headers never go to another host
     if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
     for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
   end
-  core.http({
+  local req = core.http({
     url = url, headers = headers, idle_s = 20,
     on_data = function(s) out[#out + 1] = s end,
     on_done = function(status, err) done:resolve({ status = status, err = err }) end,
   })
+  local off = opts and opts.turn and opts.turn:on_cancel(function() req:cancel(); done:resolve({ cancelled = true }) end)
   done:wait_done()
+  if off then off() end
+  if done.value.cancelled then return nil, "cancelled" end
   local body = table.concat(out)
   if done.value.err then return nil, done.value.err end
   if done.value.status ~= 200 then return nil, http_error(done.value.status, body) end

@@ -1,10 +1,12 @@
 -- Modular configuration, in ~/.config/mico (or $MICO_CONFIG_DIR):
 --   config.lua            general: { model = "provider/model", max_parallel = 4 }
+--   secrets.env           optional NAME=value API keys (fallback; never passed to child processes)
 --   providers/<name>.lua  one provider per file
 --   agents/<name>.lua     one agent per file
 -- Each file returns a table. Named after a built-in, it only overrides the fields
 -- given; with `base = "other"`, it starts from another item and creates a new one.
 local core = require("mico.core")
+local util = require("mico.util")
 local M = {}
 
 local function env(name)
@@ -15,6 +17,36 @@ end
 function M.dir()
   return env("MICO_CONFIG_DIR") or (env("XDG_CONFIG_HOME") or (os.getenv("HOME") or "") .. "/.config") .. "/mico"
 end
+
+-- Reads secrets.env in Lua only, never modifying the process environment, so child workers
+-- cannot inherit these keys. Real environment variables always take precedence.
+local secrets_cache
+local function secrets()
+  local dir = M.dir()
+  if secrets_cache and secrets_cache.dir == dir then return secrets_cache.map end
+  local map = {}
+  local raw = util.read_file(dir .. "/secrets.env", 64 * 1024)
+  if raw then
+    for line in (raw .. "\n"):gmatch("([^\n]*)\n") do
+      line = line:gsub("\r$", ""):gsub("^%s+", "")
+      if line ~= "" and line:sub(1, 1) ~= "#" then
+        line = line:gsub("^export%s+", "")
+        local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)%s*=%s*(.-)%s*$")
+        if k then
+          local q = v:sub(1, 1)
+          if #v >= 2 and (q == '"' or q == "'") and v:sub(-1) == q then
+            v = v:sub(2, -2)
+          end
+          if v ~= "" then map[k] = v end
+        end
+      end
+    end
+  end
+  secrets_cache = { dir = dir, map = map }
+  return map
+end
+
+local function secret(name) return env(name) or secrets()[name] end
 
 local function load_table(path)
   local chunk, err = loadfile(path)
@@ -93,7 +125,21 @@ local function sorted_names(t)
   return names
 end
 
+function M.builtin_agents()
+  local out = {}
+  for _, mod in ipairs(core.modules) do
+    local name = mod:match("^mico%.agents%.(.+)$")
+    if name then out[name] = true end
+  end
+  return out
+end
+
 function M.agents() return all("agents") end
+
+function M.reload_agents()
+  cache.agents = nil
+  return M.agents()
+end
 
 -- Sorted list for display: { name, base_url, model, description, key_env, ready }
 function M.providers()
@@ -101,7 +147,7 @@ function M.providers()
   for _, name in ipairs(sorted_names(ps)) do
     local p = ps[name]
     out[#out + 1] = { name = name, base_url = p.base_url, model = p.model, description = p.description,
-      key_env = p.api_key_env, ready = not p.api_key_env or env(p.api_key_env) ~= nil }
+      key_env = p.api_key_env, ready = not p.api_key_env or secret(p.api_key_env) ~= nil }
   end
   return out
 end
@@ -117,7 +163,7 @@ function M.provider(name, listing)
   local out = {}
   for k, v in pairs(p) do out[k] = v end
   if p.api_key_env then
-    out.api_key = env(p.api_key_env)
+    out.api_key = secret(p.api_key_env)
     if not out.api_key and not (listing and p.models_url) then error(("provider %s needs the environment variable %s"):format(name, p.api_key_env), 0) end
   end
   out.base_url = p.base_url:gsub("/+$", "")
@@ -130,7 +176,7 @@ function M.model(ref)
   local base = env("MICO_BASE_URL")
   if not ref and base then -- shortcut that needs no files
     local model = env("MICO_MODEL") or error("MICO_BASE_URL also requires MICO_MODEL", 0)
-    return { name = "env", base_url = (base:gsub("/+$", "")), model = model, api_key = env("MICO_API_KEY"), ref = "env/" .. model }
+    return { name = "env", base_url = (base:gsub("/+$", "")), model = model, api_key = secret("MICO_API_KEY"), ref = "env/" .. model }
   end
   ref = ref or env("MICO_MODEL") or M.general().model
   if not ref then

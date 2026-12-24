@@ -14,6 +14,10 @@ put(P + "/.env", "SECRET=abc123 NEEDLE\n")
 put(T.name + "/outside.txt", "outside content\n")
 # A fake "opencode" that answers in the real format.
 put(P + "/bin/opencode", """#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'anthropic/claude-test\\nclinepass/glm-test\\n'
+  exit 0
+fi
 for a; do p=$a; done
 case "$p" in *SLEEP*) echo $$ > "$PIDFILE"; exec sleep 30;; *EDIT*) echo ok > edited.txt;; esac
 echo '{"type":"step_start","sessionID":"s1"}'
@@ -45,6 +49,12 @@ def script(body):
     if user.startswith("tool "):
         _, name, args = user.split(" ", 2)
         return 200, [call(name, args)], "tool_calls"
+    if user.startswith("cancel_sleep "):
+        next_id = int(user.split(" ", 1)[1])
+        return 200, [
+            call("delegate", {"tasks": [{"agent": "opencode", "prompt": "SLEEP"}]}, "c1", 0),
+            call("cancel_task", {"id": next_id, "reason": "stop now"}, "c2", 1),
+        ], "tool_calls"
     if user == "split":
         a = '{"path":"src/a.lua","offset":2,"limit":1}'
         ds = [call("read_file", a[:9])] + [{"tool_calls": [{"index": 0, "function": {"arguments": c}}]} for c in a[9:]]
@@ -98,7 +108,7 @@ def simple_answer():
     check(rc == 0 and out == "echo: hi world\n", out)
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
-    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "run_lua", "save_tool"}, b["tools"])
+    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "list_tasks", "cancel_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
 @test
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
@@ -305,6 +315,73 @@ def self_made_tools():
     shutil.rmtree(root)
 
 @test
+def task_and_agent_management():
+    out = tool("delegate", tasks=[{"agent": "opencode", "prompt": "check stuff"}])
+    check("done by the worker" in out, out)
+    lst = tool("list_tasks")
+    m = re.search(r"#(\d+)\s+succeeded\s+opencode\s+read\s+", lst)
+    check(m and "check stuff" in lst, lst)
+    tid = int(m.group(1))
+    check("done by the worker" in tool("read_task", id=tid), "answer")
+    st = tool("read_task", id=tid, section="status")
+    check(f"id: {tid}" in st and "agent: opencode" in st and "status: succeeded" in st and "prompt: check stuff" in st, st)
+    ev = tool("read_task", id=tid, section="events")
+    check("stdout\t" in ev and "done by the worker" in ev, ev)
+    check("no diff recorded" in tool("read_task", id=tid, section="diff"), "diff")
+    check(f"#{tid}" not in tool("list_tasks", status="failed"), "status filter")
+    check("already finished (succeeded)" in tool("cancel_task", id=tid), "cannot cancel finished")
+
+    # cancel a live SLEEP task in the same process
+    out = ask(f"cancel_sleep {tid + 1}")[1]
+    check(f"cancelled task #{tid + 1} (opencode)" in out and "stop now" in out, out)
+    st2 = tool("read_task", id=tid + 1, section="status")
+    check("status: cancelled" in st2 and "error: stop now" in st2, st2)
+
+    # manage_agents: list, validation, non-interactive refusal, interactive save + hot-reload + remove
+    ml = tool("manage_agents", action="list")
+    check("opencode (installed, built-in" in ml, ml)
+    agent_file = T.name + "/conf/agents/helper.lua"
+    refused = ask("--edit", 'tool manage_agents {"action":"save","name":"helper","base":"opencode","model":"glm-test","description":"fast helper"}')[1]
+    check("did not authorize" in refused and not os.path.exists(agent_file), refused)
+    for bad in ("../x", "Bad", "", "x" * 41):
+        check("lowercase" in tool("manage_agents", action="save", name=bad, base="opencode"), bad)
+    check("base is required" in tool("manage_agents", action="save", name="helper"), "missing base")
+    check("unknown base agent" in tool("manage_agents", action="save", name="helper", base="nope"), "unknown base")
+    check("cannot be the same" in tool("manage_agents", action="save", name="helper", base="helper"), "self base")
+    check("cannot remove built-in agent" in tool("manage_agents", action="remove", name="opencode"), "remove builtin")
+    check("agent file not found" in tool("manage_agents", action="remove", name="helper"), "remove missing")
+
+    t = Term(); t.until(PROMPT)
+    save_cmd = 'tool manage_agents {"action":"save","name":"helper","base":"opencode","model":"glm-test","description":"fast helper","mode":"read","timeout":60}\n'
+    t.send(save_cmd)
+    shown = t.until(r"\[y/N\] ")
+    check("Create agent helper" in shown and 'base = "opencode"' in shown and 'model = "glm-test"' in shown, shown)
+    t.send("n\n"); t.until("did not authorize"); t.until(PROMPT)
+    check(not os.path.exists(agent_file), "n denies save")
+    t.send(save_cmd); t.until(r"\[y/N\] "); t.send("y\n")
+    t.until("saved agent helper"); t.until(PROMPT)
+    check(os.path.exists(agent_file), "saved")
+
+    # immediately visible and usable in the same session without restarting
+    t.send('tool manage_agents {"action":"list"}\n')
+    listed = t.until(PROMPT)
+    check("helper (installed, custom" in listed and "model=glm-test" in listed, listed)
+    t.send('tool delegate {"tasks":[{"agent":"helper","prompt":"hi"}]}\n')
+    t.until("done by the worker"); t.until(PROMPT)
+    check("- helper: fast helper" in requests[-1][1]["messages"][0]["content"], "hot-reloaded into system prompt")
+
+    t.send('tool manage_agents {"action":"remove","name":"helper"}\n')
+    shown = t.until(r"\[y/N\] ")
+    check("Remove agent file" in shown, shown)
+    t.send("y\n"); t.until("removed agent helper"); t.until(PROMPT)
+    check(not os.path.exists(agent_file), "removed")
+    t.send('tool manage_agents {"action":"list"}\n')
+    listed = t.until(PROMPT)
+    check("helper" not in listed, listed)
+    t.send("/quit\n"); t.close()
+    shutil.rmtree(T.name + "/conf/agents")
+
+@test
 def modular_config():
     global env
     old, c = env, T.name + "/conf"
@@ -319,9 +396,21 @@ def modular_config():
     put(c + "/providers/one.lua", f'return {{ base_url = "{url}", api_key_env = "KEY_ONE", headers = {{ ["X-Test"] = "1" }} }}')
     put(c + "/providers/two.lua", 'return { base = "one", api_key_env = "KEY_TWO", model = "default", extra = { temperature = 0.5 } }')
     rc, out = run("ask", "oi"); check(rc == 1 and "KEY_ONE" in out, out)
+    put(c + "/secrets.env", '# comment\n\n  KEY_ONE="from-file"\r\nexport KEY_TWO=\'from-export\'\n')
+    rc, out = run("providers")
+    check(rc == 0 and re.search(r"one +ready", out) and re.search(r"two +ready", out) and "from-file" not in out, out)
+    rc, out = run("ask", "oi"); h, b = requests[-1]
+    check(rc == 0 and h["Authorization"] == "Bearer from-file", (out, h))
+    rc, out = run("ask", "-m", "two", "oi"); h, b = requests[-1]
+    check(rc == 0 and h["Authorization"] == "Bearer from-export", (out, h))
+    put(c + "/agents/envcheck.lua", 'return { bin = "sh", command = function(o) return { argv = { "sh", "-c", "echo \\"worker_key=$KEY_ONE\\"" } } end }')
+    rc, out = run("ask", 'tool delegate {"tasks":[{"agent":"envcheck","prompt":"x"}]}')
+    check(rc == 0 and "worker_key=" in out and "from-file" not in out, out)
+    os.unlink(c + "/agents/envcheck.lua")
     env.update(KEY_ONE="k1", KEY_TWO="k2")
     rc, out = run("ask", "oi"); h, b = requests[-1]
     check(rc == 0 and b["model"] == "org/model-a" and h["Authorization"] == "Bearer k1" and h["X-Test"] == "1", (out, h))
+    os.unlink(c + "/secrets.env")
     run("ask", "-m", "two", "oi"); h, b = requests[-1]
     check(b["model"] == "default" and h["Authorization"] == "Bearer k2" and b["temperature"] == 0.5, (h, b))
     check("unknown provider: x" in run("ask", "-m", "x/y", "oi")[1], "provider")
@@ -347,6 +436,31 @@ def modular_config():
     rc, out = run("ask", 'tool delegate {"tasks":[{"agent":"echo","prompt":"here"},{"agent":"fast","prompt":"x"}]}')
     check("here -" in out and "done by the worker" in out, out)
     check("- fast: the fast one" in requests[-1][1]["messages"][0]["content"], "system prompt")
+
+    # model discovery: tools, derived agents, run_lua and CLI
+    ov = ask("tool list_models {}")[1]
+    check("Providers:" in ov and "one (ready)" in ov and "Installed agents:" in ov and "fast" in ov, ov)
+    prov_out = ask('tool list_models {"provider":"one"}')[1]
+    check("provider: one (2 models)" in prov_out and "one/m1" in prov_out and "one/m2" in prov_out, prov_out)
+    ag_out = ask('tool list_models {"agent":"opencode"}')[1]
+    check("agent: opencode (2 models)" in ag_out and "anthropic/claude-test" in ag_out and "clinepass/glm-test" in ag_out, ag_out)
+    ag_sub = ask('tool list_models {"agent":"opencode","provider":"clinepass"}')[1]
+    check("agent: opencode (1 models)" in ag_sub and "clinepass/glm-test" in ag_sub and "claude-test" not in ag_sub, ag_sub)
+    ag_miss = ask('tool list_models {"agent":"opencode","provider":"missing"}')[1]
+    check("Available providers: anthropic (1), clinepass (1)" in ag_miss, ag_miss)
+    ag_q = ask('tool list_models {"agent":"opencode","query":"claude"}')[1]
+    check("anthropic/claude-test" in ag_q and "glm-test" not in ag_q, ag_q)
+    fast_out = ask('tool list_models {"agent":"fast"}')[1]
+    check("agent: fast (2 models)" in fast_out and "default: glm" in fast_out and "clinepass/glm-test" in fast_out, fast_out)
+    check("unknown agent" in ask('tool list_models {"agent":"nope"}')[1], "unknown agent")
+    check("unknown provider" in ask('tool list_models {"provider":"nope"}')[1], "unknown provider")
+    check("specify agent or provider" in ask('tool list_models {"query":"claude"}')[1], "query without scope")
+    lua_out = ask('tool run_lua {"code":"return mico.models({ agent = \\"opencode\\", provider = \\"clinepass\\" })"}')[1]
+    check("clinepass/glm-test" in lua_out and "claude-test" not in lua_out, lua_out)
+    rc, out = run("models", "--agent", "opencode")
+    check(rc == 0 and out == "anthropic/claude-test\nclinepass/glm-test\n", out)
+    rc, out = run("models", "--agent", "opencode", "clinepass")
+    check(rc == 0 and out == "clinepass/glm-test\n", out)
     put(c + "/agents/broken.lua", "return {"); rc, out = run("ask", "oi"); check(rc == 2 and "agents/broken.lua" in out, out)
     check(run("tasks")[0] == 0, "tasks does not depend on the config")
     put(c + "/agents/broken.lua", 'return { base = "broken2" }'); check("unknown base" in run("agents")[1], "base")

@@ -77,6 +77,10 @@ local mico = {
     return call("search", { query = query, path = opts.path, name = opts.name, ignore_case = opts.ignore_case })
   end,
   agents = function() return call("agents") end,
+  models = function(opts)
+    opts = opts or {}
+    return call("models", { agent = opts.agent, provider = opts.provider, query = opts.query, refresh = opts.refresh })
+  end,
   spawn = function(agent, opts)
     if type(opts) ~= "table" then error("usage: mico.spawn(agent, { prompt = ... })", 0) end
     local args = copy(opts)

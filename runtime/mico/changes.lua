@@ -2,6 +2,7 @@
 -- Snapshots use an index and an object directory of their own, so the repository is only read.
 local core = require("mico.core")
 local exec = require("mico.exec")
+local future = require("mico.future")
 local util = require("mico.util")
 
 local M = {}
@@ -30,7 +31,40 @@ local function tree(snap, timeout)
   return r.ok and r.stdout:match("^%x+") or nil
 end
 
-function M.discard(snap) remove_tree(snap.tmp) end
+local function diff_snap(snap, timeout)
+  local after = tree(snap, timeout)
+  local r = after and git(snap.top, snap.env,
+    { "diff-tree", "-r", "-M", "--numstat", "-p", "--no-color", "--no-ext-diff", "--no-textconv", snap.tree, after }, timeout)
+  if not r or (not r.ok and r.reason ~= "output_limit") then return nil end
+  if r.stdout == "" then return "no files changed", nil end
+  local head, patch = r.stdout:match("^(.-\n)\n(.*)$")
+  local files, added, removed = 0, 0, 0
+  for a, d in (head or r.stdout):gmatch("([%d-]+)\t([%d-]+)\t[^\n]*\n") do
+    files, added, removed = files + 1, added + (tonumber(a) or 0), removed + (tonumber(d) or 0)
+  end
+  local text, was_cut = util.cut(util.utf8(patch or ""), MAX_DIFF)
+  if was_cut or not r.ok then text = text .. "\n[cut: the diff is too long]\n" end
+  return ("%d file%s, +%d -%d"):format(files, files == 1 and "" or "s", added, removed), text
+end
+
+function M.discard(snap)
+  if not snap or snap.discarded then return end
+  snap.discarded = true
+  if snap.busy then snap.busy:wait_done() end
+  remove_tree(snap.tmp)
+end
+
+-- Non-destructive snapshot diff while a task is still running.
+function M.peek(snap)
+  if not snap or snap.discarded or snap.busy then return nil end
+  snap.busy = future.new()
+  local ok, summary, patch = pcall(diff_snap, snap, 10)
+  local f = snap.busy
+  snap.busy = nil
+  f:resolve(true)
+  if ok and not snap.discarded then return summary, patch end
+  return nil
+end
 
 -- nil when there is nothing to compare: no git, not a repository, or it takes too long.
 function M.snapshot(cwd)
@@ -52,20 +86,12 @@ end
 
 -- Returns a summary and the diff (nil if nothing changed), or nil. The snapshot cannot be used again.
 function M.since(snap)
-  local after = tree(snap, 30)
-  local r = after and git(snap.top, snap.env,
-    { "diff-tree", "-r", "-M", "--numstat", "-p", "--no-color", "--no-ext-diff", "--no-textconv", snap.tree, after }, 30)
+  if not snap or snap.discarded then return nil end
+  if snap.busy then snap.busy:wait_done() end
+  if snap.discarded then return nil end
+  local summary, patch = diff_snap(snap, 30)
   M.discard(snap)
-  if not r or not r.ok and r.reason ~= "output_limit" then return nil end
-  if r.stdout == "" then return "no files changed" end
-  local head, patch = r.stdout:match("^(.-\n)\n(.*)$")
-  local files, added, removed = 0, 0, 0
-  for a, d in (head or r.stdout):gmatch("([%d-]+)\t([%d-]+)\t[^\n]*\n") do
-    files, added, removed = files + 1, added + (tonumber(a) or 0), removed + (tonumber(d) or 0)
-  end
-  local text, was_cut = util.cut(util.utf8(patch or ""), MAX_DIFF)
-  if was_cut or not r.ok then text = text .. "\n[cut: the diff is too long]\n" end
-  return ("%d file%s, +%d -%d"):format(files, files == 1 and "" or "s", added, removed), text
+  return summary, patch
 end
 
 return M

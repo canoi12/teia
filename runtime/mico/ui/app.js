@@ -88,7 +88,7 @@ function storedCamera(key) {
 let windows = 0;
 
 // The canvas of one workspace. request is what the sidebar asked to see: { board, chat?, title?, create?, details? }.
-function Workspace({ workspace, home, tasks, now, request, onDone, onOpen, reload, onProblem }) {
+function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, reload, onProblem }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
@@ -187,7 +187,8 @@ function Workspace({ workspace, home, tasks, now, request, onDone, onOpen, reloa
 
   return html`<div class="stage">
       <${Canvas} view=${view} nodes=${nodes} links=${links} now=${now} selected=${selected} order=${order} chats=${chats}
-        workspace=${id} active=${home.active} defaults=${home} camera=${camera} setCamera=${setCamera} act=${act} />
+        workspace=${id} active=${home.active} defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
+        camera=${camera} setCamera=${setCamera} act=${act} />
       ${saved && !workspace.projects.length && !workspace.bots.length && html`<p class="welcome">Add a project to this workspace to start, and a bot to work on it.</p>`}
       <div class="tools">
         <span class="group">
@@ -199,7 +200,7 @@ function Workspace({ workspace, home, tasks, now, request, onDone, onOpen, reloa
         <button title="Forget the positions and arrange everything again" onClick=${tidy}>tidy up</button>
       </div>
     </div>
-    ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} act=${act} onClose=${() => setSelected(null)} />`}
+    ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
       onChat=${t => act.openChat(chats["chat:" + t.chat_id].board, t.chat_id, chats["chat:" + t.chat_id].title)} />`}`;
 }
@@ -214,18 +215,24 @@ function tasksOf(tasks, home, workspace) {
 function App() {
   const [{ tasks, now }, offline] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
   const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [] });
-  const [models, setModels] = useState([]);
+  const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
+  const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
 
+  const loadModels = (refresh = false) => {
+    clearTimeout(modelsTimer.current);
+    api(refresh ? "/api/models?refresh=1" : "/api/models").then(r => {
+      setCatalog({ models: r.models || [], providers: r.providers || [], agents: r.agents || [], loading: !!r.loading });
+      if (r.loading) modelsTimer.current = setTimeout(() => loadModels(false), 700);
+    }, () => {});
+  };
   useEffect(() => {
-    let timer;
-    const load = () => api("/api/models").then(r => { setModels(r.models); if (r.loading) timer = setTimeout(load, 700); }, () => {});
-    load();
-    return () => clearTimeout(timer);
+    loadModels(false);
+    return () => clearTimeout(modelsTimer.current);
   }, []);
   const act = {
     problem: setProblem,
@@ -260,10 +267,11 @@ function App() {
       ${workspace && html`
         <${Sidebar} home=${home} current=${workspace.id} act=${act} isOpen=${id => open.has("chat:" + id)} />
         <${Workspace} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)} now=${now}
+          catalog=${catalog} refreshModels=${() => loadModels(true)}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onOpen=${setOpen} reload=${act.reload} onProblem=${setProblem} />`}
     </main>
-    <datalist id="models">${models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
+    <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 
 render(html`<${App} />`, document.body);

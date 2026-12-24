@@ -13,6 +13,8 @@ M.QUIET = 60 -- seconds without output that deserve a warning
 
 local MODES = { read = true, edit = true }
 local STDERR_TAIL = 4096
+local MAX_ACTIVITY, PEEK_MS, MAX_RECENT = 80, 3000, 20
+local recent, recent_order = {}, {}
 
 -- profile = {
 --   command = function(opts) -> { argv = {...}, stdin = string?, env = {...}? }
@@ -33,10 +35,13 @@ function M.names()
   return out
 end
 
+function M.profile(name) return profiles[name] end
+
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
-local PROFILE = { bin = true, description = true, command = true, on_line = true }
+local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true }
 local META = { name = true, enabled = true }
-function M.configure(name, conf)
+local function build_profile(name, conf)
+  assert(type(name) == "string" and name ~= "", "invalid agent name")
   local profile = { defaults = {} }
   for k, v in pairs(conf) do
     if PROFILE[k] then profile[k] = v elseif not META[k] then profile.defaults[k] = v end
@@ -44,7 +49,20 @@ function M.configure(name, conf)
   if type(profile.command) ~= "function" then
     error(('agent %s: define command(opts) or, for example, base = "claude"'):format(name), 0)
   end
-  M.register(name, profile)
+  return profile
+end
+
+function M.configure(name, conf)
+  M.register(name, build_profile(name, conf))
+end
+
+-- Rebuilds profiles from agents_map without touching live workers, queue, or running count.
+function M.reload(agents_map)
+  local next_profiles = {}
+  for name, conf in pairs(agents_map or {}) do
+    next_profiles[name] = build_profile(name, conf)
+  end
+  profiles = next_profiles
 end
 
 -- Agents whose binary exists on this machine.
@@ -62,7 +80,19 @@ Worker.__index = Worker
 
 local pump
 
+local function remember(w)
+  if not recent[w.id] then
+    recent_order[#recent_order + 1] = w.id
+    if #recent_order > MAX_RECENT then
+      local old = table.remove(recent_order, 1)
+      recent[old] = nil
+    end
+  end
+  recent[w.id] = { activity = w.activity }
+end
+
 local function resolve(w)
+  remember(w)
   M.live[w.id] = nil
   w.future:resolve(w.result)
 end
@@ -82,17 +112,55 @@ local function finish(w, result)
   end):on_done(function() resolve(w) end)
 end
 
+local function clean_str(s)
+  if type(s) ~= "string" or s == "" then return nil end
+  local out = util.utf8(util.oneline(s, 300))
+  return out ~= "" and out or nil
+end
+
+local function record_activity(w, ev)
+  if type(ev) ~= "table" then return end
+  local id = ev.id ~= nil and clean_str(tostring(ev.id)) or nil
+  local title = clean_str(ev.title)
+  local detail = clean_str(ev.detail)
+  local existing = id and w.activity_by_id[id]
+  if existing then
+    if ev.status then existing.status = ev.status end
+    if detail then existing.detail = detail end
+    if title then existing.title = title end
+    existing.at = core.now()
+    return
+  end
+  local entry = {
+    at = core.now(),
+    id = id,
+    kind = ev.kind or "tool",
+    title = title or ev.kind or "tool",
+    detail = detail,
+    status = ev.status or "done",
+  }
+  w.activity[#w.activity + 1] = entry
+  if id then w.activity_by_id[id] = entry end
+  if #w.activity > MAX_ACTIVITY then
+    local oldest = table.remove(w.activity, 1)
+    if oldest.id and w.activity_by_id[oldest.id] == oldest then
+      w.activity_by_id[oldest.id] = nil
+    end
+  end
+end
+
 local function launch(w)
   local profile, opts = w.profile, w.opts
   local result, plain, errtail = {}, {}, ""
   local parse_error
+  local function emit(ev) record_activity(w, ev) end
 
   local on_out, flush_out = util.line_splitter(function(line)
     store.event(w.id, "stdout", line)
     if not profile.on_line then
       plain[#plain + 1] = line
     elseif not parse_error then
-      local ok, err = pcall(profile.on_line, line, result)
+      local ok, err = pcall(profile.on_line, line, result, emit)
       if not ok then parse_error = "cannot parse the output: " .. tostring(err) end
     end
     if opts.on_line then
@@ -198,12 +266,33 @@ function M.spawn(agent, opts)
   local w = setmetatable({
     agent = agent, profile = profile, opts = o, status = "queued",
     command = command, future = future.new(),
+    activity = {}, activity_by_id = {},
   }, Worker)
   w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })
   M.live[w.id] = w
   queue[#queue + 1] = w
   pump()
   return w
+end
+
+function M.activity(id)
+  return (M.live[id] and M.live[id].activity) or (recent[id] and recent[id].activity) or nil
+end
+
+function M.live_diff(id)
+  local w = M.live[id]
+  if not w or not w.before or w.result then return nil end
+  if not w.peeking and (not w.peek_at or core.hrtime() - w.peek_at >= PEEK_MS) and not core.stopping() then
+    w.peeking = true
+    w.peek_at = core.hrtime()
+    future.go(function()
+      local s, d = changes.peek(w.before)
+      if s then w.live_changes, w.live_diff = s, d end
+    end):on_done(function()
+      w.peeking = false
+    end)
+  end
+  return w.live_changes, w.live_diff
 end
 
 -- Without timeout: returns the result. When the timeout expires: nil, "timeout" (the worker goes on).

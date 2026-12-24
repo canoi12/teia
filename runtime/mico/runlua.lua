@@ -4,6 +4,7 @@ local core = require("mico.core")
 local delegation = require("mico.delegation")
 local files = require("mico.files")
 local future = require("mico.future")
+local models = require("mico.models")
 local util = require("mico.util")
 local worker = require("mico.worker")
 
@@ -58,6 +59,21 @@ function M.run(job, ctx)
     local list = {}
     for i, a in ipairs(worker.available()) do list[i] = { name = a.name, description = a.description } end
     return core.json_array(list)
+  end
+  function methods.models(a)
+    local agent = str(a.agent, "agent", true)
+    local provider = str(a.provider, "provider", true)
+    local query = str(a.query, "query", true)
+    local res = models.list({
+      agent = agent, provider = provider, query = query,
+      refresh = a.refresh == true, turn = ctx.turn,
+    })
+    if (not agent or agent == "") and (not provider or provider == "") then
+      res.providers = core.json_array(res.providers)
+      res.agents = core.json_array(res.agents)
+      return res
+    end
+    return core.json_array(res)
   end
   function methods.spawn(a)
     if job.test then error("tests cannot start agents; replace mico.spawn with a stub", 0) end

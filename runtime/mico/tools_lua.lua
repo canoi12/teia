@@ -9,6 +9,7 @@ The script cannot access files, the network or commands directly; it only has Lu
   mico.read(path) -> content; mico.list(dir) -> {{name=,type=}}; mico.find(part_of_path, dir) -> {paths}
   mico.search(text, {path=, name=, ignore_case=}) -> {{file=, line=, text=}}
   mico.agents() -> {{name=, description=}}
+  mico.models({agent=, provider=, query=}) -> {model_ids} (or {providers=, agents=} with no filter)
   mico.spawn(agent, {prompt=, mode="read"|"edit", cwd=, model=, timeout=seconds}) -> w   (does not wait)
   w:wait() -> r; w:cancel(); mico.wait_all({w1, w2}) -> {r1, r2}; mico.wait_any({w1, w2}) -> r, w
   r has ok, status, text, error, id, cost_usd

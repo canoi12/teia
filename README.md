@@ -31,8 +31,12 @@ In the chat, `/model provider/model` switches models mid-conversation and keeps 
 | Tool | What it does |
 |---|---|
 | `read_file`, `list_dir`, `find_files`, `search_text` | Direct reading by mico |
-| `delegate` | Up to 8 parallel tasks for claude, opencode or codex |
-| `read_task` | Full answer of an earlier task |
+| `delegate` | Up to 8 parallel tasks for claude, opencode, codex or pi |
+| `read_task` | Answer, diff, raw output events, or status of a delegated task |
+| `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
+| `cancel_task` | Cancels a running or queued delegated task by id |
+| `manage_agents` | Lists configured agents or creates, updates, or removes agent profiles |
+| `list_models` | Lists configured providers, agents and their available models |
 | `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
 | `save_tool` | The model turns a script into a tool of its own, kept for future conversations |
 
@@ -77,6 +81,7 @@ It lives in `~/.config/mico` (or `$MICO_CONFIG_DIR`), with one file per provider
 
 ```
 config.lua            return { model = "ollama/qwen3:8b", max_parallel = 4 }
+secrets.env           optional NAME=value API keys (fallback when unset; never passed to agents)
 providers/<name>.lua
 agents/<name>.lua
 tools/<name>/          written by mico; see "Self-made tools"
@@ -106,8 +111,8 @@ return {
 `mico models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to the
 prepaid balance and fail with HTTP 402 if it is empty.
 
-**Agents.** `claude`, `opencode` and `codex` are built in. Fields that are not part of the profile
-(`bin`, `description`, `command`, `on_line`) become defaults for `mico.spawn`.
+**Agents.** `claude`, `opencode`, `codex` and `pi` are built in. Fields that are not part of the profile
+(`bin`, `description`, `command`, `on_line`, `models`, `parse_models`) become defaults for `mico.spawn`.
 
 ```lua
 -- agents/opencode.lua: changes the built-in's defaults
@@ -120,7 +125,7 @@ return { base = "claude", model = "opus", description = "careful code review" }
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/mico/agents/` for examples.
 
-`mico providers`, `mico agents` and `mico models <provider>` show what is available.
+`mico providers`, `mico agents`, `mico models <provider>` and `mico models --agent <agent> [provider]` show what is available.
 
 The model is chosen in this order: `-m`, the resumed conversation's, `$MICO_MODEL`, `config.lua`.
 With no files at all, `MICO_BASE_URL`, `MICO_MODEL` and `MICO_API_KEY` define a one-off provider.
@@ -149,6 +154,7 @@ mico events 12            # the agent's raw output
 | `mico.wait_all(ws, {timeout=})`, `mico.wait_any(...)` | Waits for all / the first |
 | `mico.go(fn, ...)`, `mico.sleep(s)` | Concurrent Lua tasks |
 | `mico.exec(argv, opts)` | Plain command: git, tests... |
+| `mico.models(opts)` | Lists providers/agents or models (`agent`, `provider`, `query`, `refresh`) |
 | `mico.agent.register(name, profile)` | New agent; see `runtime/mico/agents/` |
 | `mico.set_parallel(n)` | Simultaneous workers (default 4) |
 | `mico.json.encode/decode` | JSON |
@@ -163,7 +169,7 @@ In edit mode inside a git repository, also `changes` (a summary such as `2 files
 
 ### Permissions
 
-`mode = "read"` is the default and relies on each CLI's own restriction: read-only tools in claude,
+`mode = "read"` is the default and relies on each CLI's own restriction: read-only tools in claude and pi (with MCP disabled),
 the `plan` agent in opencode and the `read-only` sandbox in codex. `mode = "edit"` allows edits; in
 opencode that is `--auto`, which approves everything your configuration does not deny. mico passes
 these options along but does not isolate workers itself yet.
@@ -227,9 +233,12 @@ mico open               # in the directory of a project
   That includes changes that you or other agents made there at the same time. Ignored files do not show,
   and there is no diff outside of git or when comparing takes too long. mico only reads the repository.
 
-The daemon does not see the variables of your terminal. Put API keys in `~/.config/mico/secrets.env`,
-one `NAME=value` per line, and `chmod 600` it. It keeps the `PATH` of when it was installed, to find the
-agents. Restart it after changing keys, configuration or the mico binary; the agents at work are stopped:
+Put API keys in `~/.config/mico/secrets.env`, one `NAME=value` per line, and `chmod 600` it. `mico`
+reads this file automatically for `ui`, `chat`, `ask`, `providers`, `models` and `daemon` as a fallback
+when the variable is not already set in the environment, without passing those keys to delegated
+agents. The daemon does not see the variables of your terminal and keeps the `PATH` of when it was
+installed, to find the agents. Restart it after changing keys, configuration or the mico binary; the
+agents at work are stopped:
 
 ```sh
 systemctl --user restart mico

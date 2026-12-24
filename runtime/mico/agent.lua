@@ -22,7 +22,7 @@ local function system_prompt(self)
   for _, a in ipairs(worker.available()) do
     agents[#agents + 1] = ("- %s: %s"):format(a.name, a.description or "external agent")
   end
-  return table.concat({
+  local lines = {
     self.bot and "You are an orchestrator bot of mico. Answer in the user's language, directly."
       or "You are mico, an orchestrator agent. Answer in the user's language, directly.",
     "",
@@ -39,8 +39,15 @@ local function system_prompt(self)
     self.bot and bots.prompt(self.bot) .. "\n" or "Project directory: " .. self.cwd,
     "Available agents:",
     #agents > 0 and table.concat(agents, "\n") or "(none installed; do not use delegate)",
-    #own > 0 and "\nTasks the user started here without you (read_task has the answers):\n" .. table.concat(own, "\n") or "",
-  }, "\n")
+  }
+  if self.delegate_agent then
+    lines[#lines + 1] = ("Preferred delegation agent for this conversation: %s%s. Use it unless the user asks for another.")
+      :format(self.delegate_agent, self.delegate_model and (" (model: " .. self.delegate_model .. ")") or "")
+  end
+  if #own > 0 then
+    lines[#lines + 1] = "\nTasks the user started here without you (read_task has the answers):\n" .. table.concat(own, "\n")
+  end
+  return table.concat(lines, "\n")
 end
 
 local function append(self, msg)
@@ -67,17 +74,31 @@ local function repair(self)
   end
 end
 
--- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)? }
+-- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model? }
 function M.new(opts)
-  local self = setmetatable({ provider = opts.provider, cwd = opts.cwd, bot = opts.bot, messages = {} }, Session)
+  local self = setmetatable({ provider = opts.provider, cwd = opts.cwd, bot = opts.bot,
+    delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model, messages = {} }, Session)
   if opts.resume then
     self.chat_id = opts.resume
+    local saved = store.chat(opts.resume)
+    if saved then
+      if opts.delegate_agent == nil then
+        self.delegate_agent = saved.delegate_agent
+        self.delegate_model = saved.delegate_model
+      end
+      if saved.tokens_in then
+        self.usage = { input = saved.tokens_in, output = saved.tokens_out }
+      end
+    end
     for _, row in ipairs(store.messages(opts.resume)) do
       self.messages[#self.messages + 1] = assert(core.json_decode(row.json))
     end
     repair(self)
   else
     self.chat_id = store.create_chat(opts.cwd, opts.provider.ref, opts.workspace, opts.bot and opts.bot.id)
+    if self.delegate_agent then
+      store.set_chat_delegate(self.chat_id, self.delegate_agent, self.delegate_model)
+    end
   end
   return self
 end
@@ -95,6 +116,12 @@ end
 function Session:set_provider(provider)
   self.provider = provider
   store.set_chat_model(self.chat_id, provider.ref)
+end
+
+function Session:set_delegate(name, model)
+  self.delegate_agent = name
+  self.delegate_model = model
+  store.set_chat_delegate(self.chat_id, name, model)
 end
 
 local function run_tools(self, calls, ctx, truncated)
@@ -127,7 +154,8 @@ function Session:run(input, turn, ui)
   local fresh = true
   local bot = self.bot
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
-    chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve }
+    chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
+    delegate_agent = self.delegate_agent, delegate_model = self.delegate_model }
   for _ = 1, MAX_STEPS do
     local messages = { { role = "system", content = system_prompt(self) } }
     for _, m in ipairs(self.messages) do messages[#messages + 1] = outgoing(m, self.provider.name) end
@@ -145,7 +173,10 @@ function Session:run(input, turn, ui)
       return nil, info
     end
     fresh = false
-    self.usage = info.usage or self.usage
+    if info.usage then
+      self.usage = info.usage
+      store.set_chat_usage(self.chat_id, info.usage.input, info.usage.output)
+    end
     if not msg.tool_calls then
       append(self, msg)
       if info.finish == "length" then ui.notify("the answer was cut by the model's token limit") end

@@ -11,6 +11,7 @@ local mico = {
   tool = { register = require("mico.tools").register },
   go = async.go, sleep = async.sleep, wait_all = async.wait_all, wait_any = async.wait_any,
   spawn = worker.spawn,
+  models = require("mico.models").list,
 }
 
 function mico.set_parallel(n)

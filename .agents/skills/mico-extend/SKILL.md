@@ -52,6 +52,9 @@ return {
     if type(ev) ~= "table" then return end
     if ev.type == "final" then r.text = ev.text elseif ev.type == "error" then r.error = ev.message end
   end,
+  models = function(opts)              -- optional: returns list of model IDs (or nil, err)
+    return { "model-a", "model-b" }    -- or a static table { "model-a", ... }
+  end,
 }
 ```
 

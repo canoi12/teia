@@ -1,9 +1,36 @@
 -- OpenCode: opencode run --format json
 local core = require("mico.core")
+local exec = require("mico.exec")
+local util = require("mico.util")
+
+local function parse_models(text)
+  local clean = (text or ""):gsub("\27%[[%d;]*m", ""):gsub("\r", "")
+  local seen, out = {}, {}
+  for line in (clean .. "\n"):gmatch("([^\n]*)\n") do
+    line = line:match("^%s*(.-)%s*$")
+    if line:match("^[%w._-]+/[%S]+$") and not seen[line] then
+      seen[line] = true
+      out[#out + 1] = line
+    end
+  end
+  if #out == 0 then return nil, "opencode listed no models" end
+  return out
+end
+
+local function models(opts)
+  local r = exec({ "opencode", "models" }, { timeout = 20, turn = opts and opts.turn })
+  if r.reason == "cancelled" then return nil, "cancelled" end
+  if not r.ok then
+    return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or ("exited with code " .. tostring(r.code)), 200)
+  end
+  return parse_models(r.stdout)
+end
 
 return {
   bin = "opencode",
   description = "OpenCode; good at implementation and general coding tasks",
+  parse_models = parse_models,
+  models = models,
   command = function(o)
     if o.max_cost_usd then error("opencode has no cost limit (max_cost_usd)", 0) end
     local argv = { "opencode", "run", "--format", "json" }
@@ -15,15 +42,30 @@ return {
     add("--", o.prompt)
     return { argv = argv }
   end,
-  on_line = function(line, r)
+  on_line = function(line, r, emit)
     local ev = core.json_decode(line)
     if type(ev) ~= "table" then return end
     if type(ev.sessionID) == "string" then r.session_id = ev.sessionID end
     local part = type(ev.part) == "table" and ev.part or {}
     if ev.type == "step_start" then
       r.text = nil -- only the last step's text is the final answer
+    elseif ev.type == "tool_use" and type(ev.part) == "table" then
+      if emit then
+        local tool = type(part.tool) == "string" and part.tool or "tool"
+        local st = type(part.state) == "table" and part.state or {}
+        local inp = type(st.input) == "table" and st.input or {}
+        local low = tool:lower()
+        local kind = (low == "edit" or low == "write" or low == "patch") and "edit"
+          or (low == "bash" or low == "shell") and "cmd" or "read"
+        local detail = inp.filePath or inp.path or inp.command or inp.pattern
+        local status = st.status == "error" and "error" or st.status == "completed" and "done" or "running"
+        emit({ id = part.callID or part.id, kind = kind, title = tool, detail = detail, status = status })
+      end
     elseif ev.type == "text" and type(part.text) == "string" then
       r.text = r.text and (r.text .. "\n" .. part.text) or part.text
+      if emit and part.text ~= "" then
+        emit({ kind = "text", title = "response", detail = part.text, status = "done" })
+      end
     elseif ev.type == "step_finish" then
       r.cost_usd = (r.cost_usd or 0) + (tonumber(part.cost) or 0)
       local t = type(part.tokens) == "table" and part.tokens or {}

@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
+import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
 const BUSY_MS = 250, IDLE_MS = 3000;
 
@@ -33,18 +34,40 @@ const EMPTY = { items: [] };
 let born; // the conversation just created here, whose window replaces the one being typed in
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
 
+const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
+  : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
+const usageTitle = u => `Context: ${u.input.toLocaleString("en-US")} input${
+  u.output != null ? ` · ${u.output.toLocaleString("en-US")} output` : ""} tokens`;
+
+const SendIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 12.5V3.5M8 3.5L4 7.5M8 3.5L12 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+const StopIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
+</svg>`;
+
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, workspace, start, defaults, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, workspace, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
+  const [delegateAgent, setDelegateAgent] = useState("");
+  const [delegateModel, setDelegateModel] = useState("");
   const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
   const [round, setRound] = useState(0); // restarts polling right after an action
   const [sending, setSending] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
-  const input = useRef();
+  const input = useRef(), delegateDirty = useRef(false);
+  const agentModels = useAgentModels(delegateAgent);
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   const setDraft = text => { drafts.set(key, text); setText(text); };
+
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 160) + "px";
+  }, [draft]);
 
   useEffect(() => {
     if (!id) return;
@@ -58,6 +81,10 @@ export function Chat({ window: key, id, workspace, start, defaults, onCreated, o
         if (next.items) onTitle(id, next.title); else next.items = have.items;
         known.current = next;
         setChat(next);
+        if (!delegateDirty.current) {
+          setDelegateAgent(next.delegate_agent || "");
+          setDelegateModel(next.delegate_model || "");
+        }
         if (next.busy) wait = BUSY_MS;
         setProblem("");
       } catch (e) {
@@ -89,13 +116,25 @@ export function Chat({ window: key, id, workspace, start, defaults, onCreated, o
     setSending(true);
     pinned.current = true;
     known.current = {};
-    const r = await act(id ? `/api/chats/${id}` : start,
-      { text: draft, model: model || undefined, workspace });
-    if (r) { setDraft(""); setModel(""); if (!id) { born = r.id; return onCreated(r.id); } }
+    const body = { text: draft, model: model || undefined, workspace };
+    if (!id || delegateDirty.current) {
+      if (delegateAgent || id) {
+        body.delegate_agent = delegateAgent;
+        body.delegate_model = delegateModel;
+      }
+    }
+    const r = await act(id ? `/api/chats/${id}` : start, body);
+    if (r) {
+      setDraft("");
+      setModel("");
+      delegateDirty.current = false;
+      if (!id) { born = r.id; return onCreated(r.id); }
+    }
     setSending(false);
   };
   const answer = allow => act(`/api/chats/${id}/approve`, { approval: chat.approval.id, allow });
   const current = chat.model || defaults.model;
+  const effectiveModel = model || (chat.model && chat.model !== defaults.model ? chat.model : "");
   // Progress of the current turn goes with its tool calls, before the answer that follows them.
   const cut = chat.items.findLastIndex(i => i.role !== "assistant") + 1;
   const show = (item, i) => html`<${Item} key=${i} item=${item} busy=${chat.busy} />`;
@@ -119,15 +158,36 @@ export function Chat({ window: key, id, workspace, start, defaults, onCreated, o
       ${chat.error && html`<div class="problem">${chat.error}</div>`}
     </div>
     ${(problem || (!current && defaults.problem)) && html`<div class="problem notice">${problem || defaults.problem}</div>`}
-    <form onSubmit=${e => { e.preventDefault(); send(); }}>
-      <textarea ref=${input} aria-label="Message" rows="3" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
+    <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>
+      <textarea ref=${input} aria-label="Message" rows="2" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
         onInput=${e => setDraft(e.target.value)}
         onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
-      <div class="row">
-        <input aria-label="Model" list="models" placeholder=${current || "provider/model"} value=${model}
-          onInput=${e => setModel(e.target.value)} />
-        ${chat.busy ? html`<button type="button" onClick=${() => act(`/api/chats/${id}/cancel`, {})}>Stop</button>`
-          : html`<button disabled=${!draft.trim() || sending}>Send</button>`}
+      <div class="composer-bar">
+        <div class="composer-left">
+          <${AgentSelect} value=${delegateAgent} agents=${catalog && catalog.agents}
+            onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); }} />
+          ${!delegateAgent
+            ? html`<${ModelPicker} key="mico" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}
+                models=${catalog && catalog.models} loading=${catalog && catalog.loading}
+                onRefresh=${refreshModels} label="mico model" defaultLabel="Use default"
+                onSelect=${m => setModel(m || (chat.model && defaults.model ? defaults.model : ""))} />`
+            : html`<${ModelPicker} key=${delegateAgent} value=${delegateModel}
+                placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
+                models=${agentModels.entry && agentModels.entry.models}
+                providers=${agentModels.entry && agentModels.entry.providers}
+                loading=${agentModels.loading} error=${agentModels.error}
+                listable=${agentModels.entry ? agentModels.entry.listable : true}
+                onRefresh=${agentModels.refresh} label=${delegateAgent + " model"} defaultLabel="Agent default"
+                onSelect=${m => { delegateDirty.current = true; setDelegateModel(m); }} />`}
+        </div>
+        <div class="composer-right">
+          ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>${formatTokens(chat.usage.input)} ctx</span>`}
+          ${chat.busy
+            ? html`<button type="button" class="stop-btn" aria-label="Stop" title="Stop"
+                onClick=${() => act(`/api/chats/${id}/cancel`, {})}><${StopIcon} /></button>`
+            : html`<button type="submit" class="send-btn" aria-label="Send" title="Send"
+                disabled=${!draft.trim() || sending}><${SendIcon} /></button>`}
+        </div>
       </div>
     </form>
   </section>`;

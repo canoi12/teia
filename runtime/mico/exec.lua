@@ -18,6 +18,8 @@ return function(argv, opts)
     end,
   })
   if not proc then return { ok = false, stdout = "", stderr = "", error = e } end
+  local off = opts.turn and opts.turn:on_cancel(function() proc:kill() end)
   done:wait_done()
+  if off then off() end
   return done.value
 end

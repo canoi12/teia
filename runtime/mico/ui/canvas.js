@@ -42,7 +42,7 @@ function BotHead({ node, z, activity, selected, act }) {
   </div>`;
 }
 
-function ChatWindow({ node, z, workspace, chat, activity, defaults, act }) {
+function ChatWindow({ node, z, workspace, chat, activity, defaults, catalog, refreshModels, act }) {
   const [kind, owner] = node.board.split(":");
   const start = kind === "bot" ? `/api/bots/${owner}/chats` : `/api/workspaces/${workspace}/projects/${owner}/chats`;
   const id = node.key.startsWith("chat:") ? +node.key.slice(5) : null;
@@ -54,6 +54,7 @@ function ChatWindow({ node, z, workspace, chat, activity, defaults, act }) {
       <${Icon} label="Close the window; the conversation is kept" sign="×" onClick=${() => act.closeChat(node.key)} />
     </div>
     ${!node.min && html`<${Chat} window=${node.key} id=${id} workspace=${workspace} start=${start} defaults=${defaults}
+      catalog=${catalog} refreshModels=${refreshModels}
       onCreated=${id => act.created(node.key, id)} onTitle=${act.title} onTask=${act.showTask} />
       <div class="grip" data-resize=${node.key} title="Resize"></div>`}
   </div>`;
@@ -92,14 +93,14 @@ export function zoomAt(c, factor, px, py) {
   return { x: px - (px - c.x) * z / c.z, y: py - (py - c.y) * z / c.z, z };
 }
 
-export function Canvas({ view, nodes, links, now, selected, order, chats, workspace, active, defaults, camera, setCamera, act }) {
+export function Canvas({ view, nodes, links, now, selected, order, chats, workspace, active, defaults, catalog, refreshModels, camera, setCamera, act }) {
   const latest = useRef();
   const [wire, setWire] = useState(null); // a connection being dragged: { from, x, y, over }
   latest.current = { nodes, camera, act };
   useEffect(() => {
     // Not a passive listener: the wheel zooms the canvas instead of scrolling the page. Text scrolls.
     const wheel = e => {
-      if (!e.ctrlKey && e.target.closest(".log, textarea")) return;
+      if (!e.ctrlKey && e.target.closest(".log, textarea, .popover")) return;
       e.preventDefault();
       const r = view.current.getBoundingClientRect();
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
@@ -185,7 +186,8 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
         ? html`<${BotHead} key=${n.key} node=${n} z=${z(n.key)} act=${act} selected=${n.key === selected}
             activity=${summary(active.filter(a => a.bot === n.id))} />`
         : n.kind === "chat"
-        ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} workspace=${workspace} chat=${chats[n.key]} defaults=${defaults} act=${act}
+        ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} workspace=${workspace} chat=${chats[n.key]}
+            defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act}
             activity=${(active.find(a => "chat:" + a.chat === n.key) || {}).activity} />`
         : html`<${Card} key=${n.key} node=${n} z=${z(n.key)} now=${now} selected=${n.key === selected} act=${act} />`)}
     </div>

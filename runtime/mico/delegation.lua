@@ -35,6 +35,9 @@ function M.plan(t, ctx)
     if not old.session_id then error(("task %d has no session to continue"):format(o.continue_task), 0) end
     o.agent, o.session, o.cwd, o.model = old.agent, old.session_id, old.cwd, o.model or old.model
     o.continue_task = nil
+  else
+    if not o.agent and ctx and ctx.delegate_agent then o.agent = ctx.delegate_agent end
+    if not o.model and ctx and ctx.delegate_model and o.agent == ctx.delegate_agent then o.model = ctx.delegate_model end
   end
   o.cwd = files.absolute(o.cwd, ctx)
   worker.validate(o.agent, o)

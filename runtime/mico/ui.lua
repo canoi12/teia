@@ -14,7 +14,7 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/picker.js"] = "picker.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -79,7 +79,19 @@ local function task(id)
     MAX_LINE, id, MAX_EVENTS)
   local events = core.json_array()
   for i = #rows, 1, -1 do events[#events + 1] = clean(rows[i]) end
+  local activity = core.json_array()
+  for _, ev in ipairs(worker.activity(id) or {}) do
+    activity[#activity + 1] = clean({
+      at = ev.at, id = ev.id, kind = ev.kind, title = ev.title, detail = ev.detail, status = ev.status,
+    })
+  end
+  if t.status == "running" then
+    local lc, ld = worker.live_diff(id)
+    if lc then t.changes = lc end
+    if ld then t.diff = ld; t.live_diff = true end
+  end
   clean(t).events = events
+  t.activity = activity
   return json(t)
 end
 
@@ -92,7 +104,10 @@ local GET = {
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
   { "^/api/bots/(%d+)$", function(_, b) return webchat.bot(tonumber(b)) end },
   { "^/api/bots/(%d+)/chats$", function(_, b) return webchat.bot_list(tonumber(b)) end },
-  { "^/api/models$", function() return webchat.models() end },
+  { "^/api/models$", function() return webchat.models(false) end },
+  { "^/api/models%?refresh=1$", function() return webchat.models(true) end },
+  { "^/api/agents/([%w_-]+)/models$", function(_, name) return webchat.agent_models(name, false) end },
+  { "^/api/agents/([%w_-]+)/models%?refresh=1$", function(_, name) return webchat.agent_models(name, true) end },
 }
 local new_code -- set by M.start
 local POST = {
@@ -104,15 +119,15 @@ local POST = {
   { "^/api/workspaces/(%d+)/layout$", function(b, w) return webchat.save_layout(tonumber(w), b.items) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/remove$", function(_, w, p) return webchat.remove_project(tonumber(w), tonumber(p)) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/chats$",
-    function(b, w, p) return webchat.send(nil, { workspace = tonumber(w), project = tonumber(p) }, b.text, b.model) end },
-  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), { workspace = b.workspace }, b.text, b.model) end },
+    function(b, w, p) return webchat.send(nil, { workspace = tonumber(w), project = tonumber(p) }, b.text, b.model, b) end },
+  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), { workspace = b.workspace }, b.text, b.model, b) end },
   { "^/api/workspaces/(%d+)/bots$", function(b, w) return webchat.create_bot(tonumber(w), b.name) end },
   { "^/api/bots/(%d+)$", function(b, id) return webchat.update_bot(tonumber(id), b) end },
   { "^/api/bots/(%d+)/files$", function(b, id) return webchat.read_bot_file(tonumber(id), b.path) end },
   { "^/api/bots/(%d+)/files/remove$", function(b, id) return webchat.remove_bot_file(tonumber(id), b.path) end },
   { "^/api/bots/(%d+)/remove$", function(_, id) return webchat.remove_bot(tonumber(id)) end },
   { "^/api/bots/(%d+)/projects$", function(b, id) return webchat.link_bot(tonumber(id), b.project, b.connected) end },
-  { "^/api/bots/(%d+)/chats$", function(b, id) return webchat.send(nil, { bot = tonumber(id) }, b.text, b.model) end },
+  { "^/api/bots/(%d+)/chats$", function(b, id) return webchat.send(nil, { bot = tonumber(id) }, b.text, b.model, b) end },
   { "^/api/tasks/(%d+)/cancel$", function(_, id) return webchat.cancel_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },

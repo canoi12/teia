@@ -12,6 +12,7 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico ask [-m provider/model] [--edit] "..."  one question; --edit approves edits
        mico providers              configured providers
        mico models <provider>      models the provider offers
+       mico models --agent <agent> [provider]  models an agent offers
        mico agents                 configured agents
        mico tools [show|remove <name>]  tools mico wrote for itself
        mico script.lua [args...]   run an orchestration script
@@ -89,7 +90,7 @@ local function setup()
 end
 
 local function load_tools()
-  for _, name in ipairs({ "fs", "agents", "lua", "user" }) do require("mico.tools_" .. name) end
+  for _, name in ipairs({ "fs", "agents", "models", "lua", "user" }) do require("mico.tools_" .. name) end
 end
 
 local function run_script(chunk, name, args)
@@ -119,11 +120,28 @@ return function(args)
     local fn = require("mico.chat")[first]
     return run_script(function() return fn(args) end, first, args)
   end
-  if first == "models" then -- the only command here that uses the network
+  if first == "models" then -- may use the network or run an agent CLI
     future.go(function()
-      local ids, err = require("mico.llm").models(config.provider(args[2] or error("usage: mico models <provider>", 0), true))
-      if not ids then error(err, 0) end
-      for _, id in ipairs(ids) do print(args[2] .. "/" .. id) end
+      local models = require("mico.models")
+      local ids, err
+      if args[2] == "--agent" or args[2] == "-a" then
+        local agent = args[3] or error("usage: mico models --agent <agent> [provider]", 0)
+        load_agents()
+        ids, err = models.of_agent(agent, { refresh = true })
+        if not ids then error(err, 0) end
+        local filtered, info = models.filter(ids, args[4])
+        if info.provider_missing then
+          local names = {}
+          for i, s in ipairs(info.subproviders) do names[i] = ("%s (%d)"):format(s.name, s.count) end
+          error(('no models in agent %s for provider "%s" (available: %s)'):format(agent, args[4], table.concat(names, ", ")), 0)
+        end
+        ids = filtered
+      else
+        local prov = args[2] or error("usage: mico models <provider> | mico models --agent <agent> [provider]", 0)
+        ids, err = models.of_provider(prov, { refresh = true })
+        if not ids then error(err, 0) end
+      end
+      for _, id in ipairs(ids) do print(id) end
     end):on_done(function(f)
       if not f.value[1] then io.stderr:write("mico: ", tostring(f.value[2]), "\n") end
       core.stop(f.value[1] and 0 or 1)

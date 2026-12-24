@@ -2,6 +2,7 @@
 import { html, useState, useEffect } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { nameOf } from "./canvas.js";
+import { ModelPicker } from "./picker.js";
 
 // One file of the directory of the bot: opens to show its text, and can be deleted.
 function File({ path, file }) {
@@ -23,7 +24,7 @@ function File({ path, file }) {
 
 const FIELDS = ["name", "model", "soul", "memory"];
 
-export function BotPanel({ bot, projects, defaults, act, onClose }) {
+export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act, onClose }) {
   const [was, setWas] = useState(null); // as it is on the server
   const [form, setForm] = useState({});
   const [note, setNote] = useState("");
@@ -73,7 +74,15 @@ export function BotPanel({ bot, projects, defaults, act, onClose }) {
     <h2>${bot.name}<button class="icon" aria-label="Close" onClick=${onClose}>×</button></h2>
     <form class="fields" onSubmit=${save}>
       <label>name<input value=${value("name")} onInput=${edit("name")} /></label>
-      <label>model<input list="models" value=${value("model")} placeholder=${defaults.model || "provider/model"} onInput=${edit("model")} /></label>
+      <label>model
+        <div class="bot-model">
+          <input list="models" value=${value("model")} placeholder=${defaults.model || "provider/model"} onInput=${edit("model")} />
+          <${ModelPicker} value=${value("model")} placeholder=${defaults.model || "provider/model"}
+            models=${catalog && catalog.models} loading=${catalog && catalog.loading} onRefresh=${refreshModels}
+            align="right" down=${true} label="Bot model"
+            onSelect=${m => { setNote(""); setForm({ ...form, model: m }); }} />
+        </div>
+      </label>
       <label>soul<textarea rows="9" value=${value("soul")} onInput=${edit("soul")}
         placeholder="Who this bot is and how it works: role, priorities, tone, which agent to use for what..." /></label>
       <label>memory<textarea rows="9" value=${value("memory")} onInput=${edit("memory")}

@@ -1,6 +1,6 @@
 ---
 name: mico-cli
-description: Operate the mico orchestrator from the command line. Use when asked to run mico, ask it a question, delegate work to claude, opencode or codex through it, inspect its past tasks, or find out why a mico task failed.
+description: Operate the mico orchestrator from the command line. Use when asked to run mico, ask it a question, delegate work to claude, opencode, codex or pi through it, inspect its past tasks, or find out why a mico task failed.
 ---
 
 # Operating mico
@@ -14,6 +14,7 @@ on: the current directory is the project root and the limit of what it reads wit
 mico agents            # which agent CLIs are installed
 mico providers         # which LLM providers are ready, and the variable each one needs
 mico models <provider> # model ids, already in the provider/model form
+mico models --agent <agent> [provider] # model ids an agent offers
 ```
 
 Scripts only need an agent. `ask` and `chat` also need a model: `-m provider/model`, `$MICO_MODEL` or

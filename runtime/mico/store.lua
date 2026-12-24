@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 7
+local VERSION = 8
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -24,7 +24,8 @@ CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id);
 CREATE INDEX IF NOT EXISTS events_task ON events(task_id);
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
-  workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER);
+  workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER,
+  delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -74,8 +75,11 @@ local function upgrade(h)
         (SELECT path FROM projects JOIN workspace_projects ON project_id = projects.id)]])
     end
     if version > 0 and version < 6 then h:exec("ALTER TABLE chats ADD COLUMN bot_id INTEGER") end
-    if version > 0 then
+    if version > 0 and version < 7 then
       h:exec("ALTER TABLE tasks ADD COLUMN by_user INTEGER; ALTER TABLE tasks ADD COLUMN changes TEXT; ALTER TABLE tasks ADD COLUMN diff TEXT")
+    end
+    if version > 0 and version < 8 then
+      h:exec("ALTER TABLE chats ADD COLUMN delegate_agent TEXT; ALTER TABLE chats ADD COLUMN delegate_model TEXT; ALTER TABLE chats ADD COLUMN tokens_in INTEGER; ALTER TABLE chats ADD COLUMN tokens_out INTEGER")
     end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
@@ -287,7 +291,8 @@ function M.last_chat(cwd)
 end
 
 function M.chat(id)
-  return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project FROM chats c
+  return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project,
+    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
@@ -316,6 +321,8 @@ end
 
 function M.set_chat_workspace(id, workspace) conn():query("UPDATE chats SET workspace_id = ? WHERE id = ?", workspace, id) end
 function M.set_chat_model(id, model) conn():query("UPDATE chats SET model = ? WHERE id = ?", model, id) end
+function M.set_chat_delegate(id, agent, model) conn():query("UPDATE chats SET delegate_agent = ?, delegate_model = ? WHERE id = ?", agent, model, id) end
+function M.set_chat_usage(id, tokens_in, tokens_out) conn():query("UPDATE chats SET tokens_in = ?, tokens_out = ? WHERE id = ?", tokens_in, tokens_out, id) end
 
 function M.messages(chat) return conn():query("SELECT json FROM messages WHERE chat_id = ? ORDER BY id", chat) end
 

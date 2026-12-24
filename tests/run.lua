@@ -242,5 +242,220 @@ test("parser: codex", function()
     '{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":2}}' })
   eq(r.text, "banana"); eq(r.session_id, "t"); eq(r.usage.input, 9)
 end)
+test("parser: pi", function()
+  local r = parse("pi", { "junk",
+    '{"type":"session","version":3,"id":"s-pi","timestamp":"2026-12-24T20:00:00.000Z","cwd":"/tmp"}',
+    '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"draft"},{"type":"toolCall","id":"c1","name":"read","arguments":{}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":1,"reasoning":3,"cost":{"total":0.1}}}}',
+    '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"529 overloaded","content":[],"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}',
+    '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"final"}],"usage":{"input":4,"output":3,"cacheRead":6,"cacheWrite":0,"cost":{"total":0.2}}}}' })
+  eq(r.text, "final"); eq(r.session_id, "s-pi"); eq(r.error, nil)
+  eq(r.usage.input, 23); eq(r.usage.output, 8); assert(math.abs(r.cost_usd - 0.3) < 1e-9)
+  assert(parse("pi", { '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"402: no credit"}}' }).error:find("no credit"))
+  local trunc = parse("pi", { '{"type":"message_end","message":{"role":"assistant","stopReason":"length","content":[{"type":"text","text":"half"}]}}' })
+  eq(trunc.text, "half"); assert(trunc.error:find("truncated"))
+  eq(parse("pi", { '{"type":"agent_settled","aborted":true}' }).error, "pi aborted")
+end)
+test("command: pi", function()
+  local pi = require("mico.agents.pi")
+  local function has_pair(argv, flag, val)
+    for i = 1, #argv - 1 do
+      if argv[i] == flag and argv[i + 1] == val then return true end
+    end
+    return false
+  end
+  local function has(argv, flag)
+    for i = 1, #argv do if argv[i] == flag then return true end end
+    return false
+  end
+  local c = pi.command({ mode = "read", prompt = "@secret.txt hi" })
+  eq(c.stdin, "@secret.txt hi")
+  assert(has_pair(c.argv, "--mode", "json"))
+  assert(has_pair(c.argv, "--tools", "read,grep,find,ls"))
+  assert(has(c.argv, "--no-mcp"))
+  assert(has_pair(c.argv, "--exclude-tools", "mcp__*"))
+  local ce = pi.command({ mode = "edit", prompt = "edit" })
+  assert(not has(ce.argv, "--tools") and not has(ce.argv, "--no-mcp"))
+  local cr = pi.command({ mode = "edit", session = "s1", model = "provider/m", prompt = "cont" })
+  assert(has_pair(cr.argv, "--session", "s1"))
+  assert(has_pair(cr.argv, "--tools", "+read,+bash,+edit,+write"))
+  assert(has_pair(cr.argv, "--model", "provider/m"))
+  local ok, err = pcall(pi.command, { mode = "read", prompt = "hi", max_cost_usd = 1 })
+  assert(not ok and tostring(err):find("max_cost_usd"))
+end)
+
+test("models: agent parsers", function()
+  local pi = require("mico.agents.pi")
+  local pm, pe = pi.parse_models("\27[1mprovider    model                  context\27[0m\r\nclinepass   cline-pass/deepseek    1M\r\nanthropic   claude-sonnet-4        200K\r\nclinepass   cline-pass/deepseek    1M\r\n")
+  eq(#pm, 2); eq(pm[1], "clinepass/cline-pass/deepseek"); eq(pm[2], "anthropic/claude-sonnet-4"); eq(pe, nil)
+  local bad_pm, bad_pe = pi.parse_models("no header here")
+  eq(bad_pm, nil); assert(bad_pe:find("no header"))
+  local empty_pm, empty_pe = pi.parse_models("")
+  eq(empty_pm, nil); eq(empty_pe, "pi listed no models")
+
+  local opencode = require("mico.agents.opencode")
+  local om, oe = opencode.parse_models("\27[32manthropic/claude-test\27[0m\r\n  clinepass/glm-test  \r\nanthropic/claude-test\r\njunk line\r\n")
+  eq(#om, 2); eq(om[1], "anthropic/claude-test"); eq(om[2], "clinepass/glm-test"); eq(oe, nil)
+  local bad_om, bad_oe = opencode.parse_models("no slashes")
+  eq(bad_om, nil); eq(bad_oe, "opencode listed no models")
+
+  local codex = require("mico.agents.codex")
+  local cm, ce = codex.parse_models('{"models":[{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-5","visibility":"list"},{"slug":"gpt-5","visibility":"list"}]}')
+  eq(#cm, 1); eq(cm[1], "gpt-5"); eq(ce, nil)
+  local cm_all = codex.parse_models('{"models":[{"slug":"gpt-hidden","visibility":"hide"}]}')
+  eq(#cm_all, 1); eq(cm_all[1], "gpt-hidden")
+  local bad_cm, bad_ce = codex.parse_models("{}")
+  eq(bad_cm, nil); assert(bad_ce:find("unrecognized"))
+
+  local claude = require("mico.agents.claude")
+  local clm = claude.parse_models('{"catalog":{"config":{"models":[{"id":"claude-opus-5","short_name":"Opus","section":"main"},{"id":"claude-sonnet-5","short_name":"Sonnet","section":"main"},{"id":"claude-old","short_name":"Old","section":"deprecated"}]}}}')
+  eq(#clm, 4); eq(clm[1], "opus"); eq(clm[2], "sonnet"); eq(clm[3], "claude-opus-5"); eq(clm[4], "claude-sonnet-5")
+  eq(claude.parse_models("{}"), nil)
+end)
+
+test("models: subproviders and filter", function()
+  local models = require("mico.models")
+  local ids = { "anthropic/claude-a", "clinepass/glm-1", "clinepass/glm-2", "anthropic/claude-b" }
+  local subs = models.subproviders(ids)
+  eq(#subs, 2); eq(subs[1].name, "anthropic"); eq(subs[1].count, 2); eq(subs[2].name, "clinepass"); eq(subs[2].count, 2)
+
+  local f1, i1 = models.filter(ids, "CLINEPASS", "glm-2")
+  eq(#f1, 1); eq(f1[1], "clinepass/glm-2"); eq(i1.provider_missing, nil); eq(i1.provider_ignored, nil)
+
+  local f2, i2 = models.filter(ids, "missing")
+  eq(#f2, 0); eq(i2.provider_missing, true); eq(#i2.subproviders, 2)
+
+  local flat, i3 = models.filter({ "opus", "sonnet", "claude-opus-5" }, "anthropic", "opus")
+  eq(#flat, 2); eq(flat[1], "opus"); eq(flat[2], "claude-opus-5"); eq(i3.provider_ignored, true)
+end)
+
+test("worker: reload preserves live tasks and rejects broken maps", function()
+  local config = require("mico.config")
+  local worker = require("mico.worker")
+  local builtins = config.builtin_agents()
+  assert(builtins.opencode and builtins.pi and builtins.codex and builtins.claude)
+  local w = mico.spawn("sh", { prompt = "sleep 0.2; echo still-alive" })
+  local ok = pcall(worker.reload, {
+    good = { command = function() return { argv = { "echo", "ok" } } end },
+    broken = {},
+  })
+  assert(not ok)
+  assert(worker.profile("sh") ~= nil, "existing profiles kept on failed reload")
+  worker.reload({
+    sh = worker.profile("sh"),
+    helper = { command = function(o) return { argv = { "echo", o.prompt } } end },
+  })
+  assert(worker.profile("helper") ~= nil)
+  assert(worker.live[w.id] == w, "live worker preserved across reload")
+  local r = w:wait()
+  eq(r.status, "succeeded"); assert(r.text:find("still%-alive"))
+  worker.reload({ sh = worker.profile("sh") })
+end)
+
+test("changes: peek is non-destructive and since cleans up", function()
+  local changes = require("mico.changes")
+  local util = require("mico.util")
+  local dir = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-peek-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  local function git(...)
+    local argv = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t" }
+    for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+    local r = mico.exec(argv)
+    assert(r.ok, r.stderr)
+    return r
+  end
+  git("init", "-q")
+  util.write_file(dir .. "/a.txt", "before\n")
+  git("add", "a.txt")
+  git("commit", "-qm", "init")
+
+  local snap = changes.snapshot(dir)
+  assert(snap and core.stat(snap.tmp))
+
+  local s0, d0 = changes.peek(snap)
+  eq(s0, "no files changed"); eq(d0, nil)
+
+  util.write_file(dir .. "/a.txt", "edited1\n")
+  local s1, d1 = changes.peek(snap)
+  eq(s1, "1 file, +1 -1"); assert(d1:find("+edited1"))
+  assert(core.stat(snap.tmp), "peek must keep snapshot temp dir")
+
+  util.write_file(dir .. "/b.txt", "added\n")
+  local s2, d2 = changes.peek(snap)
+  eq(s2, "2 files, +2 -1"); assert(d2:find("b%.txt"))
+  assert(core.stat(snap.tmp), "second peek must keep snapshot temp dir")
+
+  local s3, d3 = changes.since(snap)
+  eq(s3, "2 files, +2 -1"); assert(d3:find("b%.txt"))
+  eq(core.stat(snap.tmp), nil)
+  eq(changes.peek(snap), nil)
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(dir)
+end)
+
+test("parser activity: pi, claude, codex, opencode", function()
+  local function collect(agent, lines)
+    local p, r, evs = require("mico.agents." .. agent), {}, {}
+    local function emit(ev) evs[#evs + 1] = ev end
+    for _, l in ipairs(lines) do p.on_line(l, r, emit) end
+    return r, evs
+  end
+
+  local _, pev = collect("pi", {
+    '{"type":"tool_execution_start","toolCallId":"p1","toolName":"read","args":{"path":"a.lua"}}',
+    '{"type":"tool_execution_end","toolCallId":"p1","toolName":"read","isError":false}',
+    '{"type":"tool_execution_start","toolCallId":"p2","toolName":"edit","args":{"path":"b.lua"}}',
+    '{"type":"tool_execution_end","toolCallId":"p2","toolName":"edit","isError":true}',
+    '{"type":"tool_execution_start","toolCallId":"p3","toolName":"bash","args":{"command":"ls"}}',
+    '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}}',
+  })
+  eq(#pev, 6)
+  eq(pev[1].kind, "read"); eq(pev[1].detail, "a.lua"); eq(pev[1].status, "running")
+  eq(pev[2].id, "p1"); eq(pev[2].status, "done")
+  eq(pev[3].kind, "edit"); eq(pev[4].status, "error")
+  eq(pev[5].kind, "cmd"); eq(pev[5].detail, "ls")
+  eq(pev[6].kind, "text"); eq(pev[6].detail, "done")
+
+  local _, cev = collect("claude", {
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Edit","input":{"file_path":"x.lua"}},{"type":"tool_use","id":"c2","name":"Bash","input":{"command":"pwd"}},{"type":"tool_use","id":"c3","name":"Grep","input":{"pattern":"foo"}},{"type":"text","text":"ok"}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","is_error":false},{"type":"tool_result","tool_use_id":"c2","is_error":true}]}}',
+  })
+  eq(#cev, 6)
+  eq(cev[1].kind, "edit"); eq(cev[1].detail, "x.lua"); eq(cev[1].status, "running")
+  eq(cev[2].kind, "cmd"); eq(cev[2].detail, "pwd")
+  eq(cev[3].kind, "read"); eq(cev[3].detail, "foo")
+  eq(cev[4].kind, "text"); eq(cev[4].detail, "ok")
+  eq(cev[5].id, "c1"); eq(cev[5].status, "done")
+  eq(cev[6].id, "c2"); eq(cev[6].status, "error")
+
+  local _, xev = collect("codex", {
+    '{"type":"item.started","item":{"id":"x1","type":"command_execution","command":"git status"}}',
+    '{"type":"item.completed","item":{"id":"x1","type":"command_execution","command":"git status","status":"completed"}}',
+    '{"type":"item.completed","item":{"id":"x2","type":"file_change","changes":[{"path":"f1.lua"},{"path":"f2.lua"}],"status":"failed"}}',
+    '{"type":"item.completed","item":{"id":"x3","type":"agent_message","text":"finished"}}',
+  })
+  eq(#xev, 4)
+  eq(xev[1].kind, "cmd"); eq(xev[1].status, "running"); eq(xev[1].detail, "git status")
+  eq(xev[2].status, "done")
+  eq(xev[3].kind, "edit"); eq(xev[3].detail, "f1.lua, f2.lua"); eq(xev[3].status, "error")
+  eq(xev[4].kind, "text"); eq(xev[4].detail, "finished")
+
+  local _, oev = collect("opencode", {
+    '{"type":"tool_use","part":{"callID":"o1","tool":"write","state":{"status":"running","input":{"filePath":"out.txt"}}}}',
+    '{"type":"tool_use","part":{"callID":"o1","tool":"write","state":{"status":"completed","input":{"filePath":"out.txt"}}}}',
+    '{"type":"tool_use","part":{"id":"o2","tool":"bash","state":{"status":"error","input":{"command":"false"}}}}',
+    '{"type":"text","part":{"text":"all good"}}',
+  })
+  eq(#oev, 4)
+  eq(oev[1].kind, "edit"); eq(oev[1].detail, "out.txt"); eq(oev[1].status, "running")
+  eq(oev[2].status, "done")
+  eq(oev[3].kind, "cmd"); eq(oev[3].status, "error"); eq(oev[3].detail, "false")
+  eq(oev[4].kind, "text"); eq(oev[4].detail, "all good")
+end)
 
 print(count .. " tests ok")

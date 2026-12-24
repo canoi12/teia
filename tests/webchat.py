@@ -11,8 +11,24 @@ def put(path, s, mode=0o644):
     os.chmod(path, mode)
 put(P + "/a.txt", "file content\n")
 put(P + "/bin/opencode", """#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'anthropic/claude-test\\nclinepass/glm-test\\n'
+  exit 0
+fi
 for a; do p=$a; done
-case "$p" in *SLEEP*) echo $$ > "$PIDFILE"; exec sleep 30;; *EDIT*) echo ok > edited.txt;; esac
+case "$p" in
+  *SLEEP*) echo $$ > "$PIDFILE"; exec sleep 30;;
+  *LIVE*)
+    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"running","input":{"filePath":"edited.txt"}}}}'
+    echo live-edit > edited.txt
+    while [ ! -f "$PIDFILE.go" ]; do sleep 0.05; done
+    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"}}}}'
+    ;;
+  *EDIT*)
+    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"e1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"}}}}'
+    echo ok > edited.txt
+    ;;
+esac
 echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
 """, 0o755)
 
@@ -39,7 +55,7 @@ class H(http.server.BaseHTTPRequestHandler):
             for d in out:
                 if d is None: stall.wait(30); continue
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d}]}).encode() + b"\n\n"); self.wfile.flush()
-            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}]}).encode() + b"\n\ndata: [DONE]\n\n")
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": 1200, "completion_tokens": 50}}).encode() + b"\n\ndata: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError): pass
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
@@ -302,6 +318,8 @@ try:
         # Tasks of others are not visible, by id or by continuing them.
         t = req("/api/state")[1]["tasks"][-1]["id"]
         check("done by the worker" in call(a, "read_task", id=t) and "not found" in call(b, "read_task", id=t), "tasks of its own")
+        la, lb = call(a, "list_tasks"), call(b, "list_tasks")
+        check("#%d" % t in la and "#%d" % t not in lb and lb == "(no tasks)", (la, lb))
         link(b, two, True)
         check("not found" in call(b, "delegate", tasks=[{"prompt": "x", "continue_task": t}]), "sessions of its own")
         link(a, two, False)
@@ -373,7 +391,7 @@ try:
         check("error" in call(a, "delete_own_file", path="@me/soul.md"), "not the soul")
         # Conversations of a bot are only its own, and the terminal does not pick them up.
         titles = [x["title"] for x in req("/api/bots/%d/chats" % a)[1]["chats"]]
-        check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 3, titles)
+        check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 4, titles)
         check("hello" not in [x["title"] for x in req("/api/workspaces/1/projects/%d/chats" % one)[1]["chats"]], "not of the project")
         req("/api/workspaces/1/layout", {"items": {"chat:%d" % c: {"open": True}, "bot:%d" % a: {"x": 1}}})
         l = req("/api/workspaces/1/layout")[1]
@@ -419,6 +437,10 @@ try:
         v = finish(c); check("changes in the repository meanwhile: 1 file, +1 -1" in v["items"][1]["result"], v["items"][1])
         edit = last(); d = req("/api/tasks/%d" % edit["id"])[1]
         check(edit["changes"] == "1 file, +1 -1" and "-before\n+ok\n" in d["diff"] and "not committed" not in d["diff"], d)
+        check([(a["kind"], a["title"], a["status"]) for a in d["activity"]] == [("edit", "edit", "done"), ("text", "response", "done")], d)
+        check(d["activity"][0]["detail"] == "edited.txt" and d["activity"][1]["detail"] == "done by the worker", d)
+        diff_res = finish(send(tool("read_task", id=edit["id"], section="diff"), c))["items"][-2]["result"]
+        check("1 file, +1 -1" in diff_res and "-before\n+ok\n" in diff_res, diff_res)
         check((git("status", "--porcelain").replace(" M edited.txt\n", ""), git("count-objects")) == before and temporary() == left, "leaves no traces")
         # Again, from the page: no question, in the same conversation, whose model is told.
         s, r = act(edit["id"], "repeat"); check(s == 200, r); t = ended(r["id"])
@@ -443,6 +465,25 @@ try:
         check(act(slow["id"], "cancel")[0] == 200, "cancel"); v = finish(c)
         check("cancelled by the user" in v["items"][1]["result"] and "done by the worker" in v["items"][1]["result"], v["items"][1])
         check(not alive(pid) and task(slow["id"])["status"] == "cancelled" and act(slow["id"], "cancel")[0] == 409, "stopped")
+        # Live activity and live non-destructive diff while a worker is still running.
+        c_live = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "LIVE", "mode": "edit", "cwd": P + "/repo"}]), c)
+        v = until(c_live, lambda v: v.get("approval"), "approval")
+        req("/api/chats/%d/approve" % c_live, {"approval": v["approval"]["id"], "allow": True})
+        d, live_t = {}, None
+        for _ in range(200):
+            live_t = next((t for t in reversed(req("/api/state")[1]["tasks"]) if t["prompt"] == "LIVE"), None)
+            if live_t:
+                d = req("/api/tasks/%d" % live_t["id"])[1]
+                if d.get("live_diff") and d.get("activity"): break
+            time.sleep(0.05)
+        check(live_t and d.get("status") == "running" and d.get("live_diff") is True and d.get("changes") == "1 file, +1 -1", d)
+        check("+live-edit\n" in d.get("diff", ""), d)
+        check(d["activity"][0]["kind"] == "edit" and d["activity"][0]["status"] == "running" and d["activity"][0]["detail"] == "edited.txt", d)
+        put(PIDFILE + ".go", "1")
+        finish(c_live); os.remove(PIDFILE + ".go")
+        d = req("/api/tasks/%d" % live_t["id"])[1]
+        check(d["status"] == "succeeded" and not d.get("live_diff") and "+live-edit\n" in d["diff"], d)
+        check([(a["kind"], a["status"]) for a in d["activity"]] == [("edit", "done"), ("text", "done")], d)
         # A silent agent is noticed, on the board and in the conversation.
         other, op, otoken = start()
         try:
@@ -481,6 +522,32 @@ try:
             if not r["loading"]: break
             time.sleep(0.05)
         check("fake/m1" in r["models"] and "fake/m2" in r["models"], r)
+        check(any(p["name"] == "fake" for p in r["providers"]), r)
+        check(any(a["name"] == "opencode" for a in r["agents"]), r)
+        for _ in range(100):
+            ar = req("/api/agents/opencode/models")[1]
+            if not ar.get("loading"): break
+            time.sleep(0.05)
+        check(ar["listable"] and ar["models"] == ["anthropic/claude-test", "clinepass/glm-test"], ar)
+        check(ar["providers"] == [{"name": "anthropic", "count": 1}, {"name": "clinepass", "count": 1}], ar)
+        check(req("/api/agents/nope/models")[0] == 404, "unknown agent")
+
+    @test
+    def delegation_preference_and_usage():
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "delegate_agent": "nope"})[0] == 400, "unknown delegate_agent")
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "delegate_model": "m"})[0] == 400, "delegate_model without agent")
+        id = send("hi", delegate_agent="opencode", delegate_model="clinepass/glm-test")
+        v = finish(id)
+        check(v["delegate_agent"] == "opencode" and v["delegate_model"] == "clinepass/glm-test", v)
+        check(v["usage"] == {"input": 1200, "output": 50}, v)
+        check("Preferred delegation agent for this conversation: opencode (model: clinepass/glm-test)" in requests[-1]["messages"][0]["content"], requests[-1])
+        v = finish(send(tool("delegate", tasks=[{"prompt": "hi"}]), id))
+        tool_item = [i for i in v["items"] if i["role"] == "tool"][-1]
+        check("done by the worker" in tool_item["result"], v)
+        t = req("/api/state")[1]["tasks"][-1]
+        check(t["chat_id"] == id and t["agent"] == "opencode" and t["model"] == "clinepass/glm-test", t)
+        v = finish(send("clear", id, delegate_agent=""))
+        check(v.get("delegate_agent") is None and v.get("delegate_model") is None, v)
 
     @test
     def ctrl_c_stops_the_workers():

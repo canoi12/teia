@@ -1,9 +1,62 @@
 -- Claude Code: claude -p --output-format stream-json
 local core = require("mico.core")
+local util = require("mico.util")
+
+local function parse_models(text)
+  local d = core.json_decode(text or "")
+  if type(d) ~= "table" or type(d.catalog) ~= "table" or type(d.catalog.config) ~= "table"
+    or type(d.catalog.config.models) ~= "table" then
+    return nil
+  end
+  local seen, out = {}, {}
+  for _, m in ipairs(d.catalog.config.models) do
+    if type(m) == "table" and m.section == "main" and type(m.short_name) == "string" and m.short_name ~= "" then
+      local alias = m.short_name:lower()
+      if not seen[alias] then
+        seen[alias] = true
+        out[#out + 1] = alias
+      end
+    end
+  end
+  for _, m in ipairs(d.catalog.config.models) do
+    if type(m) == "table" and type(m.id) == "string" and m.id ~= "" and m.section ~= "deprecated" then
+      if not seen[m.id] then
+        seen[m.id] = true
+        out[#out + 1] = m.id
+      end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
+local function models()
+  local cfg_dir = os.getenv("CLAUDE_CONFIG_DIR")
+  if not cfg_dir or cfg_dir == "" then cfg_dir = (os.getenv("HOME") or "") .. "/.claude" end
+  local dir = cfg_dir .. "/cache/model-catalog"
+  local best_ts, best_ids = -1, nil
+  for _, e in ipairs(core.scandir(dir) or {}) do
+    if e.type == "file" and e.name:match("%-cc%.json$")
+      and not e.name:match("%.badges%.json$") and not e.name:match("%-ccd%.json$")
+      and not e.name:match("^published%-") then
+      local raw = util.read_file(dir .. "/" .. e.name, 2 * 1024 * 1024)
+      if raw then
+        local d = core.json_decode(raw)
+        local ts = type(d) == "table" and tonumber(d.fetchedAt) or 0
+        local ids = parse_models(raw)
+        if ids and ts > best_ts then
+          best_ts, best_ids = ts, ids
+        end
+      end
+    end
+  end
+  return best_ids or { "opus", "sonnet", "haiku" }
+end
 
 return {
   bin = "claude",
   description = "Claude Code; good at complex code, review and investigation",
+  parse_models = parse_models,
+  models = models,
   command = function(o)
     local argv = { "claude", "-p", "--output-format", "stream-json", "--verbose" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
@@ -17,11 +70,32 @@ return {
     if o.max_cost_usd then add("--max-budget-usd", tostring(o.max_cost_usd)) end
     return { argv = argv, stdin = o.prompt }
   end,
-  on_line = function(line, r)
+  on_line = function(line, r, emit)
     local ev = core.json_decode(line)
     if type(ev) ~= "table" then return end
     if type(ev.session_id) == "string" then r.session_id = ev.session_id end
-    if ev.type == "result" then
+    if emit and ev.type == "assistant" and type(ev.message) == "table" and type(ev.message.content) == "table" then
+      for _, b in ipairs(ev.message.content) do
+        if type(b) == "table" then
+          if b.type == "tool_use" then
+            local name = type(b.name) == "string" and b.name or "tool"
+            local kind = (name == "Edit" or name == "Write" or name == "MultiEdit" or name == "NotebookEdit") and "edit"
+              or name == "Bash" and "cmd" or "read"
+            local inp = type(b.input) == "table" and b.input or {}
+            local detail = inp.file_path or inp.path or inp.command or inp.pattern
+            emit({ id = b.id, kind = kind, title = name, detail = detail, status = "running" })
+          elseif b.type == "text" and type(b.text) == "string" and b.text ~= "" then
+            emit({ kind = "text", title = "response", detail = b.text, status = "done" })
+          end
+        end
+      end
+    elseif emit and ev.type == "user" and type(ev.message) == "table" and type(ev.message.content) == "table" then
+      for _, b in ipairs(ev.message.content) do
+        if type(b) == "table" and b.type == "tool_result" and b.tool_use_id then
+          emit({ id = b.tool_use_id, status = b.is_error and "error" or "done" })
+        end
+      end
+    elseif ev.type == "result" then
       if type(ev.result) == "string" then r.text = ev.result end
       r.cost_usd = tonumber(ev.total_cost_usd)
       if type(ev.usage) == "table" then

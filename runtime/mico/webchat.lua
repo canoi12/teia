@@ -7,6 +7,7 @@ local core = require("mico.core")
 local delegation = require("mico.delegation")
 local future = require("mico.future")
 local llm = require("mico.llm")
+local models_mod = require("mico.models")
 local store = require("mico.store")
 local Turn = require("mico.turn")
 local util = require("mico.util")
@@ -291,7 +292,9 @@ end
 function M.view(id, rev)
   local c, t = chat(id), turns[id]
   local now = store.chat_rev(id)
-  local out = { id = id, project = c.project, bot = c.bot, model = c.model, rev = now, busy = t ~= nil and t.busy }
+  local u = (t and t.session and t.session.usage) or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out }) or nil
+  local out = { id = id, project = c.project, bot = c.bot, model = c.model,
+    delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now, busy = t ~= nil and t.busy }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
     out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
@@ -342,11 +345,33 @@ end
 -- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
 -- A conversation without a workspace joins the one it is used from.
 -- place = { workspace, project } or { bot }
-function M.send(id, place, text, ref)
+function M.send(id, place, text, ref, opts)
+  opts = opts or {}
   if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
+  if opts.delegate_agent ~= nil and type(opts.delegate_agent) ~= "string" then refuse(400, "delegate_agent must be a string") end
+  if opts.delegate_model ~= nil and type(opts.delegate_model) ~= "string" then refuse(400, "delegate_model must be a string") end
   local c = id and chat(id)
+  local da, dm
+  if opts.delegate_agent ~= nil then
+    da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
+    if not da then
+      dm = nil
+    else
+      dm = (opts.delegate_model ~= nil and opts.delegate_model ~= "") and opts.delegate_model
+        or (opts.delegate_model == "" and nil or (c and c.delegate_agent == da and c.delegate_model or nil))
+    end
+  else
+    da = c and c.delegate_agent or nil
+    if opts.delegate_model ~= nil then
+      dm = opts.delegate_model ~= "" and opts.delegate_model or nil
+    else
+      dm = c and c.delegate_model or nil
+    end
+  end
+  if da and not worker.profile(da) then refuse(400, "unknown agent: " .. da) end
+  if dm and not da then refuse(400, "choose an agent before setting a delegation model") end
   local b = place.bot and bot(place.bot)
   if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
   local workspace_id = b and b.workspace or place.workspace
@@ -357,9 +382,11 @@ function M.send(id, place, text, ref)
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   local provider = model(ref or c and c.model or b and b.model)
   run = run or store.begin_run("ui")
-  local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b })
+  local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b,
+    delegate_agent = da, delegate_model = dm })
   if joins then store.set_chat_workspace(id, workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
+  if da ~= (c and c.delegate_agent) or dm ~= (c and c.delegate_model) then session:set_delegate(da, dm) end
   id = session.chat_id
   local before = #session.messages
   local t = { turn = Turn.new(), session = session, cwd = cwd, busy = true, text = {}, log = {}, at = -1 }
@@ -444,7 +471,8 @@ end
 -- Models of every provider that is ready. Fetched in the background and kept for a while; the page asks again.
 local MODELS_MS = 600000
 local models, pending, fetched
-function M.models()
+function M.models(refresh)
+  if refresh and pending == 0 then models = nil end
   if not models or pending == 0 and core.hrtime() - fetched > MODELS_MS then
     models, pending, fetched = core.json_array(), 0, core.hrtime()
     for _, p in ipairs(config.providers()) do
@@ -458,7 +486,44 @@ function M.models()
       end
     end
   end
-  return { models = models, loading = pending > 0 }
+  local ov = models_mod.overview()
+  return { models = models, loading = pending > 0, providers = core.json_array(ov.providers), agents = core.json_array(ov.agents) }
+end
+
+local agent_pending = {}
+function M.agent_models(name, refresh)
+  local profile = worker.profile(name)
+  if not profile then refuse(404, "unknown agent: " .. name) end
+  local state = agent_pending[name]
+  if not state or (refresh and not state.pending) then
+    state = { pending = true }
+    agent_pending[name] = state
+    future.go(function()
+      return models_mod.of_agent(name, { refresh = refresh == true })
+    end):on_done(function(f)
+      state.pending = false
+      if not f.value[1] then
+        state.err = f.value[2]
+      else
+        state.ids, state.meta, state.extra = f.value[2], f.value[3], f.value[4]
+      end
+    end)
+  end
+  if state.pending then
+    return { agent = name, models = core.json_array(), providers = core.json_array(),
+      default = profile.defaults and profile.defaults.model, listable = true, loading = true }
+  end
+  agent_pending[name] = nil
+  if state.err then refuse(400, tostring(state.err)) end
+  if not state.ids then
+    if state.extra then
+      return { agent = name, models = core.json_array(), providers = core.json_array(),
+        default = state.extra.default, listable = false, loading = false }
+    end
+    refuse(400, tostring(state.meta))
+  end
+  return { agent = name, models = core.json_array(state.ids), providers = core.json_array(models_mod.subproviders(state.ids)),
+    default = state.meta.default, listable = true, loading = false }
 end
 
 return M
