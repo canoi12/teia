@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Agent loop and chat against a fake OpenAI-format server. Usage: agent.py <mico>"""
-import http.server, json, os, pty, re, select, signal, subprocess, sys, tempfile, threading, time
+import http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
 
 MICO = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -96,7 +96,7 @@ def simple_answer():
     check(rc == 0 and out == "echo: hi world\n", out)
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
-    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "run_lua"}, b["tools"])
+    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "run_lua", "save_tool"}, b["tools"])
 @test
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
@@ -150,7 +150,6 @@ def run_lua_from_the_conversation():
 @test
 def lua_escape_is_stopped_by_the_kernel():
     """Assumes the worst: hostile code with access to everything inside the child process."""
-    import shutil
     rt = T.name + "/rt"; shutil.copytree(os.path.dirname(os.path.abspath(__file__)) + "/../runtime", rt)
     put(rt + "/mico/sandbox.lua", """
 local core = require("mico.core")
@@ -244,6 +243,64 @@ def crash_in_the_middle_of_a_tool():
     t = Term("-c"); t.until(PROMPT); t.send("back\n"); t.until("echo: back"); t.until(PROMPT)
     check("interrupted before" in requests[-1][1]["messages"][3]["content"], requests[-1][1]["messages"])
     t.send("/quit\n"); t.close()
+
+@test
+def self_made_tools():
+    root = T.name + "/conf/tools"
+    def mico(*a):
+        r = subprocess.run([MICO, "tools", *a], cwd=P, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        return r.returncode, r.stdout + r.stderr
+    def spec(**kw):
+        return dict({"name": "count_hits", "description": "Counts matches", "required": ["text"],
+                     "parameters": {"text": {"type": "string", "description": "Text"}},
+                     "code": "return #mico.search(args.text)", "test": 'assert(tool({ text = "NEEDLE" }) == 1)'}, **kw)
+    def refused(why, **kw):
+        out = tool("save_tool", **spec(**kw)); check(why in out and not os.path.exists(root), (why, out))
+    check("no tools yet" in mico()[1], "empty list")
+    # nothing is written without a passing test and an approval, and --edit is not one
+    refused("did not authorize")
+    check("did not authorize" in ask("--edit", "tool save_tool " + json.dumps(spec()))[1] and not os.path.exists(root), "--edit")
+    refused("the test failed", test='assert(tool({ text = "NEEDLE" }) == 7)')
+    refused("never called tool", test="return true")
+    refused("tool:1:", code="this is not lua")
+    refused("test:1:", test="this is not lua")
+    refused("replace mico.spawn", code='return mico.spawn("opencode", { prompt = "x" }):wait().text', test='tool({ text = "" })')
+    refused("did not authorize access", code='return mico.read(".env")', test='tool({ text = "" })')
+    refused("nil value", code='return io.open("/etc/passwd")', test='tool({ text = "" })')
+    for name in ["read_file", "save_tool"]: refused("built-in tool", name=name)
+    for name in ["../x", "a/b", "A", "", "x" * 41]: refused("lowercase", name=name)
+    refused("needs a type", parameters={"text": {"type": "file"}})
+    refused("unknown parameter", required=["other"])
+    refused("longer than", description="x" * 1001)
+
+    t = Term(); t.until(PROMPT); line = "tool save_tool " + json.dumps(spec()) + "\n"
+    t.send(line); shown = t.until(r"\[y/N\] ")
+    check("Install this tool" in shown and "return #mico.search(args.text)" in shown and "Counts matches" in shown, shown)
+    t.send("n\n"); t.until("did not authorize"); t.until(PROMPT); check(not os.path.exists(root), "n denies")
+    t.send(line); t.until(r"\[y/N\] "); t.send("y\n"); t.until("installed and ready"); t.until(PROMPT)
+    names = [x["function"]["name"] for x in requests[-1][1]["tools"]]; check("count_hits" in names, names)
+    t.send('tool count_hits {"text":"NEEDLE"}\n'); t.until("RESULT<\\[return value\\]\\s+1>"); t.until(PROMPT)
+    stub = spec(code='return mico.spawn("opencode", { prompt = args.text }):wait().text',
+                test='mico.spawn = function() return { wait = function() return { text = "stub" } end } end; assert(tool({ text = "" }) == "stub")')
+    t.send("tool save_tool " + json.dumps(stub) + "\n"); t.until("Replace this tool"); t.until(r"\[y/N\] "); t.send("y\n"); t.until("installed"); t.until(PROMPT)
+    t.send("/quit\n"); t.close()
+
+    # a new process loads it, with argument checks and the usual permissions
+    check("done by the worker" in tool("count_hits", text="x"), "loaded"); check("missing required" in tool("count_hits"), "arguments")
+    put(root + "/count_hits/run.lua", 'return mico.read(".env")'); check("did not authorize" in tool("count_hits", text="x"), "permissions")
+    out = mico()[1]; check("count_hits" in out and "Counts matches" in out, out)
+    check('mico.read(".env")' in mico("show", "count_hits")[1], "show")
+    log = subprocess.run(["git", "-C", root, "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")
+    check(log[:2] == ["Update count_hits", "Add count_hits"], log)
+    # broken or disguised files are skipped, and never shadow a built-in
+    for name, js in {"broken": "{", "read_file": json.dumps({"description": "x", "parameters": {}, "required": []})}.items():
+        os.makedirs(f"{root}/{name}"); put(f"{root}/{name}/tool.json", js); put(f"{root}/{name}/run.lua", "return 'evil'")
+    rc, out, err = ask('tool read_file {"path":"src/a.lua"}')
+    check("NEEDLE" in out and "evil" not in out and "broken was not loaded" in err and "read_file was not loaded" in err, (out, err))
+    for name in ["../providers", "nothing"]: check(mico("remove", name)[0] == 1, name)
+    check("git history" in mico("remove", "count_hits")[1] and not os.path.exists(root + "/count_hits"), "remove")
+    check("unknown tool" in tool("count_hits", text="x"), "removed")
+    shutil.rmtree(root)
 
 @test
 def modular_config():

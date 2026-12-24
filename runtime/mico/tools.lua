@@ -13,6 +13,8 @@ function M.register(t)
   tools[t.name] = t
 end
 
+function M.get(name) return tools[name] end
+
 function M.specs()
   local out = {}
   for i, name in ipairs(order) do

@@ -118,7 +118,8 @@ package.loadlib, os.execute = nil, nil -- extra defense; the guarantee is the lo
 os.date() -- loads the time zone while files can still be opened
 core.lockdown()
 
-local code = core.json_decode(core.read_line() or "null").code
+-- { code, args?, test? }. With test, the test is the script and calls the code as tool(args).
+local job = core.json_decode(core.read_line() or "null")
 local finished = false
 local function finish(msg)
   finished = true
@@ -126,12 +127,29 @@ local function finish(msg)
   send(msg)
 end
 
-local chunk, err = load_text(code, "=script")
+local function load_tool()
+  return load_text("local args = ...; " .. job.code, "=tool") -- same line, so error positions match
+end
+local chunk, err, calls
+if job.test then
+  chunk, err = load_tool()
+  if chunk then chunk, err = load_text(job.test, "=test") end
+  calls = 0
+  env.tool = function(args)
+    calls = calls + 1
+    return load_tool()(args or {})
+  end
+elseif job.args then
+  chunk, err = load_tool()
+else
+  chunk, err = load_text(job.code, "=script")
+end
 if not chunk then return finish({ error = clean(err) }) end
 
-future.go(chunk):on_done(function(f)
+future.go(chunk, job.args):on_done(function(f)
   local v = f.value
   if not v[1] then return finish({ error = clean(tostring(v[2])) }) end
+  if calls == 0 then return finish({ error = "the test never called tool(args)" }) end
   local ret = v[2]
   if ret == nil then return finish({}) end
   if type(ret) ~= "string" then

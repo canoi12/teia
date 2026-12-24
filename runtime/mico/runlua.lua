@@ -16,8 +16,11 @@ local function str(v, name, optional)
   error(name .. " must be a string", 0)
 end
 
+-- job = { code, args = table?, test = string?, timeout = seconds? }; see sandbox.lua.
 -- Returns { ok, output, value, error }.
-function M.run(code, ctx)
+function M.run(job, ctx)
+  if type(job) == "string" then job = { code = job } end
+  local limit = job.timeout or TIMEOUT
   local done = future.new()
   local out, out_size, spawned, requests = {}, 0, 0, 0
   local workers, proc, closed = {}, nil, false
@@ -57,6 +60,7 @@ function M.run(code, ctx)
     return core.json_array(list)
   end
   function methods.spawn(a)
+    if job.test then error("tests cannot start agents; replace mico.spawn with a stub", 0) end
     if spawned >= MAX_SPAWNS then error(("limit of %d workers per script"):format(MAX_SPAWNS), 0) end
     spawned = spawned + 1
     local o = delegation.plan(a, ctx)
@@ -114,12 +118,12 @@ function M.run(code, ctx)
     argv = { "/proc/self/exe", "--sandbox" }, stdin = true, clean_env = true, cwd = "/",
     env = { TZ = os.getenv("TZ"), MICO_RUNTIME = os.getenv("MICO_RUNTIME"),
       ASAN_OPTIONS = os.getenv("ASAN_OPTIONS") and "detect_leaks=0" },
-    timeout_ms = TIMEOUT * 1000,
+    timeout_ms = limit * 1000,
     on_stdout = on_out,
     on_stderr = function(s) stderr = (stderr .. s):sub(-2000) end,
     on_exit = function(exit, signal, reason)
       if closed then return end
-      local why = reason == "timeout" and ("the script ran for more than %d minutes"):format(TIMEOUT / 60)
+      local why = reason == "timeout" and ("the script ran for more than %d seconds"):format(limit)
         or reason and "stopped: " .. reason
         or (signal == 24 or signal == 9) and "the script used too much CPU (infinite loop?)"
         or "the isolated process ended early" .. (stderr ~= "" and ": " .. stderr or (" (code %d, signal %d)"):format(exit, signal))
@@ -127,11 +131,26 @@ function M.run(code, ctx)
     end,
   })
   if not proc then return { error = err, output = "" } end
-  proc:write(core.json_encode({ code = util.utf8(code) }) .. "\n")
+  proc:write(core.json_encode({ code = util.utf8(job.code), args = job.args, test = job.test and util.utf8(job.test) }) .. "\n")
   local off = ctx.turn:on_cancel(function() finish({ error = "cancelled by the user" }) end)
   done:wait_done()
   off()
   return done.value
+end
+
+-- What the model sees of a result. Raises on failure.
+function M.text(r)
+  local parts = {}
+  if r.output ~= "" then parts[#parts + 1] = r.output end
+  if r.value then
+    local v, was_cut = util.cut(r.value, 24000)
+    parts[#parts + 1] = "[return value]\n" .. v .. (was_cut and "\n[cut]" or "")
+  end
+  if not r.ok then
+    parts[#parts + 1] = r.error
+    error(table.concat(parts, "\n"), 0)
+  end
+  return #parts > 0 and table.concat(parts, "\n") or "(the script finished without printing anything)"
 end
 
 return M

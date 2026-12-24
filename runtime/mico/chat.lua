@@ -5,6 +5,7 @@ local core = require("mico.core")
 local future = require("mico.future")
 local store = require("mico.store")
 local Turn = require("mico.turn")
+local tools_user = require("mico.tools_user")
 local util = require("mico.util")
 
 local M = {}
@@ -140,6 +141,7 @@ function M.chat(args)
   end
   provider = provider or config.model(ref)
   if resume and not chat then ui.info("no previous conversation in this directory; starting a new one") end
+  tools_user.load_all(function(s) ui.info("! " .. s) end)
   local session = agent.new({ provider = provider, cwd = cwd, resume = chat })
   interrupts()
   ui.info(("mico %s - %s - %s%s"):format(core.version, provider.ref, cwd,
@@ -180,6 +182,7 @@ function M.ask(args)
   local prompt = table.concat(words, " ")
   if prompt == "" then error("usage: mico ask [-m provider/model] [--edit] \"question\"", 0) end
   local ui = make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
+  tools_user.load_all(function(s) ui.info("! " .. s) end)
   local session = agent.new({ provider = config.model(ref), cwd = core.cwd() })
   interrupts()
   return run_turn(session, prompt, ui) and 0 or 1

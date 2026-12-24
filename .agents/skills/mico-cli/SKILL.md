@@ -54,6 +54,12 @@ mico events <id>   # the agent's raw output; look here when the error is not cle
 Exit codes: `0` success, `1` error or no answer, `2` bad usage or configuration, `70` the script waits
 for something that never happens, `130` Ctrl-C. A script can also return its own code.
 
+## Self-made tools
+
+`mico tools` lists the tools mico wrote for itself, `mico tools show <name>` prints one, and
+`mico tools remove <name>` deletes it (only when the user asks). They are created in `mico chat`, where a
+person approves each one; `ask` always refuses to install them.
+
 ## Limits
 
 mico can run inside mico up to 3 levels. If you are an agent that mico started, do the task yourself

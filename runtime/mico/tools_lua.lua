@@ -1,6 +1,5 @@
 local runlua = require("mico.runlua")
 local tools = require("mico.tools")
-local util = require("mico.util")
 
 tools.register({
   name = "run_lua",
@@ -21,18 +20,5 @@ Example:
   for _, r in ipairs(mico.wait_all({ a, b })) do print(r.agent, r.ok and r.text or r.error) end]],
   parameters = { code = { type = "string", description = "Lua code" } },
   required = { "code" },
-  run = function(a, ctx)
-    local r = runlua.run(a.code, ctx)
-    local parts = {}
-    if r.output ~= "" then parts[#parts + 1] = r.output end
-    if r.value then
-      local v, was_cut = util.cut(r.value, 24000)
-      parts[#parts + 1] = "[return value]\n" .. v .. (was_cut and "\n[cut]" or "")
-    end
-    if not r.ok then
-      parts[#parts + 1] = r.error
-      error(table.concat(parts, "\n"), 0)
-    end
-    return #parts > 0 and table.concat(parts, "\n") or "(the script finished without printing anything)"
-  end,
+  run = function(a, ctx) return runlua.text(runlua.run(a.code, ctx)) end,
 })

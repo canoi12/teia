@@ -65,6 +65,9 @@ return {
 
 ## Tool
 
+If isolated Lua is enough (reading files, delegating, computing), no code change is needed: ask
+`mico chat` to create it with `save_tool`. The steps below are for tools that need the core.
+
 Tools are what the model inside mico can call. Add one only if `read_file`, `delegate` or `run_lua`
 cannot do the job: each tool costs context in every request.
 

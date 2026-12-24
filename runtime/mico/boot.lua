@@ -13,6 +13,7 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico providers              configured providers
        mico models <provider>      models the provider offers
        mico agents                 configured agents
+       mico tools [show|remove <name>]  tools mico wrote for itself
        mico script.lua [args...]   run an orchestration script
        mico -e 'code' [args...]    run code from the command line
        mico tasks [n]              list the latest tasks
@@ -107,6 +108,7 @@ return function(args)
     require("mico.tools_fs")
     require("mico.tools_agents")
     require("mico.tools_lua")
+    require("mico.tools_user")
     local fn = require("mico.chat")[first]
     return run_script(function() return fn(args) end, first, args)
   end
@@ -120,6 +122,9 @@ return function(args)
       core.stop(f.value[1] and 0 or 1)
     end)
     return
+  end
+  if first == "tools" then
+    return run_script(function() return require("mico.tools_user").command(args) end, first, args)
   end
   if commands[first] then
     local ok, err = pcall(commands[first], args)

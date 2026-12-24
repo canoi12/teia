@@ -34,6 +34,7 @@ In the chat, `/model provider/model` switches models mid-conversation and keeps 
 | `delegate` | Up to 8 parallel tasks for claude, opencode or codex |
 | `read_task` | Full answer of an earlier task |
 | `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
+| `save_tool` | The model turns a script into a tool of its own, kept for future conversations |
 
 The chat asks for approval before delegating an edit, working or reading outside the project, or
 reading a file that looks secret (`.env`, keys, credentials). Without a terminal, the answer is no.
@@ -53,6 +54,23 @@ delegating are requests to mico, under the same approvals as the other tools. Li
 
 It works on Linux x86-64 and ARM64. Where isolation is unavailable, the script does not run.
 
+### Self-made tools
+
+With `save_tool`, mico writes a tool together with a test. The test runs isolated; if it passes, mico
+shows you the name, description, parameters and code, and only installs it after your approval. Not
+even `--edit` replaces that approval, so a tool can only be created in `mico chat`.
+
+An installed tool runs in the same isolated process as `run_lua`, with the same limits and approvals:
+it can never do more than a script could. Tools live in `~/.config/mico/tools/<name>/`, are available in
+every project and, if git is installed, keep their history there. Hand edits take effect in the next
+conversation, without running the test or asking for approval.
+
+```sh
+mico tools                 # list
+mico tools show <name>     # description, code and test
+mico tools remove <name>
+```
+
 ## Configuration
 
 It lives in `~/.config/mico` (or `$MICO_CONFIG_DIR`), with one file per provider and per agent:
@@ -61,6 +79,7 @@ It lives in `~/.config/mico` (or `$MICO_CONFIG_DIR`), with one file per provider
 config.lua            return { model = "ollama/qwen3:8b", max_parallel = 4 }
 providers/<name>.lua
 agents/<name>.lua
+tools/<name>/          written by mico; see "Self-made tools"
 ```
 
 A file named after a built-in item overrides only the fields it sets. With `base`, it starts from

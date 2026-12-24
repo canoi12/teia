@@ -59,7 +59,8 @@ the real CLI and say so in your report.
 | `runtime/mico/config.lua` | Built-in plus user providers and agents |
 | `runtime/mico/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
 | `runtime/mico/tools*.lua` | Tools offered to the model |
-| `runtime/mico/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` |
+| `runtime/mico/tools_user.lua` | Self-made tools: `save_tool`, loading, `mico tools` |
+| `runtime/mico/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` and self-made tools |
 | `runtime/mico/agents/`, `providers/` | One file per built-in |
 
 ## Security invariants
@@ -70,6 +71,9 @@ Changes that touch these need a test that tries to break them.
   child as hostile and validate it in `runlua.lua`. If the lockdown fails, nothing runs.
 - Every path from a model goes through `files.resolve`; every delegation through `delegation.plan`
   and `delegation.authorize`. Do not add a second way in.
+- Self-made tools are data to the core: it parses `tool.json` and never loads `run.lua` or `test.lua`
+  outside the sandbox. Installing one needs a passing test and an explicit approval that shows
+  everything the model will see later.
 - Approval is asked on the terminal. With no terminal, the answer is no.
 - Text from models and workers goes through `util.printable` before it reaches the terminal, and
   through `util.utf8` before it reaches JSON.
