@@ -167,13 +167,19 @@ function M.complete(provider, messages, tools, opts)
   return msg, { usage = c.usage, finish = c.finish }
 end
 
--- Ids the provider lists in GET /models. Returns a list or nil, err.
+local function origin(url) return url:lower():match("^https?://[^/?#]+") end
+
+-- Ids the provider lists in GET /models, or in models_url under the key models_list, for providers
+-- whose /models is not the list to use. Returns a list or nil, err.
 function M.models(provider)
   local done, out, headers = future.new(), {}, {}
-  if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
-  for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
+  local url = provider.models_url or provider.base_url .. "/models"
+  if origin(url) == origin(provider.base_url) then -- the key and headers never go to another host
+    if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
+    for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
+  end
   core.http({
-    url = provider.base_url .. "/models", headers = headers, idle_s = 20,
+    url = url, headers = headers, idle_s = 20,
     on_data = function(s) out[#out + 1] = s end,
     on_done = function(status, err) done:resolve({ status = status, err = err }) end,
   })
@@ -182,9 +188,10 @@ function M.models(provider)
   if done.value.err then return nil, done.value.err end
   if done.value.status ~= 200 then return nil, http_error(done.value.status, body) end
   local ids = {}
-  for _, m in ipairs(tbl(tbl((core.json_decode(body))).data)) do
+  for _, m in ipairs(tbl(tbl((core.json_decode(body)))[provider.models_list or "data"])) do
     if str(tbl(m).id) then ids[#ids + 1] = m.id end
   end
+  if #ids == 0 then return nil, "the provider listed no models" end
   table.sort(ids)
   return ids
 end

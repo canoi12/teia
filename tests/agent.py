@@ -20,7 +20,7 @@ echo '{"type":"step_start","sessionID":"s1"}'
 echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
 """, 0o755)
 
-requests, hits = [], {}
+requests, gets, hits = [], [], {}
 def text(s): return {"content": s}
 def call(name, args, id="c1", index=0):
     return {"tool_calls": [{"index": index, "id": id, "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}}]}
@@ -56,7 +56,9 @@ def script(body):
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b'{"data":[{"id":"m2"},{"id":"m1"}]}')
+        gets.append((self.path, dict(self.headers)))
+        self.send_response(200); self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"m2"},{"id":"m1"}],"plan":[{"id":"plan/b"},{"id":"plan/a"},{"name":"no id"}],"none":[]}')
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append((dict(self.headers), body))
@@ -325,6 +327,18 @@ def modular_config():
     check("unknown provider: x" in run("ask", "-m", "x/y", "oi")[1], "provider")
     rc, out = run("providers"); check(re.search(r"two +ready", out) and "ollama" in out and "k1" not in out, out)
     rc, out = run("models", "one"); check(rc == 0 and out == "one/m1\none/m2\n", out)
+    check(gets[-1][0] == "/v1/models" and gets[-1][1]["Authorization"] == "Bearer k1", gets[-1])
+    # a separate catalog: another list, no key needed, and the key stays on its own host
+    def plan(host, key="plan", env_name="KEY_ONE"):
+        put(c + "/providers/plan.lua", f'return {{ base = "one", api_key_env = "{env_name}", models_url = "http://{host}:{srv.server_port}/list", models_list = "{key}" }}')
+        return run("models", "plan")
+    rc, out = plan("127.0.0.1"); check(rc == 0 and out == "plan/plan/a\nplan/plan/b\n", out)
+    check(gets[-1][0] == "/list" and gets[-1][1]["Authorization"] == "Bearer k1" and "X-Test" in gets[-1][1], gets[-1])
+    rc, out = plan("localhost"); check(rc == 0 and "Authorization" not in gets[-1][1] and "X-Test" not in gets[-1][1], (out, gets[-1]))
+    rc, out = plan("127.0.0.1", env_name="KEY_UNSET"); check(rc == 0 and "plan/plan/a" in out, out)
+    check("KEY_UNSET" in run("ask", "-m", "plan/x", "oi")[1], "chat still needs the key")
+    for key in ["none", "missing"]: rc, out = plan("127.0.0.1", key); check(rc == 1 and "listed no models" in out, out)
+    os.unlink(c + "/providers/plan.lua")
 
     put(c + "/agents/fast.lua", 'return { base = "opencode", model = "glm", description = "the fast one" }')
     put(c + "/agents/echo.lua", 'return { bin = "sh", command = function(o) return { argv = { "echo", o.prompt, o.model or "-" } } end }')

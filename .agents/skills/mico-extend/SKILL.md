@@ -21,7 +21,8 @@ It must speak OpenAI's Chat Completions format with streaming and tools.
 return { base_url = "https://api.acme.com/v1", api_key_env = "ACME_API_KEY", description = "Acme" }
 ```
 
-Optional: `model` (default), `headers`, `extra` (additional body fields), `idle_timeout`. Never write
+Optional: `model` (default), `headers`, `extra` (additional body fields), `idle_timeout`,
+`models_url` and `models_list` (when the usable catalog is not at `/models`; see `cline.lua`). Never write
 the key in the file. Check with `mico providers`, `mico models acme` and
 `mico ask -m acme/<model> "Which files are in this directory?"`, which also exercises tool calls.
 

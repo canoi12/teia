@@ -106,8 +106,9 @@ function M.providers()
   return out
 end
 
--- Provider ready to use, without requiring a model.
-function M.provider(name)
+-- Provider ready to use, without requiring a model. listing: only to list its models, which may
+-- not need a key.
+function M.provider(name, listing)
   local p = all("providers")[name]
   if not p then
     error(("unknown provider: %s (available: %s)"):format(tostring(name), table.concat(sorted_names(all("providers")), ", ")), 0)
@@ -117,7 +118,7 @@ function M.provider(name)
   for k, v in pairs(p) do out[k] = v end
   if p.api_key_env then
     out.api_key = env(p.api_key_env)
-    if not out.api_key then error(("provider %s needs the environment variable %s"):format(name, p.api_key_env), 0) end
+    if not out.api_key and not (listing and p.models_url) then error(("provider %s needs the environment variable %s"):format(name, p.api_key_env), 0) end
   end
   out.base_url = p.base_url:gsub("/+$", "")
   return out

@@ -86,7 +86,8 @@ A file named after a built-in item overrides only the fields it sets. With `base
 another item and creates a new one. `enabled = false` hides the item.
 
 **Providers.** Any service that speaks OpenAI's Chat Completions format and supports tools. `ollama`,
-`openai`, `openrouter`, `deepseek`, `groq` and `gemini` are built in; just set the key's variable.
+`openai`, `openrouter`, `deepseek`, `groq`, `gemini` and `cline` are built in; just set the key's
+variable (`mico providers` shows its name).
 
 ```lua
 -- providers/work.lua  ->  use it as work/<model>
@@ -96,8 +97,14 @@ return {
   model = "default-model",             -- optional: allows plain "work"
   headers = { ["X-Team"] = "infra" },  -- optional
   extra = { temperature = 0.2 },       -- optional: additional body fields
+  models_url = "https://...",          -- optional: model list, if it is not at base_url/models
+  models_list = "data",                -- optional: key that holds the list there
 }
 ```
+
+`cline` uses the Cline Pass subscription, with the key in `CLINEPASS_API_KEY`. Pick a model from
+`mico models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to the
+prepaid balance and fail with HTTP 402 if it is empty.
 
 **Agents.** `claude`, `opencode` and `codex` are built in. Fields that are not part of the profile
 (`bin`, `description`, `command`, `on_line`) become defaults for `mico.spawn`.

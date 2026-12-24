@@ -114,7 +114,7 @@ return function(args)
   end
   if first == "models" then -- the only command here that uses the network
     future.go(function()
-      local ids, err = require("mico.llm").models(config.provider(args[2] or error("usage: mico models <provider>", 0)))
+      local ids, err = require("mico.llm").models(config.provider(args[2] or error("usage: mico models <provider>", 0), true))
       if not ids then error(err, 0) end
       for _, id in ipairs(ids) do print(args[2] .. "/" .. id) end
     end):on_done(function(f)
