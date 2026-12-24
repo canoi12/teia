@@ -1,0 +1,109 @@
+/* Arquivos (stat, scandir, realpath) e leitura assincrona da entrada padrao. */
+#include "mico.h"
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fs_fail(lua_State *L, const char *path, int rc) {
+  lua_pushnil(L);
+  lua_pushfstring(L, "%s: %s", path, uv_strerror(rc));
+  return 2;
+}
+
+static int l_stat(lua_State *L) { /* { type, size } */
+  const char *p = luaL_checkstring(L, 1);
+  uv_fs_t q;
+  int rc = uv_fs_stat(NULL, &q, p, NULL);
+  uv_stat_t st = q.statbuf;
+  uv_fs_req_cleanup(&q);
+  if (rc) return fs_fail(L, p, rc);
+  int fmt = (int)(st.st_mode & S_IFMT);
+  lua_createtable(L, 0, 2);
+  lua_pushstring(L, fmt == S_IFREG ? "file" : fmt == S_IFDIR ? "dir" : "other");
+  lua_setfield(L, -2, "type");
+  lua_pushnumber(L, (lua_Number)st.st_size);
+  lua_setfield(L, -2, "size");
+  return 1;
+}
+
+static int l_realpath(lua_State *L) {
+  const char *p = luaL_checkstring(L, 1);
+  uv_fs_t q;
+  int rc = uv_fs_realpath(NULL, &q, p, NULL);
+  if (rc) { uv_fs_req_cleanup(&q); return fs_fail(L, p, rc); }
+  lua_pushstring(L, q.ptr);
+  uv_fs_req_cleanup(&q);
+  return 1;
+}
+
+static int l_scandir(lua_State *L) { /* lista de { name, type = file|dir|link|other } */
+  const char *p = luaL_checkstring(L, 1);
+  uv_fs_t q;
+  uv_dirent_t d;
+  int rc = uv_fs_scandir(NULL, &q, p, 0, NULL);
+  if (rc < 0) { uv_fs_req_cleanup(&q); return fs_fail(L, p, rc); }
+  lua_newtable(L);
+  for (int i = 1; uv_fs_scandir_next(&q, &d) != UV_EOF; i++) {
+    lua_createtable(L, 0, 2);
+    lua_pushstring(L, d.name);
+    lua_setfield(L, -2, "name");
+    lua_pushstring(L, d.type == UV_DIRENT_FILE ? "file" : d.type == UV_DIRENT_DIR ? "dir"
+                    : d.type == UV_DIRENT_LINK ? "link" : "other");
+    lua_setfield(L, -2, "type");
+    lua_rawseti(L, -2, i);
+  }
+  uv_fs_req_cleanup(&q);
+  return 1;
+}
+
+static int l_isatty(lua_State *L) { lua_pushboolean(L, isatty(luaL_checkint(L, 1))); return 1; }
+
+static union { uv_tty_t tty; uv_pipe_t pipe; } in;
+static int in_ref = LUA_NOREF, in_open;
+
+static void in_alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
+  static char buf[65536];
+  *b = uv_buf_init(buf, sizeof buf);
+}
+static void in_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
+  if (n == 0 || mico.stopping) return;
+  lua_rawgeti(mico.L, LUA_REGISTRYINDEX, in_ref);
+  if (n < 0) { uv_read_stop(s); lua_pushnil(mico.L); }
+  else lua_pushlstring(mico.L, b->base, (size_t)n);
+  mico_call(mico.L, 1);
+}
+/* core.stdin(fn): fn(pedaco) a cada leitura e fn(nil) no fim. Uma vez por processo. */
+static int l_stdin(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  if (in_open) return luaL_error(L, "a entrada padrao ja esta em uso");
+  in_open = 1;
+  lua_settop(L, 1);
+  uv_handle_type t = uv_guess_handle(0);
+  int rc;
+  /* O libuv reabre o terminal, entao o modo nao bloqueante nao vaza para o shell. */
+  if (t == UV_TTY) rc = uv_tty_init(&mico.loop, &in.tty, 0, 0);
+  else if (t == UV_NAMED_PIPE) rc = uv_pipe_init(&mico.loop, &in.pipe, 0) ? : uv_pipe_open(&in.pipe, 0);
+  else { /* arquivo ou /dev/null: ler nao bloqueia */
+    char buf[65536];
+    ssize_t n;
+    while ((n = read(0, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR)) {
+      if (n < 0) continue;
+      lua_pushvalue(L, 1);
+      lua_pushlstring(L, buf, (size_t)n);
+      lua_call(L, 1, 0);
+    }
+    lua_pushnil(L);
+    lua_call(L, 1, 0);
+    return 0;
+  }
+  if (rc) return luaL_error(L, "entrada padrao: %s", uv_strerror(rc));
+  in_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  uv_read_start((uv_stream_t *)&in, in_alloc, in_read);
+  return 0;
+}
+
+void mico_fs_init(lua_State *L) {
+  static const luaL_Reg fns[] = {{"stat", l_stat}, {"realpath", l_realpath}, {"scandir", l_scandir},
+                                 {"isatty", l_isatty}, {"stdin", l_stdin}, {NULL, NULL}};
+  luaL_setfuncs(L, fns, 0);
+}

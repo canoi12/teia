@@ -1,0 +1,146 @@
+-- Linha de comando.
+local core = require("mico.core")
+local future = require("mico.future")
+local store = require("mico.store")
+local worker = require("mico.worker")
+local mico = require("mico")
+local config = require("mico.config")
+local util = require("mico.util")
+
+local USAGE = [[
+uso: mico chat [-c] [-m provider/modelo]          conversa (-c continua a ultima daqui)
+     mico ask [-m provider/modelo] [--editar] "..."  uma pergunta; --editar aprova edicoes
+     mico providers              providers configurados
+     mico models <provider>      modelos que o provider oferece
+     mico agents                 agentes configurados
+     mico script.lua [args...]   roda um script de orquestracao
+     mico -e 'codigo' [args...]  roda codigo da linha de comando
+     mico tasks [n]              lista as ultimas tarefas
+     mico show <id>              mostra uma tarefa e a resposta
+     mico events <id>            mostra a saida bruta de uma tarefa
+     mico --version
+]]
+
+local commands = {}
+
+function commands.tasks(args)
+  local rows = store.query("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", tonumber(args[2]) or 20)
+  print(("%5s  %-12s %-10s %8s %9s  %s"):format("id", "status", "agente", "tempo", "custo", "prompt"))
+  for _, t in ipairs(rows) do
+    local time = t.started_at and ("%.1fs"):format(((t.ended_at or core.now()) - t.started_at) / 1000) or "-"
+    print(("%5d  %-12s %-10s %8s %9s  %s"):format(t.id, t.status, t.agent, time,
+      t.cost_usd and ("$%.4f"):format(t.cost_usd) or "-", util.oneline(t.prompt, 60)))
+  end
+end
+
+local function task_arg(args)
+  local id = tonumber(args[2])
+  local t = id and store.query("SELECT * FROM tasks WHERE id = ?", id)[1]
+  if not t then error("tarefa nao encontrada: " .. tostring(args[2]), 0) end
+  return t
+end
+
+function commands.show(args)
+  local t = task_arg(args)
+  for _, k in ipairs({ "id", "run_id", "agent", "model", "mode", "status", "cwd", "session_id",
+    "exit_code", "cost_usd", "tokens_in", "tokens_out", "error" }) do
+    if t[k] ~= nil then print(("%-11s %s"):format(k, tostring(t[k]))) end
+  end
+  print("\n--- prompt\n" .. t.prompt)
+  if t.text then print("\n--- resposta\n" .. t.text) end
+end
+
+function commands.events(args)
+  for _, e in ipairs(store.query("SELECT stream, line FROM events WHERE task_id = ? ORDER BY id", task_arg(args).id)) do
+    print(e.stream .. "\t" .. e.line)
+  end
+end
+
+local function load_agents()
+  for name, conf in pairs(config.agents()) do worker.configure(name, conf) end
+end
+
+function commands.providers()
+  for _, p in ipairs(config.providers()) do
+    print(("%-14s %-18s %s%s"):format(p.name, p.ready and "pronto" or "falta a chave", p.base_url or "(sem base_url)",
+      p.ready and "" or "  <- defina " .. p.key_env))
+  end
+end
+
+function commands.agents()
+  load_agents()
+  local found = {}
+  for _, a in ipairs(worker.available()) do found[a.name] = true end
+  for _, name in ipairs(worker.names()) do
+    local c = config.agents()[name]
+    print(("%-14s %-16s %s%s"):format(name, found[name] and "instalado" or "nao encontrado",
+      c.description or "", c.model and "  [" .. c.model .. "]" or ""))
+  end
+end
+
+local function run_script(chunk, name, args)
+  local ok, err = pcall(function()
+    load_agents()
+    if config.general().max_parallel then mico.set_parallel(config.general().max_parallel) end
+  end)
+  if not ok then io.stderr:write("mico: ", tostring(err), "\n"); return core.stop(2) end
+  _G.mico, _G.arg = mico, args
+  store.begin_run(name)
+  future.go(chunk, unpack(args)):on_done(function(f)
+    local ok, ret = f.value[1], f.value[2]
+    if not ok then io.stderr:write("mico: ", tostring(ret), "\n") end
+    -- Quem ainda roda quando o script acaba e encerrado: nada fica orfao.
+    worker.cancel_queued()
+    store.end_run(ok and "finished" or "failed")
+    core.stop(not ok and 1 or type(ret) == "number" and ret or 0)
+  end)
+end
+
+return function(args)
+  local first = args[1]
+  if not first or first == "--help" or first == "-h" then
+    io.stdout:write(USAGE)
+    return core.stop(first and 0 or 2)
+  end
+  if first == "--version" then print("mico " .. core.version); return core.stop(0) end
+  if first == "chat" or first == "ask" then
+    require("mico.tools_fs")
+    require("mico.tools_agents")
+    local fn = require("mico.chat")[first]
+    return run_script(function() return fn(args) end, first, args)
+  end
+  if first == "models" then -- unico comando que usa a rede
+    future.go(function()
+      local ids, err = require("mico.llm").models(config.provider(args[2] or error("uso: mico models <provider>", 0)))
+      if not ids then error(err, 0) end
+      for _, id in ipairs(ids) do print(args[2] .. "/" .. id) end
+    end):on_done(function(f)
+      if not f.value[1] then io.stderr:write("mico: ", tostring(f.value[2]), "\n") end
+      core.stop(f.value[1] and 0 or 1)
+    end)
+    return
+  end
+  if commands[first] then
+    local ok, err = pcall(commands[first], args)
+    if not ok then io.stderr:write("mico: ", tostring(err), "\n") end
+    return core.stop(ok and 0 or 1)
+  end
+
+  local chunk, err, name
+  local skip = 1
+  if first == "-e" then
+    skip, name = 2, "-e"
+    chunk, err = loadstring(args[2] or "", "=-e")
+  else
+    name = first
+    local dir = first:match("^(.*)/[^/]*$") or "."
+    -- Modulos do projeto vem de junto do script, nunca do diretorio atual.
+    package.path = dir .. "/?.lua;" .. dir .. "/?/init.lua"
+    package.cpath = ""
+    chunk, err = loadfile(first)
+  end
+  if not chunk then io.stderr:write("mico: ", err, "\n"); return core.stop(2) end
+  local rest = {}
+  for i = skip + 1, #args do rest[#rest + 1] = args[i] end
+  run_script(chunk, name, rest)
+end

@@ -1,0 +1,334 @@
+/* Processos filhos: grupo proprio, timeouts, limite de saida e encerramento garantido. */
+#include "mico.h"
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PROC_MT "mico.process"
+
+typedef struct proc proc;
+struct proc {
+  uv_process_t h;
+  uv_pipe_t in, out, err;
+  uv_timer_t timer; /* tempo total -> SIGKILL -> dreno dos pipes */
+  uv_timer_t idle;
+  uv_write_t wr;
+  char *input;
+  proc *prev, *next;
+  int nhandles, spawned, exited, out_open, err_open, done;
+  int64_t code;
+  int sig;
+  const char *reason; /* por que o mico encerrou o processo, ou NULL */
+  uint64_t idle_ms;
+  size_t bytes, max_bytes;
+  int ref_out, ref_err, ref_exit, ref_ud;
+};
+typedef struct { proc *p; } proc_ud;
+
+static proc *procs;
+static int nprocs;
+
+int mico_live_procs(void) { return nprocs; }
+
+static void kill_group(proc *p, int sig) {
+  if (p->spawned) uv_kill(-p->h.pid, sig);
+}
+
+static void on_close(uv_handle_t *h) {
+  proc *p = h->data;
+  if (--p->nhandles) return;
+  free(p->input);
+  free(p);
+}
+static void close_h(void *h) {
+  if (!uv_is_closing(h)) uv_close(h, on_close);
+}
+
+static void finish(proc *p) {
+  if (p->done || !p->exited || p->out_open || p->err_open) return;
+  p->done = 1;
+  lua_State *L = mico.L;
+  lua_rawgeti(L, LUA_REGISTRYINDEX, p->ref_ud);
+  ((proc_ud *)lua_touserdata(L, -1))->p = NULL;
+  lua_pop(L, 1);
+  if (p->prev) p->prev->next = p->next; else procs = p->next;
+  if (p->next) p->next->prev = p->prev;
+
+  lua_rawgeti(L, LUA_REGISTRYINDEX, p->ref_exit);
+  lua_pushnumber(L, (lua_Number)p->code);
+  lua_pushinteger(L, p->sig);
+  if (p->reason) lua_pushstring(L, p->reason); else lua_pushnil(L);
+  luaL_unref(L, LUA_REGISTRYINDEX, p->ref_out);
+  luaL_unref(L, LUA_REGISTRYINDEX, p->ref_err);
+  luaL_unref(L, LUA_REGISTRYINDEX, p->ref_exit);
+  luaL_unref(L, LUA_REGISTRYINDEX, p->ref_ud);
+  close_h(&p->h); close_h(&p->in); close_h(&p->out);
+  close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
+  nprocs--;
+  mico_call(L, 3);
+  if (mico.stopping && nprocs == 0) uv_stop(&mico.loop);
+}
+
+static void on_kill_grace(uv_timer_t *t) { kill_group(t->data, SIGKILL); }
+
+static void terminate(proc *p, int sig, const char *reason) {
+  if (p->exited) return;
+  if (!p->reason) p->reason = reason;
+  uv_timer_stop(&p->idle);
+  kill_group(p, sig);
+  uv_timer_start(&p->timer, on_kill_grace, MICO_KILL_GRACE_MS, 0);
+}
+
+void mico_kill_all(int sig, const char *reason) {
+  for (proc *p = procs; p; p = p->next) terminate(p, sig, reason);
+}
+
+static void on_timeout(uv_timer_t *t) { terminate(t->data, SIGTERM, "timeout"); }
+static void on_idle(uv_timer_t *t) { terminate(t->data, SIGTERM, "idle_timeout"); }
+
+static void end_stream(proc *p, uv_stream_t *s) {
+  int *open = s == (uv_stream_t *)&p->out ? &p->out_open : &p->err_open;
+  if (!*open) return;
+  *open = 0;
+  uv_read_stop(s);
+}
+
+/* Um neto pode herdar o pipe e nunca fecha-lo: depois do exit, espera so um pouco. */
+static void on_drain(uv_timer_t *t) {
+  proc *p = t->data;
+  end_stream(p, (uv_stream_t *)&p->out);
+  end_stream(p, (uv_stream_t *)&p->err);
+  finish(p);
+}
+
+static void on_exit_cb(uv_process_t *h, int64_t code, int sig) {
+  proc *p = h->data;
+  p->exited = 1;
+  p->code = code;
+  p->sig = sig;
+  uv_timer_stop(&p->idle);
+  uv_timer_stop(&p->timer);
+  if (p->reason) kill_group(p, SIGKILL); /* restos do grupo que encerramos */
+  uv_timer_start(&p->timer, on_drain, MICO_DRAIN_MS, 0);
+  finish(p);
+}
+
+static void on_alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
+  static char buf[65536]; /* consumido dentro do proprio callback de leitura */
+  *b = uv_buf_init(buf, sizeof buf);
+}
+
+static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
+  proc *p = s->data;
+  if (n == 0) return;
+  if (n < 0) {
+    end_stream(p, s);
+    finish(p);
+    return;
+  }
+  if (p->idle_ms && !p->reason && !p->exited)
+    uv_timer_start(&p->idle, on_idle, p->idle_ms, 0);
+  if (p->bytes + (size_t)n > p->max_bytes) {
+    terminate(p, SIGTERM, "output_limit");
+    return; /* descarta o excesso, mas continua drenando o pipe */
+  }
+  p->bytes += (size_t)n;
+  int ref = s == (uv_stream_t *)&p->out ? p->ref_out : p->ref_err;
+  if (ref == LUA_NOREF) return;
+  lua_rawgeti(mico.L, LUA_REGISTRYINDEX, ref);
+  lua_pushlstring(mico.L, b->base, (size_t)n);
+  mico_call(mico.L, 1);
+}
+
+static void on_written(uv_write_t *w, int status) {
+  proc *p = w->data;
+  close_h(&p->in);
+}
+
+static int opt_fn(lua_State *L, const char *k) {
+  lua_getfield(L, 1, k);
+  if (lua_isnil(L, -1)) { lua_pop(L, 1); return LUA_NOREF; }
+  return luaL_ref(L, LUA_REGISTRYINDEX);
+}
+static lua_Number opt_num(lua_State *L, const char *k) {
+  lua_getfield(L, 1, k);
+  lua_Number v = lua_tonumber(L, -1);
+  lua_pop(L, 1);
+  return v > 0 ? v : 0;
+}
+static int fail(lua_State *L, const char *msg) {
+  lua_pushnil(L);
+  lua_pushstring(L, msg);
+  return 2;
+}
+
+/* Ambiente herdado + opts.env (false remove) + MICO_DEPTH. Fica ancorado na pilha Lua. */
+static char **build_env(lua_State *L) {
+  uv_env_item_t *items;
+  int n;
+  lua_newtable(L);
+  if (uv_os_environ(&items, &n) == 0) {
+    for (int i = 0; i < n; i++) {
+      lua_pushstring(L, items[i].value);
+      lua_setfield(L, -2, items[i].name);
+    }
+    uv_os_free_environ(items, n);
+  }
+  lua_getfield(L, 1, "env");
+  if (lua_istable(L, -1)) {
+    for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+      if (lua_type(L, -2) != LUA_TSTRING) continue;
+      lua_pushvalue(L, -2);
+      if (lua_toboolean(L, -2)) lua_pushstring(L, lua_tostring(L, -2)); else lua_pushnil(L);
+      lua_settable(L, -6);
+    }
+  }
+  lua_pop(L, 1);
+  lua_pushfstring(L, "%d", mico.depth + 1);
+  lua_setfield(L, -2, "MICO_DEPTH");
+  n = 0;
+  for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) n++;
+  char **env = lua_newuserdata(L, sizeof(char *) * (size_t)(n + 1));
+  lua_newtable(L); /* ancora as strings "K=V" */
+  int i = 0;
+  for (lua_pushnil(L); lua_next(L, -4); lua_pop(L, 1)) {
+    lua_pushfstring(L, "%s=%s", lua_tostring(L, -2), lua_tostring(L, -1));
+    env[i] = (char *)lua_tostring(L, -1);
+    lua_rawseti(L, -4, ++i);
+  }
+  env[i] = NULL;
+  return env;
+}
+
+int mico_process(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_settop(L, 1);
+  luaL_checkstack(L, 20, NULL);
+  if (mico.stopping) return fail(L, "o mico esta encerrando");
+  if (mico.depth >= MICO_MAX_DEPTH) return fail(L, "profundidade maxima de delegacao atingida");
+  if (nprocs >= MICO_MAX_PROCS) return fail(L, "limite de processos simultaneos atingido");
+
+  lua_getfield(L, 1, "argv");
+  luaL_argcheck(L, lua_istable(L, -1), 1, "argv deve ser uma lista");
+  int argc = (int)lua_objlen(L, -1);
+  luaL_argcheck(L, argc > 0, 1, "argv vazio");
+  char **argv = lua_newuserdata(L, sizeof(char *) * (size_t)(argc + 1));
+  for (int i = 0; i < argc; i++) {
+    lua_rawgeti(L, 2, i + 1);
+    luaL_argcheck(L, lua_type(L, -1) == LUA_TSTRING, 1, "argv deve conter so strings");
+    argv[i] = (char *)lua_tostring(L, -1); /* ancorada pela tabela argv */
+    lua_pop(L, 1);
+  }
+  argv[argc] = NULL;
+
+  lua_getfield(L, 1, "cwd");
+  const char *cwd = lua_tostring(L, -1);
+  if (cwd) {
+    uv_fs_t st;
+    int rc = uv_fs_stat(NULL, &st, cwd, NULL);
+    int isdir = rc == 0 && (st.statbuf.st_mode & S_IFMT) == S_IFDIR;
+    uv_fs_req_cleanup(&st);
+    if (!isdir) {
+      lua_pushnil(L);
+      lua_pushfstring(L, "cwd nao existe ou nao e diretorio: %s", cwd);
+      return 2;
+    }
+  }
+  lua_getfield(L, 1, "on_exit");
+  luaL_checktype(L, -1, LUA_TFUNCTION);
+  size_t inlen = 0;
+  lua_getfield(L, 1, "stdin");
+  const char *input = lua_tolstring(L, -1, &inlen);
+  char **env = build_env(L);
+
+  proc *p = calloc(1, sizeof *p);
+  if (!p) return fail(L, "sem memoria");
+  if (input) {
+    p->input = malloc(inlen ? inlen : 1);
+    if (!p->input) { free(p); return fail(L, "sem memoria"); }
+    memcpy(p->input, input, inlen);
+  }
+  uv_pipe_init(&mico.loop, &p->in, 0);
+  uv_pipe_init(&mico.loop, &p->out, 0);
+  uv_pipe_init(&mico.loop, &p->err, 0);
+  uv_timer_init(&mico.loop, &p->timer);
+  uv_timer_init(&mico.loop, &p->idle);
+  p->h.data = p->in.data = p->out.data = p->err.data = p->timer.data = p->idle.data = p->wr.data = p;
+  p->nhandles = 6;
+
+  uv_stdio_container_t io[3];
+  io[0].flags = input ? UV_CREATE_PIPE | UV_READABLE_PIPE : UV_IGNORE;
+  io[0].data.stream = (uv_stream_t *)&p->in;
+  io[1].flags = io[2].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
+  io[1].data.stream = (uv_stream_t *)&p->out;
+  io[2].data.stream = (uv_stream_t *)&p->err;
+  uv_process_options_t o = {0};
+  o.file = argv[0];
+  o.args = argv;
+  o.env = env;
+  o.cwd = cwd;
+  o.stdio = io;
+  o.stdio_count = 3;
+  o.exit_cb = on_exit_cb;
+  o.flags = UV_PROCESS_DETACHED; /* setsid: permite encerrar a arvore inteira */
+  int rc = uv_spawn(&mico.loop, &p->h, &o);
+  if (rc) {
+    close_h(&p->h); close_h(&p->in); close_h(&p->out);
+    close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
+    lua_pushnil(L);
+    lua_pushfstring(L, "nao foi possivel executar %s: %s", argv[0], uv_strerror(rc));
+    return 2;
+  }
+  p->spawned = p->out_open = p->err_open = 1;
+  p->next = procs;
+  if (procs) procs->prev = p;
+  procs = p;
+  nprocs++;
+
+  p->ref_out = opt_fn(L, "on_stdout");
+  p->ref_err = opt_fn(L, "on_stderr");
+  p->ref_exit = opt_fn(L, "on_exit");
+  lua_Number max = opt_num(L, "max_output");
+  p->max_bytes = max > 0 && max < MICO_MAX_OUTPUT ? (size_t)max : MICO_MAX_OUTPUT;
+  uint64_t timeout = (uint64_t)opt_num(L, "timeout_ms");
+  p->idle_ms = (uint64_t)opt_num(L, "idle_ms");
+  if (timeout) uv_timer_start(&p->timer, on_timeout, timeout, 0);
+  if (p->idle_ms) uv_timer_start(&p->idle, on_idle, p->idle_ms, 0);
+  uv_read_start((uv_stream_t *)&p->out, on_alloc, on_read);
+  uv_read_start((uv_stream_t *)&p->err, on_alloc, on_read);
+  if (input) {
+    uv_buf_t b = uv_buf_init(p->input, (unsigned)inlen);
+    if (uv_write(&p->wr, (uv_stream_t *)&p->in, &b, 1, on_written)) close_h(&p->in);
+  }
+
+  proc_ud *ud = lua_newuserdata(L, sizeof *ud);
+  ud->p = p;
+  luaL_getmetatable(L, PROC_MT);
+  lua_setmetatable(L, -2);
+  lua_pushvalue(L, -1);
+  p->ref_ud = luaL_ref(L, LUA_REGISTRYINDEX);
+  return 1;
+}
+
+static int l_kill(lua_State *L) {
+  proc_ud *ud = luaL_checkudata(L, 1, PROC_MT);
+  /* literais: p->reason precisa sobreviver a string Lua */
+  if (ud->p) terminate(ud->p, SIGTERM, "cancelled");
+  lua_pushboolean(L, ud->p != NULL);
+  return 1;
+}
+static int l_pid(lua_State *L) {
+  proc_ud *ud = luaL_checkudata(L, 1, PROC_MT);
+  if (!ud->p) return 0;
+  lua_pushinteger(L, ud->p->h.pid);
+  return 1;
+}
+
+void mico_process_init(lua_State *L) {
+  luaL_newmetatable(L, PROC_MT);
+  lua_pushvalue(L, -1);
+  lua_setfield(L, -2, "__index");
+  lua_pushcfunction(L, l_kill); lua_setfield(L, -2, "kill");
+  lua_pushcfunction(L, l_pid); lua_setfield(L, -2, "pid");
+  lua_pop(L, 1);
+}
