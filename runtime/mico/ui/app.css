@@ -34,6 +34,10 @@ path.session { stroke:var(--other); stroke-dasharray:6 5; }
 .fields label { display:flex; flex-direction:column; gap:4px; color:var(--dim); font-size:12px; }
 .fields input, .fields textarea { width:100%; box-sizing:border-box; font-size:14px; }
 .fields textarea { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font-family:inherit; resize:vertical; }
+.file { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.file .link { flex:1; text-align:left; background:none; border:0; padding:3px 0; overflow-wrap:anywhere; }
+.file .link:hover { text-decoration:underline; }
+.file pre { width:100%; max-height:300px; overflow:auto; white-space:pre-wrap; }
 .check { display:flex; gap:8px; align-items:center; padding:3px 0; }
 .frame p { margin:76px 24px; color:var(--dim); }
 .head { display:flex; gap:8px; align-items:center; padding:0 12px; user-select:none; }

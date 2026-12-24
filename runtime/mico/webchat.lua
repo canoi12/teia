@@ -132,7 +132,24 @@ function M.bot(id)
     if not ok then refuse(409, text) end
     out[what] = text
   end
+  out.files = core.json_array(bots.files(b))
+  for _, f in ipairs(out.files) do f.path = util.utf8(f.path) end
   return out
+end
+
+local function bot_file(id, path)
+  if type(path) ~= "string" then refuse(400, "path must be text") end
+  local ok, full = pcall(bots.file, bot(id), path)
+  if not ok then refuse(404, full) end
+  return full
+end
+function M.read_bot_file(id, path)
+  local text = util.read_file(bot_file(id, path), 1024 * 1024) or refuse(409, "the file is too large to show")
+  return { text = util.utf8(text) }
+end
+function M.remove_bot_file(id, path)
+  assert(os.remove(bot_file(id, path)))
+  return { ok = true }
 end
 
 -- b.was holds the texts the page started from: what the bot or an editor wrote meanwhile is not lost.

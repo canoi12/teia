@@ -333,6 +333,44 @@ try:
         c3, q = call(a, "update_memory", remove="tea"); check("Forget: - likes tea" in q["question"], q)
         check(req("/api/bots/%d/remove" % a, {})[0] == 409, "busy"); answer(c3, q, True)
         check(req("/api/bots/%d" % a)[1]["memory"] == "- hates noise\n", "forgotten")
+        # Its own directory: reads all of it, writes only docs and skills, and nothing of other bots.
+        own = conf + "/bots/ana-silva"
+        check("You are terse." in call(a, "read_file", path="@me/soul.md") and "memory.md" in call(a, "list_dir", path="@me"), "reads itself")
+        check("hates noise" in call(a, "run_lua", code="return mico.read('@me/memory.md')"), "also from scripts")
+        for path in ("@me/../ana-silva-2", "@me/../../config.lua", own + "-2", conf + "/bots"):
+            check("error" in call(a, "list_dir", path=path), path)
+        check("own directory" in call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": "@me"}]), "no agents there")
+        check(call(a, "write_own_file", path="@me/docs/plans/a.md", content="one") == "saved @me/docs/plans/a.md", "document")
+        check(call(a, "write_own_file", path="docs/plans/a.md", content="two", append=True).startswith("saved"), "append")
+        check(open(own + "/docs/plans/a.md").read() == "one\ntwo", "text")
+        os.symlink(P + "/far", own + "/docs/out"); os.symlink(P + "/far/f.txt", own + "/docs/l.md")
+        for path in ("soul.md", "@me/memory.md", "history/x.md", "docs", "docs/", "docs/../soul.md", "docs//x", "docs/.x", "docs/a\nb", "/etc/x",
+                     P + "/two/x.md", "one/x.md", "docs/1/2/3/4/5.md", "docs/out/x.md", "docs/plans", "docs/" + "x" * 101, "x/../../y"):
+            r = call(a, "write_own_file", path=path, content="bad"); check(isinstance(r, str) and "error" in r, (path, r))
+        check(os.listdir(P + "/far") == ["f.txt"] and open(own + "/soul.md").read() == "You are terse.", "nothing outside")
+        check("is a link" in call(a, "write_own_file", path="docs/l.md", content="x", append=True), "links are not a way to read")
+        check("up to" in call(a, "write_own_file", path="docs/big.md", content="x" * 64001), "size")
+        c4, q = call(a, "write_own_file", path="docs/plans/a.md", content="new"); check(q["question"] == "Replace docs/plans/a.md of Ana Silva?\nnew", q)
+        check("nothing was written" in answer(c4, q, False) and open(own + "/docs/plans/a.md").read() == "one\ntwo", "replace denied")
+        c4, q = call(a, "write_own_file", path="skills/review.md", content="# When reviewing\nBe kind."); check("Be kind." in q["question"], q)
+        answer(c4, q, True); finish(req("/api/bots/%d/chats" % a, {"text": "hello"})[1]["id"])
+        system = requests[-1]["messages"][0]["content"]
+        check("- @me/skills/review.md: When reviewing" in system and "Be kind." not in system and "plans/a.md" not in system, system)
+        # Old notes leave the memory for the history.
+        check(save(memory="- old a\n- old b\n- new c\n", was={"memory": "- hates noise\n"})[0] == 200, "notes")
+        for bad in (["old"], ["old a", "nope"], [3], [""]): check("error" in call(a, "update_memory", archive=bad), bad)
+        c4, q = call(a, "update_memory", archive=["old a", "old b"], add="new d"); check("Move to the history:\n- old a\n- old b\nRemember: new d" in q["question"], q)
+        check(answer(c4, q, True) == "done" and open(own + "/memory.md").read() == "- new c\n- new d\n", "shorter")
+        v = req("/api/bots/%d" % a)[1]; names = [f["path"] for f in v["files"]]; old = [n for n in names if n.startswith("history/")][0]
+        check(names == ["docs/plans/a.md", old, "skills/review.md"], names)
+        def file(what, path, **kw): return req("/api/bots/%d/files%s" % (a, what), {"path": path}, **kw)
+        check("- old a\n- old b\n" in file("", old)[1]["text"], "history")
+        for bad in ("soul.md", "memory.md", "docs/out/f.txt", "docs/l.md", "../ana-silva-2/memory.md", "docs"):
+            check(file("", bad)[0] == 404 and file("/remove", bad)[0] == 404, bad)
+        check(file("", 3)[0] == 400 and req("/api/bots/%d/files" % a, {"path": old}, {"X-Mico-Token": None})[0] == 403, "abuse")
+        c4, q = call(a, "delete_own_file", path="@me/" + old); check("for good" in q["question"] and "still there" in answer(c4, q, False), q)
+        check(file("/remove", old)[0] == 200 and not os.path.exists(own + "/" + old), "deleted from the page")
+        check("error" in call(a, "delete_own_file", path="@me/soul.md"), "not the soul")
         # Conversations of a bot are only its own, and the terminal does not pick them up.
         titles = [x["title"] for x in req("/api/bots/%d/chats" % a)[1]["chats"]]
         check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 3, titles)

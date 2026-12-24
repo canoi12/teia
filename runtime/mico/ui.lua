@@ -98,6 +98,8 @@ local POST = {
   { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), { workspace = b.workspace }, b.text, b.model) end },
   { "^/api/workspaces/(%d+)/bots$", function(b, w) return webchat.create_bot(tonumber(w), b.name) end },
   { "^/api/bots/(%d+)$", function(b, id) return webchat.update_bot(tonumber(id), b) end },
+  { "^/api/bots/(%d+)/files$", function(b, id) return webchat.read_bot_file(tonumber(id), b.path) end },
+  { "^/api/bots/(%d+)/files/remove$", function(b, id) return webchat.remove_bot_file(tonumber(id), b.path) end },
   { "^/api/bots/(%d+)/remove$", function(_, id) return webchat.remove_bot(tonumber(id)) end },
   { "^/api/bots/(%d+)/projects$", function(b, id) return webchat.link_bot(tonumber(id), b.project, b.connected) end },
   { "^/api/bots/(%d+)/chats$", function(b, id) return webchat.send(nil, { bot = tonumber(id) }, b.text, b.model) end },

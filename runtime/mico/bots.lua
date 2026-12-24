@@ -1,5 +1,9 @@
 -- Bots: orchestrators with a soul and a memory of their own, connected to some projects.
--- Soul and memory are text files in <config>/bots/<dir>/, for the user to read and edit; the rest is in the store.
+-- <config>/bots/<dir>/ is the directory of the bot, for the user to read and edit too:
+--   soul.md, memory.md   in every request to the model
+--   skills/              instructions of its own; only their names and descriptions are in every request
+--   docs/                what it writes down; history/ old notes of the memory. Read when needed.
+-- The rest is in the store.
 local config = require("mico.config")
 local core = require("mico.core")
 local store = require("mico.store")
@@ -9,6 +13,7 @@ local util = require("mico.util")
 local M = {}
 M.max_text = 16000 -- both go in every request to the model
 local MAX_FILE, MAX_NOTE = 64000, 1000
+local MAX_FILES, LONG_MEMORY = 500, 6000
 
 function M.dir(bot) return config.dir() .. "/bots/" .. bot.dir end
 
@@ -38,6 +43,63 @@ function M.create(workspace, name)
   return store.create_bot(workspace, name, dir)
 end
 
+-- Files of its directory besides soul and memory, as { path, size } with relative paths. Links are not followed.
+function M.files(bot)
+  local out = {}
+  local function go(rel, depth)
+    local list = core.scandir(M.dir(bot) .. "/" .. rel) or {}
+    table.sort(list, function(a, b) return a.name < b.name end)
+    for _, e in ipairs(list) do
+      local path = rel .. e.name
+      if #out >= MAX_FILES then return end
+      if e.name:sub(1, 1) == "." then -- not for the bot
+      elseif e.type == "dir" and depth < 5 then go(path .. "/", depth + 1)
+      elseif e.type == "file" and path ~= "soul.md" and path ~= "memory.md" then
+        local st = core.stat(M.dir(bot) .. "/" .. path)
+        out[#out + 1] = { path = path, size = st and st.size or 0 }
+      end
+    end
+  end
+  go("", 1)
+  return out
+end
+
+-- Real path of one of those files.
+function M.file(bot, path)
+  path = path:gsub("^@me/", "")
+  for _, f in ipairs(M.files(bot)) do
+    if f.path == path then return M.dir(bot) .. "/" .. path, path end
+  end
+  error("no such file in the directory of the bot: " .. path, 0)
+end
+
+-- path is relative, already checked. Creates the directories.
+local function save(bot, path, text)
+  local home, dir = assert(core.realpath(M.dir(bot))), M.dir(bot) .. "/" .. path:match("^(.*)/")
+  local at = home
+  for part in path:match("^(.*)/"):gmatch("[^/]+") do -- a link must not take the write elsewhere
+    at = at .. "/" .. part
+    local real = core.realpath(at)
+    if real and real ~= at then error(dir .. " is a link; the bot does not write through links", 0) end
+  end
+  assert(core.mkdir(dir))
+  util.write_file(home .. "/" .. path, text)
+end
+
+-- Name and description of each skill: skills/<name>.md or skills/<name>/SKILL.md.
+local function skills(bot)
+  local out = {}
+  for _, f in ipairs(M.files(bot)) do
+    if f.path:match("^skills/[^/]+%.md$") or f.path:match("^skills/[^/]+/SKILL%.md$") then
+      local text = util.utf8(util.read_file(M.dir(bot) .. "/" .. f.path, MAX_FILE) or "")
+      local about = text:match("\ndescription:%s*([^\n]+)") or text:match("%S[^\n]*") or ""
+      out[#out + 1] = ("- @me/%s: %s"):format(util.oneline(f.path, 100), util.oneline(about:gsub("^#+%s*", ""), 200))
+      if #out == 50 then break end
+    end
+  end
+  return out
+end
+
 -- What the bot reaches: { { name, path } }. Asked again on every use, so cutting a line takes effect at once.
 function M.roots(bot)
   local out, used = {}, {}
@@ -57,55 +119,150 @@ function M.prompt(bot)
   for i, r in ipairs(M.roots(bot)) do projects[i] = ("- %s: %s"):format(r.name, r.path) end
   local soul, memory = M.read(bot, "soul"), M.read(bot, "memory")
   local cut
+  local long = #memory > LONG_MEMORY
   memory, cut = util.cut(memory, M.max_text)
+  local known = skills(bot)
   return table.concat({
     "Your name is " .. bot.name .. ".",
     "",
     "Projects connected to you, the only places you can read or delegate work in:",
     #projects > 0 and table.concat(projects, "\n") or "(none; ask the user to connect one on the canvas)",
-    #projects > 1 and "Start relative paths with the project's name, and give cwd when you delegate." or "Relative paths start at the project.",
+    #projects > 1 and "Start relative paths with the project's name. Always give path to the file tools and cwd when you delegate." or "Relative paths start at the project.",
     "",
-    "Your soul, written by the user. It says who you are and how you work:",
+    "Your soul, written by the user. It says who you are and how you work, and wins over the general advice above on how to work:",
     soul:match("%S") and (util.cut(soul, M.max_text)) or "(empty)",
     "",
-    "Your memory, kept between conversations. Change it with update_memory, only when the user asks you to remember or forget something:",
+    "Your own directory is @me/ in the file tools. Read there when it helps; you do not need to ask:",
+    "- @me/docs/: documents you keep (decisions, plans, reports). Write them with write_own_file when the user asks for one or the work will need it later.",
+    "- @me/history/: old notes moved out of your memory. Search it when the user refers to something you do not remember.",
+    "- @me/skills/: instructions for kinds of work, approved by the user. Read the one that fits before you start:",
+    #known > 0 and table.concat(known, "\n") or "  (no skills yet)",
+    "",
+    "Your memory, kept between conversations. Change it with update_memory, only when the user asks you to remember or forget something."
+      .. (long and " It is getting long: suggest to the user moving notes that are no longer current to the history." or ""),
     memory:match("%S") and memory .. (cut and "\n[cut: the file is too long]" or "") or "(empty)",
   }, "\n")
 end
 
 tools.register({
   name = "update_memory", bot = true,
-  description = "Adds a note to your memory, which you will see in every future conversation, or removes one. "
-    .. "Only when the user asks. The user approves each change.",
+  description = "Adds a note to your memory, which you will see in every future conversation, removes one, "
+    .. "or moves old ones to @me/history/, where they are kept but no longer seen in every conversation. Only when the user asks. The user approves each change.",
   parameters = {
     add = { type = "string", description = "The note, complete enough to make sense later" },
-    remove = { type = "string", description = "Part of the text of the one line to remove" },
+    remove = { type = "string", description = "Part of the text of the one line to remove for good" },
+    archive = { type = "array", items = { type = "string" }, description = "For each line to move to the history, part of its text" },
   },
   run = function(a, ctx)
     local note = a.add and util.oneline(util.utf8(a.add), MAX_NOTE):match("^%s*(.-)%s*$")
-    if (not note or note == "") and not (a.remove and a.remove:match("%S")) then error("say what to add or remove", 0) end
     if note == "" then note = nil end
+    local wanted = {} -- { text, archive? }
+    if a.remove and a.remove:match("%S") then wanted[1] = { text = a.remove } end
+    for _, text in ipairs(a.archive or {}) do
+      if type(text) ~= "string" or not text:match("%S") then error("archive must be a list of texts", 0) end
+      wanted[#wanted + 1] = { text = text, archive = true }
+    end
+    if not note and #wanted == 0 then error("say what to add, remove or archive", 0) end
     -- Looks at the file again after the approval: it may have changed meanwhile.
     local function change()
-      local kept, gone = {}, {}
+      local kept, forget, old = {}, {}, {}
+      local hits = {}
       for line in (M.read(ctx.bot, "memory"):gsub("%s*$", "") .. "\n"):gmatch("([^\n]*)\n") do
-        if a.remove and line:find(a.remove, 1, true) then gone[#gone + 1] = line else kept[#kept + 1] = line end
+        local to
+        for i, w in ipairs(wanted) do
+          if line:find(w.text, 1, true) then
+            hits[i] = (hits[i] or 0) + 1
+            to = to or (w.archive and old or forget)
+          end
+        end
+        to = to or kept
+        to[#to + 1] = line
       end
-      if a.remove and #gone ~= 1 then error(("%d lines of the memory contain that text; it must be exactly one"):format(#gone), 0) end
+      for i, w in ipairs(wanted) do
+        if hits[i] ~= 1 then
+          error(("%d lines of the memory contain %q; it must be exactly one"):format(hits[i] or 0, util.oneline(w.text, 100)), 0)
+        end
+      end
       if note then kept[#kept + 1] = "- " .. note end
-      return table.concat(kept, "\n"):gsub("^\n+", "") .. "\n", gone[1]
+      return table.concat(kept, "\n"):gsub("^\n+", "") .. "\n", table.concat(forget, "\n"), table.concat(old, "\n")
     end
-    local text, gone = change()
-    if #text > M.max_text then error("the memory is full; the user must shorten it", 0) end
-    if not ctx.approve(("Change the memory of %s?%s%s"):format(ctx.bot.name,
-      gone and "\nForget: " .. gone or "", note and "\nRemember: " .. note or ""), "memory") then
+    local text, forget, old = change()
+    if #text > M.max_text then error("the memory is full; suggest to the user which notes to archive", 0) end
+    if not ctx.approve(("Change the memory of %s?%s%s%s"):format(ctx.bot.name,
+      forget ~= "" and "\nForget: " .. forget or "", old ~= "" and "\nMove to the history:\n" .. old or "", note and "\nRemember: " .. note or ""), "memory") then
       error("the user did not authorize the change; the memory is the same", 0)
     end
     if ctx.turn.cancelled then error("cancelled", 0) end
-    local now, gone_now = change()
-    if gone_now ~= gone then error("the memory changed meanwhile; try again", 0) end
+    local now, forget_now, old_now = change()
+    if forget_now ~= forget or old_now ~= old then error("the memory changed meanwhile; try again", 0) end
+    if old ~= "" then -- first, so a failure in between repeats a note instead of losing it
+      local path = os.date("history/%Y-%m.md")
+      local before = ""
+      if core.stat(M.dir(ctx.bot) .. "/" .. path) then
+        before = util.read_file(M.dir(ctx.bot) .. "/" .. path, 1024 * 1024) or error("cannot use " .. path, 0)
+      end
+      save(ctx.bot, path, before .. os.date("## Archived on %Y-%m-%d\n") .. old .. "\n\n")
+    end
     M.write(ctx.bot, "memory", now)
     return "done"
+  end,
+})
+
+tools.register({
+  name = "write_own_file", bot = true,
+  description = "Writes a text file in your own directory: docs/... for documents, or skills/<name>.md for instructions "
+    .. "you will follow later (start it with a line that says when to use it). It cannot write in projects. "
+    .. "The user approves skills and replacing a file.",
+  parameters = {
+    path = { type = "string", description = "e.g. @me/docs/release-plan.md" },
+    content = { type = "string", description = "The whole text, or what to add with append" },
+    append = { type = "boolean", description = "Add to the end of the file instead of replacing it" },
+  },
+  required = { "path", "content" },
+  run = function(a, ctx)
+    local path, text = a.path:gsub("^@me/", ""), util.utf8(a.content)
+    local kind, depth = path:match("^(%a+)/"), 0
+    for part in (path .. "/"):gmatch("([^/]*)/") do
+      depth = depth + 1
+      if part == "" or part:sub(1, 1) == "." or part:find("%c") or #part > 100 then error("invalid path: " .. util.oneline(path, 200), 0) end
+    end
+    if kind ~= "docs" and kind ~= "skills" or depth > 5 then error("write in docs/ or skills/ (up to 5 levels)", 0) end
+    local function now()
+      local full = M.dir(ctx.bot) .. "/" .. path
+      if not core.stat(full) then
+        if #M.files(ctx.bot) >= MAX_FILES then error("your directory is full; suggest to the user what to delete", 0) end
+        return nil
+      end
+      if core.realpath(full) ~= core.realpath(M.dir(ctx.bot)) .. "/" .. path then error(path .. " is a link", 0) end
+      return util.read_file(full, MAX_FILE) or error("cannot use " .. path .. " (not a file, or too large)", 0)
+    end
+    local old = now()
+    local new = a.append and old and old .. (old:sub(-1) == "\n" and "" or "\n") .. text or text
+    if #new > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
+    if kind == "skills" or old and not a.append then
+      if not ctx.approve(("%s %s of %s?\n%s"):format(old and "Replace" or "Save", path, ctx.bot.name, new), "write") then
+        error("the user did not authorize it; nothing was written", 0)
+      end
+      if ctx.turn.cancelled then error("cancelled", 0) end
+      if now() ~= old then error("the file changed meanwhile; read it again", 0) end
+    end
+    save(ctx.bot, path, new)
+    return "saved @me/" .. path
+  end,
+})
+
+tools.register({
+  name = "delete_own_file", bot = true,
+  description = "Deletes a file of your own directory for good (docs, skills, history). The user approves it.",
+  parameters = { path = { type = "string", description = "e.g. @me/history/2026-01.md" } },
+  required = { "path" },
+  run = function(a, ctx)
+    local full, path = M.file(ctx.bot, a.path)
+    if not ctx.approve(("Delete %s of %s for good?"):format(path, ctx.bot.name), "delete") then
+      error("the user did not authorize it; the file is still there", 0)
+    end
+    assert(os.remove(full))
+    return "deleted"
   end,
 })
 

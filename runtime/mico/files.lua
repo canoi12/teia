@@ -21,12 +21,14 @@ local function inside(path, root)
   return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
 end
 
--- A relative path is relative to the project. With several (a bot), it starts with the name of one.
+-- A relative path is relative to the project. With several (a bot), it starts with the name of one;
+-- "@me/" is the directory of the bot.
 function M.absolute(path, ctx)
   path = path or "."
   if path:find("%z") then error("invalid path", 0) end
   if path:sub(1, 2) == "~/" then path = os.getenv("HOME") .. path:sub(2) end
   if path:sub(1, 1) == "/" then return path end
+  if ctx.home and (path == "@me" or path:sub(1, 4) == "@me/") then return ctx.home .. path:sub(4) end
   if not ctx.roots then return ctx.cwd .. "/" .. path end
   local roots, names = ctx.roots(), {}
   if #roots == 0 then error("no project is connected to you; the user connects them on the canvas", 0) end
@@ -39,8 +41,15 @@ function M.absolute(path, ctx)
   error("start the path with the name of a project: " .. table.concat(names, ", "), 0)
 end
 
+-- The directory of the bot itself, which it reads like a project ("@me/...").
+function M.own(real, ctx)
+  local home = ctx.home and core.realpath(ctx.home)
+  return home and inside(real, home)
+end
+
 local function allowed(real, ctx)
   if not ctx.roots then return inside(real, assert(core.realpath(ctx.cwd))) end
+  if M.own(real, ctx) then return true end
   for _, r in ipairs(ctx.roots()) do
     local root = core.realpath(r.path)
     if root and inside(real, root) then return true end

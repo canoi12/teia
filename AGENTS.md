@@ -66,7 +66,7 @@ the real CLI and say so in your report.
 | `runtime/mico/worker.lua` | Queue and lifecycle of external agents |
 | `runtime/mico/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/mico/config.lua` | Built-in plus user providers and agents |
-| `runtime/mico/bots.lua` | Soul, memory and reach of the bots; `update_memory` |
+| `runtime/mico/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
 | `runtime/mico/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
 | `runtime/mico/tools*.lua` | Tools offered to the model |
 | `runtime/mico/tools_user.lua` | Self-made tools: `save_tool`, loading, `mico tools` |
@@ -82,8 +82,10 @@ Changes that touch these need a test that tries to break them.
 - Every path from a model goes through `files.resolve`; every delegation through `delegation.plan`
   and `delegation.authorize`. Do not add a second way in.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
-  tasks of its own conversations. Outside of them access is refused, not asked. Its memory goes into every
-  later prompt, so `update_memory` always asks and shows the exact text.
+  tasks of its own conversations. Outside of them access is refused, not asked.
+- A bot also reads its own directory (`ctx.home`, `@me/`) and writes there only through the tools in
+  `bots.lua`, never through links; agents cannot be started in it. What reaches later prompts (memory,
+  skills) always asks and shows the exact text. Do not put names or contents of `docs/` and `history/` in the prompt.
 - Self-made tools are data to the core: it parses `tool.json` and never loads `run.lua` or `test.lua`
   outside the sandbox. Installing one needs a passing test and an explicit approval that shows
   everything the model will see later.

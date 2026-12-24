@@ -43,6 +43,7 @@ end
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
+  if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
   return o.mode ~= "edit"
     or ctx.approve(("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt), "edit")
 end

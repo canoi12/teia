@@ -198,9 +198,15 @@ mico open               # in the directory of a project
   memory. Drag the dot of a bot to a project to let it work there; a bot can use several projects and
   reaches only those. The agents it starts there follow the limits of their own command line. Cutting the
   line takes the access away at once, though agents already at work go on until they finish or you press
-  Stop. A bot changes its memory only when you ask, and you approve each change. Soul and memory are text
-  files in `~/.config/mico/bots/<name>/` (`soul.md`, `memory.md`), sent to the model provider in every
-  request of the bot, and are kept when you remove it.
+  Stop.
+- **Directory of a bot:** `~/.config/mico/bots/<name>/`, which the bot can read (it calls it `@me/`) and
+  you can edit. It is kept when you remove the bot. `soul.md` and `memory.md` are sent to the model
+  provider in every request, so keep secrets out of them. `skills/` holds instructions for kinds of work:
+  the bot sees the first line of each (or its `description:`) and reads the rest when it fits. `docs/`
+  holds what it writes down for later, and `history/` the notes moved out of the memory to keep it short;
+  the bot reads both only when needed. The bot adds documents by itself. It asks you before changing its
+  memory, saving a skill, replacing a file or deleting one. The panel of the bot shows these files and
+  can delete them.
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
   with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
   waiting for an answer. Do not use one conversation here and in the terminal at the same moment.

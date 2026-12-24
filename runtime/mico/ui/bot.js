@@ -3,6 +3,24 @@ import { html, useState, useEffect } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { nameOf } from "./canvas.js";
 
+// One file of the directory of the bot: opens to show its text, and can be deleted.
+function File({ path, file }) {
+  const [text, setText] = useState(null);
+  const [asking, setAsking] = useState(false);
+  const [gone, setGone] = useState(false);
+  const attempt = fn => fn().catch(e => setText(e.message));
+  const toggle = () => text !== null ? setText(null)
+    : attempt(async () => setText((await api(path + "/files", { path: file.path })).text));
+  const remove = () => attempt(async () => { await api(path + "/files/remove", { path: file.path }); setGone(true); });
+  if (gone) return null;
+  return html`<div class="file">
+    <button class="link" aria-expanded=${text !== null} onClick=${toggle}>${file.path}</button>
+    ${asking ? html`<button class="danger" onClick=${remove}>Delete for good</button><button onClick=${() => setAsking(false)}>Cancel</button>`
+      : html`<button class="icon" aria-label=${"Delete " + file.path} onClick=${() => setAsking(true)}>×</button>`}
+    ${text !== null && html`<pre>${text}</pre>`}
+  </div>`;
+}
+
 const FIELDS = ["name", "model", "soul", "memory"];
 
 export function BotPanel({ bot, projects, defaults, act, onClose }) {
@@ -69,9 +87,11 @@ export function BotPanel({ bot, projects, defaults, act, onClose }) {
       onChange=${e => act.connect(bot.id, p.id, e.currentTarget.checked)} />${nameOf(p.path)}</label>`)}
     ${!projects.length && html`<p>This workspace has no projects yet.</p>`}
     <h3>files</h3><pre>${was.dir}</pre>
+    ${was.files.map(f => html`<${File} key=${f.path} path=${path} file=${f} />`)}
+    ${!was.files.length && html`<p>Documents, skills and old notes of the bot show up here.</p>`}
     <p>${removing
       ? html`<button class="danger" onClick=${remove}>Remove ${bot.name}</button> <button onClick=${() => setRemoving(false)}>Cancel</button><br />
-        <small>Its conversations leave the page. Soul and memory stay in the directory above.</small>`
+        <small>Its conversations leave the page. Its files stay in the directory above.</small>`
       : html`<button class="danger" onClick=${() => setRemoving(true)}>Remove bot...</button>`}</p>
   </aside>`;
 }

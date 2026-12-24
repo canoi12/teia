@@ -121,7 +121,7 @@ function Session:run(input, turn, ui)
   append(self, { role = "user", content = util.utf8(input) })
   local fresh = true
   local bot = self.bot
-  local ctx = { cwd = not bot and self.cwd or nil, bot = bot, roots = bot and function() return bots.roots(bot) end or nil,
+  local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
     chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve }
   for _ = 1, MAX_STEPS do
     local messages = { { role = "system", content = system_prompt(self) } }
