@@ -46,7 +46,7 @@ srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 conf, PIDFILE = T.name + "/conf", T.name + "/pid"
-os.makedirs(conf + "/providers")
+os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents")
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
 env = dict(os.environ, MICO_DB=T.name + "/m.db", MICO_CONFIG_DIR=conf, PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE)
@@ -393,6 +393,76 @@ try:
         check(req("/api/bots/%d" % b)[0] == 409, "too large"); v = finish(req("/api/bots/%d/chats" % b, {"text": "hi"})[1]["id"])
         check("too large" in v["error"], v)
         req("/api/bots/%d/remove" % b, {}); req("/api/bots/%d/remove" % z, {})
+
+    @test
+    def tasks():
+        put(conf + "/agents/slow.lua", 'return { base = "opencode", quiet = 0.3 }') # read when the next page starts
+        def task(id): return next(t for t in req("/api/state")[1]["tasks"] if t["id"] == id)
+        def last(): return req("/api/state")[1]["tasks"][-1]
+        def act(id, what, body=None, **kw): return req("/api/tasks/%d/%s" % (id, what), body or {}, **kw)
+        def ended(id):
+            for _ in range(300):
+                t = task(id)
+                if t["status"] not in ("queued", "running"): return t
+                time.sleep(0.03)
+            raise AssertionError(t)
+        def git(*a): return subprocess.run(["git", "-C", P + "/repo", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout
+        os.makedirs(P + "/repo/sub"); git("init", "-q")
+        put(P + "/repo/edited.txt", "before\n"); put(P + "/repo/.gitignore", "skip\n"); put(P + "/repo/skip", "x"); git("add", "."); git("commit", "-qm", "x")
+        put(P + "/repo/new <b>.txt", "not committed\n"); put(P + "/repo/staged", "s"); git("add", "staged")
+        before = (git("status", "--porcelain"), git("count-objects"))
+        temporary = lambda: [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("mico-")]
+        left = temporary()
+        # The diff of an edit has only what changed meanwhile, and the repository is left alone.
+        c = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": P + "/repo"}]))
+        v = until(c, lambda v: v.get("approval"), "approval"); req("/api/chats/%d/approve" % c, {"approval": v["approval"]["id"], "allow": True})
+        v = finish(c); check("changes in the repository meanwhile: 1 file, +1 -1" in v["items"][1]["result"], v["items"][1])
+        edit = last(); d = req("/api/tasks/%d" % edit["id"])[1]
+        check(edit["changes"] == "1 file, +1 -1" and "-before\n+ok\n" in d["diff"] and "not committed" not in d["diff"], d)
+        check((git("status", "--porcelain").replace(" M edited.txt\n", ""), git("count-objects")) == before and temporary() == left, "leaves no traces")
+        # Again, from the page: no question, in the same conversation, whose model is told.
+        s, r = act(edit["id"], "repeat"); check(s == 200, r); t = ended(r["id"])
+        check(t["status"] == "succeeded" and t["mode"] == "edit" and t["chat_id"] == c and t["changes"] == "no files changed", t)
+        s, r = act(edit["id"], "continue", {"prompt": "go on", "mode": "read"}); check(s == 200, r); t = ended(r["id"])
+        check(t["prompt"] == "go on" and t["mode"] == "read" and t["session_id"] == edit["session_id"] and "changes" not in t, t)
+        finish(send("hi", c)); check("- #%d opencode, succeeded: go on" % t["id"] in requests[-1]["messages"][0]["content"], "the model knows")
+        for bad in ({}, {"prompt": " ", "mode": "read"}, {"prompt": 3, "mode": "read"}, {"prompt": "x"}, {"prompt": "x", "mode": "all"}):
+            check(act(edit["id"], "continue", bad)[0] == 400, bad)
+        for what in ("repeat", "continue", "cancel"):
+            body = {"prompt": "x", "mode": "read"}
+            check(act(9999, what, body)[0] == 404 and act(edit["id"], what, body, headers={"X-Mico-Token": None})[0] == 403, what)
+        # Cancelling one task leaves the other and the conversation.
+        try: os.remove(PIDFILE)
+        except FileNotFoundError: pass
+        c = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}, {"agent": "opencode", "prompt": "quick"}]))
+        for _ in range(200):
+            if os.path.exists(PIDFILE) and open(PIDFILE).read().strip(): break
+            time.sleep(0.03)
+        pid = int(open(PIDFILE).read()); slow = next(t for t in reversed(req("/api/state")[1]["tasks"]) if t["prompt"] == "SLEEP")
+        check(act(slow["id"], "repeat")[0] == 409, "still running")
+        check(act(slow["id"], "cancel")[0] == 200, "cancel"); v = finish(c)
+        check("cancelled by the user" in v["items"][1]["result"] and "done by the worker" in v["items"][1]["result"], v["items"][1])
+        check(not alive(pid) and task(slow["id"])["status"] == "cancelled" and act(slow["id"], "cancel")[0] == 409, "stopped")
+        # A silent agent is noticed, on the board and in the conversation.
+        other, op, otoken = start()
+        try:
+            at = (op, otoken)
+            s, r = req("/api/workspaces/1/projects/1/chats", {"text": tool("delegate", tasks=[{"agent": "slow", "prompt": "SLEEP"}])}, at=at)
+            for _ in range(200):
+                v, tasks = req("/api/chats/%d" % r["id"], at=at)[1], req("/api/state", at=at)[1]["tasks"]
+                if tasks[-1].get("quiet") and "may be stuck" in str(v): break
+                time.sleep(0.03)
+            check(tasks[-1]["quiet"] >= 300 and "may be stuck" in str(v) and "quiet" not in tasks[-2], (tasks[-1], v))
+            check(act(tasks[-1]["id"], "cancel")[0] == 409, "belongs to another mico")
+            check(act(tasks[-1]["id"], "cancel", at=at)[0] == 200, "cancel")
+        finally: other.send_signal(signal.SIGINT); other.wait(10)
+        os.remove(PIDFILE)
+        # A bot that lost the project cannot be used to go back to it.
+        two = req("/api/projects", {"path": P + "/repo", "workspace": 1})[1]["id"]; b = req("/api/workspaces/1/bots", {"name": "T"})[1]["id"]
+        def link(on): return req("/api/bots/%d/projects" % b, {"project": two, "connected": on})
+        link(True); finish(req("/api/bots/%d/chats" % b, {"text": tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}])})[1]["id"]); t = last()["id"]
+        link(False); s, r = act(t, "repeat"); check(s == 409 and "not in a project" in r["error"], r)
+        req("/api/bots/%d/remove" % b, {}); s, r = act(t, "continue", {"prompt": "x", "mode": "read"}); check(s == 409 and "removed" in r["error"], r)
 
     @test
     def codes_give_the_token_once():

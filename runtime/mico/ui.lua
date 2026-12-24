@@ -3,6 +3,7 @@ local core = require("mico.core")
 local store = require("mico.store")
 local util = require("mico.util")
 local webchat = require("mico.webchat")
+local worker = require("mico.worker")
 
 local DEFAULT_PORT = 7878
 local MAX_HEAD = 16 * 1024
@@ -13,7 +14,7 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -46,23 +47,32 @@ end
 
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
 
-local COLUMNS = "id, agent, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id"
+local COLUMNS = "id, agent, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes"
 
 local function state()
   store.reap()
   -- A task belongs to the project of its conversation, even when it works in a subdirectory.
   local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
-      WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project
+      WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
+      CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
     FROM tasks ORDER BY id DESC LIMIT ?]],
     MAX_SUMMARY, MAX_TASKS)
   local tasks = core.json_array()
-  for i = #rows, 1, -1 do tasks[#tasks + 1] = clean(rows[i]) end
-  return json({ now = core.now(), tasks = tasks })
+  local now = core.now()
+  for i = #rows, 1, -1 do
+    local t, w = clean(rows[i]), worker.live[rows[i].id]
+    local limit = worker.QUIET
+    if w then limit = w.opts.quiet end
+    if t.heard_at and limit and now - t.heard_at >= limit * 1000 then t.quiet = now - t.heard_at end
+    t.heard_at = nil
+    tasks[#tasks + 1] = t
+  end
+  return json({ now = now, tasks = tasks })
 end
 
 local function task(id)
   local t = store.query("SELECT " .. COLUMNS .. [[, substr(cwd, 1, ?) AS cwd, substr(prompt, 1, ?) AS prompt,
-    substr(text, 1, ?) AS text, substr(error, 1, ?) AS error FROM tasks WHERE id = ?]],
+    substr(text, 1, ?) AS text, substr(error, 1, ?) AS error, diff FROM tasks WHERE id = ?]],
     MAX_LINE, MAX_TEXT, MAX_TEXT, MAX_TEXT, id)[1]
   if not t then return fail(404) end
   local rows = store.query("SELECT stream, substr(line, 1, ?) AS line FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
@@ -103,6 +113,9 @@ local POST = {
   { "^/api/bots/(%d+)/remove$", function(_, id) return webchat.remove_bot(tonumber(id)) end },
   { "^/api/bots/(%d+)/projects$", function(b, id) return webchat.link_bot(tonumber(id), b.project, b.connected) end },
   { "^/api/bots/(%d+)/chats$", function(b, id) return webchat.send(nil, { bot = tonumber(id) }, b.text, b.model) end },
+  { "^/api/tasks/(%d+)/cancel$", function(_, id) return webchat.cancel_task(tonumber(id)) end },
+  { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },
+  { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow) end },
 }
@@ -166,24 +179,16 @@ local function handle(request, hosts, token, codes)
   return route(GET, path)
 end
 
-local function new_token()
-  local f = assert(io.open("/dev/urandom", "rb"))
-  local bytes = f:read(16)
-  f:close()
-  assert(bytes and #bytes == 16, "cannot read random bytes")
-  return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
-end
-
 -- lasting: the daemon, whose token survives restarts and which `mico open` finds.
 function M.start(arg, lasting)
   local port = arg == nil and DEFAULT_PORT or tonumber(arg)
   if not port or port < 0 or port > 65535 or port % 1 ~= 0 then error("invalid port: " .. tostring(arg), 0) end
   store.reap() -- fail now, not on the first request, if the database cannot be opened
   local saved = lasting and core.json_decode(store.setting("daemon") or "")
-  local token, hosts, codes = type(saved) == "table" and saved.token or new_token(), {}, {}
+  local token, hosts, codes = type(saved) == "table" and saved.token or util.random_hex(), {}, {}
   function new_code()
     for c, expires in pairs(codes) do if core.hrtime() > expires then codes[c] = nil end end
-    local c = new_token()
+    local c = util.random_hex()
     codes[c] = core.hrtime() + CODE_MS
     return c
   end

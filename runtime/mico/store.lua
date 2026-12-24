@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 6
+local VERSION = 7
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   text TEXT, error TEXT, session_id TEXT, exit_code INTEGER, cost_usd REAL,
   tokens_in INTEGER, tokens_out INTEGER,
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
-  chat_id INTEGER REFERENCES chats(id));
+  chat_id INTEGER REFERENCES chats(id), by_user INTEGER, changes TEXT, diff TEXT);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   at INTEGER NOT NULL, stream TEXT NOT NULL, line TEXT NOT NULL);
@@ -73,7 +73,10 @@ local function upgrade(h)
       h:exec([[UPDATE chats SET workspace_id = 1 WHERE cwd IN
         (SELECT path FROM projects JOIN workspace_projects ON project_id = projects.id)]])
     end
-    if version > 0 then h:exec("ALTER TABLE chats ADD COLUMN bot_id INTEGER") end
+    if version > 0 and version < 6 then h:exec("ALTER TABLE chats ADD COLUMN bot_id INTEGER") end
+    if version > 0 then
+      h:exec("ALTER TABLE tasks ADD COLUMN by_user INTEGER; ALTER TABLE tasks ADD COLUMN changes TEXT; ALTER TABLE tasks ADD COLUMN diff TEXT")
+    end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
   h:exec("COMMIT")
@@ -136,8 +139,8 @@ function M.end_run(status)
 end
 
 function M.create_task(t)
-  conn():query([[INSERT INTO tasks (run_id, agent, model, mode, cwd, prompt, chat_id, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.mode, t.cwd, t.prompt, t.chat, core.now())
+  conn():query([[INSERT INTO tasks (run_id, agent, model, mode, cwd, prompt, chat_id, by_user, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, core.now())
   return db:last_id()
 end
 
@@ -150,6 +153,16 @@ function M.end_task(id, r)
   db:query([[UPDATE tasks SET status = ?, text = ?, error = ?, session_id = ?, exit_code = ?,
     cost_usd = ?, tokens_in = ?, tokens_out = ?, ended_at = ? WHERE id = ?]],
     r.status, r.text, r.error, r.session_id, r.exit_code, r.cost_usd, usage.input, usage.output, core.now(), id)
+end
+
+function M.set_changes(id, summary, diff)
+  db:query("UPDATE tasks SET changes = ?, diff = ? WHERE id = ?", summary, diff, id)
+end
+
+-- The last tasks that the user started from the page in a conversation, whose model did not see them.
+function M.user_tasks(chat)
+  return conn():query([[SELECT id, agent, status, substr(prompt, 1, 200) AS prompt FROM tasks
+    WHERE chat_id = ? AND by_user = 1 ORDER BY id DESC LIMIT 5]], chat)
 end
 
 function M.event(id, stream, line)

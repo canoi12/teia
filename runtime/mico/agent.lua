@@ -14,6 +14,10 @@ local Session = {}
 Session.__index = Session
 
 local function system_prompt(self)
+  local own = {}
+  for i, t in ipairs(store.user_tasks(self.chat_id)) do
+    own[i] = ("- #%d %s, %s: %s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 150))
+  end
   local agents = {}
   for _, a in ipairs(worker.available()) do
     agents[#agents + 1] = ("- %s: %s"):format(a.name, a.description or "external agent")
@@ -35,6 +39,7 @@ local function system_prompt(self)
     self.bot and bots.prompt(self.bot) .. "\n" or "Project directory: " .. self.cwd,
     "Available agents:",
     #agents > 0 and table.concat(agents, "\n") or "(none installed; do not use delegate)",
+    #own > 0 and "\nTasks the user started here without you (read_task has the answers):\n" .. table.concat(own, "\n") or "",
   }, "\n")
 end
 

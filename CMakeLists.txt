@@ -22,6 +22,7 @@ set(MICO_ASSETS
   "layout.js=mico/ui/layout.js"
   "sidebar.js=mico/ui/sidebar.js"
   "bot.js=mico/ui/bot.js"
+  "task.js=mico/ui/task.js"
   "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")
 set(MICO_ASSET_ABS ${MICO_ASSETS})

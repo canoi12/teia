@@ -2,12 +2,11 @@
 // Text from the database is only ever rendered as text, never as markup.
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { Canvas, nameOf, seconds, zoomAt } from "./canvas.js";
+import { Canvas, nameOf, zoomAt } from "./canvas.js";
 import { BotPanel } from "./bot.js";
+import { TaskPanel } from "./task.js";
 import { Sidebar } from "./sidebar.js";
 import { layout, pinNeighbours, bounds } from "./layout.js";
-
-const money = v => "$" + v.toFixed(4);
 
 // Asks again for as long as the page is open.
 function usePoll(path, ms, initial) {
@@ -30,38 +29,6 @@ function usePoll(path, ms, initial) {
     return () => { stopped = true; clearTimeout(timer); };
   }, []);
   return [data, problem, setData];
-}
-
-// Details of the selected task; refreshed while it runs and when it changes state.
-function useDetail(task, now) {
-  const [detail, setDetail] = useState(null);
-  const version = task && `${task.id} ${task.status} ${task.status === "running" ? now : ""}`;
-  useEffect(() => {
-    let stale = false;
-    if (task) api("/api/tasks/" + task.id).then(d => { if (!stale) setDetail(d); }, () => {});
-    return () => { stale = true; };
-  }, [version]);
-  return task && detail && detail.id === task.id ? detail : null;
-}
-
-const Section = ({ title, text }) => text ? html`<h3>${title}</h3><pre>${text}</pre>` : null;
-
-function Panel({ task, now, onChat, onClose }) {
-  const detail = useDetail(task, now);
-  if (!task) return null;
-  const t = detail || task;
-  const status = [t.status, "time: " + seconds(t, now), t.mode && "mode: " + t.mode, t.model && "model: " + t.model,
-    t.cost_usd !== undefined && "cost: " + money(t.cost_usd),
-    t.tokens_in !== undefined && `tokens: ${t.tokens_in} / ${t.tokens_out}`, t.cwd].filter(Boolean).join("\n");
-  return html`<aside>
-    <h2>#${t.id} ${t.agent}<button class="icon" aria-label="Close the details" onClick=${onClose}>×</button></h2>
-    ${task.chat_id && html`<button onClick=${() => onChat(task)}>go to its conversation</button>`}
-    <${Section} title="status" text=${status} />
-    <${Section} title="prompt" text=${t.prompt} />
-    <${Section} title="answer" text=${t.text} />
-    <${Section} title="error" text=${t.error} />
-    <${Section} title="raw output (tail)" text=${t.events && t.events.map(e => `${e.stream}  ${e.line}`).join("\n")} />
-  </aside>`;
 }
 
 const fresh = {}; // workspace -> windows without a conversation yet, which only exist in this page
@@ -126,6 +93,7 @@ function Workspace({ workspace, home, tasks, now, request, onDone, onOpen, reloa
   const { saved, now: current, chats, setChats, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
   const [selected, setSelected] = useState(null);
+  const [again, setAgain] = useState(null); // what the panel of a task is asking about
   const [order, setOrder] = useState({});
   const [all, setAll] = useState({}); // windows that show every task
   const view = useRef(), top = useRef(0), target = useRef(null), first = useRef(!storedCamera(cameraKey));
@@ -183,6 +151,10 @@ function Workspace({ workspace, home, tasks, now, request, onDone, onOpen, reloa
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
+    cancelTask: task => ask(`/api/tasks/${task}/cancel`, {}),
+    // what: "repeat", "continue" or null. The panel asks before starting anything.
+    again: (task, what) => { setSelected("task:" + task); setAgain(what && { id: task, what }); },
+    started: task => { setAgain(null); setSelected("task:" + task); },
   };
   const ask = async (path, body) => {
     try {
@@ -228,8 +200,8 @@ function Workspace({ workspace, home, tasks, now, request, onDone, onOpen, reloa
       </div>
     </div>
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} act=${act} onClose=${() => setSelected(null)} />`}
-    <${Panel} task=${task} now=${now} onClose=${() => setSelected(null)}
-      onChat=${t => act.openChat(chats["chat:" + t.chat_id].board, t.chat_id, chats["chat:" + t.chat_id].title)} />`;
+    ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
+      onChat=${t => act.openChat(chats["chat:" + t.chat_id].board, t.chat_id, chats["chat:" + t.chat_id].title)} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.

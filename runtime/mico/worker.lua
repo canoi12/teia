@@ -1,12 +1,15 @@
 -- Workers: an external agent running one task in a child process.
+local changes = require("mico.changes")
 local core = require("mico.core")
 local future = require("mico.future")
 local store = require("mico.store")
 local util = require("mico.util")
 
-local M = { max_parallel = 4 }
+local M = { max_parallel = 4, live = {} } -- live: id -> worker that did not finish yet
 local profiles = {}
 local queue, running = {}, 0
+
+M.QUIET = 60 -- seconds without output that deserve a warning
 
 local MODES = { read = true, edit = true }
 local STDERR_TAIL = 4096
@@ -59,6 +62,12 @@ Worker.__index = Worker
 
 local pump
 
+local function resolve(w)
+  M.live[w.id] = nil
+  w.future:resolve(w.result)
+end
+
+-- The answer is stored first: comparing files may take a while, and mico may stop meanwhile.
 local function finish(w, result)
   if w.result then return end
   result.id, result.agent = w.id, w.agent
@@ -66,10 +75,14 @@ local function finish(w, result)
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
   w.status, w.result = result.status, result
   store.end_task(w.id, result)
-  w.future:resolve(result)
+  if not w.before or core.stopping() then return resolve(w) end
+  future.go(function()
+    result.changes, result.diff = changes.since(w.before)
+    if result.changes then store.set_changes(w.id, result.changes, result.diff) end
+  end):on_done(function() resolve(w) end)
 end
 
-local function start(w)
+local function launch(w)
   local profile, opts = w.profile, w.opts
   local result, plain, errtail = {}, {}, ""
   local parse_error
@@ -94,12 +107,14 @@ local function start(w)
 
   local cmd = w.command
   w.started = core.hrtime()
+  w.heard = w.started
   local proc, err = core.process({
     argv = cmd.argv, stdin = cmd.stdin, env = cmd.env, cwd = opts.cwd,
     timeout_ms = opts.timeout and opts.timeout * 1000,
     idle_ms = opts.idle_timeout and opts.idle_timeout * 1000,
     max_output = opts.max_output,
-    on_stdout = on_out, on_stderr = on_err,
+    on_stdout = function(s) w.heard = core.hrtime(); on_out(s) end,
+    on_stderr = function(s) w.heard = core.hrtime(); on_err(s) end,
     on_exit = function(code, signal, reason)
       flush_out(); flush_err()
       running = running - 1
@@ -107,7 +122,7 @@ local function start(w)
       if not profile.on_line then result.text = table.concat(plain, "\n") end
       if reason then
         result.status = reason
-        result.error = "stopped by mico: " .. reason
+        result.error = reason == "cancelled" and w.why or "stopped by mico: " .. reason
       else
         if signal ~= 0 then
           result.error = "process killed by signal " .. signal
@@ -125,10 +140,31 @@ local function start(w)
       pump()
     end,
   })
-  if not proc then return finish(w, { status = "failed", error = err }) end
+  if not proc then
+    running = running - 1
+    return finish(w, { status = "failed", error = err })
+  end
+  w.proc = proc
+end
+
+local function start(w)
   running = running + 1
-  w.proc, w.status = proc, "running"
+  w.status = "running"
   store.start_task(w.id)
+  if w.opts.mode ~= "edit" then return launch(w) end
+  future.go(function()
+    local before = changes.snapshot(w.opts.cwd)
+    if w.result then -- cancelled meanwhile
+      if before then changes.discard(before) end
+      running = running - 1
+    else
+      w.before = before
+      launch(w)
+    end
+    pump()
+  end):on_done(function(f)
+    if not f.value[1] then finish(w, { status = "failed", error = tostring(f.value[2]) }) end
+  end)
 end
 
 function pump()
@@ -153,6 +189,7 @@ function M.validate(agent, opts)
   o.cwd = o.cwd or core.cwd()
   if o.timeout == nil then o.timeout = 1800 end -- `false` disables it
   if o.idle_timeout == nil then o.idle_timeout = 600 end
+  if o.quiet == nil then o.quiet = M.QUIET end -- only a warning
   return o, profile, profile.command(o)
 end
 
@@ -162,7 +199,8 @@ function M.spawn(agent, opts)
     agent = agent, profile = profile, opts = o, status = "queued",
     command = command, future = future.new(),
   }, Worker)
-  w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat })
+  w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })
+  M.live[w.id] = w
   queue[#queue + 1] = w
   pump()
   return w
@@ -174,17 +212,24 @@ function Worker:wait(timeout)
   return nil, "timeout"
 end
 
-function Worker:cancel()
+-- Seconds since the last output, or nil if it is not running.
+function Worker:silence()
+  return self.proc and not self.result and (core.hrtime() - self.heard) / 1000 or nil
+end
+
+-- why: what the result says, if not that mico stopped it.
+function Worker:cancel(why)
   if self.result then return false end
+  self.why = why
   if self.proc then return self.proc:kill() end
-  finish(self, { status = "cancelled", error = "cancelled before starting" })
+  finish(self, { status = "cancelled", error = why or "cancelled before starting" })
   return true
 end
 
 -- When mico exits, tasks that never started need a final state too.
 function M.cancel_queued()
-  for _, w in ipairs(queue) do
-    if not w.result then finish(w, { status = "cancelled", error = "mico exited before it started" }) end
+  for _, w in pairs(M.live) do
+    if not w.proc and not w.result then finish(w, { status = "cancelled", error = "mico exited before it started" }) end
   end
   queue = {}
 end

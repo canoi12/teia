@@ -6,6 +6,7 @@ import { CHAT, isBoard } from "./layout.js";
 const STATES = ["succeeded", "running", "queued", "failed"];
 const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
+export const silent = t => { const s = Math.round(t.quiet / 1000); return "no output for " + (s < 120 ? s + " s" : Math.round(s / 60) + " min"); };
 export const nameOf = path => path.split("/").pop() || path || "other tasks";
 const ACTIVITY = { waiting: "waiting for your answer", busy: "working" };
 
@@ -67,8 +68,14 @@ function Card({ node, z, now, selected, act }) {
     ${node.task.more ? `${node.task.more} older tasks` : "hide older tasks"}</button>`;
   const t = node.task;
   return html`<div class=${"node task" + (selected ? " selected" : "")} data-key=${node.key} tabindex="0" role="button"
-      style=${{ ...box(node, z), "--state": color(t.status) }} onKeyDown=${e => { if (e.key === "Enter") act.select(node.key); }}>
-    <small><b>#${t.id} ${t.agent}</b><span>${t.status} ${seconds(t, now)}</span></small><p>${t.prompt}</p>
+      style=${{ ...box(node, z), "--state": t.quiet ? "var(--other)" : color(t.status) }} onKeyDown=${e => { if (e.key === "Enter" && e.target === e.currentTarget) act.select(node.key); }}>
+    <small><b>#${t.id} ${t.agent}</b><span>${t.quiet ? silent(t) : t.status + " " + seconds(t, now)}</span></small><p>${t.prompt}</p>
+    <div class="foot"><small>${t.changes || ""}</small>
+      ${t.status === "running" || t.status === "queued"
+        ? html`<${Icon} label=${"Cancel task " + t.id} sign="■" onClick=${() => act.cancelTask(t.id)} />`
+        : html`<${Icon} label=${"Repeat task " + t.id} sign="↻" onClick=${() => act.again(t.id, "repeat")} />
+          ${t.session_id && html`<${Icon} label=${"Continue task " + t.id} sign="→" onClick=${() => act.again(t.id, "continue")} />`}`}
+    </div>
   </div>`;
 }
 

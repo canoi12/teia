@@ -8,6 +8,7 @@ local MAX_TASKS, MAX_TEXT = 8, 8000
 local function describe(r)
   local head = ("task #%d (%s): %s in %.0fs"):format(r.id, r.agent, r.status, r.duration or 0)
   if r.error then head = head .. "\nerror: " .. r.error end
+  if r.changes then head = head .. "\nchanges in the repository meanwhile: " .. r.changes end
   if r.stderr and not r.ok then head = head .. "\nstderr: " .. util.cut(r.stderr, 1500) end
   local text, was_cut = util.cut(r.text or "", MAX_TEXT)
   if was_cut then text = text .. ("\n[cut; use read_task with id=%d and offset=%d]"):format(r.id, #text) end

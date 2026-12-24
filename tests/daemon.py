@@ -63,7 +63,7 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["MICO_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (6,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (7,), "version")
         check(db.execute("SELECT path FROM projects").fetchall() == [("/usr",)], "projects")
         check(db.execute("SELECT * FROM workspace_projects").fetchall() == [(1, 1)] and db.execute("SELECT DISTINCT workspace_id FROM chats").fetchall() == [(1,)], "workspace")
         check(db.execute("SELECT chat_id FROM tasks").fetchall() == [(None,)], "tasks")
@@ -77,6 +77,7 @@ try:
         db.executescript("""
             DROP TABLE workspaces; DROP TABLE workspace_projects; DROP TABLE canvas; DROP TABLE chats;
             CREATE TABLE chats (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL);
+            ALTER TABLE tasks DROP COLUMN by_user; ALTER TABLE tasks DROP COLUMN changes; ALTER TABLE tasks DROP COLUMN diff;
             CREATE TABLE layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
             INSERT INTO projects VALUES (1, '/a', 1), (2, '/b', 2);
             INSERT INTO chats VALUES (1, '/a', 'm', 1), (2, '/b', 'm', 1);

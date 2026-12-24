@@ -4,11 +4,13 @@ local agent = require("mico.agent")
 local bots = require("mico.bots")
 local config = require("mico.config")
 local core = require("mico.core")
+local delegation = require("mico.delegation")
 local future = require("mico.future")
 local llm = require("mico.llm")
 local store = require("mico.store")
 local Turn = require("mico.turn")
 local util = require("mico.util")
+local worker = require("mico.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
 local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
@@ -388,6 +390,55 @@ function M.approve(id, approval, allow)
   if type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
   a.future:resolve(allow)
   return { ok = true }
+end
+
+-- Tasks, from the page. What the user asks for there needs no other approval, but a bot keeps its reach.
+local function task(id)
+  local ok, t = pcall(delegation.task, id, {})
+  return ok and t or refuse(404, "task not found")
+end
+
+function M.cancel_task(id)
+  local t, w = task(id), worker.live[id]
+  if t.status ~= "queued" and t.status ~= "running" then refuse(409, "this task already ended") end
+  if not w then refuse(409, "another mico started this task; stop it there") end
+  w:cancel("cancelled by the user; do not start it again unless they ask")
+  return { ok = true }
+end
+
+local function start_task(t, request)
+  if t.status == "queued" or t.status == "running" then refuse(409, "this task did not finish yet") end
+  if request.continue_task then
+    for _, w in pairs(worker.live) do
+      if w.opts.session == t.session_id then refuse(409, ("task %d is already continuing this session"):format(w.id)) end
+    end
+  end
+  local b = t.bot_id and (store.bot(t.bot_id) or refuse(409, "the bot of this task was removed"))
+  local ctx = { cwd = t.cwd, bot = b, home = b and bots.dir(b), roots = b and function() return bots.roots(b) end,
+    chat = t.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
+  run = run or store.begin_run("ui")
+  local ok, w = pcall(function()
+    local o = delegation.plan(request, ctx)
+    delegation.authorize(o, ctx)
+    o.by_user = true
+    return delegation.start(o, ctx)
+  end)
+  if not ok then refuse(409, tostring(w)) end
+  return { id = w.id }
+end
+
+function M.repeat_task(id)
+  local t = task(id)
+  -- One that continued a session makes no sense without it.
+  local continued = t.session_id and store.query("SELECT 1 FROM tasks WHERE session_id = ? AND id < ? LIMIT 1", t.session_id, id)[1]
+  return start_task(t, { agent = t.agent, model = t.model, mode = t.mode, cwd = t.cwd, prompt = t.prompt,
+    continue_task = continued and id or nil })
+end
+
+function M.continue_task(id, prompt, mode)
+  if type(prompt) ~= "string" or not prompt:match("%S") then refuse(400, "write what to do next") end
+  if mode ~= "read" and mode ~= "edit" then refuse(400, "mode must be read or edit") end
+  return start_task(task(id), { continue_task = id, prompt = prompt, mode = mode })
 end
 
 -- Models of every provider that is ready. Fetched in the background and kept for a while; the page asks again.

@@ -43,7 +43,8 @@ return failed == 0 and 0 or 1
 - `mico.json.encode(v)`, `mico.json.decode(s)`.
 
 A result `r` has `ok`, `status`, `text`, `error`, `id`, `agent`, `session_id`, `cost_usd`, `usage` and
-`duration`. A worker that fails does not raise an error: check `r.ok`.
+`duration`; edits in a git repository add `changes` (summary) and `diff`. A worker that fails does not raise an
+error: check `r.ok`.
 
 ## Guidelines
 

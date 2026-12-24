@@ -154,10 +154,12 @@ mico events 12            # the agent's raw output
 | `mico.json.encode/decode` | JSON |
 
 `opts`: `prompt`, `cwd`, `mode`, `model`, `session` (continues a session), `timeout` (1800 s),
-`idle_timeout` (600 s without output), `max_cost_usd` (claude only), `on_line`.
+`idle_timeout` (600 s without output), `max_cost_usd` (claude only), `on_line`,
+`quiet` (60 s without output give a warning in conversations and on the page; `false` turns it off).
 
 Result: `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,
 `cancelled`), `text`, `error`, `session_id`, `cost_usd`, `usage`, `duration`.
+In edit mode inside a git repository, also `changes` (a summary such as `2 files, +10 -3`) and `diff`.
 
 ### Permissions
 
@@ -216,8 +218,14 @@ mico open               # in the directory of a project
   linked to the tasks it started. Move things by their title, resize a window by its corner, minimize or
   close it (the conversation is kept). Drag the background to pan and use the wheel to zoom. Positions
   are saved in the database; "tidy up" arranges everything again.
-- **Tasks:** the canvas shows the latest 100. Click one for prompt, answer and raw output. Tasks started
-  by scripts are grouped under "from scripts".
+- **Tasks:** the canvas shows the latest 100. Click one for prompt, answer, diff and raw output. Tasks started
+  by scripts are grouped under "from scripts". A card turns yellow when its agent has been silent for a
+  minute. From the card you can cancel one task (the conversation goes on with the others), repeat it, or
+  continue its session with new instructions. Tasks that you start this way ask for no other approval;
+  the conversation learns about them with your next message.
+- **Diff of a task:** what changed in the git repository while a task in edit mode ran, committed or not.
+  That includes changes that you or other agents made there at the same time. Ignored files do not show,
+  and there is no diff outside of git or when comparing takes too long. mico only reads the repository.
 
 The daemon does not see the variables of your terminal. Put API keys in `~/.config/mico/secrets.env`,
 one `NAME=value` per line, and `chmod 600` it. It keeps the `PATH` of when it was installed, to find the

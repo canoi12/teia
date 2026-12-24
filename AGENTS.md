@@ -39,7 +39,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 | `tests/run.lua` | Runtime: JSON, workers, limits, concurrency, `run_lua`, CLI output parsers |
 | `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
 | `tests/ui.py` | `mico ui` over real sockets: token, host and origin checks, limits, shutdown |
-| `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, workspaces, bots, canvas layout, abuse |
+| `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, workspaces, bots, tasks (cancel, repeat, continue, diff), canvas layout, abuse |
 | `tests/daemon.py` | `mico daemon` and `mico open` with a fake systemctl; database upgrades |
 | `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
 
@@ -59,11 +59,12 @@ the real CLI and say so in your report.
 | `runtime/mico/daemon.lua` | `mico daemon install`, `mico open`; the systemd unit |
 | `runtime/mico/webchat.lua` | Workspaces, projects and conversations of the page: turns, approvals, saved layout, what the page shows |
 | `runtime/mico/ui/layout.js` | Pure: saved positions and data in, nodes and links of the canvas out |
-| `runtime/mico/ui/canvas.js`, `sidebar.js`, `chat.js`, `bot.js` | Canvas, sidebar, inside of a conversation window, panel of a bot; `app.js` joins them |
+| `runtime/mico/ui/canvas.js`, `sidebar.js`, `chat.js`, `bot.js`, `task.js` | Canvas, sidebar, inside of a conversation window, panels of a bot and of a task; `app.js` joins them |
 | `runtime/mico/boot.lua` | Command line |
 | `runtime/mico/init.lua` | Public script API (`mico.*`) |
 | `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
 | `runtime/mico/worker.lua` | Queue and lifecycle of external agents |
+| `runtime/mico/changes.lua`, `exec.lua` | Diff of a git repository around a task; plain commands |
 | `runtime/mico/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/mico/config.lua` | Built-in plus user providers and agents |
 | `runtime/mico/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
@@ -107,6 +108,9 @@ Changes that touch these need a test that tries to break them.
   `future.go` / `mico.go`.
 - An error inside a C callback ends the process on purpose. Catch it in Lua if it is expected.
 - A `tool_call` without an answer makes providers reject the history; see `repair` in `agent.lua`.
+- `changes.lua` must never write in the repository of the user: its index and objects go to a temporary directory.
+- A worker stores its result before the diff is ready; its future resolves after. Nothing in Lua is scheduled
+  once mico is stopping.
 - `chats.workspace_id` may be NULL (terminal, removed workspace): the conversation shows in every workspace
   that holds its project, and the first to send from joins it.
 - A new file of the page goes in `MICO_ASSETS` (`CMakeLists.txt`) and in `FILES` (`ui.lua`).

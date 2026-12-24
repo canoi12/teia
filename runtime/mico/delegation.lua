@@ -1,6 +1,7 @@
 -- Delegation rules, shared by the delegate tool and run_lua.
 local core = require("mico.core")
 local files = require("mico.files")
+local future = require("mico.future")
 local store = require("mico.store")
 local util = require("mico.util")
 local worker = require("mico.worker")
@@ -55,6 +56,20 @@ function M.start(o, ctx)
   local w = worker.spawn(o.agent, o)
   local off = ctx.turn:on_cancel(function() w:cancel() end)
   ctx.notify(("-> #%d %s (%s): %s"):format(w.id, o.agent, o.mode, util.oneline(o.prompt, 90)))
+  local limit = w.opts.quiet
+  if limit then
+    future.go(function()
+      local told = false
+      while not w.future:wait_done(math.max(0.2, limit / 4)) do
+        local s = w:silence() or 0
+        if s >= limit and not told then
+          ctx.notify(("! #%d %s: no output for %.0fs, it may be stuck%s"):format(w.id, o.agent, s,
+            w.opts.idle_timeout and ("; stops by itself after %.0fs without output"):format(w.opts.idle_timeout) or ""))
+        end
+        told = s >= limit
+      end
+    end)
+  end
   w.future:on_done(function()
     off()
     local r = w.result

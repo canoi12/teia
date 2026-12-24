@@ -62,6 +62,14 @@ function M.which(bin)
   end
 end
 
+function M.random_hex()
+  local f = assert(io.open("/dev/urandom", "rb"))
+  local bytes = f:read(16)
+  f:close()
+  assert(bytes and #bytes == 16, "cannot read random bytes")
+  return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
+end
+
 -- Whole content of a small regular file, or nil.
 function M.read_file(path, max)
   local st = core.stat(path)
