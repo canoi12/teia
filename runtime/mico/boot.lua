@@ -15,6 +15,7 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico agents                 configured agents
        mico script.lua [args...]   run an orchestration script
        mico -e 'code' [args...]    run code from the command line
+       mico ui [port]              live page of tasks and agents (default port 7878)
        mico tasks [n]              list the latest tasks
        mico show <id>              show a task and its answer
        mico events <id>            show a task's raw output
@@ -119,6 +120,11 @@ return function(args)
       if not f.value[1] then io.stderr:write("mico: ", tostring(f.value[2]), "\n") end
       core.stop(f.value[1] and 0 or 1)
     end)
+    return
+  end
+  if first == "ui" then -- stays up until Ctrl-C
+    local ok, err = pcall(require("mico.ui").start, args[2])
+    if not ok then io.stderr:write("mico: ", tostring(err), "\n"); core.stop(1) end
     return
   end
   if commands[first] then

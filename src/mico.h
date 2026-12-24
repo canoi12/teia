@@ -11,6 +11,9 @@
 #define MICO_MAX_OUTPUT (64u * 1024 * 1024)
 #define MICO_KILL_GRACE_MS 2000
 #define MICO_DRAIN_MS 500
+#define MICO_MAX_CONNS 32
+#define MICO_MAX_REQUEST (16 * 1024)
+#define MICO_REQUEST_MS 10000
 #define MICO_SANDBOX_CPU_S 20
 #define MICO_SANDBOX_MEM (512ul * 1024 * 1024)
 
@@ -41,5 +44,7 @@ int mico_sandbox_main(void);           /* mico --sandbox */
 
 void mico_http_init(lua_State *L);     /* core.http */
 void mico_http_close(void);
+void mico_serve_init(lua_State *L);    /* core.serve */
+void mico_serve_close(void);
 void mico_fs_init(lua_State *L);       /* core.stat, scandir, realpath, stdin... */
 #endif

@@ -40,6 +40,17 @@ local function default_path()
   return dir .. "/mico.db"
 end
 
+-- A dead mico (kill -9, power loss) leaves "running" tasks behind.
+local function reap(h)
+  for _, run in ipairs(h:query("SELECT id, pid FROM runs WHERE status = 'running'")) do
+    if not core.alive(run.pid) then
+      h:query("UPDATE tasks SET status = 'interrupted', ended_at = ? WHERE run_id = ? AND status IN ('queued','running')",
+        core.now(), run.id)
+      h:query("UPDATE runs SET status = 'interrupted', ended_at = ? WHERE id = ?", core.now(), run.id)
+    end
+  end
+end
+
 local function conn()
   if db then return db end
   local path = os.getenv("MICO_DB")
@@ -51,18 +62,14 @@ local function conn()
   if version > VERSION then error("database created by a newer version of mico: " .. path, 0) end
   if version < VERSION then h:exec(SCHEMA) end
   db = h
-  -- A dead mico (kill -9, power loss) leaves "running" tasks behind.
-  for _, run in ipairs(h:query("SELECT id, pid FROM runs WHERE status = 'running'")) do
-    if not core.alive(run.pid) then
-      h:query("UPDATE tasks SET status = 'interrupted', ended_at = ? WHERE run_id = ? AND status IN ('queued','running')",
-        core.now(), run.id)
-      h:query("UPDATE runs SET status = 'interrupted', ended_at = ? WHERE id = ?", core.now(), run.id)
-    end
-  end
+  reap(db)
   return db
 end
 
 function M.query(sql, ...) return conn():query(sql, ...) end
+
+-- Also for long-lived readers, which outlive the runs they are watching.
+function M.reap() reap(conn()) end
 
 function M.begin_run(script)
   conn():query("INSERT INTO runs (pid, script, cwd, status, started_at) VALUES (?, ?, ?, 'running', ?)",

@@ -11,15 +11,24 @@ add_subdirectory(third_party)
 file(GLOB_RECURSE MICO_LUA RELATIVE "${CMAKE_SOURCE_DIR}/runtime" CONFIGURE_DEPENDS "runtime/*.lua")
 list(TRANSFORM MICO_LUA PREPEND "${CMAKE_SOURCE_DIR}/runtime/" OUTPUT_VARIABLE MICO_LUA_ABS)
 string(REPLACE ";" "|" MICO_LUA_ARG "${MICO_LUA}")
+# Files served by `mico ui`, as name=path relative to runtime/.
+set(MICO_ASSETS
+  "index.html=mico/ui/index.html"
+  "app.js=mico/ui/app.js"
+  "app.css=mico/ui/app.css"
+  "preact.js=../third_party/htm/standalone.module.js")
+set(MICO_ASSET_ABS ${MICO_ASSETS})
+list(TRANSFORM MICO_ASSET_ABS REPLACE "^[^=]*=" "${CMAKE_SOURCE_DIR}/runtime/")
+string(REPLACE ";" "|" MICO_ASSET_ARG "${MICO_ASSETS}")
 add_custom_command(
   OUTPUT "${CMAKE_BINARY_DIR}/embedded.c"
   COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_BINARY_DIR}/embedded.c"
-          "-DROOT=${CMAKE_SOURCE_DIR}/runtime" "-DFILES=${MICO_LUA_ARG}"
+          "-DROOT=${CMAKE_SOURCE_DIR}/runtime" "-DFILES=${MICO_LUA_ARG}" "-DASSETS=${MICO_ASSET_ARG}"
           -P "${CMAKE_SOURCE_DIR}/cmake/embed.cmake"
-  DEPENDS ${MICO_LUA_ABS} cmake/embed.cmake
+  DEPENDS ${MICO_LUA_ABS} ${MICO_ASSET_ABS} cmake/embed.cmake
   COMMENT "Embedding Lua runtime" VERBATIM)
 
-add_executable(mico src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c "${CMAKE_BINARY_DIR}/embedded.c")
+add_executable(mico src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c "${CMAKE_BINARY_DIR}/embedded.c")
 target_include_directories(mico PRIVATE src)
 target_compile_definitions(mico PRIVATE _GNU_SOURCE MICO_VERSION="${PROJECT_VERSION}")
 set_target_properties(mico PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
@@ -41,5 +50,6 @@ add_test(NAME runtime COMMAND "${CMAKE_COMMAND}" -E env "MICO_DB=:memory:" $<TAR
 add_test(NAME cli COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli.sh" $<TARGET_FILE:mico>)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
+  add_test(NAME ui COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/ui.py" $<TARGET_FILE:mico>)
   add_test(NAME agent COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/agent.py" $<TARGET_FILE:mico>)
 endif()

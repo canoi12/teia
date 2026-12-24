@@ -125,10 +125,36 @@ static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
   return 1;
 }
 
+/* core.asset(name): an embedded file, or its copy under $MICO_RUNTIME. */
+static int l_asset(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1), *dir = getenv("MICO_RUNTIME");
+  for (const mico_embed *e = mico_assets; e->mod; e++) {
+    if (strcmp(e->mod, name)) continue;
+    if (!dir || !*dir) {
+      lua_pushlstring(L, (const char *)e->data, e->len);
+      return 1;
+    }
+    lua_pushfstring(L, "%s/%s", dir, e->path);
+    FILE *f = fopen(lua_tostring(L, -1), "rb");
+    if (!f) return 0;
+    luaL_Buffer b;
+    luaL_buffinit(L, &b);
+    size_t n;
+    do {
+      n = fread(luaL_prepbuffer(&b), 1, LUAL_BUFFERSIZE, f);
+      luaL_addsize(&b, n);
+    } while (n);
+    fclose(f);
+    luaL_pushresult(&b);
+    return 1;
+  }
+  return 0;
+}
+
 static const luaL_Reg core[] = {
   {"process", mico_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
   {"hrtime", mico_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd},
-  {"mkdir", l_mkdir}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
+  {"mkdir", l_mkdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);
@@ -138,6 +164,7 @@ static int open_core(lua_State *L) {
   mico_db_init(L);
   mico_http_init(L);
   mico_fs_init(L);
+  mico_serve_init(L);
   lua_newtable(L); /* embedded modules, used to discover providers and agents */
   for (int i = 0; mico_embedded[i].mod; i++) {
     lua_pushstring(L, mico_embedded[i].mod);
@@ -227,6 +254,7 @@ int main(int argc, char **argv) {
   }
   fflush(stdout);
   mico_http_close();
+  mico_serve_close();
   lua_close(L);
   return mico.exit_code;
 }

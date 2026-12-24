@@ -151,6 +151,16 @@ these options along but does not isolate workers itself yet.
 Limitations: an infinite loop in your own Lua script does not respond to Ctrl-C (use Ctrl-\), and a
 `kill -9` on mico leaves the workers in progress running.
 
+## Web page
+
+`mico ui [port]` serves a live page of the latest 100 tasks: one bot per agent, one block per task,
+with prompt, answer and raw output on click. It is read-only and stays up until Ctrl-C.
+
+It listens on `127.0.0.1` only (port 7878; `0` picks a free one). Open the printed address: it carries
+a token, new on every start, without which the page gets no data. Treat that address as a secret,
+since the page shows prompts and answers. The front end is Preact + htm, embedded in the binary, with
+no build step; with `MICO_RUNTIME` set, `runtime/mico/ui/` is read from disk on every reload.
+
 ## Development
 
 See [AGENTS.md](AGENTS.md). It is written for AI agents and applies to people too.
