@@ -279,6 +279,14 @@ function M.activity(id)
   return (M.live[id] and M.live[id].activity) or (recent[id] and recent[id].activity) or nil
 end
 
+function M.forget(id)
+  if not recent[id] then return end
+  recent[id] = nil
+  for i = #recent_order, 1, -1 do
+    if recent_order[i] == id then table.remove(recent_order, i) end
+  end
+end
+
 function M.live_diff(id)
   local w = M.live[id]
   if not w or not w.before or w.result then return nil end

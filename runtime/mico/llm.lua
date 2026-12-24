@@ -42,7 +42,15 @@ local function collector(on_text)
       return
     end
     if type(ev.usage) == "table" then
-      c.usage = { input = tonumber(ev.usage.prompt_tokens), output = tonumber(ev.usage.completion_tokens) }
+      local u = ev.usage
+      local pd, cd = tbl(u.prompt_tokens_details), tbl(u.completion_tokens_details)
+      c.usage = {
+        input = tonumber(u.prompt_tokens),
+        output = tonumber(u.completion_tokens),
+        cache_hit = tonumber(u.prompt_cache_hit_tokens) or tonumber(pd.cached_tokens) or tonumber(u.cache_read_input_tokens),
+        cache_miss = tonumber(u.prompt_cache_miss_tokens),
+        reasoning = tonumber(cd.reasoning_tokens),
+      }
     end
     local choice = tbl(tbl(ev.choices)[1])
     local d = tbl(choice.delta or choice.message) -- message: a server that ignored stream=true

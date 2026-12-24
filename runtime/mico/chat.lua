@@ -115,7 +115,9 @@ end
 
 local HELP = [[
 /clear                    start a new conversation
+/compact [focus]          summarize the conversation to free context
 /model [provider/model]   show or change the model
+/usage                    show token and cache usage
 /quit                     exit (or Ctrl-D)
 Ctrl-C interrupts the turn; outside a turn, it exits.]]
 
@@ -158,6 +160,43 @@ function M.chat(args)
     elseif cmd == "clear" then
       session = agent.new({ provider = provider, cwd = cwd })
       ui.info("new conversation")
+    elseif cmd == "compact" then
+      current = Turn.new()
+      local turn = current
+      local ok, _, err, before = pcall(session.compact, session, turn, ui, rest ~= "" and rest or nil)
+      current = nil
+      ui.finish()
+      if not ok then error(_, 0) end
+      if err then ui.info(err == "cancelled" and "(interrupted)" or "error: " .. err)
+      else ui.info(("compacted %d messages into a summary"):format(before)) end
+    elseif cmd == "usage" then
+      local u, t = session.usage, session.totals
+      if not u or not u.input then
+        ui.info("no usage data yet")
+      else
+        local parts = { ("context: %d input"):format(u.input) }
+        if u.output then parts[#parts + 1] = ("%d output"):format(u.output) end
+        if u.cache_hit then
+          local pct = u.input > 0 and math.floor(u.cache_hit * 100 / u.input + 0.5) or 0
+          parts[#parts + 1] = ("cache hit: %d (%d%%)"):format(u.cache_hit, pct)
+          local miss = u.cache_miss or math.max(0, u.input - u.cache_hit)
+          parts[#parts + 1] = ("cache miss: %d"):format(miss)
+        elseif u.cache_miss then
+          parts[#parts + 1] = ("cache miss: %d"):format(u.cache_miss)
+        end
+        if u.reasoning and u.reasoning > 0 then
+          parts[#parts + 1] = ("reasoning: %d"):format(u.reasoning)
+        end
+        ui.info(table.concat(parts, " | "))
+        if t and t.input > 0 then
+          local tp = { ("session total: %d input"):format(t.input), ("%d output"):format(t.output) }
+          if t.cache_hit > 0 then
+            local pct = math.floor(t.cache_hit * 100 / t.input + 0.5)
+            tp[#tp + 1] = ("cache hit: %d (%d%%)"):format(t.cache_hit, pct)
+          end
+          ui.info(table.concat(tp, " | "))
+        end
+      end
     elseif cmd == "model" then
       if rest ~= "" then
         local ok, p = pcall(config.model, rest)

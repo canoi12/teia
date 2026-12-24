@@ -210,6 +210,27 @@ tools.register({
   end,
 })
 
+tools.register({
+  name = "delete_task",
+  description = "Permanently deletes a finished delegated task (worker) and its recorded events. Always asks the user for approval.",
+  parameters = {
+    id = { type = "integer", description = "Task id" },
+  },
+  required = { "id" },
+  run = function(a, ctx)
+    local t = delegation.task(a.id, ctx)
+    if t.status == "queued" or t.status == "running" or worker.live[t.id] then
+      error(("task #%d is still %s; cancel it first"):format(t.id, t.status), 0)
+    end
+    if not ctx.approve(("Delete task #%d (%s, %s)?\n%s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 160))) then
+      error("the user did not authorize deleting task #" .. t.id, 0)
+    end
+    store.delete_task(t.id)
+    worker.forget(t.id)
+    return ("deleted task #%d (%s)"):format(t.id, t.agent)
+  end,
+})
+
 local function check_agent_name(name)
   if type(name) ~= "string" or name == "" or #name > 40 or not name:match("^[a-z][a-z0-9_-]*$") then
     error("name must be lowercase letters, digits, _ or -, starting with a letter, up to 40 characters", 0)

@@ -132,8 +132,11 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
   const startedActive = useRef(active(task));
   const [picked, setPicked] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [removing, setRemoving] = useState(false);
   const listRef = useRef();
   const pinnedRef = useRef(true);
+
+  useEffect(() => { setRemoving(false); }, [task.id]);
 
   const hasDiff = files.length > 0 || (t.changes && t.changes !== "no files changed");
   const tab = picked || (startedActive.current ? "activity" : hasDiff ? "files" : "details");
@@ -163,7 +166,11 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
     <div class="row">
       ${active(task) ? html`<button class="danger" onClick=${() => act.cancelTask(task.id)}>Cancel this task</button>`
         : html`<button onClick=${() => act.again(task.id, "repeat")}>Repeat</button>
-          ${task.session_id && html`<button onClick=${() => act.again(task.id, "continue")}>Continue</button>`}`}
+          ${task.session_id && html`<button onClick=${() => act.again(task.id, "continue")}>Continue</button>`}
+          ${removing
+            ? html`<button class="danger" onClick=${async () => { if (await act.removeTask(task.id)) onClose(); else setRemoving(false); }}>Delete #${task.id}</button>
+              <button onClick=${() => setRemoving(false)}>Cancel</button>`
+            : html`<button class="danger" onClick=${() => setRemoving(true)}>Remove</button>`}`}
       ${task.chat_id && html`<button onClick=${() => onChat(task)}>Go to its conversation</button>`}
     </div>
     ${what && detail && !active(task) && html`<${Again} key=${what} task=${t} what=${what} onStart=${act.started} onCancel=${() => act.again(task.id, null)} />`}

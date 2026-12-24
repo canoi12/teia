@@ -55,7 +55,7 @@ class H(http.server.BaseHTTPRequestHandler):
             for d in out:
                 if d is None: stall.wait(30); continue
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d}]}).encode() + b"\n\n"); self.wfile.flush()
-            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": 1200, "completion_tokens": 50}}).encode() + b"\n\ndata: [DONE]\n\n")
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": 1200, "completion_tokens": 50, "prompt_cache_hit_tokens": 900, "prompt_cache_miss_tokens": 300}}).encode() + b"\n\ndata: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError): pass
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
@@ -318,6 +318,7 @@ try:
         # Tasks of others are not visible, by id or by continuing them.
         t = req("/api/state")[1]["tasks"][-1]["id"]
         check("done by the worker" in call(a, "read_task", id=t) and "not found" in call(b, "read_task", id=t), "tasks of its own")
+        check("not found" in call(b, "delete_task", id=t), "cannot delete another bot's task")
         la, lb = call(a, "list_tasks"), call(b, "list_tasks")
         check("#%d" % t in la and "#%d" % t not in lb and lb == "(no tasks)", (la, lb))
         link(b, two, True)
@@ -391,7 +392,7 @@ try:
         check("error" in call(a, "delete_own_file", path="@me/soul.md"), "not the soul")
         # Conversations of a bot are only its own, and the terminal does not pick them up.
         titles = [x["title"] for x in req("/api/bots/%d/chats" % a)[1]["chats"]]
-        check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 4, titles)
+        check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 5, titles)
         check("hello" not in [x["title"] for x in req("/api/workspaces/1/projects/%d/chats" % one)[1]["chats"]], "not of the project")
         req("/api/workspaces/1/layout", {"items": {"chat:%d" % c: {"open": True}, "bot:%d" % a: {"x": 1}}})
         l = req("/api/workspaces/1/layout")[1]
@@ -450,7 +451,7 @@ try:
         finish(send("hi", c)); check("- #%d opencode, succeeded: go on" % t["id"] in requests[-1]["messages"][0]["content"], "the model knows")
         for bad in ({}, {"prompt": " ", "mode": "read"}, {"prompt": 3, "mode": "read"}, {"prompt": "x"}, {"prompt": "x", "mode": "all"}):
             check(act(edit["id"], "continue", bad)[0] == 400, bad)
-        for what in ("repeat", "continue", "cancel"):
+        for what in ("repeat", "continue", "cancel", "remove"):
             body = {"prompt": "x", "mode": "read"}
             check(act(9999, what, body)[0] == 404 and act(edit["id"], what, body, headers={"X-Mico-Token": None})[0] == 403, what)
         # Cancelling one task leaves the other and the conversation.
@@ -462,6 +463,7 @@ try:
             time.sleep(0.03)
         pid = int(open(PIDFILE).read()); slow = next(t for t in reversed(req("/api/state")[1]["tasks"]) if t["prompt"] == "SLEEP")
         check(act(slow["id"], "repeat")[0] == 409, "still running")
+        check(act(slow["id"], "remove")[0] == 409, "cannot remove running task")
         check(act(slow["id"], "cancel")[0] == 200, "cancel"); v = finish(c)
         check("cancelled by the user" in v["items"][1]["result"] and "done by the worker" in v["items"][1]["result"], v["items"][1])
         check(not alive(pid) and task(slow["id"])["status"] == "cancelled" and act(slow["id"], "cancel")[0] == 409, "stopped")
@@ -504,6 +506,13 @@ try:
         link(True); finish(req("/api/bots/%d/chats" % b, {"text": tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}])})[1]["id"]); t = last()["id"]
         link(False); s, r = act(t, "repeat"); check(s == 409 and "not in a project" in r["error"], r)
         req("/api/bots/%d/remove" % b, {}); s, r = act(t, "continue", {"prompt": "x", "mode": "read"}); check(s == 409 and "removed" in r["error"], r)
+        # Removing a finished task removes it from state, details, and canvas layout.
+        rem_id = edit["id"]
+        check(req("/api/workspaces/1/layout", {"items": {"task:%d" % rem_id: {"x": 10, "y": 20}}})[0] == 200, "save task layout")
+        check(act(rem_id, "remove")[0] == 200, "remove finished task")
+        check(all(x["id"] != rem_id for x in req("/api/state")[1]["tasks"]), "removed from state")
+        check(req("/api/tasks/%d" % rem_id)[0] == 404, "removed from tasks")
+        check("task:%d" % rem_id not in req("/api/workspaces/1/layout")[1]["items"], "removed from canvas")
 
     @test
     def codes_give_the_token_once():
@@ -539,7 +548,7 @@ try:
         id = send("hi", delegate_agent="opencode", delegate_model="clinepass/glm-test")
         v = finish(id)
         check(v["delegate_agent"] == "opencode" and v["delegate_model"] == "clinepass/glm-test", v)
-        check(v["usage"] == {"input": 1200, "output": 50}, v)
+        check(v["usage"] == {"input": 1200, "output": 50, "cache_hit": 900}, v)
         check("Preferred delegation agent for this conversation: opencode (model: clinepass/glm-test)" in requests[-1]["messages"][0]["content"], requests[-1])
         v = finish(send(tool("delegate", tasks=[{"prompt": "hi"}]), id))
         tool_item = [i for i in v["items"] if i["role"] == "tool"][-1]
@@ -548,6 +557,32 @@ try:
         check(t["chat_id"] == id and t["agent"] == "opencode" and t["model"] == "clinepass/glm-test", t)
         v = finish(send("clear", id, delegate_agent=""))
         check(v.get("delegate_agent") is None and v.get("delegate_model") is None, v)
+
+    @test
+    def compact_conversation():
+        id = send("before compact")
+        v0 = finish(id)
+        check(v0["usage"]["cache_hit"] == 900, v0)
+        check(req("/api/chats/%d/compact" % id, {"focus": 123})[0] == 400, "focus must be a string")
+        status, r = req("/api/chats/%d/compact" % id, {"focus": "keep decisions"})
+        check(status == 200 and r == {"id": id}, (status, r))
+        v = finish(id)
+        check(v["rev"] != v0["rev"], "rev must change after compaction")
+        check("items" in req("/api/chats/%d?rev=%s" % (id, v0["rev"]))[1], "rev change triggers items refresh")
+        check(len(v["items"]) == 1 and v["items"][0]["role"] == "summary", v["items"])
+        check("focus especially on: keep decisions" in v["items"][0]["text"].lower(), v["items"][0]["text"])
+        check(v.get("usage") is None, v)
+        check(any("compacted 2 messages" in l for l in v["log"]), v["log"])
+        v = finish(send("after compact", id))
+        check(v["items"][-1]["text"] == "echo: after compact", v["items"])
+        ms = requests[-1]["messages"]
+        check([m["role"] for m in ms] == ["system", "user", "assistant", "user"], ms)
+        check(not any("mico_compacted" in m or "mico_compacted_ack" in m for m in ms), ms)
+        send("slow", id)
+        until(id, lambda c: c.get("live"), "live before busy compact")
+        check(req("/api/chats/%d/compact" % id, {})[0] == 409, "compact while busy")
+        req("/api/chats/%d/cancel" % id, {})
+        finish(id)
 
     @test
     def ctrl_c_stops_the_workers():

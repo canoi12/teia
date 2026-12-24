@@ -23,6 +23,9 @@ function summary({ name, args }) {
 function Item({ item, busy }) {
   if (item.role === "user") return html`<div class="user">${item.text}</div>`;
   if (item.role === "assistant") return html`<${Markdown} text=${item.text} />`;
+  if (item.role === "summary") {
+    return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
+  }
   const failed = (item.result || "").startsWith("error: ");
   return html`<details class=${"tool" + (failed ? " bad" : "")}>
     <summary><b>${item.name}</b> ${summary(item)} ${item.result === undefined ? (busy ? "..." : "interrupted") : failed ? "failed" : ""}</summary>
@@ -36,14 +39,29 @@ const drafts = new Map(); // text not sent yet, kept while a window is minimized
 
 const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
   : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
-const usageTitle = u => `Context: ${u.input.toLocaleString("en-US")} input${
-  u.output != null ? ` · ${u.output.toLocaleString("en-US")} output` : ""} tokens`;
+const usageTitle = u => {
+  const parts = [`Context: ${u.input.toLocaleString("en-US")} input`];
+  if (u.output != null) parts.push(`${u.output.toLocaleString("en-US")} output`);
+  if (u.cache_hit != null) {
+    const pct = u.input > 0 ? Math.round((u.cache_hit / u.input) * 100) : 0;
+    const miss = u.cache_miss ?? Math.max(0, u.input - u.cache_hit);
+    parts.push(`${u.cache_hit.toLocaleString("en-US")} cache hit (${pct}%)`);
+    parts.push(`${miss.toLocaleString("en-US")} cache miss`);
+  } else if (u.cache_miss != null) {
+    parts.push(`${u.cache_miss.toLocaleString("en-US")} cache miss`);
+  }
+  if (u.reasoning > 0) parts.push(`${u.reasoning.toLocaleString("en-US")} reasoning`);
+  return parts.join(" · ") + " tokens";
+};
 
 const SendIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M8 12.5V3.5M8 3.5L4 7.5M8 3.5L12 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`;
 const StopIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
+</svg>`;
+const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 2v4.5M8 6.5L5.5 4M8 6.5L10.5 4M8 14V9.5M8 9.5L5.5 12M8 9.5L10.5 12M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
@@ -181,7 +199,15 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
                 onSelect=${m => { delegateDirty.current = true; setDelegateModel(m); }} />`}
         </div>
         <div class="composer-right">
-          ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>${formatTokens(chat.usage.input)} ctx</span>`}
+          ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>
+            ${formatTokens(chat.usage.input)} ctx${chat.usage.cache_hit > 0
+              ? html` · <span class="ctx-cache">${Math.round((chat.usage.cache_hit / chat.usage.input) * 100)}% cache</span>`
+              : ""}
+          </span>`}
+          ${id && !chat.busy && chat.items.length >= 2 && html`<button type="button" class="compact-btn"
+            title="Compact conversation context to free up the context window"
+            disabled=${sending}
+            onClick=${() => act(`/api/chats/${id}/compact`, {})}><${CompactIcon} /><span>Compact</span></button>`}
           ${chat.busy
             ? html`<button type="button" class="stop-btn" aria-label="Stop" title="Stop"
                 onClick=${() => act(`/api/chats/${id}/cancel`, {})}><${StopIcon} /></button>`

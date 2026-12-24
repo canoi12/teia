@@ -152,6 +152,11 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
     cancelTask: task => ask(`/api/tasks/${task}/cancel`, {}),
+    removeTask: async task => {
+      if (!await ask(`/api/tasks/${task}/remove`, {})) return false;
+      setSelected(s => s === "task:" + task ? null : s);
+      return true;
+    },
     // what: "repeat", "continue" or null. The panel asks before starting anything.
     again: (task, what) => { setSelected("task:" + task); setAgain(what && { id: task, what }); },
     started: task => { setAgain(null); setSelected("task:" + task); },
@@ -161,8 +166,10 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       await api(path, body);
       onProblem("");
       await reload();
+      return true;
     } catch (e) {
       onProblem(e.message);
+      return false;
     }
   };
   useEffect(() => {
@@ -213,7 +220,7 @@ function tasksOf(tasks, home, workspace) {
 }
 
 function App() {
-  const [{ tasks, now }, offline] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
+  const [{ tasks, now }, offline, setState] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
   const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [] });
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
@@ -236,7 +243,11 @@ function App() {
   }, []);
   const act = {
     problem: setProblem,
-    reload: async () => setHome(await api("/api/home")),
+    reload: async () => {
+      const [h, s] = await Promise.all([api("/api/home"), api("/api/state")]);
+      setHome(h);
+      setState(s);
+    },
     go: (id, what) => {
       localStorage.setItem("workspace", id);
       setChosen(id);

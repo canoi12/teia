@@ -270,12 +270,14 @@ local function items(id)
   local out, calls = core.json_array(), {}
   for _, row in ipairs(store.last_messages(id, MAX_MESSAGES)) do
     local m = core.json_decode(row.json)
-    if m.role == "tool" then
+    if m.mico_compacted_ack then
+      -- synthetic ack for provider role alternation; hidden in the UI
+    elseif m.role == "tool" then
       local call = calls[m.tool_call_id]
       if call then call.result = util.cut(tostring(m.content), MAX_RESULT) end
     else
       if type(m.content) == "string" and m.content ~= "" then
-        out[#out + 1] = { role = m.role, text = (util.cut(m.content, MAX_TEXT)) }
+        out[#out + 1] = { role = m.mico_compacted and "summary" or m.role, text = (util.cut(m.content, MAX_TEXT)) }
       end
       for _, c in ipairs(m.tool_calls or {}) do
         local f = c["function"]
@@ -292,7 +294,9 @@ end
 function M.view(id, rev)
   local c, t = chat(id), turns[id]
   local now = store.chat_rev(id)
-  local u = (t and t.session and t.session.usage) or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out }) or nil
+  local u = (t and t.session and t.session.usage)
+    or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out, cache_hit = c.tokens_cached })
+    or nil
   local out = { id = id, project = c.project, bot = c.bot, model = c.model,
     delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now, busy = t ~= nil and t.busy }
   if rev ~= now then out.items, out.title = items(id), title(id) end
@@ -410,6 +414,28 @@ function M.cancel(id)
   return { ok = true }
 end
 
+function M.compact(id, focus)
+  local c = chat(id)
+  if focus ~= nil and type(focus) ~= "string" then refuse(400, "focus must be a string") end
+  if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  local b = c.bot and (store.bot(c.bot) or refuse(409, "the bot of this conversation was removed")) or nil
+  if #store.messages(id) < 2 then refuse(400, "nothing to compact yet") end
+  local provider = model(c.model or b and b.model)
+  local session = agent.new({ provider = provider, cwd = c.cwd, resume = id, workspace = c.workspace, bot = b })
+  local t = { turn = Turn.new(), session = session, cwd = c.cwd, busy = true,
+    text = {}, log = { "compacting conversation..." }, at = #session.messages }
+  turns[id] = t
+  future.go(session.compact, session, t.turn, make_ui(t), focus):on_done(function(f)
+    local ok, summary, err, before = f.value[1], f.value[2], f.value[3], f.value[4]
+    t.busy, t.approval = false, nil
+    if not ok then err = summary end
+    if err then t.error = err == "cancelled" and "interrupted" or util.utf8(util.printable(err))
+    else t.log[#t.log + 1] = ("compacted %d messages into a summary"):format(before) end
+    t.session, t.text = nil, nil
+  end)
+  return { id = id }
+end
+
 function M.approve(id, approval, allow)
   chat(id)
   local a = turns[id] and turns[id].approval
@@ -466,6 +492,16 @@ function M.continue_task(id, prompt, mode)
   if type(prompt) ~= "string" or not prompt:match("%S") then refuse(400, "write what to do next") end
   if mode ~= "read" and mode ~= "edit" then refuse(400, "mode must be read or edit") end
   return start_task(task(id), { continue_task = id, prompt = prompt, mode = mode })
+end
+
+function M.remove_task(id)
+  local t = task(id)
+  if t.status == "queued" or t.status == "running" or worker.live[id] then
+    refuse(409, "cancel this task before removing it")
+  end
+  store.delete_task(id)
+  worker.forget(id)
+  return { ok = true }
 end
 
 -- Models of every provider that is ready. Fetched in the background and kept for a while; the page asks again.

@@ -55,6 +55,13 @@ def script(body):
             call("delegate", {"tasks": [{"agent": "opencode", "prompt": "SLEEP"}]}, "c1", 0),
             call("cancel_task", {"id": next_id, "reason": "stop now"}, "c2", 1),
         ], "tool_calls"
+    if user.startswith("delete_sleep "):
+        next_id = int(user.split(" ", 1)[1])
+        return 200, [
+            call("delegate", {"tasks": [{"agent": "opencode", "prompt": "SLEEP"}]}, "c1", 0),
+            call("delete_task", {"id": next_id}, "c2", 1),
+            call("cancel_task", {"id": next_id, "reason": "cleanup"}, "c3", 2),
+        ], "tool_calls"
     if user == "split":
         a = '{"path":"src/a.lua","offset":2,"limit":1}'
         ds = [call("read_file", a[:9])] + [{"tool_calls": [{"index": 0, "function": {"arguments": c}}]} for c in a[9:]]
@@ -82,7 +89,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d}]}, ensure_ascii=False).encode() + b"\r\n\r\n")
                 self.wfile.flush()
             if finish:
-                self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}]}).encode() + b"\n\ndata: [DONE]\n\n")
+                usage = {"prompt_tokens": 1000, "completion_tokens": 50, "prompt_cache_hit_tokens": 800,
+                         "prompt_cache_miss_tokens": 200, "completion_tokens_details": {"reasoning_tokens": 10}}
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}], "usage": usage}).encode() + b"\n\ndata: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError): pass
 stall = threading.Event()
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -108,7 +117,7 @@ def simple_answer():
     check(rc == 0 and out == "echo: hi world\n", out)
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
-    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "list_tasks", "cancel_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
+    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
 @test
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
@@ -221,7 +230,17 @@ def chat_and_resume():
     t = Term("-c"); t.until("resuming \\(4"); t.until(PROMPT); t.send("third\n"); t.until("echo: third"); t.until(PROMPT)
     check(len(requests[-1][1]["messages"]) == 6, "resumed")
     t.send("/clear\n"); t.until(PROMPT); t.send("new\n"); t.until("echo: new"); check(len(requests[-1][1]["messages"]) == 2, "clear")
-    t.until(PROMPT); t.send("/quit\n"); check(t.close() == 0, "quit")
+    t.until(PROMPT)
+    t.send("/usage\n"); uout = t.until(PROMPT)
+    check("context: 1000 input" in uout and "50 output" in uout and "cache hit: 800 (80%)" in uout
+          and "cache miss: 200" in uout and "reasoning: 10" in uout and "session total:" in uout, uout)
+    t.send("/compact\n"); t.until("compacted 2 messages"); t.until(PROMPT)
+    t.send("/usage\n"); t.until("no usage data yet"); t.until(PROMPT)
+    t.send("after compact\n"); t.until("echo: after compact"); t.until(PROMPT)
+    ms = requests[-1][1]["messages"]
+    check([m["role"] for m in ms] == ["system", "user", "assistant", "user"], ms)
+    check(not any("mico_compacted" in m or "mico_compacted_ack" in m for m in ms), ms)
+    t.send("/quit\n"); check(t.close() == 0, "quit")
 @test
 def terminal_approval():
     edit = 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}\n'
@@ -337,6 +356,12 @@ def task_and_agent_management():
     st2 = tool("read_task", id=tid + 1, section="status")
     check("status: cancelled" in st2 and "error: stop now" in st2, st2)
 
+    # delete_task: refused in ask (even with --edit), and refused while task is running
+    check("did not authorize" in ask("--edit", f'tool delete_task {{"id":{tid}}}')[1], "--edit does not unlock delete_task")
+    check("done by the worker" in tool("read_task", id=tid), "still exists after denied delete")
+    out = ask(f"delete_sleep {tid + 2}")[1]
+    check("cancel it first" in out, out)
+
     # manage_agents: list, validation, non-interactive refusal, interactive save + hot-reload + remove
     ml = tool("manage_agents", action="list")
     check("opencode (installed, built-in" in ml, ml)
@@ -352,6 +377,17 @@ def task_and_agent_management():
     check("agent file not found" in tool("manage_agents", action="remove", name="helper"), "remove missing")
 
     t = Term(); t.until(PROMPT)
+    # interactive delete_task: deny then approve
+    t.send(f'tool delete_task {{"id":{tid}}}\n')
+    shown = t.until(r"\[y/N\] ")
+    check(f"Delete task #{tid} (opencode, succeeded)" in shown and "check stuff" in shown, shown)
+    t.send("n\n"); t.until("did not authorize"); t.until(PROMPT)
+    t.send(f'tool delete_task {{"id":{tid}}}\n')
+    t.until(r"\[y/N\] "); t.send("y\n")
+    t.until(f"deleted task #{tid} \\(opencode\\)"); t.until(PROMPT)
+    t.send(f'tool read_task {{"id":{tid}}}\n')
+    check(f"task {tid} not found" in t.until(PROMPT), "deleted task is gone")
+
     save_cmd = 'tool manage_agents {"action":"save","name":"helper","base":"opencode","model":"glm-test","description":"fast helper","mode":"read","timeout":60}\n'
     t.send(save_cmd)
     shown = t.until(r"\[y/N\] ")

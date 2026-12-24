@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 8
+local VERSION = 9
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -25,7 +25,7 @@ CREATE INDEX IF NOT EXISTS events_task ON events(task_id);
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
   workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER,
-  delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER);
+  delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -80,6 +80,9 @@ local function upgrade(h)
     end
     if version > 0 and version < 8 then
       h:exec("ALTER TABLE chats ADD COLUMN delegate_agent TEXT; ALTER TABLE chats ADD COLUMN delegate_model TEXT; ALTER TABLE chats ADD COLUMN tokens_in INTEGER; ALTER TABLE chats ADD COLUMN tokens_out INTEGER")
+    end
+    if version > 0 and version < 9 then
+      h:exec("ALTER TABLE chats ADD COLUMN tokens_cached INTEGER")
     end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
@@ -292,7 +295,7 @@ end
 
 function M.chat(id)
   return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project,
-    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out FROM chats c
+    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
@@ -322,9 +325,24 @@ end
 function M.set_chat_workspace(id, workspace) conn():query("UPDATE chats SET workspace_id = ? WHERE id = ?", workspace, id) end
 function M.set_chat_model(id, model) conn():query("UPDATE chats SET model = ? WHERE id = ?", model, id) end
 function M.set_chat_delegate(id, agent, model) conn():query("UPDATE chats SET delegate_agent = ?, delegate_model = ? WHERE id = ?", agent, model, id) end
-function M.set_chat_usage(id, tokens_in, tokens_out) conn():query("UPDATE chats SET tokens_in = ?, tokens_out = ? WHERE id = ?", tokens_in, tokens_out, id) end
+function M.set_chat_usage(id, tokens_in, tokens_out, tokens_cached)
+  conn():query("UPDATE chats SET tokens_in = ?, tokens_out = ?, tokens_cached = ? WHERE id = ?",
+    tokens_in, tokens_out, tokens_cached, id)
+end
 
 function M.messages(chat) return conn():query("SELECT json FROM messages WHERE chat_id = ? ORDER BY id", chat) end
+
+function M.replace_messages(chat, list)
+  transaction(function()
+    -- Advance beyond the highest existing row id so chat_rev always changes even on the only/latest chat.
+    local prev = db:query("SELECT ifnull(max(id), 0) AS m FROM messages")[1].m
+    db:query("DELETE FROM messages WHERE chat_id = ?", chat)
+    local now = core.now()
+    for i, json in ipairs(list) do
+      db:query("INSERT INTO messages (id, chat_id, at, json) VALUES (?, ?, ?, ?)", prev + i, chat, now, json)
+    end
+  end)
+end
 
 function M.add_message(chat, json)
   conn():query("INSERT INTO messages (chat_id, at, json) VALUES (?, ?, ?)", chat, core.now(), json)
@@ -332,5 +350,13 @@ function M.add_message(chat, json)
 end
 function M.update_message(id, json) conn():query("UPDATE messages SET json = ? WHERE id = ?", json, id) end
 function M.delete_message(id) conn():query("DELETE FROM messages WHERE id = ?", id) end
+
+function M.delete_task(id)
+  transaction(function()
+    db:query("DELETE FROM events WHERE task_id = ?", id)
+    db:query("DELETE FROM canvas WHERE key = ?", "task:" .. id)
+    db:query("DELETE FROM tasks WHERE id = ?", id)
+  end)
+end
 
 return M

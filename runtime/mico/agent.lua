@@ -77,7 +77,8 @@ end
 -- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model? }
 function M.new(opts)
   local self = setmetatable({ provider = opts.provider, cwd = opts.cwd, bot = opts.bot,
-    delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model, messages = {} }, Session)
+    delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model,
+    messages = {}, totals = { input = 0, output = 0, cache_hit = 0 } }, Session)
   if opts.resume then
     self.chat_id = opts.resume
     local saved = store.chat(opts.resume)
@@ -87,7 +88,7 @@ function M.new(opts)
         self.delegate_model = saved.delegate_model
       end
       if saved.tokens_in then
-        self.usage = { input = saved.tokens_in, output = saved.tokens_out }
+        self.usage = { input = saved.tokens_in, output = saved.tokens_out, cache_hit = saved.tokens_cached }
       end
     end
     for _, row in ipairs(store.messages(opts.resume)) do
@@ -103,13 +104,15 @@ function M.new(opts)
   return self
 end
 
--- Reasoning only goes back to the provider that produced it; others may reject the field.
+-- Strip internal mico keys; reasoning only goes back to the provider that produced it.
 local function outgoing(m, provider)
-  if not m.mico_provider then return m end
+  if not (m.mico_provider or m.mico_compacted or m.mico_compacted_ack) then return m end
   local out = {}
   for k, v in pairs(m) do out[k] = v end
   if m.mico_provider ~= provider then out.reasoning_content = nil end
   out.mico_provider = nil
+  out.mico_compacted = nil
+  out.mico_compacted_ack = nil
   return out
 end
 
@@ -175,7 +178,10 @@ function Session:run(input, turn, ui)
     fresh = false
     if info.usage then
       self.usage = info.usage
-      store.set_chat_usage(self.chat_id, info.usage.input, info.usage.output)
+      self.totals.input = self.totals.input + (info.usage.input or 0)
+      self.totals.output = self.totals.output + (info.usage.output or 0)
+      self.totals.cache_hit = self.totals.cache_hit + (info.usage.cache_hit or 0)
+      store.set_chat_usage(self.chat_id, info.usage.input, info.usage.output, info.usage.cache_hit)
     end
     if not msg.tool_calls then
       append(self, msg)
@@ -196,6 +202,38 @@ function Session:run(input, turn, ui)
   end
   append(self, { role = "assistant", content = "[stopped: turn step limit]" })
   return nil, ("limit of %d steps in this turn; type \"continue\" to go on"):format(MAX_STEPS)
+end
+
+local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the work later. Preserve: the user's goal, key decisions, important file paths and symbols, relevant delegated task IDs and outcomes, what is done, and what remains. Write in the same language as the conversation. Output only the summary."
+
+function Session:compact(turn, ui, focus)
+  if #self.messages < 2 then return nil, "nothing to compact yet" end
+  local messages = { { role = "system", content = COMPACT_SYSTEM } }
+  for _, m in ipairs(self.messages) do messages[#messages + 1] = outgoing(m, self.provider.name) end
+  messages[#messages + 1] = {
+    role = "user",
+    content = focus and focus ~= ""
+      and ("Compact the conversation above into a concise summary. Focus especially on: " .. focus)
+      or "Compact the conversation above into a concise summary.",
+  }
+  local msg, info = llm.complete(self.provider, messages, nil,
+    { turn = turn, on_text = ui.text, on_retry = ui.retry })
+  if turn.cancelled then return nil, "cancelled" end
+  if not msg then return nil, info end
+  local summary = type(msg.content) == "string" and msg.content:match("^%s*(.-)%s*$") or ""
+  if summary == "" then return nil, "the model returned an empty summary" end
+  local before = #self.messages
+  local pair = {
+    { role = "user", content = util.utf8(summary), mico_compacted = true },
+    { role = "assistant", content = "Understood. I have the compacted context and am ready to continue.", mico_compacted_ack = true },
+  }
+  local encoded = { assert(core.json_encode(pair[1])), assert(core.json_encode(pair[2])) }
+  store.replace_messages(self.chat_id, encoded)
+  self.messages = pair
+  self.usage = nil
+  self.totals = { input = 0, output = 0, cache_hit = 0 }
+  store.set_chat_usage(self.chat_id, nil, nil, nil)
+  return summary, nil, before
 end
 
 return M

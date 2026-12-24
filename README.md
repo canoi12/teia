@@ -35,6 +35,7 @@ In the chat, `/model provider/model` switches models mid-conversation and keeps 
 | `read_task` | Answer, diff, raw output events, or status of a delegated task |
 | `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
 | `cancel_task` | Cancels a running or queued delegated task by id |
+| `delete_task` | Permanently deletes a finished delegated task and its recorded events (asks approval) |
 | `manage_agents` | Lists configured agents or creates, updates, or removes agent profiles |
 | `list_models` | Lists configured providers, agents and their available models |
 | `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
@@ -45,8 +46,9 @@ reading a file that looks secret (`.env`, keys, credentials). Without a terminal
 This covers mico's own tools; a delegated agent follows its own CLI's rules. Whatever mico reads is
 sent to the configured provider.
 
-Ctrl-C interrupts the turn and its workers. There is no compaction yet: when the conversation
-outgrows the model's window, use `/clear`.
+Ctrl-C interrupts the turn and its workers. Use `/compact [focus]` in `mico chat` (or the **Compact**
+button next to the context badge in the web chat) to summarize the conversation and free context,
+`/usage` to inspect token and cache-hit counts, or `/clear` to start fresh.
 
 ### `run_lua` isolation
 
@@ -226,8 +228,8 @@ mico open               # in the directory of a project
   are saved in the database; "tidy up" arranges everything again.
 - **Tasks:** the canvas shows the latest 100. Click one for prompt, answer, diff and raw output. Tasks started
   by scripts are grouped under "from scripts". A card turns yellow when its agent has been silent for a
-  minute. From the card you can cancel one task (the conversation goes on with the others), repeat it, or
-  continue its session with new instructions. Tasks that you start this way ask for no other approval;
+  minute. From the card you can cancel one task (the conversation goes on with the others), repeat it,
+  continue its session with new instructions, or remove a finished task. Tasks that you start this way ask for no other approval;
   the conversation learns about them with your next message.
 - **Diff of a task:** what changed in the git repository while a task in edit mode ran, committed or not.
   That includes changes that you or other agents made there at the same time. Ignored files do not show,

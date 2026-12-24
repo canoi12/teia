@@ -63,9 +63,9 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["MICO_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (8,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (9,), "version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
-        check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out"} <= cols, cols)
+        check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached"} <= cols, cols)
         check(db.execute("SELECT path FROM projects").fetchall() == [("/usr",)], "projects")
         check(db.execute("SELECT * FROM workspace_projects").fetchall() == [(1, 1)] and db.execute("SELECT DISTINCT workspace_id FROM chats").fetchall() == [(1,)], "workspace")
         check(db.execute("SELECT chat_id FROM tasks").fetchall() == [(None,)], "tasks")
