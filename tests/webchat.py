@@ -184,8 +184,8 @@ try:
         id = send(tool("read_file", path="../a.txt"), project=a)
         q = until(id, lambda v: v.get("approval"), "approval")["approval"]
         check("outside the project" in q["question"], q)
-        check([p["activity"] for p in req("/api/projects")[1]["projects"] if p["id"] == a] == ["waiting"], "activity")
-        check(req("/api/projects")[1]["waiting"] == [{"chat": id, "project": a}], "who waits")
+        w = req("/api/projects")[1]["active"]
+        check(len(w) == 1 and w[0]["chat"] == id and w[0]["project"] == a and w[0]["activity"] == "waiting", w)
         req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": False}); finish(id)
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}]), project=a)
         finish(id)
@@ -195,6 +195,23 @@ try:
         shutil.move(P + "/other", P + "/moved")
         check("gone" in req("/api/chats/%d" % id, {"text": "x"})[1]["error"], "directory removed")
         check(req("/api/projects/99/chats", {"text": "x"})[0] == 404 and req("/api/projects/99/chats")[0] == 404, "unknown project")
+
+    @test
+    def canvas_layout():
+        id = send("keep me"); finish(id)
+        chat = {"x": -10.5, "y": 3, "w": 500, "open": True, "at": 1798000000000}
+        def save(items): return req("/api/layout", {"items": items})[0]
+        check(save({"chat:%d" % id: chat, "project:1": {"min": True}, "task:1": {"x": 1, "y": 2}}) == 200, "save")
+        l = req("/api/layout")[1]
+        check(l["items"]["chat:%d" % id] == chat and l["items"]["project:1"] == {"min": True}, l)
+        check(l["chats"] == {str(id): {"project": 1, "title": "keep me"}}, l)
+        check(save({"task:1": None}) == 200 and "task:1" not in req("/api/layout")[1]["items"], "forget")
+        for bad in ({"x:1": {}}, {"chat:x": {}}, {"chat:1; DROP": {}}, {"chat:1": 3}, {"chat:1": {"x": "1"}}, {"chat:1": {"html": "x"}},
+                    {"chat:1": {"x": 1e300}}, {"chat:1": {"open": 1}}, 3, {"task:%d" % i: {} for i in range(1001)}):
+            check(save({"project:1": {"min": False}, **bad} if isinstance(bad, dict) else bad) == 400, bad)
+        check(req("/api/layout")[1]["items"]["project:1"] == {"min": True}, "all or nothing")
+        check(req("/api/layout", {"items": {}}, {"X-Mico-Token": None})[0] == 403, "token")
+        check(save({"chat:9999": {"open": True}}) == 200 and "chat:9999" not in req("/api/layout")[1]["items"], "unknown conversation")
 
     @test
     def codes_give_the_token_once():

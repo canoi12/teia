@@ -1,9 +1,9 @@
-// The conversations of one project. Polls quickly while mico works, slowly when idle.
+// A conversation. Polls quickly while mico works, slowly when idle.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
 
-const BUSY_MS = 250, IDLE_MS = 2000, LIST_MS = 3000;
+const BUSY_MS = 250, IDLE_MS = 3000;
 
 // "#12" in a progress line opens that task on the board.
 const withTasks = (line, onTask) => line.split(/(#\d+)/).map(part =>
@@ -30,75 +30,21 @@ function Item({ item, busy }) {
 }
 
 const EMPTY = { items: [] };
-const MARK = { waiting: "! ", busy: "● " };
+const drafts = new Map(); // text not sent yet, kept while a window is minimized
 
-function Projects({ projects, project, onProject, onProblem }) {
-  const [adding, setAdding] = useState(false);
-  const add = async e => {
-    e.preventDefault();
-    try {
-      const { id } = await api("/api/projects", { path: new FormData(e.currentTarget).get("path").trim() });
-      setAdding(false);
-      onProblem("");
-      onProject(id);
-    } catch (err) {
-      onProblem(err.message);
-    }
-  };
-  if (adding) return html`<form class="add" onSubmit=${add}>
-    <input name="path" aria-label="Project directory" placeholder="/full/path/of/the/project" autofocus />
-    <button>Add</button>
-    <button type="button" onClick=${() => { setAdding(false); onProblem(""); }}>Cancel</button>
-  </form>`;
-  return html`<nav>
-    <select aria-label="Project" value=${project || ""} onChange=${e => onProject(+e.target.value)}>
-      ${!project && html`<option value="">no project yet</option>`}
-      ${projects.map(p => html`<option key=${p.id} value=${p.id} title=${p.path}>${MARK[p.activity] || ""}${p.path.split("/").pop() || p.path} - ${p.path}</option>`)}
-    </select>
-    <button onClick=${() => setAdding(true)}>add project</button>
-  </nav>`;
-}
-
-// id is the open conversation, or null for a new one; the page owns it, so a task can open it too.
-export function Chat({ projects, defaults, project, onProject, id, setId, onTask }) {
-  const [chats, setChats] = useState([]);
+// The inside of a conversation window. id is null until the first message creates the conversation.
+export function Chat({ window: key, id, project, defaults, onCreated, onTitle, onTask }) {
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
-  const [models, setModels] = useState([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
   const [round, setRound] = useState(0); // restarts polling right after an action
   const [sending, setSending] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
+  const input = useRef();
+  useEffect(() => { if (!id) input.current.focus({ preventScroll: true }); }, []);
+  const setDraft = text => { drafts.set(key, text); setText(text); };
 
-  // The list also changes on its own: other conversations go on working.
-  useEffect(() => {
-    if (!project) return;
-    let timer, stopped = false;
-    const load = async () => {
-      try {
-        const r = await api(`/api/projects/${project}/chats`);
-        if (!stopped) setChats(r.chats);
-      } catch (e) {
-        if (!stopped) setProblem(e.message);
-      }
-      if (!stopped) timer = setTimeout(load, LIST_MS);
-    };
-    load();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [project, id, chat.busy]);
-  useEffect(() => {
-    let timer;
-    const load = () => api("/api/models").then(r => { setModels(r.models); if (r.loading) timer = setTimeout(load, 700); }, () => {});
-    load();
-    return () => clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
-    known.current = {};
-    pinned.current = true;
-    setChat(EMPTY); setProblem(""); setModel("");
-  }, [project, id]);
   useEffect(() => {
     if (!id) return;
     let timer, stopped = false;
@@ -108,7 +54,7 @@ export function Chat({ projects, defaults, project, onProject, id, setId, onTask
         const have = known.current.id === id ? known.current : null;
         const next = await api(`/api/chats/${id}${have ? "?rev=" + have.rev : ""}`);
         if (stopped) return;
-        next.items = next.items || have.items;
+        if (next.items) onTitle(id, next.title); else next.items = have.items;
         known.current = next;
         setChat(next);
         if (next.busy) wait = BUSY_MS;
@@ -125,7 +71,7 @@ export function Chat({ projects, defaults, project, onProject, id, setId, onTask
 
   // Follow new text only while the reader is at the end.
   useEffect(() => { if (pinned.current) log.current.scrollTop = log.current.scrollHeight; });
-  useEffect(() => { if (chat.lost) setDraft(d => d || chat.lost); }, [chat.lost, chat.busy]);
+  useEffect(() => { if (chat.lost && !drafts.get(key)) setDraft(chat.lost); }, [chat.lost, chat.busy]);
 
   const act = async (path, body) => {
     try {
@@ -138,12 +84,12 @@ export function Chat({ projects, defaults, project, onProject, id, setId, onTask
     }
   };
   const send = async () => {
-    if (!draft.trim() || chat.busy || sending || !project) return;
+    if (!draft.trim() || chat.busy || sending) return;
     setSending(true);
     pinned.current = true;
     known.current = {};
     const r = await act(id ? `/api/chats/${id}` : `/api/projects/${project}/chats`, { text: draft, model: model || undefined });
-    if (r) { setDraft(""); setModel(""); if (!id) setId(r.id); }
+    if (r) { setDraft(""); setModel(""); if (!id) return onCreated(r.id); }
     setSending(false);
   };
   const answer = allow => act(`/api/chats/${id}/approve`, { approval: chat.approval.id, allow });
@@ -153,21 +99,11 @@ export function Chat({ projects, defaults, project, onProject, id, setId, onTask
   const show = (item, i) => html`<${Item} key=${i} item=${item} busy=${chat.busy} />`;
 
   return html`<section class="chat">
-    <${Projects} projects=${projects} project=${project} onProject=${onProject} onProblem=${setProblem} />
-    <nav>
-      <select aria-label="Conversation" value=${id || ""} onChange=${e => setId(+e.target.value || null)}>
-        <option value="">new conversation</option>
-        ${id && !chats.some(c => c.id === id) && html`<option value=${id}>current</option>`}
-        ${chats.map(c => html`<option key=${c.id} value=${c.id}>${MARK[c.activity] || ""}${c.title}</option>`)}
-      </select>
-      <button onClick=${() => setId(null)} disabled=${!id}>new</button>
-    </nav>
     <div class="log" ref=${log} onScroll=${e => {
       const el = e.currentTarget;
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }}>
-      ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the project, or for work to hand to the agents.
-        ${!project && html`<br />Add the directory of a project to start.`}</p>`}
+      ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the project, or for work to hand to the agents.</p>`}
       ${chat.items.slice(0, cut).map(show)}
       ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
       ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
@@ -182,15 +118,14 @@ export function Chat({ projects, defaults, project, onProject, id, setId, onTask
     </div>
     ${(problem || (!current && defaults.problem)) && html`<div class="problem notice">${problem || defaults.problem}</div>`}
     <form onSubmit=${e => { e.preventDefault(); send(); }}>
-      <textarea aria-label="Message" rows="3" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
+      <textarea ref=${input} aria-label="Message" rows="3" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
         onInput=${e => setDraft(e.target.value)}
         onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
       <div class="row">
         <input aria-label="Model" list="models" placeholder=${current || "provider/model"} value=${model}
           onInput=${e => setModel(e.target.value)} />
-        <datalist id="models">${models.map(m => html`<option key=${m} value=${m} />`)}</datalist>
         ${chat.busy ? html`<button type="button" onClick=${() => act(`/api/chats/${id}/cancel`, {})}>Stop</button>`
-          : html`<button disabled=${!draft.trim() || sending || !project}>Send</button>`}
+          : html`<button disabled=${!draft.trim() || sending}>Send</button>`}
       </div>
     </form>
   </section>`;

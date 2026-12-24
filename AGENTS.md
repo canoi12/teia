@@ -39,7 +39,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 | `tests/run.lua` | Runtime: JSON, workers, limits, concurrency, `run_lua`, CLI output parsers |
 | `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
 | `tests/ui.py` | `mico ui` over real sockets: token, host and origin checks, limits, shutdown |
-| `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, abuse |
+| `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, canvas layout, abuse |
 | `tests/daemon.py` | `mico daemon` and `mico open` with a fake systemctl; database upgrades |
 | `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
 
@@ -57,7 +57,9 @@ the real CLI and say so in your report.
 | `src/serve.c` | Loopback-only request/response server |
 | `runtime/mico/ui.lua`, `ui/` | `mico ui`: routes and access checks; the page (Preact + htm, no build) |
 | `runtime/mico/daemon.lua` | `mico daemon install`, `mico open`; the systemd unit |
-| `runtime/mico/webchat.lua` | Projects and conversations of the page: turns, approvals, what the page shows |
+| `runtime/mico/webchat.lua` | Projects and conversations of the page: turns, approvals, saved layout, what the page shows |
+| `runtime/mico/ui/layout.js` | Pure: saved positions and data in, nodes and links of the canvas out |
+| `runtime/mico/ui/canvas.js`, `sidebar.js`, `chat.js` | Canvas, sidebar, inside of a conversation window; `app.js` joins them |
 | `runtime/mico/boot.lua` | Command line |
 | `runtime/mico/init.lua` | Public script API (`mico.*`) |
 | `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
@@ -99,6 +101,7 @@ Changes that touch these need a test that tries to break them.
   `future.go` / `mico.go`.
 - An error inside a C callback ends the process on purpose. Catch it in Lua if it is expected.
 - A `tool_call` without an answer makes providers reject the history; see `repair` in `agent.lua`.
+- A new file of the page goes in `MICO_ASSETS` (`CMakeLists.txt`) and in `FILES` (`ui.lua`).
 - Schema changes in `store.lua` must bump `VERSION` and upgrade old databases (`upgrade`, `tests/daemon.py`).
 - The daemon serves many projects: use `ctx.cwd` or the directory of the conversation, never `core.cwd()`.
 

@@ -11,7 +11,6 @@ if (start.get("code")) {
 }
 if (start.get("project")) {
   sessionStorage.setItem("project", start.get("project"));
-  sessionStorage.removeItem("chat");
 }
 addEventListener("hashchange", () => location.reload());
 

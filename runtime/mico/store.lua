@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 3
+local VERSION = 4
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -31,6 +31,7 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id);
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
 ]]
 
 local function upgrade(h)
@@ -128,6 +129,25 @@ function M.setting(key)
   return row and row.value
 end
 function M.set_setting(key, value) conn():query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value) end
+
+-- Where things are on the canvas of the page. items: key -> JSON text, or false to forget it.
+function M.layout() return conn():query("SELECT key, json FROM layout") end
+function M.save_layout(items)
+  conn():exec("BEGIN IMMEDIATE")
+  local ok, err = pcall(function()
+    for key, json in pairs(items) do
+      if json then db:query("INSERT OR REPLACE INTO layout (key, json) VALUES (?, ?)", key, json)
+      else db:query("DELETE FROM layout WHERE key = ?", key) end
+    end
+  end)
+  db:exec(ok and "COMMIT" or "ROLLBACK")
+  if not ok then error(err, 0) end
+end
+
+function M.first_message(chat)
+  local row = conn():query("SELECT json FROM messages WHERE chat_id = ? ORDER BY id LIMIT 1", chat)[1]
+  return row and row.json
+end
 
 -- A project is a directory with conversations; the one used last comes first.
 function M.add_project(path)

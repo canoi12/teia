@@ -63,7 +63,7 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["MICO_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (3,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (4,), "version")
         check(db.execute("SELECT path FROM projects").fetchall() == [("/usr",)], "projects")
         check(db.execute("SELECT chat_id FROM tasks").fetchall() == [(None,)], "tasks")
         db.close()

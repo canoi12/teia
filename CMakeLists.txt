@@ -18,6 +18,9 @@ set(MICO_ASSETS
   "app.css=mico/ui/app.css"
   "api.js=mico/ui/api.js"
   "chat.js=mico/ui/chat.js"
+  "canvas.js=mico/ui/canvas.js"
+  "layout.js=mico/ui/layout.js"
+  "sidebar.js=mico/ui/sidebar.js"
   "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")
 set(MICO_ASSET_ABS ${MICO_ASSETS})

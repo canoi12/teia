@@ -1,33 +1,34 @@
-// The page: chat on the left, live board of agents and tasks. Preact + htm, no build step.
+// The page: projects, conversations and tasks on a canvas. Preact + htm, no build step.
 // Text from the database is only ever rendered as text, never as markup.
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { Chat } from "./chat.js";
+import { Canvas, nameOf, seconds, zoomAt } from "./canvas.js";
+import { Sidebar } from "./sidebar.js";
+import { layout, pinNeighbours, bounds } from "./layout.js";
 
-const POLL_MS = 1500;
-const STATES = ["succeeded", "running", "queued", "failed"];
-const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 const money = v => "$" + v.toFixed(4);
-const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
 
-function useLiveState() {
-  const [data, setData] = useState({ tasks: [], now: 0 });
-  const [problem, setProblem] = useState("connecting...");
+// Asks again for as long as the page is open.
+function usePoll(path, ms, initial) {
+  const [data, setData] = useState(initial);
+  const [problem, setProblem] = useState("");
   useEffect(() => {
     let timer, stopped = false;
     const poll = async () => {
       try {
-        setData(await api("/api/state"));
+        const r = await api(path);
+        if (stopped) return;
+        setData(r);
         setProblem("");
       } catch (e) {
-        setProblem(e.message);
+        if (!stopped) setProblem(e.message);
       }
-      if (!stopped) timer = setTimeout(poll, POLL_MS);
+      if (!stopped) timer = setTimeout(poll, ms);
     };
     poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, []);
-  return [data, problem];
+  return [data, problem, setData];
 }
 
 // Details of the selected task; refreshed while it runs and when it changes state.
@@ -42,120 +43,18 @@ function useDetail(task, now) {
   return task && detail && detail.id === task.id ? detail : null;
 }
 
-// One lane per agent: the bot on the left, its tasks in creation order.
-// Positions the user dragged win over the automatic ones.
-function layout(tasks, moved) {
-  const agents = new Map(), nodes = [], links = [], sessions = new Map();
-  for (const t of tasks) {
-    if (!agents.has(t.agent)) agents.set(t.agent, []);
-    agents.get(t.agent).push(t);
-  }
-  const node = (key, x, y, w, extra) => {
-    const n = { key, x, y, w, h: 96, ...moved[key], ...extra };
-    nodes.push(n);
-    return n;
-  };
-  let y = 0;
-  for (const [agent, list] of agents) {
-    const bot = node("bot " + agent, 0, y, 120, { agent, tasks: list });
-    list.forEach((task, i) => {
-      const n = node("task " + task.id, 200 + (i % 4) * 250, y + Math.floor(i / 4) * 120, 220, { task });
-      const session = task.session_id && agent + "\n" + task.session_id;
-      const previous = session && sessions.get(session);
-      if (previous) links.push({ a: previous, b: n, cls: "session" });
-      if (i % 4 === 0 || !previous) links.push({ a: bot, b: n });
-      if (session) sessions.set(session, n);
-    });
-    y += Math.ceil(list.length / 4) * 120 + 40;
-  }
-  return { nodes, links };
-}
-
-function curve({ a, b }) {
-  const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2, mid = (x1 + x2) / 2;
-  return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
-}
-
-function Node({ node, now, selected, onSelect }) {
-  const { task, tasks } = node;
-  const busy = tasks && tasks.some(t => t.status === "running");
-  const state = task ? task.status : busy ? "running" : tasks[tasks.length - 1].status;
-  const cls = `node ${task ? "task" : "bot"}${busy ? " busy" : ""}${selected ? " selected" : ""}`;
-  return html`
-    <div class=${cls} data-key=${node.key} tabindex="0"
-         style=${{ left: node.x + "px", top: node.y + "px", "--state": color(state) }}
-         onKeyDown=${e => { if (e.key === "Enter") onSelect(node.key); }}>
-      ${task
-        ? html`<small><b>#${task.id} ${task.status}</b><span>${seconds(task, now)}</span></small><p>${task.prompt}</p>`
-        : html`<div class="face"><i></i><i></i></div><div>${node.agent}</div>`}
-    </div>`;
-}
-
-function Board({ nodes, links, now, selected, onSelect, onMove, camera, setCamera }) {
-  const view = useRef(), drag = useRef(null);
-  useEffect(() => {
-    // Not a passive listener: the wheel zooms the board instead of scrolling the page.
-    const wheel = e => {
-      e.preventDefault();
-      const r = view.current.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-      setCamera(c => {
-        const z = Math.min(2, Math.max(0.2, c.z * Math.exp(-e.deltaY * 0.0015)));
-        return { x: px - (px - c.x) * z / c.z, y: py - (py - c.y) * z / c.z, z };
-      });
-    };
-    view.current.addEventListener("wheel", wheel, { passive: false });
-    return () => view.current.removeEventListener("wheel", wheel);
-  }, []);
-
-  const down = e => {
-    if (e.button !== 0) return;
-    const el = e.target.closest("[data-key]"), key = el && el.dataset.key;
-    drag.current = { key, x: e.clientX, y: e.clientY, moved: false };
-    view.current.setPointerCapture(e.pointerId);
-  };
-  const move = e => {
-    const d = drag.current;
-    if (!d) return;
-    const dx = e.clientX - d.x, dy = e.clientY - d.y;
-    if (!d.moved && Math.hypot(dx, dy) < 4) return;
-    d.moved = true; d.x = e.clientX; d.y = e.clientY;
-    const node = nodes.find(n => n.key === d.key);
-    if (node) onMove(node.key, { x: node.x + dx / camera.z, y: node.y + dy / camera.z });
-    else setCamera(c => ({ ...c, x: c.x + dx, y: c.y + dy }));
-  };
-  const up = () => {
-    if (drag.current && !drag.current.moved) onSelect(drag.current.key || null);
-    drag.current = null;
-  };
-
-  return html`
-    <div class="view" ref=${view} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up}
-         onPointerCancel=${() => drag.current = null}>
-      <div class="world" style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
-        <svg>${links.map(l => html`<path key=${l.a.key + l.b.key} class=${l.cls || ""} d=${curve(l)} />`)}</svg>
-        ${nodes.map(n => html`<${Node} key=${n.key} node=${n} now=${now} selected=${n.key === selected} onSelect=${onSelect} />`)}
-      </div>
-    </div>`;
-}
-
 const Section = ({ title, text }) => text ? html`<h3>${title}</h3><pre>${text}</pre>` : null;
 
-function Panel({ node, detail, now, onChat }) {
-  if (!node) return null;
-  if (node.tasks) {
-    const count = {};
-    for (const t of node.tasks) count[t.status] = (count[t.status] || 0) + 1;
-    return html`<aside><h2>${node.agent}</h2>
-      <${Section} title="tasks" text=${Object.entries(count).map(([s, n]) => `${s}: ${n}`).join("\n")} />
-      <${Section} title="recorded cost" text=${money(node.tasks.reduce((sum, t) => sum + (t.cost_usd || 0), 0))} />
-    </aside>`;
-  }
-  const t = detail || node.task;
+function Panel({ task, now, onChat, onClose }) {
+  const detail = useDetail(task, now);
+  if (!task) return null;
+  const t = detail || task;
   const status = [t.status, "time: " + seconds(t, now), t.mode && "mode: " + t.mode, t.model && "model: " + t.model,
     t.cost_usd !== undefined && "cost: " + money(t.cost_usd),
     t.tokens_in !== undefined && `tokens: ${t.tokens_in} / ${t.tokens_out}`, t.cwd].filter(Boolean).join("\n");
-  return html`<aside><h2>#${t.id} ${t.agent}</h2>
-    ${node.task.chat_id && html`<button onClick=${() => onChat(node.task)}>open its conversation</button>`}
+  return html`<aside>
+    <h2>#${t.id} ${t.agent}<button class="icon" aria-label="Close the details" onClick=${onClose}>×</button></h2>
+    ${task.chat_id && html`<button onClick=${() => onChat(task)}>go to its conversation</button>`}
     <${Section} title="status" text=${status} />
     <${Section} title="prompt" text=${t.prompt} />
     <${Section} title="answer" text=${t.text} />
@@ -164,65 +63,169 @@ function Panel({ node, detail, now, onChat }) {
   </aside>`;
 }
 
-const HOME = { x: 30, y: 30, z: 1 };
+// Saved positions and open windows. Changes show at once and are stored when `save` is called.
+// "new:" windows have no conversation yet, so they only exist in this page.
+function useLayout(onProblem) {
+  const [saved, setSaved] = useState(null);
+  const [chats, setChats] = useState({}); // window key -> { project, title }
+  const now = useRef({}), dirty = useRef(new Set());
+  useEffect(() => {
+    let timer;
+    const load = () => api("/api/layout").then(r => {
+      now.current = r.items;
+      setChats(Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id, c])));
+      setSaved(r.items);
+    }, e => { onProblem(e.message); timer = setTimeout(load, 2000); });
+    load();
+    return () => clearTimeout(timer);
+  }, []);
+  const save = () => {
+    const items = {};
+    for (const key of dirty.current) if (!key.startsWith("new:")) items[key] = now.current[key] || null;
+    dirty.current.clear();
+    if (Object.keys(items).length) api("/api/layout", { items }).then(() => onProblem(""), e => onProblem("layout not saved: " + e.message));
+  };
+  // A patch of null forgets the item.
+  const change = (patches, store = true) => {
+    const next = { ...now.current };
+    for (const [key, patch] of Object.entries(patches)) {
+      if (patch) next[key] = { ...next[key], ...patch }; else delete next[key];
+      dirty.current.add(key);
+    }
+    now.current = next;
+    setSaved(next);
+    if (store) save();
+  };
+  return { saved, now, chats, setChats, change, save };
+}
 
-const stored = key => +sessionStorage.getItem(key) || null;
+function storedCamera() {
+  try {
+    const c = JSON.parse(localStorage.getItem("camera"));
+    return [c.x, c.y, c.z].every(Number.isFinite) && c.z > 0 ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+let windows = 0;
 
 function App() {
-  const [{ tasks, now }, problem] = useLiveState();
-  const [home, setHome] = useState({ projects: [], waiting: [] });
-  const [chosen, setChosen] = useState({ project: stored("project"), chat: stored("chat") });
-  const [everywhere, setEverywhere] = useState(false);
-  const [filter, setFilter] = useState("");
-  const [moved, setMoved] = useState({});
+  const [{ tasks, now }, offline] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
+  const [home, , setHome] = usePoll("/api/projects", 2000, { projects: [], active: [] });
+  const [models, setModels] = useState([]);
+  const [problem, setProblem] = useState("");
+  const { saved, now: current, chats, setChats, change, save } = useLayout(setProblem);
+  const [camera, setCamera] = useState(storedCamera() || { x: 40, y: 20, z: 1 });
   const [selected, setSelected] = useState(null);
-  const [camera, setCamera] = useState(HOME);
-  // Without a choice (or after the chosen one is gone), the project used last.
-  const project = home.projects.some(p => p.id === chosen.project) ? chosen.project : (home.projects[0] || {}).id || null;
-  const choose = next => {
-    sessionStorage.setItem("project", next.project || "");
-    sessionStorage.setItem("chat", next.chat || "");
-    setChosen(next);
-  };
+  const [order, setOrder] = useState({});
+  const [all, setAll] = useState({}); // windows that show every task
+  const view = useRef(), top = useRef(0), target = useRef(null);
+  const { nodes, links } = saved ? layout({ projects: home.projects, tasks, chats, saved, all }) : { nodes: [], links: [] };
+
+  useEffect(() => { localStorage.setItem("camera", JSON.stringify(camera)); }, [camera]);
   useEffect(() => {
-    let timer, stopped = false;
-    const load = () => api("/api/projects").catch(() => null).then(r => {
-      if (stopped) return;
-      if (r) setHome(r);
-      timer = setTimeout(load, 3000);
-    });
+    let timer;
+    const load = () => api("/api/models").then(r => { setModels(r.models); if (r.loading) timer = setTimeout(load, 700); }, () => {});
     load();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [chosen.project]);
-  const shown = tasks.filter(t => everywhere || t.project === project);
-  const { nodes, links } = layout(shown.filter(t => !filter || t.status === filter), moved);
-  const node = nodes.find(n => n.key === selected);
-  const detail = useDetail(node && node.task, now);
-  const statuses = [...new Set([...shown.map(t => t.status), filter])].filter(Boolean).sort();
+    return () => clearTimeout(timer);
+  }, []);
+
+  const show = (b, most) => {
+    const r = view.current.getBoundingClientRect();
+    const z = Math.max(0.15, Math.min(most, (r.width - 60) / b.w, (r.height - 40) / b.h));
+    setCamera({ x: (r.width - b.w * z) / 2 - b.x * z, y: (r.height - b.h * z) / 2 - b.y * z, z });
+  };
+  // Goes to something as soon as it is on the canvas.
+  const goTo = key => { target.current = key; setOrder(o => ({ ...o })); };
+  useEffect(() => {
+    const node = target.current && nodes.find(n => n.key === target.current);
+    if (!node) return;
+    target.current = null;
+    show(node, 1);
+  });
+  useEffect(() => { // the project asked for by `mico open`, or everything on a first visit
+    if (!saved || !home.projects.length) return;
+    const id = sessionStorage.getItem("project");
+    sessionStorage.removeItem("project");
+    if (id) showProject(+id);
+    else if (!localStorage.getItem("visited")) show(bounds(nodes), 1);
+    localStorage.setItem("visited", "1");
+  }, [!!saved && home.projects.length > 0]);
+
+  const raise = key => { if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current })); };
+  const showProject = id => {
+    const key = "project:" + id;
+    if ((current.current[key] || {}).hidden) change({ [key]: { hidden: false } });
+    goTo(key);
+  };
+  const openWindow = (key, project, title, patch) => {
+    setChats(c => ({ ...c, [key]: { project, title } }));
+    const parent = current.current["project:" + project] || {};
+    change({
+      [key]: { open: true, min: false, at: Date.now(), ...patch },
+      ...(parent.hidden || parent.min) && { ["project:" + project]: { hidden: false, min: false } },
+    });
+    raise(key);
+  };
+  const act = {
+    added: async id => { setHome(await api("/api/projects")); showProject(id); },
+    showProject, change, save, raise, problem: setProblem, select: setSelected,
+    pin: node => change(pinNeighbours(node, nodes, current.current), false),
+    toggleAll: key => setAll(a => ({ ...a, [key]: !a[key] })),
+    title: (id, title) => setChats(c => (c["chat:" + id] || {}).title === title ? c : { ...c, ["chat:" + id]: { ...c["chat:" + id], title } }),
+    newChat: project => { const key = "new:" + ++windows; openWindow(key, project, ""); goTo(key); },
+    openChat: (project, id, title) => {
+      const key = "chat:" + id;
+      if ((current.current[key] || {}).open) change({ [key]: { min: false } }); else openWindow(key, project, title);
+      raise(key);
+      goTo(key);
+    },
+    created: (key, id) => {
+      const place = current.current[key];
+      openWindow("chat:" + id, chats[key].project, "", place);
+      change({ [key]: null });
+    },
+    closeChat: key => change({ [key]: key.startsWith("new:") ? null : { open: false } }),
+    showTask: id => { setSelected("task:" + id); if (nodes.some(n => n.key === "task:" + id)) goTo("task:" + id); },
+  };
+  const tidy = () => {
+    // Sizes and what is open stay; only positions go.
+    change(Object.fromEntries(Object.entries(current.current).map(([key, item]) => {
+      const { x, y, ...rest } = item;
+      return [key, Object.keys(rest).length ? { ...rest, x: undefined, y: undefined } : null];
+    })));
+    goTo("everything");
+  };
+  useEffect(() => { if (target.current === "everything") { target.current = null; show(bounds(nodes), 1); } });
+  const zoom = f => { const r = view.current.getBoundingClientRect(); setCamera(c => zoomAt(c, f, r.width / 2, r.height / 2)); };
+  const task = selected && tasks.find(t => "task:" + t.id === selected);
 
   return html`
     <header>
       <strong>mico</strong>
-      <select aria-label="Filter by status" value=${filter} onChange=${e => setFilter(e.target.value)}>
-        <option value="">every status</option>
-        ${statuses.map(s => html`<option key=${s} value=${s}>${s}</option>`)}
-      </select>
-      <label><input type="checkbox" checked=${everywhere} onChange=${e => setEverywhere(e.target.checked)} /> every project</label>
-      <button onClick=${() => { setMoved({}); setCamera(HOME); }}>reset layout</button>
-      ${home.waiting.filter(w => w.chat !== chosen.chat).map(w => html`<button key=${w.chat} class="waiting" onClick=${() => choose(w)}>
-        ${(home.projects.find(p => p.id === w.project) || { path: "" }).path.split("/").pop()} needs your answer</button>`)}
-      ${problem ? html`<span class="problem">${problem}</span>`
-        : html`<span>${shown.length ? `${shown.length} task(s), live` : "no tasks yet"}</span>`}
+      <span class="group">
+        <button aria-label="Zoom out" onClick=${() => zoom(1 / 1.25)}>–</button>
+        <button title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>
+        <button aria-label="Zoom in" onClick=${() => zoom(1.25)}>+</button>
+      </span>
+      <button onClick=${() => show(bounds(nodes), 1)}>see everything</button>
+      <button title="Forget the positions and arrange everything again" onClick=${tidy}>tidy up</button>
+      ${home.active.filter(a => a.activity === "waiting").map(a => html`<button key=${a.chat} class="waiting" title=${a.title}
+        onClick=${() => act.openChat(a.project, a.chat, a.title)}>
+        ${nameOf((home.projects.find(p => p.id === a.project) || { path: "" }).path)} needs your answer</button>`)}
+      ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
     </header>
     <main>
-      <${Chat} projects=${home.projects} defaults=${home} project=${project} id=${chosen.chat}
-        onProject=${id => choose({ project: id, chat: null })} setId=${chat => choose({ project, chat })}
-        onTask=${id => setSelected("task " + id)} />
-      <${Board} nodes=${nodes} links=${links} now=${now} selected=${selected} onSelect=${setSelected}
-        onMove=${(key, pos) => setMoved(m => ({ ...m, [key]: pos }))} camera=${camera} setCamera=${setCamera} />
-      <${Panel} node=${node} detail=${detail} now=${now}
-        onChat=${t => choose({ project: t.project, chat: t.chat_id })} />
-    </main>`;
+      <${Sidebar} projects=${home.projects} active=${home.active} act=${act}
+        isOpen=${id => !!saved && !!(saved["chat:" + id] || {}).open} />
+      <${Canvas} view=${view} nodes=${nodes} links=${links} now=${now} selected=${selected} order=${order} chats=${chats}
+        active=${home.active} defaults=${home} camera=${camera} setCamera=${setCamera} act=${act} />
+      ${saved && !home.projects.length && !offline && html`<p class="welcome">Add the directory of a project to start.</p>`}
+      <${Panel} task=${task} now=${now} onClose=${() => setSelected(null)}
+        onChat=${t => act.openChat(t.project, t.chat_id, "")} />
+    </main>
+    <datalist id="models">${models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 
 render(html`<${App} />`, document.body);

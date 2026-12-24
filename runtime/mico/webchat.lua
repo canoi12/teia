@@ -34,22 +34,24 @@ local function text_of(json)
   return type(m) == "table" and type(m.content) == "string" and m.content or ""
 end
 
+local function short(json) return util.oneline(text_of(json), 80) end
+local function title(id) return short(store.first_message(id)) end
+
 -- "waiting" (for an approval), "busy" or nil.
 local function activity(t) return t and t.busy and (t.approval and "waiting" or "busy") or nil end
 
 function M.projects()
-  local out, active, waiting = core.json_array(), {}, core.json_array()
+  local out, active = core.json_array(), core.json_array()
   for id, t in pairs(turns) do
     local a = activity(t)
-    if a == "waiting" then waiting[#waiting + 1] = { chat = id, project = chat(id).project } end
-    if a and active[t.cwd] ~= "waiting" then active[t.cwd] = a end
+    if a then active[#active + 1] = { chat = id, project = chat(id).project, title = title(id), activity = a } end
   end
   for i, p in ipairs(store.projects()) do
-    out[i] = { id = p.id, path = util.utf8(p.path), activity = active[p.path] }
+    out[i] = { id = p.id, path = util.utf8(p.path) }
   end
   local ok, p = pcall(config.model)
-  table.sort(waiting, function(x, y) return x.chat < y.chat end)
-  return { projects = out, waiting = waiting, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
+  table.sort(active, function(x, y) return x.chat < y.chat end)
+  return { projects = out, active = active, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
 end
 
 function M.add_project(path)
@@ -62,10 +64,49 @@ function M.add_project(path)
   return { id = store.add_project(real) }
 end
 
+-- The canvas. Which conversations are open and where everything is, kept for every browser.
+local KINDS = { project = true, chat = true, scripts = true, task = true }
+local FIELDS = { x = "number", y = "number", w = "number", h = "number", at = "number",
+  min = "boolean", open = "boolean", hidden = "boolean" }
+local MAX_ITEMS, MAX_NUMBER = 1000, 1e14
+
+function M.layout()
+  local out, chats = {}, {}
+  for _, row in ipairs(store.layout()) do
+    local item, id = core.json_decode(row.json), row.key:match("^chat:(%d+)$")
+    local c = id and store.chat(tonumber(id))
+    if not id or c then out[row.key] = item end
+    if c and item.open then chats[id] = { project = c.project, title = title(c.id) } end
+  end
+  return { items = out, chats = chats }
+end
+
+function M.save_layout(items)
+  if type(items) ~= "table" then refuse(400, "items must be an object") end
+  local out, n = {}, 0
+  for key, item in pairs(items) do
+    n = n + 1
+    local kind = type(key) == "string" and #key < 40 and key:match("^(%l+):%d+$")
+    if not KINDS[kind] or n > MAX_ITEMS then refuse(400, "invalid layout item") end
+    if item == core.null then out[key] = false
+    else
+      if type(item) ~= "table" then refuse(400, "invalid layout item") end
+      for k, v in pairs(item) do
+        if not FIELDS[k] or type(v) ~= FIELDS[k] or type(v) == "number" and math.abs(v) > MAX_NUMBER then
+          refuse(400, "invalid layout field")
+        end
+      end
+      out[key] = core.json_encode(item)
+    end
+  end
+  store.save_layout(out)
+  return { ok = true }
+end
+
 function M.list(project_id)
   local out = core.json_array()
   for i, c in ipairs(store.chats(project(project_id).path, MAX_CHATS)) do
-    out[i] = { id = c.id, title = util.oneline(text_of(c.first), 80), model = c.model, activity = activity(turns[c.id]) }
+    out[i] = { id = c.id, title = short(c.first), model = c.model, activity = activity(turns[c.id]) }
   end
   return { chats = out }
 end
@@ -98,7 +139,7 @@ function M.view(id, rev)
   local c, t = chat(id), turns[id]
   local now = store.chat_rev(id)
   local out = { id = id, project = c.project, model = c.model, rev = now, busy = t ~= nil and t.busy }
-  if rev ~= now then out.items = items(id) end
+  if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
     out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
     out.log, out.error, out.lost = core.json_array(t.log), t.error, t.lost

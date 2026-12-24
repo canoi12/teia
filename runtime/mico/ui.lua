@@ -12,7 +12,8 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
-  ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
+  ["/sidebar.js"] = "sidebar.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -78,11 +79,13 @@ local GET = {
   { "^/api/projects/(%d+)/chats$", function(_, id) return webchat.list(tonumber(id)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
+  { "^/api/layout$", function() return webchat.layout() end },
   { "^/api/models$", function() return webchat.models() end },
 }
 local new_code -- set by M.start
 local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
+  { "^/api/layout$", function(b) return webchat.save_layout(b.items) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path) end },
   { "^/api/projects/(%d+)/chats$", function(b, id) return webchat.send(nil, tonumber(id), b.text, b.model) end },
   { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), nil, b.text, b.model) end },

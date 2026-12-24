@@ -192,8 +192,13 @@ mico open               # in the directory of a project
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
   with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
   waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
-- **Board:** the project's share of the latest 100 tasks, or every project's. Click a task for prompt,
-  answer and raw output, or to open the conversation that started it.
+- **Sidebar:** every project with its conversations, and which ones are working or waiting for you.
+- **Canvas:** each project is a board that holds its conversations as windows, and each conversation is
+  linked to the tasks it started. Move things by their title, resize a window by its corner, minimize or
+  close it (the conversation is kept). Drag the background to pan and use the wheel to zoom. Positions
+  are saved in the database; "tidy up" arranges everything again.
+- **Tasks:** the canvas shows the latest 100. Click one for prompt, answer and raw output. Tasks started
+  by scripts are grouped under "from scripts".
 
 The daemon does not see the variables of your terminal. Put API keys in `~/.config/mico/secrets.env`,
 one `NAME=value` per line, and `chmod 600` it. It keeps the `PATH` of when it was installed, to find the
