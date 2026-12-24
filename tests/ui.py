@@ -14,7 +14,7 @@ subprocess.run([MICO, "-e", SEED], env=env, check=True, capture_output=True)
 
 ui = subprocess.Popen([MICO, "ui", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 url = ui.stdout.readline().split()[-1]
-port, token = int(url.split(":")[2].split("/")[0]), url.split("#")[1]
+port, token = int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0]
 host = "127.0.0.1:%d" % port
 
 def get(path, headers=None, method="GET", auth=True):

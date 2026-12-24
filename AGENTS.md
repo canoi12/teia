@@ -40,6 +40,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 | `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
 | `tests/ui.py` | `mico ui` over real sockets: token, host and origin checks, limits, shutdown |
 | `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, abuse |
+| `tests/daemon.py` | `mico daemon` and `mico open` with a fake systemctl; database upgrades |
 | `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
 
 The tests never call a real model. If you change an agent profile or a prompt, also try it against
@@ -55,7 +56,8 @@ the real CLI and say so in your report.
 | `src/sandbox.c` | `mico --sandbox`: seccomp jail for untrusted Lua |
 | `src/serve.c` | Loopback-only request/response server |
 | `runtime/mico/ui.lua`, `ui/` | `mico ui`: routes and access checks; the page (Preact + htm, no build) |
-| `runtime/mico/webchat.lua` | Conversations of `mico ui`: turns, approvals, what the page shows |
+| `runtime/mico/daemon.lua` | `mico daemon install`, `mico open`; the systemd unit |
+| `runtime/mico/webchat.lua` | Projects and conversations of the page: turns, approvals, what the page shows |
 | `runtime/mico/boot.lua` | Command line |
 | `runtime/mico/init.lua` | Public script API (`mico.*`) |
 | `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
@@ -80,8 +82,9 @@ Changes that touch these need a test that tries to break them.
   outside the sandbox. Installing one needs a passing test and an explicit approval that shows
   everything the model will see later.
 - `mico ui` listens on loopback only and checks `Host` and `Origin`. Without the token it gives nothing
-  from the database and starts nothing. Only `POST` with a JSON body acts, and only on conversations of
-  the current directory. The page builds elements from text, never markup, `markdown.js` included.
+  from the database and starts nothing. Only `POST` with a JSON body acts. The token of the
+  daemon never goes to its log or to a command line: `mico open` passes a code that works once, for one
+  minute. The page builds elements from text, never markup, `markdown.js` included.
 - Approval is asked on the terminal or on the page, one question at a time, and an answer names the
   question it is for. With neither (`mico ask`, scripts), the answer is no.
 - Text from models and workers goes through `util.printable` before it reaches the terminal, and
@@ -96,7 +99,8 @@ Changes that touch these need a test that tries to break them.
   `future.go` / `mico.go`.
 - An error inside a C callback ends the process on purpose. Catch it in Lua if it is expected.
 - A `tool_call` without an answer makes providers reject the history; see `repair` in `agent.lua`.
-- Schema changes in `store.lua` must bump `VERSION` and upgrade old databases.
+- Schema changes in `store.lua` must bump `VERSION` and upgrade old databases (`upgrade`, `tests/daemon.py`).
+- The daemon serves many projects: use `ctx.cwd` or the directory of the conversation, never `core.cwd()`.
 
 ## Skills
 

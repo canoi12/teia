@@ -1,4 +1,4 @@
-:root { --bg:#14161a; --card:#1e2127; --line:#3a3f4a; --fg:#e6e8eb; --dim:#8b919c;
+:root { color-scheme:dark; --bg:#14161a; --card:#1e2127; --line:#3a3f4a; --fg:#e6e8eb; --dim:#8b919c;
   --succeeded:#4cc38a; --running:#5aa9ff; --queued:#8b919c; --failed:#ff6b6b; --other:#e5b454; }
 * { box-sizing: border-box; }
 body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
@@ -34,6 +34,9 @@ button { cursor:pointer; }
 button:disabled { opacity:.5; cursor:default; }
 .chat { width:440px; min-width:0; display:flex; flex-direction:column; border-right:1px solid var(--line); }
 .chat nav { display:flex; gap:8px; padding:8px 12px; }
+.chat nav + nav { padding-top:0; }
+.chat form.add { flex-direction:row; padding:8px 12px; border:0; }
+.chat form.add input { flex:1; min-width:0; padding:4px 10px; }
 .chat nav select { flex:1; min-width:0; }
 .log { flex:1; min-height:0; overflow:auto; padding:4px 12px 12px; display:flex; flex-direction:column; gap:10px; overflow-wrap:anywhere; }
 .log > * { flex:none; }
@@ -59,6 +62,7 @@ button:disabled { opacity:.5; cursor:default; }
 @media (prefers-reduced-motion: reduce) { .pulse { animation:none; } }
 .approval { border:1px solid var(--other); border-radius:10px; padding:10px; }
 .approval button { margin:8px 8px 0 0; }
+.waiting { border-color:var(--other); color:var(--other); }
 .allow { border-color:var(--succeeded); color:var(--succeeded); }
 .problem { color:var(--failed); white-space:pre-wrap; }
 .notice { padding:8px 12px; border-top:1px solid var(--line); }

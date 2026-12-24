@@ -6,6 +6,7 @@ local webchat = require("mico.webchat")
 
 local DEFAULT_PORT = 7878
 local MAX_HEAD = 16 * 1024
+local CODE_MS = 60000
 local MAX_TASKS, MAX_EVENTS = 100, 40
 local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
@@ -44,11 +45,14 @@ end
 
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
 
-local COLUMNS = "id, agent, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at"
+local COLUMNS = "id, agent, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id"
 
 local function state()
   store.reap()
-  local rows = store.query("SELECT " .. COLUMNS .. ", substr(prompt, 1, ?) AS prompt FROM tasks ORDER BY id DESC LIMIT ?",
+  -- A task belongs to the project of its conversation, even when it works in a subdirectory.
+  local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
+      WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project
+    FROM tasks ORDER BY id DESC LIMIT ?]],
     MAX_SUMMARY, MAX_TASKS)
   local tasks = core.json_array()
   for i = #rows, 1, -1 do tasks[#tasks + 1] = clean(rows[i]) end
@@ -70,14 +74,18 @@ end
 
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
-  { "^/api/chats$", function() return webchat.list() end },
+  { "^/api/projects$", function() return webchat.projects() end },
+  { "^/api/projects/(%d+)/chats$", function(_, id) return webchat.list(tonumber(id)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
   { "^/api/models$", function() return webchat.models() end },
 }
+local new_code -- set by M.start
 local POST = {
-  { "^/api/chats$", function(b) return webchat.send(nil, b.text, b.model) end },
-  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), b.text, b.model) end },
+  { "^/api/codes$", function() return { code = new_code() } end },
+  { "^/api/projects$", function(b) return webchat.add_project(b.path) end },
+  { "^/api/projects/(%d+)/chats$", function(b, id) return webchat.send(nil, tonumber(id), b.text, b.model) end },
+  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), nil, b.text, b.model) end },
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow) end },
 }
@@ -96,7 +104,7 @@ local function route(routes, path, body)
 end
 
 -- request is what arrived so far; nil asks for more.
-local function handle(request, hosts, token)
+local function handle(request, hosts, token, codes)
   local head, start = request:sub(1, MAX_HEAD):match("^(.-\r\n)\r\n()")
   if not head then return #request >= MAX_HEAD and fail(400) or nil end
   local method, path = head:match("^(%u+) (/[^ \r\n]*) HTTP/1%.[01]\r\n")
@@ -116,7 +124,14 @@ local function handle(request, hosts, token)
   if file and method == "POST" then return fail(405) end
   if file then return response(200, file:match("%w+$"), assert(core.asset(file), "missing asset")) end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
-  -- The files above are public; everything from the database needs the token.
+  -- The files above are public; everything else needs the token, or a code to get it.
+  local code = method == "POST" and path == "/api/token" and headers["x-mico-code"]
+  if code then
+    local expires = codes[code]
+    codes[code] = nil
+    if not expires or core.hrtime() > expires then return fail(403) end
+    return json({ token = token })
+  end
   if headers["x-mico-token"] ~= token then return fail(403) end
   if method == "POST" then
     if headers["content-type"] ~= "application/json" then return fail(415) end
@@ -142,20 +157,36 @@ local function new_token()
   return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
 end
 
-function M.start(arg)
+-- lasting: the daemon, whose token survives restarts and which `mico open` finds.
+function M.start(arg, lasting)
   local port = arg == nil and DEFAULT_PORT or tonumber(arg)
-  if not port or port < 0 or port > 65535 or port % 1 ~= 0 then error("usage: mico ui [port]", 0) end
+  if not port or port < 0 or port > 65535 or port % 1 ~= 0 then error("invalid port: " .. tostring(arg), 0) end
   store.reap() -- fail now, not on the first request, if the database cannot be opened
-  local token, hosts = new_token(), {}
+  local saved = lasting and core.json_decode(store.setting("daemon") or "")
+  local token, hosts, codes = type(saved) == "table" and saved.token or new_token(), {}, {}
+  function new_code()
+    for c, expires in pairs(codes) do if core.hrtime() > expires then codes[c] = nil end end
+    local c = new_token()
+    codes[c] = core.hrtime() + CODE_MS
+    return c
+  end
   local bound, err = core.serve(port, function(request)
-    local ok, res = pcall(handle, request, hosts, token)
+    local ok, res = pcall(handle, request, hosts, token, codes)
     if ok then return res end
     io.stderr:write("mico: ui: ", util.printable(res), "\n")
     return fail(500)
   end)
-  if not bound then error(("cannot listen on port %d: %s (try: mico ui 0)"):format(port, err), 0) end
+  if not bound then
+    error(("cannot listen on port %d: %s (is the daemon running? use `mico open`; or try another port)"):format(port, err), 0)
+  end
   hosts["127.0.0.1:" .. bound], hosts["localhost:" .. bound] = true, true
-  io.stdout:write(("mico ui: http://127.0.0.1:%d/#%s\nCtrl-C stops it.\n"):format(bound, token))
+  if lasting then
+    store.set_setting("daemon", core.json_encode({ pid = core.pid(), port = bound, token = token }))
+    io.stdout:write(("mico daemon on port %d; `mico open` opens it\n"):format(bound)) -- no token: this goes to the log
+    io.stdout:flush()
+    return
+  end
+  io.stdout:write(("mico ui: http://127.0.0.1:%d/#%s&project=%d\nCtrl-C stops it.\n"):format(bound, token, store.add_project(core.cwd())))
   io.stdout:flush()
 end
 

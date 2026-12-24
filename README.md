@@ -179,19 +179,45 @@ Limitations: an infinite loop in your own Lua script does not respond to Ctrl-C 
 
 ## Web page
 
-`mico ui [port]` serves a page to operate mico from the browser. Run it in the project directory. It
-stays up until Ctrl-C, which also stops the agents it started.
+`mico open` opens a page to operate mico from the browser. It needs the daemon, a user service that
+keeps working with the terminal and the browser closed. Install it once (Linux with systemd):
 
+```sh
+mico daemon install     # writes ~/.config/systemd/user/mico.service and starts it
+mico open               # in the directory of a project
+```
+
+- **Projects:** a project is a directory with conversations. `mico open [dir]` adds it, and so does the
+  page. Agents and file rules use the directory of the conversation.
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
-  with Allow and Deny. Several conversations can work at once. Do not use one conversation here and in
-  the terminal at the same moment.
-- **Board:** the latest 100 tasks of every project, one bot per agent and one block per task. Click for
-  prompt, answer and raw output; `#12` in the chat opens that task.
+  with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
+  waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
+- **Board:** the project's share of the latest 100 tasks, or every project's. Click a task for prompt,
+  answer and raw output, or to open the conversation that started it.
 
-It listens on `127.0.0.1` only (port 7878; `0` picks a free one). Open the printed address: it carries
-a token, new on every start, without which the page gets no data. Treat that address as a secret,
-since whoever has it can read your conversations, start agents and approve edits. The front end is Preact + htm, embedded in the binary, with
-no build step; with `MICO_RUNTIME` set, `runtime/mico/ui/` is read from disk on every reload.
+The daemon does not see the variables of your terminal. Put API keys in `~/.config/mico/secrets.env`,
+one `NAME=value` per line, and `chmod 600` it. It keeps the `PATH` of when it was installed, to find the
+agents. Restart it after changing keys, configuration or the mico binary; the agents at work are stopped:
+
+```sh
+systemctl --user restart mico
+journalctl --user -u mico     # log
+mico daemon uninstall         # conversations and tasks are kept
+```
+
+It starts with your session. `loginctl enable-linger` makes it start with the machine and outlive the
+session. `mico chat`, `ask` and scripts never need the daemon.
+
+Without systemd, or for a single sitting, `mico ui [port]` serves the same page until Ctrl-C or the
+terminal closes, with a new token on every start. `mico daemon [port]` in the foreground suits any other
+service manager.
+
+The page listens on `127.0.0.1` only (port 7878) and needs a token. The address that `mico open` prints
+works once, for one minute; the one of `mico ui` works while it runs. Treat both as secrets: whoever has
+them can read your conversations, start agents and approve edits. The token of the daemon is in mico's
+database, so programs running as your user, agents with a shell included, can reach it. The front end is
+Preact + htm, embedded in the binary, with no build step; with `MICO_RUNTIME` set, `runtime/mico/ui/` is
+read from disk on every reload.
 
 ## Development
 

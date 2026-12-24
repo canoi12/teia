@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""`mico daemon`, `mico open` and database upgrades. Never touches the real systemd. Usage: daemon.py <mico>"""
+import http.client, json, os, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time
+
+MICO = os.path.abspath(sys.argv[1])
+T = tempfile.TemporaryDirectory()
+D = os.path.realpath(T.name)
+for d in ("bin", "proj", "home", "conf"): os.makedirs(D + "/" + d)
+def put(path, s, mode=0o644):
+    with open(path, "w") as f: f.write(s)
+    os.chmod(path, mode)
+# Stand-ins that record how they were called.
+for name in ("systemctl", "xdg-open"):
+    put(D + "/bin/" + name, '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' % (name, D), 0o755)
+def calls():
+    try: s = open(D + "/calls").read().splitlines(); os.unlink(D + "/calls"); return s
+    except FileNotFoundError: return []
+
+env = dict(os.environ, HOME=D + "/home", PATH=D + "/bin:/usr/bin:/bin", MICO_DB=D + "/m.db", MICO_CONFIG_DIR=D + "/conf",
+           XDG_CONFIG_HOME=D + "/100% \"odd\" $dir", http_proxy="http://127.0.0.1:9", all_proxy="http://127.0.0.1:9")
+for k in ("MICO_DEPTH", "XDG_STATE_HOME", "no_proxy", "NO_PROXY"): env.pop(k, None)
+def run(*args, cwd=D + "/proj"):
+    r = subprocess.run([MICO, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
+    return r.returncode, r.stdout, r.stderr
+def check(cond, what):
+    if not cond: raise AssertionError(what)
+def test(fn): fn(); print("ok ", fn.__name__); return fn
+def free_port():
+    with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+def req(method, path, headers, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    c.request(method, path, body, headers); r = c.getresponse(); data = r.read()
+    return r.status, data
+def start():
+    p = subprocess.Popen([MICO, "daemon", str(port)], cwd=D + "/home", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    line = p.stdout.readline()
+    check("mico daemon on port %d" % port in line and "#" not in line, line or p.stderr.read())
+    return p
+def stop(p, sig=signal.SIGTERM):
+    p.send_signal(sig); _, err = p.communicate(timeout=10); check(not err, err); return p.returncode
+
+port, daemon = free_port(), None
+try:
+    @test
+    def upgrades_an_old_database():
+        db = sqlite3.connect(env["MICO_DB"])
+        db.executescript("""
+            CREATE TABLE runs (id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER);
+            CREATE TABLE tasks (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id), agent TEXT NOT NULL, model TEXT, mode TEXT, cwd TEXT,
+              prompt TEXT, status TEXT NOT NULL, text TEXT, error TEXT, session_id TEXT, exit_code INTEGER, cost_usd REAL, tokens_in INTEGER, tokens_out INTEGER,
+              created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER);
+            CREATE TABLE chats (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id), at INTEGER NOT NULL, json TEXT NOT NULL);
+            INSERT INTO runs VALUES (1, 1, 'x', '/', 'finished', 1, 2);
+            INSERT INTO tasks (id, run_id, agent, prompt, status, created_at) VALUES (7, 1, 'claude', 'old prompt', 'succeeded', 1);
+            INSERT INTO chats VALUES (3, '/usr', 'a/b', 5), (4, '/usr', 'a/b', 6);
+            INSERT INTO messages VALUES (1, 3, 5, '{"role":"user","content":"old question"}');
+            PRAGMA user_version = 2;""")
+        db.close()
+        # Several at once: only one upgrades, the others wait for it.
+        ps = [subprocess.Popen([MICO, "tasks"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(6)]
+        for p in ps:
+            out, err = p.communicate(timeout=20)
+            check(p.returncode == 0 and "old prompt" in out, err)
+        db = sqlite3.connect(env["MICO_DB"])
+        check(db.execute("PRAGMA user_version").fetchone() == (3,), "version")
+        check(db.execute("SELECT path FROM projects").fetchall() == [("/usr",)], "projects")
+        check(db.execute("SELECT chat_id FROM tasks").fetchall() == [(None,)], "tasks")
+        db.close()
+
+    @test
+    def open_without_a_daemon():
+        rc, out, err = run("open")
+        check(rc == 1 and "not running" in err and not out and not calls(), (rc, out, err))
+
+    @test
+    def open_finds_the_daemon():
+        global daemon
+        daemon = start()
+        rc, out, err = run("open")
+        check(rc == 0, err)
+        url = out.split()[0]
+        check(calls() == ["xdg-open " + url], "browser")
+        fragment = dict(p.split("=") for p in url.split("#")[1].split("&"))
+        stored = json.loads(sqlite3.connect(env["MICO_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])
+        check(stored["token"] not in out + err, "the token is not printed")
+        status, body = req("POST", "/api/token", {"X-Mico-Code": fragment["code"]})
+        check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
+        h = {"X-Mico-Token": stored["token"]}
+        ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/projects", h)[1])["projects"]}
+        check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)
+        check("old question" in req("GET", "/api/chats/3", h)[1].decode(), "old conversation")
+        run("open", cwd=D + "/home")
+        check(D + "/home" not in req("GET", "/api/projects", h)[1].decode(), "home is not a project by accident")
+        check(run("open", "nope")[0] == 1, "missing directory")
+        rc, _, err = run("ui", str(port))
+        check(rc == 1 and "mico open" in err, "port taken: " + err)
+        check(stop(daemon) == 143, "exit code")
+        daemon = start()
+        check(req("GET", "/api/state", h)[0] == 200, "the token survives a restart")
+        check(stop(daemon) == 143 and run("open")[0] == 1, "stopped")
+
+    @test
+    def service_file():
+        calls()
+        rc, out, err = run("daemon", "install", str(port))
+        check(rc == 0 and "secrets.env" in out, err)
+        check(calls() == ["systemctl --user " + c for c in ("daemon-reload", "enable mico.service", "restart mico.service")], "systemctl")
+        path = env["XDG_CONFIG_HOME"] + "/systemd/user/mico.service"
+        unit = open(path).read()
+        check('ExecStart="%s" daemon %d' % (os.path.realpath(MICO), port) in unit and '100%% \\"odd\\" $dir' in unit, unit)
+        check("EnvironmentFile=-%s/conf/secrets.env\n" % D in unit, unit)
+        if shutil.which("systemd-analyze"):
+            shutil.copy(path, D + "/mico-check.service")
+            r = subprocess.run(["systemd-analyze", "--user", "verify", D + "/mico-check.service"], capture_output=True, text=True, timeout=20)
+            check("mico-check" not in r.stderr, r.stderr)
+        check(run("daemon", "install", "99999")[0] == 1 and run("daemon", "install", "x")[0] == 1, "port")
+        old = env["MICO_DB"]; env["MICO_DB"] = D + "/a\nExecStartPre=evil"
+        check(run("daemon", "install")[0] == 1 and open(path).read() == unit, "line break"); env["MICO_DB"] = old
+        calls()
+        check(run("daemon", "uninstall")[0] == 0 and not os.path.exists(path) and len(calls()) == 2, "uninstall")
+        check(run("daemon", "uninstall")[0] == 1, "nothing to uninstall")
+        put(D + "/bin/systemctl", "#!/bin/sh\necho 'no bus' >&2; exit 1\n", 0o755)
+        rc, _, err = run("daemon", "install")
+        check(rc == 1 and "no bus" in err, "systemctl failure")
+    print("daemon ok")
+except AssertionError as e:
+    sys.exit("FAILED: %s" % (e,))
+finally:
+    if daemon and daemon.poll() is None: daemon.kill()

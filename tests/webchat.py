@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The chat of `mico ui` against a fake provider and a fake agent. Usage: webchat.py <mico>"""
-import http.client, http.server, json, os, signal, socket, subprocess, sys, tempfile, threading, time
+import http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 MICO = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -56,7 +56,7 @@ for k in list(env):
 def start(cwd=P):
     p = subprocess.Popen([MICO, "ui", "0"], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     url = p.stdout.readline().split()[-1]
-    return p, int(url.split(":")[2].split("/")[0]), url.split("#")[1]
+    return p, int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0]
 ui, port, token = start()
 
 def req(path, body=None, headers=None, at=None):
@@ -76,8 +76,8 @@ def until(id, cond, what):
         if cond(v): return v
         time.sleep(0.03)
     raise AssertionError((what, v))
-def send(text, id=None, **kw):
-    status, r = req("/api/chats" + ("/%d" % id if id else ""), {"text": text, **kw})
+def send(text, id=None, project=1, **kw):
+    status, r = req("/api/chats/%d" % id if id else "/api/projects/%d/chats" % project, {"text": text, **kw})
     check(status == 200, r)
     return r["id"]
 def finish(id): return until(id, lambda v: not v["busy"], "did not finish")
@@ -96,8 +96,10 @@ try:
         check("items" not in req("/api/chats/%d?rev=%s" % (id, v["rev"]))[1], "unchanged messages are not sent again")
         send("again", id); v = finish(id)
         check(len(v["items"]) == 4 and [m["role"] for m in requests[-1]["messages"]] == ["system", "user", "assistant", "user"], "history")
-        l = req("/api/chats")[1]
-        check(l["chats"][0]["id"] == id and l["chats"][0]["title"].startswith("hi") and l["model"] == "fake/m1", l)
+        l = req("/api/projects/1/chats")[1]["chats"]
+        check(l[0]["id"] == id and l[0]["title"].startswith("hi"), l)
+        h = req("/api/projects")[1]
+        check(h["model"] == "fake/m1" and [p["path"] for p in h["projects"]] == [P], h)
         send("other model", id, model="fake/m2")
         check(finish(id)["model"] == "fake/m2" and requests[-1]["model"] == "m2", "model")
         r = subprocess.run([MICO, "chat", "-c"], cwd=P, env=env, input="from the terminal\n", capture_output=True, text=True, timeout=10)
@@ -151,16 +153,16 @@ try:
     def only_the_page_can_start_work():
         n = len(requests)
         body = {"text": "evil"}
-        check(req("/api/chats", body, {"X-Mico-Token": None})[0] == 403, "no token")
-        check(req("/api/chats", body, {"Origin": "http://evil.example"})[0] == 403, "origin")
-        check(req("/api/chats", body, {"Host": "evil.example"})[0] == 403, "host")
-        check(req("/api/chats", body, {"Content-Type": "text/plain"})[0] == 415, "content type")
+        check(req("/api/projects/1/chats", body, {"X-Mico-Token": None})[0] == 403, "no token")
+        check(req("/api/projects/1/chats", body, {"Origin": "http://evil.example"})[0] == 403, "origin")
+        check(req("/api/projects/1/chats", body, {"Host": "evil.example"})[0] == 403, "host")
+        check(req("/api/projects/1/chats", body, {"Content-Type": "text/plain"})[0] == 415, "content type")
         for bad in ("{", "3", "[]", '{"text":3}', '{"text":"  "}', '{"text":"a","model":{}}', '{"text":"a","model":"nope/x"}'):
-            check(req("/api/chats", bad)[0] == 400, "body " + bad)
+            check(req("/api/projects/1/chats", bad)[0] == 400, "body " + bad)
         check(req("/api/chats/999", body)[0] == 404 and req("/api/chats/999")[0] == 404, "unknown conversation")
         check(req("/app.js", body)[0] == 405 and req("/api/state", body)[0] == 404, "post elsewhere")
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
-        head = "POST /api/chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Mico-Token: %s\r\nContent-Type: application/json\r\n" % (port, token)
+        head = "POST /api/projects/1/chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Mico-Token: %s\r\nContent-Type: application/json\r\n" % (port, token)
         s.sendall((head + "Content-Length: 99999999\r\n\r\n").encode())
         check(s.recv(100).startswith(b"HTTP/1.1 413"), "too large"); s.close()
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -171,11 +173,38 @@ try:
         check(finish(send(big))["items"][0]["text"] == big[:100000], "large message")
 
     @test
-    def another_directory_sees_nothing():
-        p, pt, tk = start(P + "/other")
-        try:
-            check(req("/api/chats", at=(pt, tk))[1]["chats"] == [] and req("/api/chats/1", at=(pt, tk))[0] == 404, "isolation")
-        finally: p.kill()
+    def projects():
+        os.symlink(P + "/other", P + "/link")
+        a = req("/api/projects", {"path": P + "/link"})[1]["id"]
+        check(req("/api/projects", {"path": P + "/other/"})[1]["id"] == a, "one project per real directory")
+        for bad in ("relative", P + "/nope", P + "/a.txt", "/tmp\0/x", 3, None):
+            check(req("/api/projects", {"path": bad})[0] == 400, "path %r" % (bad,))
+        check(req("/api/projects/%d/chats" % a)[1]["chats"] == [], "conversations are per project")
+        # Tools and agents work in the project of the conversation, not where mico was started.
+        id = send(tool("read_file", path="../a.txt"), project=a)
+        q = until(id, lambda v: v.get("approval"), "approval")["approval"]
+        check("outside the project" in q["question"], q)
+        check([p["activity"] for p in req("/api/projects")[1]["projects"] if p["id"] == a] == ["waiting"], "activity")
+        check(req("/api/projects")[1]["waiting"] == [{"chat": id, "project": a}], "who waits")
+        req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": False}); finish(id)
+        id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}]), project=a)
+        finish(id)
+        t = req("/api/state")[1]["tasks"][-1]
+        check(t["chat_id"] == id and t["project"] == a, t)
+        check(req("/api/tasks/%d" % t["id"])[1]["cwd"] == P + "/other", "cwd of the agent")
+        shutil.move(P + "/other", P + "/moved")
+        check("gone" in req("/api/chats/%d" % id, {"text": "x"})[1]["error"], "directory removed")
+        check(req("/api/projects/99/chats", {"text": "x"})[0] == 404 and req("/api/projects/99/chats")[0] == 404, "unknown project")
+
+    @test
+    def codes_give_the_token_once():
+        def exchange(code): return req("/api/token", b"", {"X-Mico-Token": None, "X-Mico-Code": code})
+        code = req("/api/codes", {})[1]["code"]
+        check(req("/api/codes", {}, {"X-Mico-Token": None})[0] == 403, "asking for a code needs the token")
+        check(exchange("0" * 32)[0] == 403 and exchange(None)[0] == 403, "wrong code")
+        check(req("/api/state", headers={"X-Mico-Token": code})[0] == 403, "a code is not a token")
+        check(req("/api/token", b"", {"X-Mico-Token": None, "X-Mico-Code": code, "Origin": "http://evil.example"})[0] == 403, "origin")
+        check(exchange(code)[1] == {"token": token} and exchange(code)[0] == 403, "works once")
 
     @test
     def model_list():

@@ -162,7 +162,7 @@ function M.spawn(agent, opts)
     agent = agent, profile = profile, opts = o, status = "queued",
     command = command, future = future.new(),
   }, Worker)
-  w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt })
+  w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat })
   queue[#queue + 1] = w
   pump()
   return w

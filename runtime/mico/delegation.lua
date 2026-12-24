@@ -43,6 +43,7 @@ end
 -- Starts it, reports on screen and cancels it along with the turn.
 function M.start(o, ctx)
   if ctx.turn.cancelled then error("cancelled", 0) end
+  o.chat = ctx.chat -- not one of FIELDS: a model cannot choose it
   local w = worker.spawn(o.agent, o)
   local off = ctx.turn:on_cancel(function() w:cancel() end)
   ctx.notify(("-> #%d %s (%s): %s"):format(w.id, o.agent, o.mode, util.oneline(o.prompt, 90)))

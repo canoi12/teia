@@ -140,7 +140,7 @@ function Board({ nodes, links, now, selected, onSelect, onMove, camera, setCamer
 
 const Section = ({ title, text }) => text ? html`<h3>${title}</h3><pre>${text}</pre>` : null;
 
-function Panel({ node, detail, now }) {
+function Panel({ node, detail, now, onChat }) {
   if (!node) return null;
   if (node.tasks) {
     const count = {};
@@ -155,6 +155,7 @@ function Panel({ node, detail, now }) {
     t.cost_usd !== undefined && "cost: " + money(t.cost_usd),
     t.tokens_in !== undefined && `tokens: ${t.tokens_in} / ${t.tokens_out}`, t.cwd].filter(Boolean).join("\n");
   return html`<aside><h2>#${t.id} ${t.agent}</h2>
+    ${node.task.chat_id && html`<button onClick=${() => onChat(node.task)}>open its conversation</button>`}
     <${Section} title="status" text=${status} />
     <${Section} title="prompt" text=${t.prompt} />
     <${Section} title="answer" text=${t.text} />
@@ -165,16 +166,39 @@ function Panel({ node, detail, now }) {
 
 const HOME = { x: 30, y: 30, z: 1 };
 
+const stored = key => +sessionStorage.getItem(key) || null;
+
 function App() {
   const [{ tasks, now }, problem] = useLiveState();
+  const [home, setHome] = useState({ projects: [], waiting: [] });
+  const [chosen, setChosen] = useState({ project: stored("project"), chat: stored("chat") });
+  const [everywhere, setEverywhere] = useState(false);
   const [filter, setFilter] = useState("");
   const [moved, setMoved] = useState({});
   const [selected, setSelected] = useState(null);
   const [camera, setCamera] = useState(HOME);
-  const { nodes, links } = layout(tasks.filter(t => !filter || t.status === filter), moved);
+  // Without a choice (or after the chosen one is gone), the project used last.
+  const project = home.projects.some(p => p.id === chosen.project) ? chosen.project : (home.projects[0] || {}).id || null;
+  const choose = next => {
+    sessionStorage.setItem("project", next.project || "");
+    sessionStorage.setItem("chat", next.chat || "");
+    setChosen(next);
+  };
+  useEffect(() => {
+    let timer, stopped = false;
+    const load = () => api("/api/projects").catch(() => null).then(r => {
+      if (stopped) return;
+      if (r) setHome(r);
+      timer = setTimeout(load, 3000);
+    });
+    load();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [chosen.project]);
+  const shown = tasks.filter(t => everywhere || t.project === project);
+  const { nodes, links } = layout(shown.filter(t => !filter || t.status === filter), moved);
   const node = nodes.find(n => n.key === selected);
   const detail = useDetail(node && node.task, now);
-  const statuses = [...new Set([...tasks.map(t => t.status), filter])].filter(Boolean).sort();
+  const statuses = [...new Set([...shown.map(t => t.status), filter])].filter(Boolean).sort();
 
   return html`
     <header>
@@ -183,15 +207,21 @@ function App() {
         <option value="">every status</option>
         ${statuses.map(s => html`<option key=${s} value=${s}>${s}</option>`)}
       </select>
+      <label><input type="checkbox" checked=${everywhere} onChange=${e => setEverywhere(e.target.checked)} /> every project</label>
       <button onClick=${() => { setMoved({}); setCamera(HOME); }}>reset layout</button>
+      ${home.waiting.filter(w => w.chat !== chosen.chat).map(w => html`<button key=${w.chat} class="waiting" onClick=${() => choose(w)}>
+        ${(home.projects.find(p => p.id === w.project) || { path: "" }).path.split("/").pop()} needs your answer</button>`)}
       ${problem ? html`<span class="problem">${problem}</span>`
-        : html`<span>${tasks.length ? `${tasks.length} task(s), live` : "no tasks yet"}</span>`}
+        : html`<span>${shown.length ? `${shown.length} task(s), live` : "no tasks yet"}</span>`}
     </header>
     <main>
-      <${Chat} onTask=${id => setSelected("task " + id)} />
+      <${Chat} projects=${home.projects} defaults=${home} project=${project} id=${chosen.chat}
+        onProject=${id => choose({ project: id, chat: null })} setId=${chat => choose({ project, chat })}
+        onTask=${id => setSelected("task " + id)} />
       <${Board} nodes=${nodes} links=${links} now=${now} selected=${selected} onSelect=${setSelected}
         onMove=${(key, pos) => setMoved(m => ({ ...m, [key]: pos }))} camera=${camera} setCamera=${setCamera} />
-      <${Panel} node=${node} detail=${detail} now=${now} />
+      <${Panel} node=${node} detail=${detail} now=${now}
+        onChat=${t => choose({ project: t.project, chat: t.chat_id })} />
     </main>`;
 }
 

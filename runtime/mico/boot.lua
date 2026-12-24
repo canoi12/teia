@@ -17,6 +17,9 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico script.lua [args...]   run an orchestration script
        mico -e 'code' [args...]    run code from the command line
        mico ui [port]              web page: chat, agents and tasks (default port 7878)
+       mico daemon install [port]  keep that page running in the background (systemd)
+       mico daemon uninstall       stop doing it
+       mico open [dir]             open the page of the daemon in this project
        mico tasks [n]              list the latest tasks
        mico show <id>              show a task and its answer
        mico events <id>            show a task's raw output
@@ -130,12 +133,23 @@ return function(args)
   if first == "tools" then
     return run_script(function() return require("mico.tools_user").command(args) end, first, args)
   end
-  if first == "ui" then -- stays up until Ctrl-C
+  if first == "open" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
+    future.go(function()
+      local daemon = require("mico.daemon")
+      if first == "open" then return daemon.open(args[2]) end
+      return daemon.command({ args[2], args[3] })
+    end):on_done(function(f)
+      if not f.value[1] then io.stderr:write("mico: ", tostring(f.value[2]), "\n") end
+      core.stop(f.value[1] and 0 or 1)
+    end)
+    return
+  end
+  if first == "ui" or first == "daemon" then -- stays up until it gets a signal
     local ok, err = pcall(function()
       setup()
       load_tools()
       require("mico.tools_user").load_all(function(s) io.stderr:write("! ", util.printable(s), "\n") end)
-      require("mico.ui").start(args[2])
+      require("mico.ui").start(args[2], first == "daemon")
     end)
     if not ok then io.stderr:write("mico: ", tostring(err), "\n"); core.stop(1) end
     return

@@ -41,7 +41,8 @@ Delegated work can take many minutes. Run it in the background or with a generou
 mico tasks 20      # latest tasks: id, status, agent, time, cost
 mico show <id>     # prompt, answer, error and session of one task
 mico events <id>   # the agent's raw output; look here when the error is not clear
-mico ui            # web page for the user, with chat and tasks; blocks until Ctrl-C, so do not run it yourself
+mico open          # web page for the user, with chat and tasks (needs `mico daemon install`, once)
+mico ui            # the same page without the daemon; blocks until Ctrl-C, so do not run it yourself
 ```
 
 | Status | Meaning |

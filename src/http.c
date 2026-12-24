@@ -210,6 +210,9 @@ static int l_http(lua_State *L) {
     }
   curl_easy_setopt(r->e, CURLOPT_URL, url);
   curl_easy_setopt(r->e, CURLOPT_PROTOCOLS_STR, "http,https");
+  /* This machine is never reached through http_proxy: the token of the daemon would go with it. */
+  if (!strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://localhost:", 17))
+    curl_easy_setopt(r->e, CURLOPT_PROXY, "");
   if (lua_isstring(L, 3)) curl_easy_setopt(r->e, CURLOPT_CUSTOMREQUEST, lua_tostring(L, 3));
   curl_easy_setopt(r->e, CURLOPT_HTTPHEADER, r->headers);
   curl_easy_setopt(r->e, CURLOPT_USERAGENT, "mico/" MICO_VERSION);

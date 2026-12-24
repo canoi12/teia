@@ -4,8 +4,8 @@ local core = require("mico.core")
 local M = {}
 local db, run_id
 
--- Only creates what is missing, so it also upgrades an old database.
-local VERSION = 2
+-- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
+local VERSION = 3
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   agent TEXT NOT NULL, model TEXT, mode TEXT, cwd TEXT, prompt TEXT, status TEXT NOT NULL,
   text TEXT, error TEXT, session_id TEXT, exit_code INTEGER, cost_usd REAL,
   tokens_in INTEGER, tokens_out INTEGER,
-  created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER);
+  created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
+  chat_id INTEGER REFERENCES chats(id));
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   at INTEGER NOT NULL, stream TEXT NOT NULL, line TEXT NOT NULL);
@@ -27,8 +28,23 @@ CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id);
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ]]
+
+local function upgrade(h)
+  h:exec("BEGIN IMMEDIATE") -- two micos may open an old database at the same time
+  local version = h:query("PRAGMA user_version")[1].user_version
+  if version < VERSION then
+    h:exec(SCHEMA)
+    if version > 0 and version < 3 then h:exec("ALTER TABLE tasks ADD COLUMN chat_id INTEGER REFERENCES chats(id)") end
+    h:exec("INSERT OR IGNORE INTO projects (path, created_at) SELECT cwd, min(created_at) FROM chats GROUP BY cwd ORDER BY 2")
+    h:exec("CREATE INDEX IF NOT EXISTS tasks_chat ON tasks(chat_id)")
+    h:exec("PRAGMA user_version = " .. VERSION)
+  end
+  h:exec("COMMIT")
+end
 
 local function default_path()
   local base = os.getenv("XDG_STATE_HOME")
@@ -56,11 +72,13 @@ local function conn()
   local path = os.getenv("MICO_DB")
   if not path or path == "" then path = default_path() end
   local h = assert(core.db(path))
-  h:query("PRAGMA journal_mode = WAL")
+  -- Fails at once, without waiting, if another mico is opening a database that is not in WAL yet.
+  -- The mode stays in the file, so whoever comes next can set it.
+  pcall(h.query, h, "PRAGMA journal_mode = WAL")
   h:exec("PRAGMA synchronous = NORMAL")
   local version = h:query("PRAGMA user_version")[1].user_version
   if version > VERSION then error("database created by a newer version of mico: " .. path, 0) end
-  if version < VERSION then h:exec(SCHEMA) end
+  if version < VERSION then upgrade(h) end
   db = h
   reap(db)
   return db
@@ -85,8 +103,8 @@ function M.end_run(status)
 end
 
 function M.create_task(t)
-  conn():query([[INSERT INTO tasks (run_id, agent, model, mode, cwd, prompt, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.mode, t.cwd, t.prompt, core.now())
+  conn():query([[INSERT INTO tasks (run_id, agent, model, mode, cwd, prompt, chat_id, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.mode, t.cwd, t.prompt, t.chat, core.now())
   return db:last_id()
 end
 
@@ -105,7 +123,25 @@ function M.event(id, stream, line)
   db:query("INSERT INTO events (task_id, at, stream, line) VALUES (?, ?, ?, ?)", id, core.now(), stream, line)
 end
 
+function M.setting(key)
+  local row = conn():query("SELECT value FROM settings WHERE key = ?", key)[1]
+  return row and row.value
+end
+function M.set_setting(key, value) conn():query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value) end
+
+-- A project is a directory with conversations; the one used last comes first.
+function M.add_project(path)
+  conn():query("INSERT OR IGNORE INTO projects (path, created_at) VALUES (?, ?)", path, core.now())
+  return conn():query("SELECT id FROM projects WHERE path = ?", path)[1].id
+end
+function M.project(id) return conn():query("SELECT id, path FROM projects WHERE id = ?", id)[1] end
+function M.projects()
+  return conn():query([[SELECT p.id, p.path FROM projects p LEFT JOIN chats c ON c.cwd = p.path
+    LEFT JOIN messages m ON m.chat_id = c.id GROUP BY p.id ORDER BY max(p.created_at, ifnull(max(m.at), 0)) DESC]])
+end
+
 function M.create_chat(cwd, model)
+  M.add_project(cwd)
   conn():query("INSERT INTO chats (cwd, model, created_at) VALUES (?, ?, ?)", cwd, model, core.now())
   return db:last_id()
 end
@@ -116,9 +152,9 @@ function M.last_chat(cwd)
   if row then return row.id, row.model end
 end
 
--- One conversation, only if it belongs to that directory.
-function M.chat(id, cwd)
-  return conn():query("SELECT id, model FROM chats WHERE id = ? AND cwd = ?", id, cwd)[1]
+function M.chat(id)
+  return conn():query([[SELECT c.id, c.cwd, c.model, p.id AS project FROM chats c
+    LEFT JOIN projects p ON p.path = c.cwd WHERE c.id = ?]], id)[1]
 end
 
 -- Latest conversations that have messages, with the first message of each.

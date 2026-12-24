@@ -118,7 +118,7 @@ end
 function Session:run(input, turn, ui)
   append(self, { role = "user", content = util.utf8(input) })
   local fresh = true
-  local ctx = { cwd = self.cwd, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve }
+  local ctx = { cwd = self.cwd, chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve }
   for _ = 1, MAX_STEPS do
     local messages = { { role = "system", content = system_prompt(self.cwd) } }
     for _, m in ipairs(self.messages) do messages[#messages + 1] = outgoing(m, self.provider.name) end

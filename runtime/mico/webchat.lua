@@ -26,23 +26,48 @@ local function model(ref)
   return p
 end
 
-local function chat(id)
-  return store.chat(id, core.cwd()) or refuse(404, "conversation not found")
-end
+local function chat(id) return store.chat(id) or refuse(404, "conversation not found") end
+local function project(id) return store.project(id) or refuse(404, "project not found") end
 
 local function text_of(json)
   local m = json and core.json_decode(json)
   return type(m) == "table" and type(m.content) == "string" and m.content or ""
 end
 
-function M.list()
-  local out = core.json_array()
-  for i, c in ipairs(store.chats(core.cwd(), MAX_CHATS)) do
-    out[i] = { id = c.id, title = util.oneline(text_of(c.first), 80), model = c.model,
-      busy = turns[c.id] ~= nil and turns[c.id].busy }
+-- "waiting" (for an approval), "busy" or nil.
+local function activity(t) return t and t.busy and (t.approval and "waiting" or "busy") or nil end
+
+function M.projects()
+  local out, active, waiting = core.json_array(), {}, core.json_array()
+  for id, t in pairs(turns) do
+    local a = activity(t)
+    if a == "waiting" then waiting[#waiting + 1] = { chat = id, project = chat(id).project } end
+    if a and active[t.cwd] ~= "waiting" then active[t.cwd] = a end
+  end
+  for i, p in ipairs(store.projects()) do
+    out[i] = { id = p.id, path = util.utf8(p.path), activity = active[p.path] }
   end
   local ok, p = pcall(config.model)
-  return { chats = out, cwd = util.utf8(core.cwd()), model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
+  table.sort(waiting, function(x, y) return x.chat < y.chat end)
+  return { projects = out, waiting = waiting, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
+end
+
+function M.add_project(path)
+  if type(path) ~= "string" or path:find("%z") then refuse(400, "path must be a string") end
+  if path == "~" or path:sub(1, 2) == "~/" then path = (os.getenv("HOME") or "") .. path:sub(2) end
+  if path:sub(1, 1) ~= "/" then refuse(400, "write the full path of a directory") end
+  local real, err = core.realpath(path)
+  if not real then refuse(400, err) end
+  if core.stat(real).type ~= "dir" then refuse(400, real .. " is not a directory") end
+  return { id = store.add_project(real) }
+end
+
+function M.list(project_id)
+  local out = core.json_array()
+  for i, c in ipairs(store.chats(project(project_id).path, MAX_CHATS)) do
+    out[i] = { id = c.id, title = util.oneline(text_of(c.first), 80), model = c.model, activity = activity(turns[c.id]) }
+  end
+  return { chats = out }
 end
 
 -- Messages in API format -> what the page shows. A tool's result joins its call.
@@ -72,7 +97,7 @@ end
 function M.view(id, rev)
   local c, t = chat(id), turns[id]
   local now = store.chat_rev(id)
-  local out = { id = id, model = c.model, rev = now, busy = t ~= nil and t.busy }
+  local out = { id = id, project = c.project, model = c.model, rev = now, busy = t ~= nil and t.busy }
   if rev ~= now then out.items = items(id) end
   if t then
     out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
@@ -120,20 +145,22 @@ local function make_ui(t)
   return ui
 end
 
--- Without id, starts a new conversation. Returns its id right away; the turn goes on.
-function M.send(id, text, ref)
+-- Without id, starts a new conversation in the project. Returns its id right away; the turn goes on.
+function M.send(id, project_id, text, ref)
   if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
   local c = id and chat(id)
+  local cwd = c and c.cwd or project(project_id).path
+  if not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   local provider = model(ref or c and c.model)
   run = run or store.begin_run("ui")
-  local session = agent.new({ provider = provider, cwd = core.cwd(), resume = id })
+  local session = agent.new({ provider = provider, cwd = cwd, resume = id })
   if c and c.model ~= provider.ref then session:set_provider(provider) end
   id = session.chat_id
   local before = #session.messages
-  local t = { turn = Turn.new(), session = session, busy = true, text = {}, log = {}, at = -1 }
+  local t = { turn = Turn.new(), session = session, cwd = cwd, busy = true, text = {}, log = {}, at = -1 }
   turns[id] = t
   future.go(session.run, session, text, t.turn, make_ui(t)):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
@@ -142,6 +169,7 @@ function M.send(id, text, ref)
     if err then t.error = err == "cancelled" and "interrupted" or util.utf8(util.printable(err)) end
     -- A question that got nowhere left the history; give it back so it can be sent again.
     if #session.messages == before then t.lost = util.utf8(text) end
+    t.session, t.text = nil, nil -- a finished turn only keeps what the page shows
   end)
   return { id = id }
 end
@@ -162,11 +190,12 @@ function M.approve(id, approval, allow)
   return { ok = true }
 end
 
--- Models of every provider that is ready. Fetched in the background, once; the page asks again.
-local models, pending
+-- Models of every provider that is ready. Fetched in the background and kept for a while; the page asks again.
+local MODELS_MS = 600000
+local models, pending, fetched
 function M.models()
-  if not models then
-    models, pending = core.json_array(), 0
+  if not models or pending == 0 and core.hrtime() - fetched > MODELS_MS then
+    models, pending, fetched = core.json_array(), 0, core.hrtime()
     for _, p in ipairs(config.providers()) do
       if p.ready then
         pending = pending + 1

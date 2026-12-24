@@ -1,0 +1,135 @@
+-- `mico daemon` and `mico open`: the web page as a background service of the user.
+-- The daemon is `mico ui` with a lasting token; systemd does the rest (start, restart, logs).
+local config = require("mico.config")
+local core = require("mico.core")
+local future = require("mico.future")
+local mico = require("mico")
+local store = require("mico.store")
+
+local M = {}
+local UNIT = "mico.service"
+
+local function unit_path()
+  local base = os.getenv("XDG_CONFIG_HOME")
+  if not base or base == "" then base = assert(os.getenv("HOME"), "set HOME") .. "/.config" end
+  return base .. "/systemd/user", base .. "/systemd/user/" .. UNIT
+end
+
+-- One systemd word. % and $ would be expanded; a line break would start another directive.
+local function quote(s, command)
+  if s:find("[%c]") then error("cannot use in a service: " .. s:gsub("%c", "?"), 0) end
+  s = s:gsub('[\\"]', "\\%0"):gsub("%%", "%%%%")
+  if command then s = s:gsub("%$", "$$$$") end
+  return '"' .. s .. '"'
+end
+
+function M.unit(port)
+  local env = {}
+  -- A service starts with a bare environment: agents are found through the PATH of now.
+  for _, k in ipairs({ "PATH", "MICO_DB", "MICO_CONFIG_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME" }) do
+    local v = os.getenv(k)
+    if v and v ~= "" then env[#env + 1] = "Environment=" .. quote(k .. "=" .. v) end
+  end
+  return table.concat({
+    "# Written by `mico daemon install`; running it again replaces this file.",
+    "[Unit]",
+    "Description=mico, agent orchestrator",
+    "StartLimitIntervalSec=60",
+    "StartLimitBurst=5",
+    "",
+    "[Service]",
+    "ExecStart=" .. quote(assert(core.realpath("/proc/self/exe")), true) .. " daemon" .. (port and " " .. port or ""),
+    table.concat(env, "\n"),
+    "EnvironmentFile=-" .. ((config.dir() .. "/secrets.env"):gsub("%%", "%%%%")),
+    "WorkingDirectory=%h",
+    "Restart=on-failure",
+    "RestartSec=5",
+    "# mico stops its own agents; systemd only kills what is left.",
+    "KillMode=mixed",
+    "TimeoutStopSec=15",
+    "SuccessExitStatus=130 143",
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+  }, "\n")
+end
+
+local function systemctl(...)
+  local r = mico.exec({ "systemctl", "--user", ... }, { timeout = 30 })
+  if not r.ok then
+    error("systemctl --user " .. table.concat({ ... }, " ") .. ": " .. (r.error or r.stderr:gsub("%s+$", "")), 0)
+  end
+end
+
+function M.install(port)
+  local dir, path = unit_path()
+  local text = M.unit(port)
+  assert(core.mkdir(dir))
+  local f = assert(io.open(path, "w"))
+  assert(f:write(text) and f:close())
+  systemctl("daemon-reload")
+  systemctl("enable", UNIT)
+  systemctl("restart", UNIT) -- also picks up a new binary or a new unit
+  print(("mico runs in the background now and starts with your session.\n\n"
+    .. "  mico open                     open the page\n"
+    .. "  systemctl --user status mico  is it running?\n"
+    .. "  journalctl --user -u mico     log\n\n"
+    .. "It does not see the variables of your terminal: put API keys in\n%s/secrets.env,\n"
+    .. "one NAME=value per line, readable only by you, and run `systemctl --user restart mico`."):format(config.dir()))
+end
+
+function M.uninstall()
+  local _, path = unit_path()
+  if not core.stat(path) then error("the service is not installed", 0) end
+  systemctl("disable", "--now", UNIT)
+  assert(os.remove(path))
+  systemctl("daemon-reload")
+  print("the service was removed; conversations and tasks are kept")
+end
+
+-- Where the running daemon answers, or nil.
+function M.running()
+  local d = core.json_decode(store.setting("daemon") or "")
+  return type(d) == "table" and core.alive(d.pid) and d or nil
+end
+
+local function post(d, path, body)
+  local done, out = future.new(), {}
+  core.http({
+    url = ("http://127.0.0.1:%d%s"):format(d.port, path), method = "POST", idle_s = 5, body = assert(core.json_encode(body)),
+    headers = { "Content-Type: application/json", "X-Mico-Token: " .. d.token },
+    on_data = function(s) out[#out + 1] = s end,
+    on_done = function(status, err) done:resolve({ status = status, err = err }) end,
+  })
+  done:wait_done()
+  local r, data = done.value, core.json_decode(table.concat(out))
+  if r.status == 200 and type(data) == "table" then return data end
+  error(r.err and "the daemon did not answer: " .. r.err
+    or type(data) == "table" and data.error or "the daemon answered " .. tostring(r.status), 0)
+end
+
+function M.open(dir)
+  local d = M.running()
+  if not d then error("the daemon is not running; use `mico daemon install`, or `mico ui` for a page that lasts while the terminal does", 0) end
+  local fragment = ""
+  if dir or core.cwd() ~= os.getenv("HOME") then
+    local path, err = core.realpath(dir or core.cwd())
+    if not path then error(err, 0) end
+    fragment = "&project=" .. post(d, "/api/projects", { path = path }).id
+  end
+  -- Command lines are visible to other programs, so the address carries a code that works once.
+  local url = ("http://127.0.0.1:%d/#code=%s%s"):format(d.port, post(d, "/api/codes", {}).code, fragment)
+  print(url .. "\n(works once, for one minute)")
+  mico.exec({ "xdg-open", url }, { timeout = 10 })
+end
+
+-- args: what follows "daemon". The server itself is started by boot.lua.
+function M.command(args)
+  local port = args[2] and (tonumber(args[2]) or error("invalid port: " .. args[2], 0))
+  if port and (port < 1 or port > 65535 or port % 1 ~= 0) then error("invalid port: " .. args[2], 0) end
+  if args[1] == "install" then return M.install(port) end
+  if args[1] == "uninstall" then return M.uninstall() end
+end
+
+return M
