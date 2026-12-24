@@ -116,6 +116,30 @@ function M.last_chat(cwd)
   if row then return row.id, row.model end
 end
 
+-- One conversation, only if it belongs to that directory.
+function M.chat(id, cwd)
+  return conn():query("SELECT id, model FROM chats WHERE id = ? AND cwd = ?", id, cwd)[1]
+end
+
+-- Latest conversations that have messages, with the first message of each.
+function M.chats(cwd, limit)
+  return conn():query([[SELECT * FROM (SELECT id, model,
+      (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
+      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c WHERE cwd = ?)
+    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?]], cwd, limit)
+end
+
+-- Changes whenever a message is added or removed.
+function M.chat_rev(id)
+  local r = conn():query("SELECT count(*) AS n, max(id) AS last FROM messages WHERE chat_id = ?", id)[1]
+  return ("%d-%d"):format(r.n, r.last or 0)
+end
+
+function M.last_messages(id, limit)
+  return conn():query([[SELECT json FROM (SELECT id, json FROM messages WHERE chat_id = ?
+    ORDER BY id DESC LIMIT ?) ORDER BY id]], id, limit)
+end
+
 function M.set_chat_model(id, model) conn():query("UPDATE chats SET model = ? WHERE id = ?", model, id) end
 
 function M.messages(chat) return conn():query("SELECT json FROM messages WHERE chat_id = ? ORDER BY id", chat) end

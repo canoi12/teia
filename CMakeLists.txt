@@ -16,6 +16,9 @@ set(MICO_ASSETS
   "index.html=mico/ui/index.html"
   "app.js=mico/ui/app.js"
   "app.css=mico/ui/app.css"
+  "api.js=mico/ui/api.js"
+  "chat.js=mico/ui/chat.js"
+  "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")
 set(MICO_ASSET_ABS ${MICO_ASSETS})
 list(TRANSFORM MICO_ASSET_ABS REPLACE "^[^=]*=" "${CMAKE_SOURCE_DIR}/runtime/")
@@ -51,5 +54,6 @@ add_test(NAME cli COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli.sh" $<TARGET_FILE:mi
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
   add_test(NAME ui COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/ui.py" $<TARGET_FILE:mico>)
+  add_test(NAME webchat COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/webchat.py" $<TARGET_FILE:mico>)
   add_test(NAME agent COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/agent.py" $<TARGET_FILE:mico>)
 endif()

@@ -67,13 +67,14 @@ try:
     check(get("/", {"Host": "evil.example"}, auth=False)[0] == 403, "foreign host on the page")
     check(get("/api/state", {"Origin": "http://evil.example"})[0] == 403, "foreign origin")
     check(get("/api/state", {"Host": "localhost:%d" % port})[0] == 200, "localhost")
-    check(get("/api/state", method="POST")[0] == 405, "post")
+    check(get("/api/state", method="PUT")[0] == 405, "put")
+    check(get("/api/state", method="POST")[0] == 415, "post without json")
     for path in ("/../AGENTS.md", "/app.js/..", "/api/tasks/2", "/api/tasks/1%20or%201", "/api/nothing"):
         check(get(path)[0] == 404, "not found " + path)
     two = "GET /api/state HTTP/1.1\r\nHost: %s\r\nHost: evil\r\n\r\n" % host
     check(raw(two.encode()).startswith(b"HTTP/1.1 400"), "repeated header")
     check(raw(b"nonsense\r\n\r\n").startswith(b"HTTP/1.1 400"), "bad request line")
-    check(raw(b"GET / HTTP/1.1\r\nX: " + b"a" * 100000) == b"", "oversized request")
+    check(raw(b"GET / HTTP/1.1\r\nX: " + b"a" * 100000)[:12] in (b"", b"HTTP/1.1 400"), "oversized request")
 
     # Idle clients hold at most the fixed number of slots, and only for a while.
     idle = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(40)]

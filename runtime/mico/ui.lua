@@ -1,16 +1,20 @@
--- `mico ui`: a read-only web page over the database, on the loopback interface.
+-- `mico ui`: the web page, on the loopback interface. Routes and access checks.
 local core = require("mico.core")
 local store = require("mico.store")
 local util = require("mico.util")
+local webchat = require("mico.webchat")
 
 local DEFAULT_PORT = 7878
+local MAX_HEAD = 16 * 1024
 local MAX_TASKS, MAX_EVENTS = 100, 40
 local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
-local FILES = { ["/"] = "index.html", ["/app.js"] = "app.js", ["/app.css"] = "app.css", ["/vendor/preact.js"] = "preact.js" }
+local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
+  ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
-  [405] = "Method Not Allowed", [500] = "Internal Server Error" }
+  [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
+  [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
 local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
   .. "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
@@ -64,10 +68,37 @@ local function task(id)
   return json(t)
 end
 
+-- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
+local GET = {
+  { "^/api/chats$", function() return webchat.list() end },
+  { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
+  { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
+  { "^/api/models$", function() return webchat.models() end },
+}
+local POST = {
+  { "^/api/chats$", function(b) return webchat.send(nil, b.text, b.model) end },
+  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), b.text, b.model) end },
+  { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
+  { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow) end },
+}
+
+local function route(routes, path, body)
+  for _, r in ipairs(routes) do
+    local found = { path:match(r[1]) }
+    if found[1] then
+      local ok, res = pcall(r[2], body, unpack(found))
+      if ok then return json(res) end
+      if type(res) ~= "table" then error(res, 0) end -- a bug, not a refusal
+      return response(res.status, "json", core.json_encode({ error = util.utf8(res.message) }))
+    end
+  end
+  return fail(404)
+end
+
 -- request is what arrived so far; nil asks for more.
 local function handle(request, hosts, token)
-  local head = request:match("^(.-\r\n)\r\n")
-  if not head then return nil end
+  local head, start = request:sub(1, MAX_HEAD):match("^(.-\r\n)\r\n()")
+  if not head then return #request >= MAX_HEAD and fail(400) or nil end
   local method, path = head:match("^(%u+) (/[^ \r\n]*) HTTP/1%.[01]\r\n")
   if not method then return fail(400) end
   local headers = {}
@@ -79,17 +110,28 @@ local function handle(request, hosts, token)
   -- A foreign name resolving to 127.0.0.1 (DNS rebinding) or a foreign page is refused.
   if not hosts[headers.host or ""] then return fail(403) end
   if headers.origin and headers.origin ~= "http://" .. headers.host then return fail(403) end
-  if method ~= "GET" then return fail(405) end
+  if method ~= "GET" and method ~= "POST" then return fail(405) end
 
   local file = FILES[path]
+  if file and method == "POST" then return fail(405) end
   if file then return response(200, file:match("%w+$"), assert(core.asset(file), "missing asset")) end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
   -- The files above are public; everything from the database needs the token.
   if headers["x-mico-token"] ~= token then return fail(403) end
+  if method == "POST" then
+    if headers["content-type"] ~= "application/json" then return fail(415) end
+    local size = (headers["content-length"] or ""):match("^%d+$")
+    if not size or headers["transfer-encoding"] then return fail(411) end
+    if start - 1 + tonumber(size) >= core.max_request then return fail(413) end
+    if #request - start + 1 < tonumber(size) then return nil end
+    local body = core.json_decode(request:sub(start, start + tonumber(size) - 1))
+    if type(body) ~= "table" then return fail(400) end
+    return route(POST, path, body)
+  end
   if path == "/api/state" then return state() end
   local id = path:match("^/api/tasks/(%d+)$")
   if id then return task(tonumber(id)) end
-  return fail(404)
+  return route(GET, path)
 end
 
 local function new_token()

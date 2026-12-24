@@ -131,4 +131,6 @@ void mico_serve_close(void) {
 void mico_serve_init(lua_State *L) {
   lua_pushcfunction(L, l_serve);
   lua_setfield(L, -2, "serve");
+  lua_pushinteger(L, MICO_MAX_REQUEST);
+  lua_setfield(L, -2, "max_request");
 }

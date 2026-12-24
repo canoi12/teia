@@ -179,12 +179,18 @@ Limitations: an infinite loop in your own Lua script does not respond to Ctrl-C 
 
 ## Web page
 
-`mico ui [port]` serves a live page of the latest 100 tasks: one bot per agent, one block per task,
-with prompt, answer and raw output on click. It is read-only and stays up until Ctrl-C.
+`mico ui [port]` serves a page to operate mico from the browser. Run it in the project directory. It
+stays up until Ctrl-C, which also stops the agents it started.
+
+- **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
+  with Allow and Deny. Several conversations can work at once. Do not use one conversation here and in
+  the terminal at the same moment.
+- **Board:** the latest 100 tasks of every project, one bot per agent and one block per task. Click for
+  prompt, answer and raw output; `#12` in the chat opens that task.
 
 It listens on `127.0.0.1` only (port 7878; `0` picks a free one). Open the printed address: it carries
 a token, new on every start, without which the page gets no data. Treat that address as a secret,
-since the page shows prompts and answers. The front end is Preact + htm, embedded in the binary, with
+since whoever has it can read your conversations, start agents and approve edits. The front end is Preact + htm, embedded in the binary, with
 no build step; with `MICO_RUNTIME` set, `runtime/mico/ui/` is read from disk on every reload.
 
 ## Development

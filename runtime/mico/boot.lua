@@ -16,7 +16,7 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico tools [show|remove <name>]  tools mico wrote for itself
        mico script.lua [args...]   run an orchestration script
        mico -e 'code' [args...]    run code from the command line
-       mico ui [port]              live page of tasks and agents (default port 7878)
+       mico ui [port]              web page: chat, agents and tasks (default port 7878)
        mico tasks [n]              list the latest tasks
        mico show <id>              show a task and its answer
        mico events <id>            show a task's raw output
@@ -80,11 +80,17 @@ function commands.agents()
   end
 end
 
+local function setup()
+  load_agents()
+  if config.general().max_parallel then mico.set_parallel(config.general().max_parallel) end
+end
+
+local function load_tools()
+  for _, name in ipairs({ "fs", "agents", "lua", "user" }) do require("mico.tools_" .. name) end
+end
+
 local function run_script(chunk, name, args)
-  local ok, err = pcall(function()
-    load_agents()
-    if config.general().max_parallel then mico.set_parallel(config.general().max_parallel) end
-  end)
+  local ok, err = pcall(setup)
   if not ok then io.stderr:write("mico: ", tostring(err), "\n"); return core.stop(2) end
   _G.mico, _G.arg = mico, args
   store.begin_run(name)
@@ -106,10 +112,7 @@ return function(args)
   end
   if first == "--version" then print("mico " .. core.version); return core.stop(0) end
   if first == "chat" or first == "ask" then
-    require("mico.tools_fs")
-    require("mico.tools_agents")
-    require("mico.tools_lua")
-    require("mico.tools_user")
+    load_tools()
     local fn = require("mico.chat")[first]
     return run_script(function() return fn(args) end, first, args)
   end
@@ -128,7 +131,12 @@ return function(args)
     return run_script(function() return require("mico.tools_user").command(args) end, first, args)
   end
   if first == "ui" then -- stays up until Ctrl-C
-    local ok, err = pcall(require("mico.ui").start, args[2])
+    local ok, err = pcall(function()
+      setup()
+      load_tools()
+      require("mico.tools_user").load_all(function(s) io.stderr:write("! ", util.printable(s), "\n") end)
+      require("mico.ui").start(args[2])
+    end)
     if not ok then io.stderr:write("mico: ", tostring(err), "\n"); core.stop(1) end
     return
   end

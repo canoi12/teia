@@ -1,0 +1,184 @@
+-- Conversations for `mico ui`: starts turns, keeps what is in progress and answers for the page.
+-- Finished messages always come from the database, so `mico chat -c` and the page see the same ones.
+local agent = require("mico.agent")
+local config = require("mico.config")
+local core = require("mico.core")
+local future = require("mico.future")
+local llm = require("mico.llm")
+local store = require("mico.store")
+local Turn = require("mico.turn")
+local util = require("mico.util")
+
+local MAX_MESSAGES, MAX_CHATS, MAX_LOG = 300, 50, 200
+local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
+
+local M = {}
+local turns = {} -- chat id -> its current or last turn in this process
+local approvals, run = 0, nil
+
+local function refuse(status, message) error({ status = status, message = message }, 0) end
+
+-- "env/..." is the one-off provider of MICO_BASE_URL, which has no name to look up.
+local function model(ref)
+  if ref and ref:match("^env/") and os.getenv("MICO_BASE_URL") then ref = nil end
+  local ok, p = pcall(config.model, ref)
+  if not ok then refuse(400, tostring(p)) end
+  return p
+end
+
+local function chat(id)
+  return store.chat(id, core.cwd()) or refuse(404, "conversation not found")
+end
+
+local function text_of(json)
+  local m = json and core.json_decode(json)
+  return type(m) == "table" and type(m.content) == "string" and m.content or ""
+end
+
+function M.list()
+  local out = core.json_array()
+  for i, c in ipairs(store.chats(core.cwd(), MAX_CHATS)) do
+    out[i] = { id = c.id, title = util.oneline(text_of(c.first), 80), model = c.model,
+      busy = turns[c.id] ~= nil and turns[c.id].busy }
+  end
+  local ok, p = pcall(config.model)
+  return { chats = out, cwd = util.utf8(core.cwd()), model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
+end
+
+-- Messages in API format -> what the page shows. A tool's result joins its call.
+local function items(id)
+  local out, calls = core.json_array(), {}
+  for _, row in ipairs(store.last_messages(id, MAX_MESSAGES)) do
+    local m = core.json_decode(row.json)
+    if m.role == "tool" then
+      local call = calls[m.tool_call_id]
+      if call then call.result = util.cut(tostring(m.content), MAX_RESULT) end
+    else
+      if type(m.content) == "string" and m.content ~= "" then
+        out[#out + 1] = { role = m.role, text = (util.cut(m.content, MAX_TEXT)) }
+      end
+      for _, c in ipairs(m.tool_calls or {}) do
+        local f = c["function"]
+        local call = { role = "tool", name = f.name, args = util.cut(f.arguments, MAX_ARGS) }
+        calls[c.id] = call
+        out[#out + 1] = call
+      end
+    end
+  end
+  return out
+end
+
+-- rev is what the page already has; the messages are only sent again when they changed.
+function M.view(id, rev)
+  local c, t = chat(id), turns[id]
+  local now = store.chat_rev(id)
+  local out = { id = id, model = c.model, rev = now, busy = t ~= nil and t.busy }
+  if rev ~= now then out.items = items(id) end
+  if t then
+    out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
+    out.log, out.error, out.lost = core.json_array(t.log), t.error, t.lost
+    if t.approval then out.approval = { id = t.approval.id, question = t.approval.question } end
+  end
+  return out
+end
+
+local function make_ui(t)
+  local ui = {}
+  function ui.notify(s)
+    if #t.log == MAX_LOG then table.remove(t.log, 1) end
+    t.log[#t.log + 1] = util.utf8(util.printable(s))
+  end
+  function ui.text(s)
+    -- A new message in the history means the text so far is already part of it.
+    if t.at ~= #t.session.messages then t.at, t.text = #t.session.messages, {} end
+    t.text[#t.text + 1] = util.printable(s)
+  end
+  function ui.tool() end -- the page shows calls from the history
+  function ui.tool_error(name, msg) ui.notify(("! %s: %s"):format(name, util.oneline(msg, 200))) end
+  function ui.retry(err, s) ui.notify(("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)) end
+
+  -- Tools run in parallel; questions are asked one at a time.
+  local last = future.new()
+  last:resolve(true)
+  function ui.approve(question)
+    local mine, before = future.new(), last
+    last = mine
+    before:wait_done()
+    local answer = false
+    if not t.turn.cancelled then
+      approvals = approvals + 1
+      local f = future.new()
+      t.approval = { id = approvals, question = util.utf8(util.printable(question)), future = f }
+      local off = t.turn:on_cancel(function() f:resolve(false) end)
+      f:wait_done()
+      off()
+      answer, t.approval = f.value, nil
+    end
+    mine:resolve(true)
+    return answer == true
+  end
+  return ui
+end
+
+-- Without id, starts a new conversation. Returns its id right away; the turn goes on.
+function M.send(id, text, ref)
+  if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
+  if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
+  if ref == "" then ref = nil end
+  local c = id and chat(id)
+  if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  local provider = model(ref or c and c.model)
+  run = run or store.begin_run("ui")
+  local session = agent.new({ provider = provider, cwd = core.cwd(), resume = id })
+  if c and c.model ~= provider.ref then session:set_provider(provider) end
+  id = session.chat_id
+  local before = #session.messages
+  local t = { turn = Turn.new(), session = session, busy = true, text = {}, log = {}, at = -1 }
+  turns[id] = t
+  future.go(session.run, session, text, t.turn, make_ui(t)):on_done(function(f)
+    local ok, answer, err = f.value[1], f.value[2], f.value[3]
+    t.busy, t.approval = false, nil
+    if not ok then answer, err = nil, answer end
+    if err then t.error = err == "cancelled" and "interrupted" or util.utf8(util.printable(err)) end
+    -- A question that got nowhere left the history; give it back so it can be sent again.
+    if #session.messages == before then t.lost = util.utf8(text) end
+  end)
+  return { id = id }
+end
+
+function M.cancel(id)
+  chat(id)
+  local t = turns[id]
+  if t and t.busy then t.turn:cancel() end
+  return { ok = true }
+end
+
+function M.approve(id, approval, allow)
+  chat(id)
+  local a = turns[id] and turns[id].approval
+  if not a or a.id ~= approval then refuse(409, "this question is no longer open") end
+  if type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
+  a.future:resolve(allow)
+  return { ok = true }
+end
+
+-- Models of every provider that is ready. Fetched in the background, once; the page asks again.
+local models, pending
+function M.models()
+  if not models then
+    models, pending = core.json_array(), 0
+    for _, p in ipairs(config.providers()) do
+      if p.ready then
+        pending = pending + 1
+        future.go(function() return llm.models(config.provider(p.name)) end):on_done(function(f)
+          pending = pending - 1
+          for _, id in ipairs(f.value[1] and f.value[2] or {}) do models[#models + 1] = p.name .. "/" .. id end
+          if pending == 0 then table.sort(models) end
+        end)
+      end
+    end
+  end
+  return { models = models, loading = pending > 0 }
+end
+
+return M

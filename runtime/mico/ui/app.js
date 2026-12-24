@@ -1,24 +1,14 @@
-// Live view of the mico database. Preact + htm, no build step.
+// The page: chat on the left, live board of agents and tasks. Preact + htm, no build step.
 // Text from the database is only ever rendered as text, never as markup.
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
+import { api } from "./api.js";
+import { Chat } from "./chat.js";
 
 const POLL_MS = 1500;
 const STATES = ["succeeded", "running", "queued", "failed"];
 const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 const money = v => "$" + v.toFixed(4);
 const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
-
-// The token arrives in the fragment, which the browser never sends to a server.
-if (location.hash.length > 1) sessionStorage.setItem("token", location.hash.slice(1));
-history.replaceState(null, "", location.pathname);
-addEventListener("hashchange", () => location.reload());
-
-async function api(path) {
-  const res = await fetch(path, { headers: { "x-mico-token": sessionStorage.getItem("token") || "" } });
-  if (res.status === 403) throw new Error("access denied: open the address printed by mico ui");
-  if (!res.ok) throw new Error("mico ui answered " + res.status);
-  return res.json();
-}
 
 function useLiveState() {
   const [data, setData] = useState({ tasks: [], now: 0 });
@@ -30,7 +20,7 @@ function useLiveState() {
         setData(await api("/api/state"));
         setProblem("");
       } catch (e) {
-        setProblem(e instanceof TypeError ? "disconnected: is mico ui still running?" : e.message);
+        setProblem(e.message);
       }
       if (!stopped) timer = setTimeout(poll, POLL_MS);
     };
@@ -151,7 +141,7 @@ function Board({ nodes, links, now, selected, onSelect, onMove, camera, setCamer
 const Section = ({ title, text }) => text ? html`<h3>${title}</h3><pre>${text}</pre>` : null;
 
 function Panel({ node, detail, now }) {
-  if (!node) return html`<aside><span>Click a bot or a task.</span></aside>`;
+  if (!node) return null;
   if (node.tasks) {
     const count = {};
     for (const t of node.tasks) count[t.status] = (count[t.status] || 0) + 1;
@@ -198,6 +188,7 @@ function App() {
         : html`<span>${tasks.length ? `${tasks.length} task(s), live` : "no tasks yet"}</span>`}
     </header>
     <main>
+      <${Chat} onTask=${id => setSelected("task " + id)} />
       <${Board} nodes=${nodes} links=${links} now=${now} selected=${selected} onSelect=${setSelected}
         onMove=${(key, pos) => setMoved(m => ({ ...m, [key]: pos }))} camera=${camera} setCamera=${setCamera} />
       <${Panel} node=${node} detail=${detail} now=${now} />
