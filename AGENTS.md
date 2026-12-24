@@ -38,6 +38,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 |---|---|
 | `tests/run.lua` | Runtime: JSON, workers, limits, concurrency, `run_lua`, CLI output parsers |
 | `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
+| `tests/ui.py` | `mico ui` over real sockets: token, host and origin checks, limits, shutdown |
 | `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
 
 The tests never call a real model. If you change an agent profile or a prompt, also try it against
@@ -51,6 +52,8 @@ the real CLI and say so in your report.
 | `src/process.c` | Child processes: groups, timeouts, output limits |
 | `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
 | `src/sandbox.c` | `mico --sandbox`: seccomp jail for untrusted Lua |
+| `src/serve.c` | Loopback-only request/response server |
+| `runtime/mico/ui.lua`, `ui/` | `mico ui`: routes and access checks; the page |
 | `runtime/mico/boot.lua` | Command line |
 | `runtime/mico/init.lua` | Public script API (`mico.*`) |
 | `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
@@ -74,6 +77,8 @@ Changes that touch these need a test that tries to break them.
 - Self-made tools are data to the core: it parses `tool.json` and never loads `run.lua` or `test.lua`
   outside the sandbox. Installing one needs a passing test and an explicit approval that shows
   everything the model will see later.
+- `mico ui` is read-only, listens on loopback only, checks `Host` and `Origin`, and gives nothing from
+  the database without the token. The page renders database text as text, never as markup.
 - Approval is asked on the terminal. With no terminal, the answer is no.
 - Text from models and workers goes through `util.printable` before it reaches the terminal, and
   through `util.utf8` before it reaches JSON.

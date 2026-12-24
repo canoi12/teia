@@ -16,6 +16,7 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico tools [show|remove <name>]  tools mico wrote for itself
        mico script.lua [args...]   run an orchestration script
        mico -e 'code' [args...]    run code from the command line
+       mico ui [port]              live page of tasks and agents (default port 7878)
        mico tasks [n]              list the latest tasks
        mico show <id>              show a task and its answer
        mico events <id>            show a task's raw output
@@ -125,6 +126,11 @@ return function(args)
   end
   if first == "tools" then
     return run_script(function() return require("mico.tools_user").command(args) end, first, args)
+  end
+  if first == "ui" then -- stays up until Ctrl-C
+    local ok, err = pcall(require("mico.ui").start, args[2])
+    if not ok then io.stderr:write("mico: ", tostring(err), "\n"); core.stop(1) end
+    return
   end
   if commands[first] then
     local ok, err = pcall(commands[first], args)
