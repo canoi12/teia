@@ -75,20 +75,25 @@ end
 
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
-  { "^/api/projects$", function() return webchat.projects() end },
-  { "^/api/projects/(%d+)/chats$", function(_, id) return webchat.list(tonumber(id)) end },
+  { "^/api/home$", function() return webchat.home() end },
+  { "^/api/workspaces/(%d+)/layout$", function(_, w) return webchat.layout(tonumber(w)) end },
+  { "^/api/workspaces/(%d+)/projects/(%d+)/chats$", function(_, w, p) return webchat.list(tonumber(w), tonumber(p)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
-  { "^/api/layout$", function() return webchat.layout() end },
   { "^/api/models$", function() return webchat.models() end },
 }
 local new_code -- set by M.start
 local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
-  { "^/api/layout$", function(b) return webchat.save_layout(b.items) end },
-  { "^/api/projects$", function(b) return webchat.add_project(b.path) end },
-  { "^/api/projects/(%d+)/chats$", function(b, id) return webchat.send(nil, tonumber(id), b.text, b.model) end },
-  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), nil, b.text, b.model) end },
+  { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
+  { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
+  { "^/api/workspaces/(%d+)$", function(b, w) return webchat.rename_workspace(tonumber(w), b.name) end },
+  { "^/api/workspaces/(%d+)/remove$", function(_, w) return webchat.remove_workspace(tonumber(w)) end },
+  { "^/api/workspaces/(%d+)/layout$", function(b, w) return webchat.save_layout(tonumber(w), b.items) end },
+  { "^/api/workspaces/(%d+)/projects/(%d+)/remove$", function(_, w, p) return webchat.remove_project(tonumber(w), tonumber(p)) end },
+  { "^/api/workspaces/(%d+)/projects/(%d+)/chats$",
+    function(b, w, p) return webchat.send(nil, tonumber(w), tonumber(p), b.text, b.model) end },
+  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), b.workspace, nil, b.text, b.model) end },
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow) end },
 }
@@ -189,7 +194,9 @@ function M.start(arg, lasting)
     io.stdout:flush()
     return
   end
-  io.stdout:write(("mico ui: http://127.0.0.1:%d/#%s&project=%d\nCtrl-C stops it.\n"):format(bound, token, store.add_project(core.cwd())))
+  local project = store.add_project(core.cwd())
+  store.place_project(project)
+  io.stdout:write(("mico ui: http://127.0.0.1:%d/#%s&project=%d\nCtrl-C stops it.\n"):format(bound, token, project))
   io.stdout:flush()
 end
 

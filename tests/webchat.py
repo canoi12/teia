@@ -76,8 +76,8 @@ def until(id, cond, what):
         if cond(v): return v
         time.sleep(0.03)
     raise AssertionError((what, v))
-def send(text, id=None, project=1, **kw):
-    status, r = req("/api/chats/%d" % id if id else "/api/projects/%d/chats" % project, {"text": text, **kw})
+def send(text, id=None, project=1, space=1, **kw):
+    status, r = req("/api/chats/%d" % id if id else "/api/workspaces/%d/projects/%d/chats" % (space, project), {"text": text, **kw})
     check(status == 200, r)
     return r["id"]
 def finish(id): return until(id, lambda v: not v["busy"], "did not finish")
@@ -96,9 +96,9 @@ try:
         check("items" not in req("/api/chats/%d?rev=%s" % (id, v["rev"]))[1], "unchanged messages are not sent again")
         send("again", id); v = finish(id)
         check(len(v["items"]) == 4 and [m["role"] for m in requests[-1]["messages"]] == ["system", "user", "assistant", "user"], "history")
-        l = req("/api/projects/1/chats")[1]["chats"]
+        l = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
         check(l[0]["id"] == id and l[0]["title"].startswith("hi"), l)
-        h = req("/api/projects")[1]
+        h = req("/api/home")[1]
         check(h["model"] == "fake/m1" and [p["path"] for p in h["projects"]] == [P], h)
         send("other model", id, model="fake/m2")
         check(finish(id)["model"] == "fake/m2" and requests[-1]["model"] == "m2", "model")
@@ -153,16 +153,16 @@ try:
     def only_the_page_can_start_work():
         n = len(requests)
         body = {"text": "evil"}
-        check(req("/api/projects/1/chats", body, {"X-Mico-Token": None})[0] == 403, "no token")
-        check(req("/api/projects/1/chats", body, {"Origin": "http://evil.example"})[0] == 403, "origin")
-        check(req("/api/projects/1/chats", body, {"Host": "evil.example"})[0] == 403, "host")
-        check(req("/api/projects/1/chats", body, {"Content-Type": "text/plain"})[0] == 415, "content type")
+        check(req("/api/workspaces/1/projects/1/chats", body, {"X-Mico-Token": None})[0] == 403, "no token")
+        check(req("/api/workspaces/1/projects/1/chats", body, {"Origin": "http://evil.example"})[0] == 403, "origin")
+        check(req("/api/workspaces/1/projects/1/chats", body, {"Host": "evil.example"})[0] == 403, "host")
+        check(req("/api/workspaces/1/projects/1/chats", body, {"Content-Type": "text/plain"})[0] == 415, "content type")
         for bad in ("{", "3", "[]", '{"text":3}', '{"text":"  "}', '{"text":"a","model":{}}', '{"text":"a","model":"nope/x"}'):
-            check(req("/api/projects/1/chats", bad)[0] == 400, "body " + bad)
+            check(req("/api/workspaces/1/projects/1/chats", bad)[0] == 400, "body " + bad)
         check(req("/api/chats/999", body)[0] == 404 and req("/api/chats/999")[0] == 404, "unknown conversation")
         check(req("/app.js", body)[0] == 405 and req("/api/state", body)[0] == 404, "post elsewhere")
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
-        head = "POST /api/projects/1/chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Mico-Token: %s\r\nContent-Type: application/json\r\n" % (port, token)
+        head = "POST /api/workspaces/1/projects/1/chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Mico-Token: %s\r\nContent-Type: application/json\r\n" % (port, token)
         s.sendall((head + "Content-Length: 99999999\r\n\r\n").encode())
         check(s.recv(100).startswith(b"HTTP/1.1 413"), "too large"); s.close()
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -179,12 +179,12 @@ try:
         check(req("/api/projects", {"path": P + "/other/"})[1]["id"] == a, "one project per real directory")
         for bad in ("relative", P + "/nope", P + "/a.txt", "/tmp\0/x", 3, None):
             check(req("/api/projects", {"path": bad})[0] == 400, "path %r" % (bad,))
-        check(req("/api/projects/%d/chats" % a)[1]["chats"] == [], "conversations are per project")
+        check(req("/api/workspaces/1/projects/%d/chats" % a)[1]["chats"] == [], "conversations are per project")
         # Tools and agents work in the project of the conversation, not where mico was started.
         id = send(tool("read_file", path="../a.txt"), project=a)
         q = until(id, lambda v: v.get("approval"), "approval")["approval"]
         check("outside the project" in q["question"], q)
-        w = req("/api/projects")[1]["active"]
+        w = req("/api/home")[1]["active"]
         check(len(w) == 1 and w[0]["chat"] == id and w[0]["project"] == a and w[0]["activity"] == "waiting", w)
         req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": False}); finish(id)
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}]), project=a)
@@ -194,24 +194,71 @@ try:
         check(req("/api/tasks/%d" % t["id"])[1]["cwd"] == P + "/other", "cwd of the agent")
         shutil.move(P + "/other", P + "/moved")
         check("gone" in req("/api/chats/%d" % id, {"text": "x"})[1]["error"], "directory removed")
-        check(req("/api/projects/99/chats", {"text": "x"})[0] == 404 and req("/api/projects/99/chats")[0] == 404, "unknown project")
+        check(req("/api/workspaces/1/projects/99/chats", {"text": "x"})[0] == 404 and req("/api/workspaces/1/projects/99/chats")[0] == 404, "unknown project")
 
     @test
     def canvas_layout():
         id = send("keep me"); finish(id)
         chat = {"x": -10.5, "y": 3, "w": 500, "open": True, "at": 1798000000000}
-        def save(items): return req("/api/layout", {"items": items})[0]
+        def save(items): return req("/api/workspaces/1/layout", {"items": items})[0]
         check(save({"chat:%d" % id: chat, "project:1": {"min": True}, "task:1": {"x": 1, "y": 2}}) == 200, "save")
-        l = req("/api/layout")[1]
+        l = req("/api/workspaces/1/layout")[1]
         check(l["items"]["chat:%d" % id] == chat and l["items"]["project:1"] == {"min": True}, l)
         check(l["chats"] == {str(id): {"project": 1, "title": "keep me"}}, l)
-        check(save({"task:1": None}) == 200 and "task:1" not in req("/api/layout")[1]["items"], "forget")
+        check(save({"task:1": None}) == 200 and "task:1" not in req("/api/workspaces/1/layout")[1]["items"], "forget")
         for bad in ({"x:1": {}}, {"chat:x": {}}, {"chat:1; DROP": {}}, {"chat:1": 3}, {"chat:1": {"x": "1"}}, {"chat:1": {"html": "x"}},
                     {"chat:1": {"x": 1e300}}, {"chat:1": {"open": 1}}, 3, {"task:%d" % i: {} for i in range(1001)}):
             check(save({"project:1": {"min": False}, **bad} if isinstance(bad, dict) else bad) == 400, bad)
-        check(req("/api/layout")[1]["items"]["project:1"] == {"min": True}, "all or nothing")
-        check(req("/api/layout", {"items": {}}, {"X-Mico-Token": None})[0] == 403, "token")
-        check(save({"chat:9999": {"open": True}}) == 200 and "chat:9999" not in req("/api/layout")[1]["items"], "unknown conversation")
+        check(req("/api/workspaces/1/layout")[1]["items"]["project:1"] == {"min": True}, "all or nothing")
+        check(req("/api/workspaces/1/layout", {"items": {}}, {"X-Mico-Token": None})[0] == 403, "token")
+        check(save({"chat:9999": {"open": True}}) == 200 and "chat:9999" not in req("/api/workspaces/1/layout")[1]["items"], "unknown conversation")
+
+    @test
+    def workspaces():
+        W = "/api/workspaces"
+        def home(): return {w["id"]: w for w in req("/api/home")[1]["workspaces"]}
+        def titles(w, p): return [c["title"] for c in req("%s/%d/projects/%d/chats" % (W, w, p))[1]["chats"]]
+        os.mkdir(P + "/shared")
+        two = req(W, {"name": "  Two \x1b[31m\n"})[1]["id"]
+        check("\x1b" not in home()[two]["name"] and "\n" not in home()[two]["name"] and home()[two]["projects"] == [], home())
+        for bad in ("", " \n", 3, None): check(req(W, {"name": bad})[0] == 400, "name")
+        check(req("%s/%d" % (W, two), {"name": "Second"})[0] == 200 and home()[two]["name"] == "Second", "rename")
+        r = req("/api/projects", {"path": P + "/shared", "workspace": two})[1]; s = r["id"]
+        check(r["workspace"] == two and home()[two]["projects"] == [s] and s not in home()[1]["projects"], home())
+        check(req("/api/projects", {"path": P + "/shared"})[1]["workspace"] == two, "mico open finds where it is")
+        check(req("%s/1/projects/%d/chats" % (W, s), {"text": "x"})[0] == 404, "a project works only from its workspace")
+        check(req("/api/projects", {"path": P + "/shared", "workspace": 1})[1]["workspace"] == 1, "in both")
+        for bad in (99, "1", -1): check(req("/api/projects", {"path": P, "workspace": bad})[0] == 404, "unknown workspace")
+        # Conversations and canvas are separate, even for the same project.
+        a = send("in one", project=s); finish(a)
+        b = send("in two", project=s, space=two); finish(b)
+        check(titles(1, s) == ["in one"] and titles(two, s) == ["in two"], "separate conversations")
+        req("%s/%d/layout" % (W, two), {"items": {"project:%d" % s: {"x": 5}, "chat:%d" % a: {"open": True}, "chat:%d" % b: {"open": True}}})
+        l = req("%s/%d/layout" % (W, two))[1]
+        check(set(l["items"]) == {"project:%d" % s, "chat:%d" % b} and set(l["chats"]) == {str(b)}, l)
+        check("project:%d" % s not in req(W + "/1/layout")[1]["items"], "separate canvas")
+        # From the terminal: seen from both until one uses it.
+        subprocess.run([MICO, "chat"], cwd=P + "/shared", env=env, input="typed\n", capture_output=True, text=True, timeout=10)
+        check("typed" in titles(1, s) and "typed" in titles(two, s), "terminal conversation")
+        t = max(c["id"] for c in req("%s/1/projects/%d/chats" % (W, s))[1]["chats"])
+        check(req("/api/chats/%d" % t, {"text": "x", "workspace": 99})[0] == 404, "unknown workspace")
+        send("mine", t, workspace=two); finish(t)
+        check("typed" not in titles(1, s) and "typed" in titles(two, s), "joined")
+        send("still mine", t, workspace=1); finish(t)
+        check("typed" not in titles(1, s), "stays where it is")
+        # Not while something works there; then nothing is lost.
+        slow = send("slow", project=s, space=two)
+        active = [x for x in req("/api/home")[1]["active"] if x["chat"] == slow][0]
+        check(active["workspace"] == two and active["project"] == s, active)
+        check(req("%s/%d/remove" % (W, two), {})[0] == 409 and req("%s/%d/projects/%d/remove" % (W, two, s), {})[0] == 409, "busy")
+        req("/api/chats/%d/cancel" % slow, {}); finish(slow)
+        check(req("%s/%d/remove" % (W, two), {}, {"X-Mico-Token": None})[0] == 403 and two in home(), "token")
+        check(req("%s/%d/projects/%d/remove" % (W, two, s), {})[0] == 200 and home()[two]["projects"] == [], "project out")
+        check("in two" in titles(1, s) and os.path.isdir(P + "/shared"), "conversations are kept")
+        check(req("%s/%d/remove" % (W, two), {})[0] == 200 and list(home()) == [1], "removed")
+        check(req("%s/%d/layout" % (W, two))[0] == 404 and req("%s/%d" % (W, two), {"name": "x"})[0] == 404, "gone")
+        check(req(W + "/1/remove", {})[0] == 409, "the last one stays")
+        check(req(W, {"name": "new"})[1]["id"] != two, "ids are not reused")
 
     @test
     def codes_give_the_token_once():

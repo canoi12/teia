@@ -187,13 +187,19 @@ mico daemon install     # writes ~/.config/systemd/user/mico.service and starts 
 mico open               # in the directory of a project
 ```
 
-- **Projects:** a project is a directory with conversations. `mico open [dir]` adds it, and so does the
-  page. Agents and file rules use the directory of the conversation.
+- **Workspaces:** each has its own canvas, projects and conversations, separate from the others. A project
+  can be in several. Removing a workspace, or taking a project out of one, keeps conversations, tasks
+  and files: the conversations then show wherever their project is, like those of `mico chat`, until one
+  workspace uses them.
+- **Projects:** a project is a directory with conversations. Add it from the page, or with
+  `mico open [dir]`, which puts it in the first workspace if it is in none. Agents and file rules use the
+  directory of the conversation.
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
   with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
   waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
-- **Sidebar:** every project with its conversations, and which ones are working or waiting for you.
-- **Canvas:** each project is a board that holds its conversations as windows, and each conversation is
+- **Sidebar:** the workspaces, with the projects and conversations of the current one, and which are
+  working or waiting for you.
+- **Canvas:** each project of the workspace is a board that holds its conversations as windows, and each conversation is
   linked to the tasks it started. Move things by their title, resize a window by its corner, minimize or
   close it (the conversation is kept). Drag the background to pan and use the wheel to zoom. Positions
   are saved in the database; "tidy up" arranges everything again.

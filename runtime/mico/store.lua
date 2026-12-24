@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 4
+local VERSION = 5
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id);
 CREATE INDEX IF NOT EXISTS events_task ON events(task_id);
 CREATE TABLE IF NOT EXISTS chats (
-  id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL);
+  id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
+  workspace_id INTEGER REFERENCES workspaces(id));
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -31,7 +32,14 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id);
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workspaces (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_projects (
+  workspace_id INTEGER NOT NULL REFERENCES workspaces(id), project_id INTEGER NOT NULL REFERENCES projects(id),
+  PRIMARY KEY (workspace_id, project_id));
+CREATE TABLE IF NOT EXISTS canvas (
+  workspace_id INTEGER NOT NULL REFERENCES workspaces(id), key TEXT NOT NULL, json TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, key));
 ]]
 
 local function upgrade(h)
@@ -42,6 +50,19 @@ local function upgrade(h)
     if version > 0 and version < 3 then h:exec("ALTER TABLE tasks ADD COLUMN chat_id INTEGER REFERENCES chats(id)") end
     h:exec("INSERT OR IGNORE INTO projects (path, created_at) SELECT cwd, min(created_at) FROM chats GROUP BY cwd ORDER BY 2")
     h:exec("CREATE INDEX IF NOT EXISTS tasks_chat ON tasks(chat_id)")
+    if version > 0 then h:exec("ALTER TABLE chats ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id)") end
+    -- What was there before workspaces goes to the first one, but for projects taken off the canvas.
+    h:query("INSERT INTO workspaces (name, created_at) VALUES ('main', ?)", core.now())
+    if version == 4 then
+      h:exec([[INSERT INTO workspace_projects SELECT 1, id FROM projects WHERE NOT EXISTS (SELECT 1 FROM layout
+          WHERE key = 'project:' || projects.id AND json_extract(json, '$.hidden'));
+        INSERT INTO canvas SELECT 1, key, json_remove(json, '$.hidden') FROM layout;
+        DROP TABLE layout;]])
+    else
+      h:exec("INSERT INTO workspace_projects SELECT 1, id FROM projects")
+    end
+    h:exec([[UPDATE chats SET workspace_id = 1 WHERE cwd IN
+      (SELECT path FROM projects JOIN workspace_projects ON project_id = projects.id)]])
     h:exec("PRAGMA user_version = " .. VERSION)
   end
   h:exec("COMMIT")
@@ -130,18 +151,60 @@ function M.setting(key)
 end
 function M.set_setting(key, value) conn():query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value) end
 
--- Where things are on the canvas of the page. items: key -> JSON text, or false to forget it.
-function M.layout() return conn():query("SELECT key, json FROM layout") end
-function M.save_layout(items)
+-- All of fn or nothing.
+local function transaction(fn)
   conn():exec("BEGIN IMMEDIATE")
-  local ok, err = pcall(function()
-    for key, json in pairs(items) do
-      if json then db:query("INSERT OR REPLACE INTO layout (key, json) VALUES (?, ?)", key, json)
-      else db:query("DELETE FROM layout WHERE key = ?", key) end
-    end
-  end)
+  local ok, err = pcall(fn)
   db:exec(ok and "COMMIT" or "ROLLBACK")
   if not ok then error(err, 0) end
+end
+
+-- A workspace is a canvas with some projects and its own conversations. A conversation without a
+-- workspace (from the terminal, or left behind by a removal) shows wherever its project is.
+function M.workspaces() return conn():query("SELECT id, name FROM workspaces ORDER BY id") end
+function M.workspace(id) return conn():query("SELECT id, name FROM workspaces WHERE id = ?", id)[1] end
+function M.create_workspace(name)
+  conn():query("INSERT INTO workspaces (name, created_at) VALUES (?, ?)", name, core.now())
+  return db:last_id()
+end
+function M.rename_workspace(id, name) conn():query("UPDATE workspaces SET name = ? WHERE id = ?", name, id) end
+function M.remove_workspace(id)
+  transaction(function()
+    db:query("UPDATE chats SET workspace_id = NULL WHERE workspace_id = ?", id)
+    db:query("DELETE FROM canvas WHERE workspace_id = ?", id)
+    db:query("DELETE FROM workspace_projects WHERE workspace_id = ?", id)
+    db:query("DELETE FROM workspaces WHERE id = ?", id)
+  end)
+end
+
+function M.placements() return conn():query("SELECT workspace_id, project_id FROM workspace_projects ORDER BY 1, 2") end
+function M.workspace_of(project)
+  local row = conn():query("SELECT min(workspace_id) AS id FROM workspace_projects WHERE project_id = ?", project)[1]
+  return row and row.id
+end
+-- Without a workspace, a project that is in none goes to the first.
+function M.place_project(project, workspace)
+  workspace = workspace or M.workspace_of(project) or M.workspaces()[1].id
+  conn():query("INSERT OR IGNORE INTO workspace_projects (workspace_id, project_id) VALUES (?, ?)", workspace, project)
+  return workspace
+end
+function M.unplace_project(project, workspace)
+  transaction(function()
+    db:query("DELETE FROM workspace_projects WHERE workspace_id = ? AND project_id = ?", workspace, project)
+    db:query([[UPDATE chats SET workspace_id = NULL WHERE workspace_id = ?
+      AND cwd = (SELECT path FROM projects WHERE id = ?)]], workspace, project)
+  end)
+end
+
+-- Where things are on the canvas of a workspace. items: key -> JSON text, or false to forget it.
+function M.layout(workspace) return conn():query("SELECT key, json FROM canvas WHERE workspace_id = ?", workspace) end
+function M.save_layout(workspace, items)
+  transaction(function()
+    for key, json in pairs(items) do
+      if json then db:query("INSERT OR REPLACE INTO canvas (workspace_id, key, json) VALUES (?, ?, ?)", workspace, key, json)
+      else db:query("DELETE FROM canvas WHERE workspace_id = ? AND key = ?", workspace, key) end
+    end
+  end)
 end
 
 function M.first_message(chat)
@@ -160,9 +223,9 @@ function M.projects()
     LEFT JOIN messages m ON m.chat_id = c.id GROUP BY p.id ORDER BY max(p.created_at, ifnull(max(m.at), 0)) DESC]])
 end
 
-function M.create_chat(cwd, model)
+function M.create_chat(cwd, model, workspace)
   M.add_project(cwd)
-  conn():query("INSERT INTO chats (cwd, model, created_at) VALUES (?, ?, ?)", cwd, model, core.now())
+  conn():query("INSERT INTO chats (cwd, model, workspace_id, created_at) VALUES (?, ?, ?, ?)", cwd, model, workspace, core.now())
   return db:last_id()
 end
 
@@ -173,16 +236,17 @@ function M.last_chat(cwd)
 end
 
 function M.chat(id)
-  return conn():query([[SELECT c.id, c.cwd, c.model, p.id AS project FROM chats c
+  return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, p.id AS project FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd WHERE c.id = ?]], id)[1]
 end
 
 -- Latest conversations that have messages, with the first message of each.
-function M.chats(cwd, limit)
+function M.chats(cwd, workspace, limit)
   return conn():query([[SELECT * FROM (SELECT id, model,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
-      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c WHERE cwd = ?)
-    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?]], cwd, limit)
+      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c
+      WHERE cwd = ?1 AND ifnull(workspace_id, ?2) = ?2)
+    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], cwd, workspace, limit)
 end
 
 -- Changes whenever a message is added or removed.
@@ -196,6 +260,7 @@ function M.last_messages(id, limit)
     ORDER BY id DESC LIMIT ?) ORDER BY id]], id, limit)
 end
 
+function M.set_chat_workspace(id, workspace) conn():query("UPDATE chats SET workspace_id = ? WHERE id = ?", workspace, id) end
 function M.set_chat_model(id, model) conn():query("UPDATE chats SET model = ? WHERE id = ?", model, id) end
 
 function M.messages(chat) return conn():query("SELECT json FROM messages WHERE chat_id = ? ORDER BY id", chat) end

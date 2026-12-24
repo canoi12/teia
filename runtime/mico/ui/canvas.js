@@ -24,11 +24,11 @@ function ProjectHead({ node, z, activity, act }) {
     <b>${nameOf(node.path)}</b><small title=${node.path}>${node.path}</small>
     ${node.id > 0 && html`<button onClick=${() => act.newChat(node.id)}>new chat</button>`}
     <${Icon} label=${node.min ? "Expand the project" : "Minimize the project"} sign=${node.min ? "+" : "–"} onClick=${() => act.change({ [node.key]: { min: !node.min } })} />
-    <${Icon} label="Take the project off the canvas" sign="×" onClick=${() => act.change({ [node.key]: { hidden: true } })} />
+    ${node.id > 0 && html`<${Icon} label="Take the project out of this workspace; everything in it is kept" sign="×" onClick=${() => act.removeProject(node.id)} />`}
   </div>`;
 }
 
-function ChatWindow({ node, z, chat, activity, defaults, act }) {
+function ChatWindow({ node, z, workspace, chat, activity, defaults, act }) {
   const id = node.key.startsWith("chat:") ? +node.key.slice(5) : null;
   return html`<div class="window" style=${box(node, z)} onPointerDownCapture=${() => act.raise(node.key)}>
     <div class="bar" data-key=${node.key}>
@@ -37,7 +37,7 @@ function ChatWindow({ node, z, chat, activity, defaults, act }) {
       <${Icon} label=${node.min ? "Expand" : "Minimize"} sign=${node.min ? "+" : "–"} onClick=${() => act.change({ [node.key]: { min: !node.min } })} />
       <${Icon} label="Close the window; the conversation is kept" sign="×" onClick=${() => act.closeChat(node.key)} />
     </div>
-    ${!node.min && html`<${Chat} window=${node.key} id=${id} project=${node.project} defaults=${defaults}
+    ${!node.min && html`<${Chat} window=${node.key} id=${id} workspace=${workspace} project=${node.project} defaults=${defaults}
       onCreated=${id => act.created(node.key, id)} onTitle=${act.title} onTask=${act.showTask} />
       <div class="grip" data-resize=${node.key} title="Resize"></div>`}
   </div>`;
@@ -68,7 +68,7 @@ export function zoomAt(c, factor, px, py) {
   return { x: px - (px - c.x) * z / c.z, y: py - (py - c.y) * z / c.z, z };
 }
 
-export function Canvas({ view, nodes, links, now, selected, order, chats, active, defaults, camera, setCamera, act }) {
+export function Canvas({ view, nodes, links, now, selected, order, chats, workspace, active, defaults, camera, setCamera, act }) {
   const latest = useRef();
   latest.current = { nodes, camera, act };
   useEffect(() => {
@@ -126,7 +126,7 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, active
         ? html`<${ProjectHead} key=${n.key} node=${n} z=${z(n.key)} act=${act}
             activity=${(active.find(a => a.project === n.id && a.activity === "waiting") || active.find(a => a.project === n.id) || {}).activity} />`
         : n.kind === "chat"
-        ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} chat=${chats[n.key]} defaults=${defaults} act=${act}
+        ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} workspace=${workspace} chat=${chats[n.key]} defaults=${defaults} act=${act}
             activity=${(active.find(a => "chat:" + a.chat === n.key) || {}).activity} />`
         : html`<${Card} key=${n.key} node=${n} z=${z(n.key)} now=${now} selected=${n.key === selected} act=${act} />`)}
     </div>

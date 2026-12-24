@@ -1,39 +1,42 @@
-// The sidebar: every project and its conversations, on the canvas or not.
-import { html, useState, useEffect } from "./vendor/preact.js";
+// The sidebar: the workspaces, and the projects and conversations of the one on screen.
+import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Dot, Icon, nameOf } from "./canvas.js";
 
 const LIST_MS = 4000;
+const summary = active => active.some(a => a.activity === "waiting") ? "waiting" : active.length ? "busy" : null;
 
-function AddProject({ act }) {
-  const [adding, setAdding] = useState(false);
-  if (!adding) return html`<button onClick=${() => setAdding(true)}>add project</button>`;
-  const add = async e => {
+// A button that turns into a form with one field. submit throws to keep the form open.
+function Ask({ label, field, placeholder, value, action, options, submit, act, onClose }) {
+  const [open, setOpen] = useState(!label), input = useRef();
+  useEffect(() => { if (open) input.current.select(); }, [open]);
+  if (!open) return html`<button onClick=${() => setOpen(true)}>${label}</button>`;
+  const close = () => { act.problem(""); if (label) setOpen(false); if (onClose) onClose(); };
+  const send = async e => {
     e.preventDefault();
     try {
-      const { id } = await api("/api/projects", { path: new FormData(e.currentTarget).get("path").trim() });
-      act.problem("");
-      setAdding(false);
-      act.added(id);
+      await submit(new FormData(e.currentTarget).get("value").trim());
+      close();
     } catch (err) {
       act.problem(err.message);
     }
   };
-  return html`<form onSubmit=${add} onKeyDown=${e => { if (e.key === "Escape") setAdding(false); }}>
-    <input name="path" aria-label="Project directory" placeholder="/full/path/of/the/project" ref=${el => el && !el.value && el.focus()} />
-    <div><button>Add</button> <button type="button" onClick=${() => { setAdding(false); act.problem(""); }}>Cancel</button></div>
+  return html`<form onSubmit=${send} onKeyDown=${e => { if (e.key === "Escape") close(); }}>
+    <input name="value" aria-label=${field} placeholder=${placeholder} defaultValue=${value} list=${options && "known"} ref=${input} />
+    ${options && html`<datalist id="known">${options.map(o => html`<option key=${o} value=${o} />`)}</datalist>`}
+    <div><button>${action}</button> <button type="button" onClick=${close}>Cancel</button></div>
   </form>`;
 }
 
 // version changes when a conversation starts or ends, to reload without waiting.
-function Project({ project, active, version, isOpen, act }) {
+function Project({ workspace, project, active, version, isOpen, act }) {
   const [expanded, setExpanded] = useState(localStorage.getItem("fold " + project.id) !== "1");
   const [chats, setChats] = useState([]);
   useEffect(() => {
     if (!expanded) return;
     let timer, stopped = false;
     const load = async () => {
-      const r = await api(`/api/projects/${project.id}/chats`).catch(() => null);
+      const r = await api(`/api/workspaces/${workspace}/projects/${project.id}/chats`).catch(() => null);
       if (stopped) return;
       if (r) setChats(r.chats);
       timer = setTimeout(load, LIST_MS);
@@ -43,28 +46,72 @@ function Project({ project, active, version, isOpen, act }) {
   }, [expanded, version]);
   const fold = () => { localStorage.setItem("fold " + project.id, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;
-  const summary = active.some(a => a.activity === "waiting") ? "waiting" : active.length ? "busy" : null;
+  const go = what => act.go(workspace, { project: project.id, ...what });
   return html`<section>
     <div class="row">
       <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} sign=${expanded ? "▾" : "▸"} onClick=${fold} />
-      <button class="name" title=${project.path} onClick=${() => act.showProject(project.id)}>
-        ${!expanded && html`<${Dot} activity=${summary} />`}${nameOf(project.path)}</button>
-      <${Icon} label="New conversation" sign="+" onClick=${() => act.newChat(project.id)} />
+      <button class="name" title=${project.path} onClick=${() => go({})}>
+        ${!expanded && html`<${Dot} activity=${summary(active)} />`}${nameOf(project.path)}</button>
+      <${Icon} label="New conversation" sign="+" onClick=${() => go({ create: true })} />
     </div>
     ${expanded && chats.map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
-      onClick=${() => act.openChat(project.id, c.id, c.title)}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
+      onClick=${() => go({ chat: c.id, title: c.title })}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
     ${expanded && !chats.length && html`<span class="item">no conversations yet</span>`}
   </section>`;
 }
 
-export function Sidebar({ projects, active, isOpen, act }) {
+function Workspace({ workspace, home, current, isOpen, act }) {
+  const [editing, setEditing] = useState(false);
+  const { id, name } = workspace, active = home.active.filter(a => a.workspace === id);
+  const remove = async () => {
+    try {
+      await api(`/api/workspaces/${id}/remove`, {});
+      act.problem("");
+      await act.reload();
+    } catch (e) {
+      act.problem(e.message);
+    }
+  };
   // By id, not by last use: things must not move under the pointer.
-  return html`<nav class="side" aria-label="Projects">
-    <h2>projects</h2>
-    ${[...projects].sort((a, b) => a.id - b.id).map(p => {
-      const mine = active.filter(a => a.project === p.id);
-      return html`<${Project} key=${p.id} project=${p} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
-    })}
-    <${AddProject} act=${act} />
+  const projects = workspace.projects.map(p => home.projects.find(q => q.id === p)).filter(Boolean);
+  return html`<div class=${"workspace" + (current ? " current" : "")}>
+    <div class="row">
+      <button class="name" aria-current=${current ? "true" : undefined} title=${name} onClick=${() => act.go(id)}>
+        <${Dot} activity=${summary(active)} />${name}</button>
+      <${Icon} label=${"Rename or remove " + name} sign="…" onClick=${() => setEditing(!editing)} />
+    </div>
+    ${editing && html`<div class="edit">
+      <${Ask} field="Workspace name" value=${name} action="Rename" act=${act} onClose=${() => setEditing(false)}
+        submit=${async v => { await api("/api/workspaces/" + id, { name: v }); await act.reload(); }} />
+      ${home.workspaces.length > 1 && html`<button class="danger" onClick=${remove}>Remove workspace</button>
+        <small>Conversations, tasks and files are kept.</small>`}
+    </div>`}
+    ${current && html`
+      ${projects.map(p => {
+        const mine = active.filter(a => a.project === p.id);
+        return html`<${Project} key=${p.id} workspace=${id} project=${p} active=${mine} version=${mine.map(a => a.chat).join()}
+          isOpen=${isOpen} act=${act} />`;
+      })}
+      <${Ask} label="add project" field="Project directory" placeholder="/full/path/of/the/project" action="Add" act=${act}
+        options=${home.projects.filter(p => !workspace.projects.includes(p.id)).map(p => p.path)}
+        submit=${async v => {
+          const r = await api("/api/projects", { path: v, workspace: id });
+          await act.reload();
+          act.go(id, { project: r.id });
+        }} />`}
+  </div>`;
+}
+
+export function Sidebar({ home, current, isOpen, act }) {
+  return html`<nav class="side" aria-label="Workspaces">
+    <h2>workspaces</h2>
+    ${home.workspaces.map(w => html`<${Workspace} key=${w.id} workspace=${w} home=${home} current=${w.id === current}
+      isOpen=${isOpen} act=${act} />`)}
+    <${Ask} label="new workspace" field="Workspace name" placeholder="name" action="Create" act=${act}
+      submit=${async v => {
+        const r = await api("/api/workspaces", { name: v });
+        await act.reload();
+        act.go(r.id);
+      }} />
   </nav>`;
 }

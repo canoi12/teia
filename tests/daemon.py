@@ -63,9 +63,32 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["MICO_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (4,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (5,), "version")
         check(db.execute("SELECT path FROM projects").fetchall() == [("/usr",)], "projects")
+        check(db.execute("SELECT * FROM workspace_projects").fetchall() == [(1, 1)] and db.execute("SELECT DISTINCT workspace_id FROM chats").fetchall() == [(1,)], "workspace")
         check(db.execute("SELECT chat_id FROM tasks").fetchall() == [(None,)], "tasks")
+        db.close()
+
+    @test
+    def upgrades_the_single_canvas():
+        path = D + "/v4.db"; e = {**env, "MICO_DB": path}
+        subprocess.run([MICO, "tasks"], env=e, check=True, capture_output=True, timeout=20)
+        db = sqlite3.connect(path)
+        db.executescript("""
+            DROP TABLE workspaces; DROP TABLE workspace_projects; DROP TABLE canvas; DROP TABLE chats;
+            CREATE TABLE chats (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL);
+            CREATE TABLE layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+            INSERT INTO projects VALUES (1, '/a', 1), (2, '/b', 2);
+            INSERT INTO chats VALUES (1, '/a', 'm', 1), (2, '/b', 'm', 1);
+            INSERT INTO layout VALUES ('project:1', '{"x":3,"hidden":false}'), ('project:2', '{"hidden":true}'), ('chat:1', '{"open":true}');
+            PRAGMA user_version = 4;""")
+        db.close()
+        r = subprocess.run([MICO, "tasks"], env=e, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0, r.stderr)
+        db = sqlite3.connect(path)
+        check(db.execute("SELECT * FROM canvas ORDER BY key").fetchall() == [(1, "chat:1", '{"open":true}'), (1, "project:1", '{"x":3}'), (1, "project:2", "{}")], "canvas")
+        check(db.execute("SELECT * FROM workspace_projects").fetchall() == [(1, 1)], "a hidden project stays out")
+        check(db.execute("SELECT id, workspace_id FROM chats").fetchall() == [(1, 1), (2, None)], "conversations")
         db.close()
 
     @test
@@ -87,11 +110,11 @@ try:
         status, body = req("POST", "/api/token", {"X-Mico-Code": fragment["code"]})
         check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
         h = {"X-Mico-Token": stored["token"]}
-        ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/projects", h)[1])["projects"]}
+        ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/home", h)[1])["projects"]}
         check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)
         check("old question" in req("GET", "/api/chats/3", h)[1].decode(), "old conversation")
         run("open", cwd=D + "/home")
-        check(D + "/home" not in req("GET", "/api/projects", h)[1].decode(), "home is not a project by accident")
+        check(D + "/home" not in req("GET", "/api/home", h)[1].decode(), "home is not a project by accident")
         check(run("open", "nope")[0] == 1, "missing directory")
         rc, _, err = run("ui", str(port))
         check(rc == 1 and "mico open" in err, "port taken: " + err)

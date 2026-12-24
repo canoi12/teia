@@ -28,9 +28,8 @@ export function layout({ projects, tasks, chats, saved, all }) {
   if (byOwner.has("scripts:0")) list.push({ id: 0, path: "" });
 
   let flow = 0;
-  const visible = list.filter(p => !place("project:" + p.id).hidden);
   // First the projects with a position, so the others go below them.
-  for (const p of [...visible.filter(p => pinned("project:" + p.id)), ...visible.filter(p => !pinned("project:" + p.id))]) {
+  for (const p of [...list.filter(p => pinned("project:" + p.id)), ...list.filter(p => !pinned("project:" + p.id))]) {
     const key = "project:" + p.id, own = place(key), inside = [];
     const keys = (windows.get(p.id) || []).sort((a, b) => (saved[a].at || 0) - (saved[b].at || 0));
     if (byOwner.has("scripts:" + p.id)) keys.push("scripts:" + p.id);

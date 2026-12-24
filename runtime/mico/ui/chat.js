@@ -33,7 +33,7 @@ const EMPTY = { items: [] };
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, project, defaults, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, workspace, project, defaults, onCreated, onTitle, onTask }) {
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [draft, setText] = useState(drafts.get(key) || "");
@@ -88,7 +88,8 @@ export function Chat({ window: key, id, project, defaults, onCreated, onTitle, o
     setSending(true);
     pinned.current = true;
     known.current = {};
-    const r = await act(id ? `/api/chats/${id}` : `/api/projects/${project}/chats`, { text: draft, model: model || undefined });
+    const r = await act(id ? `/api/chats/${id}` : `/api/workspaces/${workspace}/projects/${project}/chats`,
+      { text: draft, model: model || undefined, workspace });
     if (r) { setDraft(""); setModel(""); if (!id) return onCreated(r.id); }
     setSending(false);
   };

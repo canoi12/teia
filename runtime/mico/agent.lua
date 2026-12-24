@@ -60,7 +60,7 @@ local function repair(self)
   end
 end
 
--- opts = { provider, cwd, resume = chat_id? }
+-- opts = { provider, cwd, resume = chat_id?, workspace = id? }
 function M.new(opts)
   local self = setmetatable({ provider = opts.provider, cwd = opts.cwd, messages = {} }, Session)
   if opts.resume then
@@ -70,7 +70,7 @@ function M.new(opts)
     end
     repair(self)
   else
-    self.chat_id = store.create_chat(opts.cwd, opts.provider.ref)
+    self.chat_id = store.create_chat(opts.cwd, opts.provider.ref, opts.workspace)
   end
   return self
 end
