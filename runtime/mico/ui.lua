@@ -13,7 +13,7 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -80,6 +80,8 @@ local GET = {
   { "^/api/workspaces/(%d+)/projects/(%d+)/chats$", function(_, w, p) return webchat.list(tonumber(w), tonumber(p)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
+  { "^/api/bots/(%d+)$", function(_, b) return webchat.bot(tonumber(b)) end },
+  { "^/api/bots/(%d+)/chats$", function(_, b) return webchat.bot_list(tonumber(b)) end },
   { "^/api/models$", function() return webchat.models() end },
 }
 local new_code -- set by M.start
@@ -92,8 +94,13 @@ local POST = {
   { "^/api/workspaces/(%d+)/layout$", function(b, w) return webchat.save_layout(tonumber(w), b.items) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/remove$", function(_, w, p) return webchat.remove_project(tonumber(w), tonumber(p)) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/chats$",
-    function(b, w, p) return webchat.send(nil, tonumber(w), tonumber(p), b.text, b.model) end },
-  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), b.workspace, nil, b.text, b.model) end },
+    function(b, w, p) return webchat.send(nil, { workspace = tonumber(w), project = tonumber(p) }, b.text, b.model) end },
+  { "^/api/chats/(%d+)$", function(b, id) return webchat.send(tonumber(id), { workspace = b.workspace }, b.text, b.model) end },
+  { "^/api/workspaces/(%d+)/bots$", function(b, w) return webchat.create_bot(tonumber(w), b.name) end },
+  { "^/api/bots/(%d+)$", function(b, id) return webchat.update_bot(tonumber(id), b) end },
+  { "^/api/bots/(%d+)/remove$", function(_, id) return webchat.remove_bot(tonumber(id)) end },
+  { "^/api/bots/(%d+)/projects$", function(b, id) return webchat.link_bot(tonumber(id), b.project, b.connected) end },
+  { "^/api/bots/(%d+)/chats$", function(b, id) return webchat.send(nil, { bot = tonumber(id) }, b.text, b.model) end },
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow) end },
 }

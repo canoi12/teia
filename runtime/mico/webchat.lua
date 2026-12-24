@@ -1,6 +1,7 @@
 -- Conversations for `mico ui`: starts turns, keeps what is in progress and answers for the page.
 -- Finished messages always come from the database, so `mico chat -c` and the page see the same ones.
 local agent = require("mico.agent")
+local bots = require("mico.bots")
 local config = require("mico.config")
 local core = require("mico.core")
 local future = require("mico.future")
@@ -30,6 +31,7 @@ local function chat(id) return store.chat(id) or refuse(404, "conversation not f
 local function project(id) return store.project(id) or refuse(404, "project not found") end
 
 local function workspace(id) return store.workspace(id) or refuse(404, "workspace not found") end
+local function bot(id) return store.bot(id) or refuse(404, "bot not found") end
 -- A project is only used from a workspace that holds it.
 local function placed(workspace_id, project_id)
   workspace(workspace_id)
@@ -57,7 +59,7 @@ function M.home()
     local a = activity(t)
     if a then
       local c = chat(id)
-      active[#active + 1] = { chat = id, workspace = c.workspace, project = c.project, title = title(id), activity = a }
+      active[#active + 1] = { chat = id, workspace = c.workspace, project = c.project, bot = c.bot, title = title(id), activity = a }
     end
   end
   for i, p in ipairs(store.projects()) do
@@ -65,10 +67,16 @@ function M.home()
   end
   local spaces, by_id = core.json_array(), {}
   for i, w in ipairs(store.workspaces()) do
-    spaces[i] = { id = w.id, name = w.name, projects = core.json_array() }
-    by_id[w.id] = spaces[i].projects
+    spaces[i] = { id = w.id, name = w.name, projects = core.json_array(), bots = core.json_array() }
+    by_id[w.id] = spaces[i]
   end
-  for _, p in ipairs(store.placements()) do table.insert(by_id[p.workspace_id], p.project_id) end
+  for _, p in ipairs(store.placements()) do table.insert(by_id[p.workspace_id].projects, p.project_id) end
+  local links = {}
+  for _, b in ipairs(store.bots()) do
+    links[b.id] = core.json_array()
+    table.insert(by_id[b.workspace_id].bots, { id = b.id, name = b.name, model = b.model, projects = links[b.id] })
+  end
+  for _, l in ipairs(store.bot_links()) do table.insert(links[l.bot_id], l.project_id) end
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
   return { workspaces = spaces, projects = out, active = active, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
@@ -76,7 +84,7 @@ end
 
 local function name_of(name)
   name = type(name) == "string" and util.oneline(util.printable(name), MAX_NAME) or ""
-  if not name:match("%S") then refuse(400, "write a name for the workspace") end
+  if not name:match("%S") then refuse(400, "write a name") end
   return util.utf8(name)
 end
 local function idle(message, matches)
@@ -95,6 +103,9 @@ end
 function M.remove_workspace(id)
   workspace(id)
   if #store.workspaces() == 1 then refuse(409, "this is the only workspace") end
+  for _, b in ipairs(store.bots()) do
+    if b.workspace_id == id then refuse(409, "remove the bots of this workspace first") end
+  end
   idle("a conversation of this workspace is still working", function(c) return c.workspace == id end)
   store.remove_workspace(id)
   return { ok = true }
@@ -104,6 +115,63 @@ function M.remove_project(workspace_id, project_id)
   idle("a conversation of this project is still working",
     function(c) return c.workspace == workspace_id and c.project == project_id end)
   store.unplace_project(project_id, workspace_id)
+  return { ok = true }
+end
+
+function M.create_bot(workspace_id, name)
+  workspace(workspace_id)
+  return { id = bots.create(workspace_id, name_of(name)) }
+end
+
+function M.bot(id)
+  local b, projects = bot(id), core.json_array()
+  for i, p in ipairs(store.bot_projects(id)) do projects[i] = p.id end
+  local out = { id = id, name = b.name, model = b.model, projects = projects, dir = util.utf8(bots.dir(b)) }
+  for _, what in ipairs({ "soul", "memory" }) do
+    local ok, text = pcall(bots.read, b, what)
+    if not ok then refuse(409, text) end
+    out[what] = text
+  end
+  return out
+end
+
+-- b.was holds the texts the page started from: what the bot or an editor wrote meanwhile is not lost.
+function M.update_bot(id, b)
+  local old, texts = bot(id), {}
+  local name = b.name == nil and old.name or name_of(b.name)
+  local ref = b.model == nil and old.model or b.model
+  if type(ref) ~= "string" and ref ~= nil then refuse(400, "model must be a string") end
+  if ref == "" then ref = nil end
+  if ref then ref = model(ref).ref end
+  for _, what in ipairs({ "soul", "memory" }) do
+    local text = b[what]
+    if text ~= nil then
+      if type(text) ~= "string" then refuse(400, what .. " must be text") end
+      if #text > bots.max_text then refuse(400, ("the %s can have up to %d bytes"):format(what, bots.max_text)) end
+      if type(b.was) ~= "table" or b.was[what] ~= M.bot(id)[what] then
+        refuse(409, ("the %s changed meanwhile; close this panel and open it again"):format(what))
+      end
+      texts[what] = text
+    end
+  end
+  for what, text in pairs(texts) do bots.write(old, what, text) end
+  store.update_bot(id, name, ref)
+  return M.bot(id)
+end
+
+-- The files stay in its directory.
+function M.remove_bot(id)
+  bot(id)
+  idle("this bot is still working", function(c) return c.bot == id end)
+  store.remove_bot(id)
+  return { ok = true }
+end
+
+function M.link_bot(id, project_id, on)
+  if type(on) ~= "boolean" then refuse(400, "connected must be true or false") end
+  if type(project_id) ~= "number" then refuse(400, "project must be a number") end
+  placed(bot(id).workspace, project_id)
+  store.link_bot(id, project_id, on)
   return { ok = true }
 end
 
@@ -121,7 +189,7 @@ function M.add_project(path, workspace_id)
 end
 
 -- The canvas of a workspace. Which conversations are open and where everything is, kept for every browser.
-local KINDS = { project = true, chat = true, scripts = true, task = true }
+local KINDS = { bot = true, project = true, chat = true, scripts = true, task = true }
 local FIELDS = { x = "number", y = "number", w = "number", h = "number", at = "number",
   min = "boolean", open = "boolean" }
 local MAX_ITEMS, MAX_NUMBER = 1000, 1e14
@@ -132,9 +200,9 @@ function M.layout(workspace_id)
   for _, row in ipairs(store.layout(workspace_id)) do
     local item, id = core.json_decode(row.json), row.key:match("^chat:(%d+)$")
     local c = id and store.chat(tonumber(id))
-    if c and c.workspace and c.workspace ~= workspace_id then c = nil end
+    if c and (c.workspace and c.workspace ~= workspace_id or c.bot and not store.bot(c.bot)) then c = nil end
     if not id or c then out[row.key] = item end
-    if c and item.open then chats[id] = { project = c.project, title = title(c.id) } end
+    if c and item.open then chats[id] = { project = c.project, bot = c.bot, title = title(c.id) } end
   end
   return { items = out, chats = chats }
 end
@@ -162,12 +230,19 @@ function M.save_layout(workspace_id, items)
   return { ok = true }
 end
 
-function M.list(workspace_id, project_id)
+local function list(rows)
   local out = core.json_array()
-  for i, c in ipairs(store.chats(placed(workspace_id, project_id).path, workspace_id, MAX_CHATS)) do
+  for i, c in ipairs(rows) do
     out[i] = { id = c.id, title = short(c.first), model = c.model, activity = activity(turns[c.id]) }
   end
   return { chats = out }
+end
+function M.list(workspace_id, project_id)
+  return list(store.chats(placed(workspace_id, project_id).path, workspace_id, MAX_CHATS))
+end
+function M.bot_list(id)
+  bot(id)
+  return list(store.bot_chats(id, MAX_CHATS))
 end
 
 -- Messages in API format -> what the page shows. A tool's result joins its call.
@@ -197,7 +272,7 @@ end
 function M.view(id, rev)
   local c, t = chat(id), turns[id]
   local now = store.chat_rev(id)
-  local out = { id = id, project = c.project, model = c.model, rev = now, busy = t ~= nil and t.busy }
+  local out = { id = id, project = c.project, bot = c.bot, model = c.model, rev = now, busy = t ~= nil and t.busy }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
     out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
@@ -245,21 +320,25 @@ local function make_ui(t)
   return ui
 end
 
--- Without id, starts a new conversation in the project. Returns its id right away; the turn goes on.
+-- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
 -- A conversation without a workspace joins the one it is used from.
-function M.send(id, workspace_id, project_id, text, ref)
+-- place = { workspace, project } or { bot }
+function M.send(id, place, text, ref)
   if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
   local c = id and chat(id)
-  local joins = c and not c.workspace and workspace_id ~= nil
+  local b = place.bot and bot(place.bot)
+  if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
+  local workspace_id = b and b.workspace or place.workspace
+  local joins = c and not b and not c.workspace and workspace_id ~= nil
   if joins then placed(type(workspace_id) == "number" and workspace_id or -1, c.project) end
-  local cwd = c and c.cwd or placed(workspace_id, project_id).path
-  if not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
+  local cwd = c and c.cwd or b and bots.dir(b) or placed(workspace_id, place.project).path
+  if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
-  local provider = model(ref or c and c.model)
+  local provider = model(ref or c and c.model or b and b.model)
   run = run or store.begin_run("ui")
-  local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id })
+  local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b })
   if joins then store.set_chat_workspace(id, workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
   id = session.chat_id

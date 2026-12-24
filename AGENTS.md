@@ -39,7 +39,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 | `tests/run.lua` | Runtime: JSON, workers, limits, concurrency, `run_lua`, CLI output parsers |
 | `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
 | `tests/ui.py` | `mico ui` over real sockets: token, host and origin checks, limits, shutdown |
-| `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, workspaces, canvas layout, abuse |
+| `tests/webchat.py` | Chat of `mico ui` against a fake provider and a fake agent: approvals, stop, workspaces, bots, canvas layout, abuse |
 | `tests/daemon.py` | `mico daemon` and `mico open` with a fake systemctl; database upgrades |
 | `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
 
@@ -59,13 +59,14 @@ the real CLI and say so in your report.
 | `runtime/mico/daemon.lua` | `mico daemon install`, `mico open`; the systemd unit |
 | `runtime/mico/webchat.lua` | Workspaces, projects and conversations of the page: turns, approvals, saved layout, what the page shows |
 | `runtime/mico/ui/layout.js` | Pure: saved positions and data in, nodes and links of the canvas out |
-| `runtime/mico/ui/canvas.js`, `sidebar.js`, `chat.js` | Canvas, sidebar, inside of a conversation window; `app.js` joins them |
+| `runtime/mico/ui/canvas.js`, `sidebar.js`, `chat.js`, `bot.js` | Canvas, sidebar, inside of a conversation window, panel of a bot; `app.js` joins them |
 | `runtime/mico/boot.lua` | Command line |
 | `runtime/mico/init.lua` | Public script API (`mico.*`) |
 | `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
 | `runtime/mico/worker.lua` | Queue and lifecycle of external agents |
 | `runtime/mico/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/mico/config.lua` | Built-in plus user providers and agents |
+| `runtime/mico/bots.lua` | Soul, memory and reach of the bots; `update_memory` |
 | `runtime/mico/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
 | `runtime/mico/tools*.lua` | Tools offered to the model |
 | `runtime/mico/tools_user.lua` | Self-made tools: `save_tool`, loading, `mico tools` |
@@ -80,6 +81,9 @@ Changes that touch these need a test that tries to break them.
   child as hostile and validate it in `runlua.lua`. If the lockdown fails, nothing runs.
 - Every path from a model goes through `files.resolve`; every delegation through `delegation.plan`
   and `delegation.authorize`. Do not add a second way in.
+- A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
+  tasks of its own conversations. Outside of them access is refused, not asked. Its memory goes into every
+  later prompt, so `update_memory` always asks and shows the exact text.
 - Self-made tools are data to the core: it parses `tool.json` and never loads `run.lua` or `test.lua`
   outside the sandbox. Installing one needs a passing test and an explicit approval that shows
   everything the model will see later.
@@ -105,6 +109,7 @@ Changes that touch these need a test that tries to break them.
   that holds its project, and the first to send from joins it.
 - A new file of the page goes in `MICO_ASSETS` (`CMakeLists.txt`) and in `FILES` (`ui.lua`).
 - Schema changes in `store.lua` must bump `VERSION` and upgrade old databases (`upgrade`, `tests/daemon.py`).
+- `ctx.cwd` is nil for a bot, which has several projects: turn paths from a model into real ones with `files.lua`.
 - The daemon serves many projects: use `ctx.cwd` or the directory of the conversation, never `core.cwd()`.
 
 ## Skills

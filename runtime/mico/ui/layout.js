@@ -1,14 +1,15 @@
 // Where everything goes on the canvas. Pure: data and saved positions in, nodes out.
 //
-// A project holds conversations (and "scripts": tasks that no conversation started); a conversation
-// holds tasks. Saved positions are relative to the parent, so moving a parent moves what it holds.
-// What was never moved flows: conversations under each other, projects under each other.
+// Boards, which are bots and projects, hold conversations (and "scripts": tasks that no conversation
+// started); a conversation holds tasks. A line goes from each bot to the projects it can use. Saved positions are relative to the parent, so moving a parent moves what it holds.
+// What was never moved flows: conversations under each other in their board, bots in a
+// column and projects in another to its right.
 const PAD = 24, HEAD = 46, BAR = 44, GAP = 32;
 const TASK = { w: 220, h: 96, gap: 16 };
 export const CHAT = { w: 440, h: 540, minW: 320, minH: 260, max: 1600 };
 const RECENT = 12;
 
-export function layout({ projects, tasks, chats, saved, all }) {
+export function layout({ bots, projects, tasks, chats, saved, all }) {
   const nodes = [], links = [];
   const place = key => saved[key] || {};
   const pinned = key => place(key).x !== undefined;
@@ -16,29 +17,30 @@ export function layout({ projects, tasks, chats, saved, all }) {
   for (const key of Object.keys(saved)) {
     const chat = chats[key];
     if (!saved[key].open || !chat) continue;
-    if (!windows.has(chat.project)) windows.set(chat.project, []);
-    windows.get(chat.project).push(key);
+    if (!windows.has(chat.board)) windows.set(chat.board, []);
+    windows.get(chat.board).push(key);
   }
   for (const t of tasks) {
     const key = t.chat_id ? "chat:" + t.chat_id : "scripts:" + (t.project || 0);
     if (!byOwner.has(key)) byOwner.set(key, []);
     byOwner.get(key).push(t);
   }
-  const list = [...projects].sort((a, b) => a.id - b.id);
+  const byId = (a, b) => a.id - b.id;
+  const list = [...projects].sort(byId);
   if (byOwner.has("scripts:0")) list.push({ id: 0, path: "" });
 
-  let flow = 0;
-  // First the projects with a position, so the others go below them.
-  for (const p of [...list.filter(p => pinned("project:" + p.id)), ...list.filter(p => !pinned("project:" + p.id))]) {
-    const key = "project:" + p.id, own = place(key), inside = [];
-    const keys = (windows.get(p.id) || []).sort((a, b) => (saved[a].at || 0) - (saved[b].at || 0));
-    if (byOwner.has("scripts:" + p.id)) keys.push("scripts:" + p.id);
+  const boards = new Map();
+  let flow = 0, column = 0, widest = 0;
+  const add = (kind, p) => {
+    const key = kind + ":" + p.id, own = place(key), inside = [];
+    const keys = (windows.get(key) || []).sort((a, b) => (saved[a].at || 0) - (saved[b].at || 0));
+    if (kind === "project" && byOwner.has("scripts:" + p.id)) keys.push("scripts:" + p.id);
     let y = 0;
     if (!own.min) for (const k of [...keys.filter(pinned), ...keys.filter(k => !pinned(k))]) {
       const s = place(k), scripts = k.startsWith("scripts:"), min = scripts ? s.min !== false : !!s.min;
       const mine = byOwner.get(k) || [];
       const w = {
-        key: k, kind: scripts ? "scripts" : "chat", project: p.id, min, tasks: mine,
+        key: k, kind: scripts ? "scripts" : "chat", board: key, min, tasks: mine,
         x: pinned(k) ? s.x : 0, y: pinned(k) ? s.y : y,
         w: scripts ? 260 : s.w || CHAT.w, h: min || scripts ? BAR : s.h || CHAT.h,
       };
@@ -51,7 +53,7 @@ export function layout({ projects, tasks, chats, saved, all }) {
         cards.forEach((task, i) => {
           const tk = task.more === undefined ? "task:" + task.id : "more:" + k, t = place(tk);
           const rx = t.x ?? w.w + 60 + Math.floor(i / rows) * (TASK.w + 30), ry = t.y ?? (i % rows) * (TASK.h + TASK.gap);
-          const n = { key: tk, kind: task.more === undefined ? "task" : "more", project: p.id, owner: k, task, rx, ry,
+          const n = { key: tk, kind: task.more === undefined ? "task" : "more", board: key, owner: k, task, rx, ry,
             x: w.x + rx, y: w.y + ry, w: TASK.w, h: TASK.h };
           inside.push(n);
           bottom = Math.max(bottom, n.y + n.h);
@@ -66,22 +68,40 @@ export function layout({ projects, tasks, chats, saved, all }) {
     }
     const left = Math.min(0, ...inside.map(n => n.x)), top = Math.min(0, ...inside.map(n => n.y));
     const right = Math.max(own.min ? 300 : 480, ...inside.map(n => n.x + n.w)), bottom = Math.max(own.min ? -PAD : 60, ...inside.map(n => n.y + n.h));
-    const rx = own.x ?? 0, ry = own.y ?? flow + HEAD + PAD - top;
-    nodes.push({ key, kind: "project", path: p.path, id: p.id, min: !!own.min, empty: !keys.length, rx, ry,
-      x: rx + left - PAD, y: ry + top - PAD - HEAD, w: right - left + 2 * PAD, h: bottom - top + 2 * PAD + HEAD });
+    // Not from left and top: pulling something out of a board must not push the rest.
+    const rx = own.x ?? column, ry = own.y ?? flow + HEAD + PAD;
+    const board = { key, kind, id: p.id, path: p.path, name: p.name, model: p.model, min: !!own.min, empty: !keys.length, rx, ry,
+      x: rx + left - PAD, y: ry + top - PAD - HEAD, w: right - left + 2 * PAD, h: bottom - top + 2 * PAD + HEAD };
+    nodes.push(board);
+    boards.set(key, board);
+    widest = Math.max(widest, board.x + board.w);
     flow = Math.max(flow, ry + bottom + PAD + 48);
     for (const n of inside) {
       if (n.rx === undefined) { n.rx = n.x; n.ry = n.y; }
       n.x += rx; n.y += ry;
       nodes.push(n);
     }
+  };
+  // First the boards with a position, so the others go below them.
+  const addAll = (kind, list) => {
+    const at = p => pinned(kind + ":" + p.id);
+    for (const p of [...list.filter(at), ...list.filter(p => !at(p))]) add(kind, p);
+  };
+  addAll("bot", [...bots].sort(byId));
+  if (bots.length) { flow = 0; column = widest + PAD + 140; }
+  addAll("project", list);
+  for (const bot of bots) for (const id of bot.projects) {
+    const a = boards.get("bot:" + bot.id), b = boards.get("project:" + id);
+    if (b) links.push({ a, b, cls: "access" });
   }
   return { nodes, links };
 }
 
+export const isBoard = n => n.kind === "project" || n.kind === "bot";
+
 // Moving one thing out of the flow must not make its neighbours jump: they stay where they are.
 export function pinNeighbours(node, nodes, saved) {
-  const group = n => n.kind === "project" ? "" : n.kind === "task" ? "task " + n.owner : "in " + n.project;
+  const group = n => isBoard(n) ? "" : "in " + n.board;
   const out = {};
   if (node.kind === "task" || node.kind === "more") return out; // tasks have fixed slots
   for (const n of nodes) {

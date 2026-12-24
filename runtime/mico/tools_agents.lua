@@ -1,6 +1,5 @@
 -- Delegation to external agents.
 local delegation = require("mico.delegation")
-local store = require("mico.store")
 local tools = require("mico.tools")
 local util = require("mico.util")
 
@@ -65,9 +64,8 @@ tools.register({
     offset = { type = "integer", description = "First byte (default 0)" },
   },
   required = { "id" },
-  run = function(a)
-    local t = store.query("SELECT * FROM tasks WHERE id = ?", a.id)[1]
-    if not t then error("task not found", 0) end
+  run = function(a, ctx)
+    local t = delegation.task(a.id, ctx)
     local rest = (t.text or ""):sub((a.offset or 0) + 1)
     local text, was_cut = util.cut(rest, 24000)
     return ("task #%d (%s): %s\n%s\n%s"):format(t.id, t.agent, t.status, t.error or "", text)

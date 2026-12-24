@@ -30,10 +30,11 @@ function Item({ item, busy }) {
 }
 
 const EMPTY = { items: [] };
+let born; // the conversation just created here, whose window replaces the one being typed in
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, workspace, project, defaults, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, workspace, start, defaults, onCreated, onTitle, onTask }) {
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [draft, setText] = useState(drafts.get(key) || "");
@@ -42,7 +43,7 @@ export function Chat({ window: key, id, workspace, project, defaults, onCreated,
   const [sending, setSending] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
   const input = useRef();
-  useEffect(() => { if (!id) input.current.focus({ preventScroll: true }); }, []);
+  useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   const setDraft = text => { drafts.set(key, text); setText(text); };
 
   useEffect(() => {
@@ -88,9 +89,9 @@ export function Chat({ window: key, id, workspace, project, defaults, onCreated,
     setSending(true);
     pinned.current = true;
     known.current = {};
-    const r = await act(id ? `/api/chats/${id}` : `/api/workspaces/${workspace}/projects/${project}/chats`,
+    const r = await act(id ? `/api/chats/${id}` : start,
       { text: draft, model: model || undefined, workspace });
-    if (r) { setDraft(""); setModel(""); if (!id) return onCreated(r.id); }
+    if (r) { setDraft(""); setModel(""); if (!id) { born = r.id; return onCreated(r.id); } }
     setSending(false);
   };
   const answer = allow => act(`/api/chats/${id}/approve`, { approval: chat.approval.id, allow });
@@ -104,7 +105,7 @@ export function Chat({ window: key, id, workspace, project, defaults, onCreated,
       const el = e.currentTarget;
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }}>
-      ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the project, or for work to hand to the agents.</p>`}
+      ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents.</p>`}
       ${chat.items.slice(0, cut).map(show)}
       ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
       ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}

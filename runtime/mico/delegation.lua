@@ -9,6 +9,13 @@ local M = {}
 local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string",
   continue_task = "number", timeout = "number", idle_timeout = "number" }
 
+-- An earlier task, by id. A bot only knows its own.
+function M.task(id, ctx)
+  local t = store.query("SELECT t.*, c.bot_id FROM tasks t LEFT JOIN chats c ON c.id = t.chat_id WHERE t.id = ?", id)[1]
+  if not t or ctx.bot and t.bot_id ~= ctx.bot.id then error(("task %d not found"):format(id), 0) end
+  return t
+end
+
 -- Model request -> worker.spawn options. Only what is in FIELDS gets through.
 function M.plan(t, ctx)
   if type(t) ~= "table" then error("each task must be an object", 0) end
@@ -23,12 +30,12 @@ function M.plan(t, ctx)
   end
   o.mode = o.mode or "read"
   if o.continue_task then
-    local old = store.query("SELECT agent, session_id, cwd, model FROM tasks WHERE id = ?", o.continue_task)[1]
-    if not old or not old.session_id then error(("task %d has no session to continue"):format(o.continue_task), 0) end
+    local old = M.task(o.continue_task, ctx)
+    if not old.session_id then error(("task %d has no session to continue"):format(o.continue_task), 0) end
     o.agent, o.session, o.cwd, o.model = old.agent, old.session_id, old.cwd, o.model or old.model
     o.continue_task = nil
   end
-  if not o.cwd then o.cwd = ctx.cwd elseif o.cwd:sub(1, 1) ~= "/" then o.cwd = ctx.cwd .. "/" .. o.cwd end
+  o.cwd = files.absolute(o.cwd, ctx)
   worker.validate(o.agent, o)
   return o
 end

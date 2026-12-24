@@ -187,17 +187,24 @@ mico daemon install     # writes ~/.config/systemd/user/mico.service and starts 
 mico open               # in the directory of a project
 ```
 
-- **Workspaces:** each has its own canvas, projects and conversations, separate from the others. A project
-  can be in several. Removing a workspace, or taking a project out of one, keeps conversations, tasks
-  and files: the conversations then show wherever their project is, like those of `mico chat`, until one
-  workspace uses them.
+- **Workspaces:** each has its own canvas, projects and conversations, separate from the others. A
+  project can be in several. A bot lives in one. Removing a workspace, or taking a project out of one,
+  keeps conversations, tasks and files: the conversations then show wherever their project is, like those
+  of `mico chat`, until one workspace uses them.
 - **Projects:** a project is a directory with conversations. Add it from the page, or with
   `mico open [dir]`, which puts it in the first workspace if it is in none. Agents and file rules use the
   directory of the conversation.
+- **Bots:** orchestrators with their own model, soul (who they are and how they work, written by you) and
+  memory. Drag the dot of a bot to a project to let it work there; a bot can use several projects and
+  reaches only those. The agents it starts there follow the limits of their own command line. Cutting the
+  line takes the access away at once, though agents already at work go on until they finish or you press
+  Stop. A bot changes its memory only when you ask, and you approve each change. Soul and memory are text
+  files in `~/.config/mico/bots/<name>/` (`soul.md`, `memory.md`), sent to the model provider in every
+  request of the bot, and are kept when you remove it.
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
   with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
   waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
-- **Sidebar:** the workspaces, with the projects and conversations of the current one, and which are
+- **Sidebar:** the workspaces, with the bots, projects and conversations of the current one, and which are
   working or waiting for you.
 - **Canvas:** each project of the workspace is a board that holds its conversations as windows, and each conversation is
   linked to the tasks it started. Move things by their title, resize a window by its corner, minimize or

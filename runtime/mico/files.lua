@@ -21,15 +21,39 @@ local function inside(path, root)
   return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
 end
 
--- Real path (links resolved), with approval when it leaves the project or looks secret.
-function M.resolve(path, ctx, verb)
+-- A relative path is relative to the project. With several (a bot), it starts with the name of one.
+function M.absolute(path, ctx)
   path = path or "."
   if path:find("%z") then error("invalid path", 0) end
   if path:sub(1, 2) == "~/" then path = os.getenv("HOME") .. path:sub(2) end
-  if path:sub(1, 1) ~= "/" then path = ctx.cwd .. "/" .. path end
-  local real, err = core.realpath(path)
+  if path:sub(1, 1) == "/" then return path end
+  if not ctx.roots then return ctx.cwd .. "/" .. path end
+  local roots, names = ctx.roots(), {}
+  if #roots == 0 then error("no project is connected to you; the user connects them on the canvas", 0) end
+  local first, rest = path:gsub("^%./+", ""):match("^([^/]*)/?(.*)$")
+  for i, r in ipairs(roots) do
+    names[i] = r.name
+    if first == r.name and (#roots > 1 or not core.stat(r.path .. "/" .. path)) then return r.path .. "/" .. rest end
+  end
+  if #roots == 1 then return roots[1].path .. "/" .. path end
+  error("start the path with the name of a project: " .. table.concat(names, ", "), 0)
+end
+
+local function allowed(real, ctx)
+  if not ctx.roots then return inside(real, assert(core.realpath(ctx.cwd))) end
+  for _, r in ipairs(ctx.roots()) do
+    local root = core.realpath(r.path)
+    if root and inside(real, root) then return true end
+  end
+  -- What a bot reaches is what the user connected; there is no question to say yes to by accident.
+  error(real .. " is not in a project connected to you", 0)
+end
+
+-- Real path (links resolved), with approval when it leaves the project or looks secret.
+function M.resolve(path, ctx, verb)
+  local real, err = core.realpath(M.absolute(path, ctx))
   if not real then error(err, 0) end
-  local why = not inside(real, assert(core.realpath(ctx.cwd))) and "outside the project" or secret(real) and "looks like it holds secrets"
+  local why = not allowed(real, ctx) and "outside the project" or secret(real) and "looks like it holds secrets"
   if why and not ctx.approve(("%s %s (%s)?"):format(verb or "Read", real, why), "read") then
     error("the user did not authorize access to " .. real .. " (" .. why .. ")", 0)
   end

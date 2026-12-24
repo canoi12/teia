@@ -49,15 +49,7 @@ local function register(spec, code)
   })
 end
 
-local function read(path)
-  local st = core.stat(path)
-  if not st or st.type ~= "file" or st.size > 64000 then return nil end
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  local s = f:read("*a")
-  f:close()
-  return s
-end
+local function read(path) return util.read_file(path, 64000) end
 
 local function load(name)
   local dir = root() .. "/" .. name
@@ -89,13 +81,6 @@ function M.load_all(warn)
   end
 end
 
-local function write(path, s)
-  local f = assert(io.open(path .. ".tmp", "wb"))
-  assert(f:write(s))
-  assert(f:close())
-  assert(os.rename(path .. ".tmp", path))
-end
-
 -- History, so a tool can be compared or restored. Optional: works without git installed.
 local function commit(message)
   if not util.which("git") then return false end
@@ -111,9 +96,9 @@ end
 local function install(spec, code, test)
   local dir = root() .. "/" .. spec.name
   assert(core.mkdir(dir))
-  write(dir .. "/run.lua", code)
-  write(dir .. "/test.lua", test)
-  write(dir .. "/tool.json", core.json_encode({
+  util.write_file(dir .. "/run.lua", code)
+  util.write_file(dir .. "/test.lua", test)
+  util.write_file(dir .. "/tool.json", core.json_encode({
     description = spec.description, parameters = spec.parameters, required = core.json_array(spec.required),
   }, true) .. "\n")
 end

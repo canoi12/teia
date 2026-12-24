@@ -261,6 +261,102 @@ try:
         check(req(W, {"name": "new"})[1]["id"] != two, "ids are not reused")
 
     @test
+    def bots():
+        def call(bot, name, **args): # one tool call; answers None when it asked for approval instead
+            c = req("/api/bots/%d/chats" % bot, {"text": tool(name, **args)})[1]["id"]
+            v = until(c, lambda v: v.get("approval") or not v["busy"], "bot")
+            return (c, v["approval"]) if v.get("approval") else v["items"][1]["result"]
+        def answer(c, a, allow):
+            req("/api/chats/%d/approve" % c, {"approval": a["id"], "allow": allow})
+            return finish(c)["items"][1]["result"]
+        for d in ("one", "two", "far"): os.mkdir(P + "/" + d); put(P + "/%s/f.txt" % d, "I am " + d)
+        os.symlink(P + "/far", P + "/one/link"); put(P + "/one/.env", "KEY=1")
+        one, two = [req("/api/projects", {"path": P + "/" + d})[1]["id"] for d in ("one", "two")]
+        far = req("/api/projects", {"path": P + "/far", "workspace": 1})[1]["id"]
+        a = req("/api/workspaces/1/bots", {"name": "Ana Silva"})[1]["id"]
+        b = req("/api/workspaces/1/bots", {"name": "../Ana  silva"})[1]["id"]
+        check(sorted(os.listdir(conf + "/bots")) == ["ana-silva", "ana-silva-2"], os.listdir(conf + "/bots"))
+        for bad in ("", 3, None): check(req("/api/workspaces/1/bots", {"name": bad})[0] == 400, "name")
+        check(req("/api/workspaces/9/bots", {"name": "x"})[0] == 404 and req("/api/bots/99")[0] == 404, "unknown")
+        # Nothing is reachable before the user connects it, and only what is connected after.
+        check("no project is connected" in call(a, "list_dir"), "not connected")
+        def link(bot, project, on): return req("/api/bots/%d/projects" % bot, {"project": project, "connected": on})[0]
+        check(link(a, one, True) == 200 and req("/api/bots/%d" % a)[1]["projects"] == [one], "link")
+        for bad in ((a, 99, True), (99, one, True)): check(link(*bad) == 404, "unknown link")
+        check(link(a, "1", True) == 400 and link(a, one, 1) == 400, "types")
+        check("I am one" in call(a, "read_file", path="f.txt") and "I am one" in call(a, "read_file", path="one/f.txt"), "one project")
+        check(link(a, two, True) == 200, "second")
+        check("I am two" in call(a, "read_file", path="two/f.txt") and "I am one" in call(a, "read_file", path=P + "/one/f.txt"), "both")
+        check("start the path with the name of a project: one, two" in call(a, "read_file", path="f.txt"), "ambiguous")
+        for path in (P + "/far/f.txt", "one/../far/f.txt", "one/link/f.txt", "far/f.txt", "/etc/passwd", "~/.ssh", conf + "/config.lua"):
+            for name, args in (("read_file", {"path": path}), ("run_lua", {"code": "return mico.read(%s)" % json.dumps(path)})):
+                r = call(a, name, **args)
+                check(isinstance(r, str) and r.startswith("error") or "error" in r and "I am" not in r, (path, r))
+        r = call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": P + "/far"}])
+        check("not in a project" in r and not os.path.exists(P + "/far/edited.txt"), r)
+        check("start the path" in call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "x"}]), "needs a directory")
+        c, q = call(a, "read_file", path="one/.env")
+        check("secrets" in q["question"] and "did not authorize" in answer(c, q, False), "secrets still ask")
+        c, q = call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": "two"}])
+        check("done by the worker" in answer(c, q, True) and os.path.exists(P + "/two/edited.txt"), "edits where it is connected")
+        # Tasks of others are not visible, by id or by continuing them.
+        t = req("/api/state")[1]["tasks"][-1]["id"]
+        check("done by the worker" in call(a, "read_task", id=t) and "not found" in call(b, "read_task", id=t), "tasks of its own")
+        link(b, two, True)
+        check("not found" in call(b, "delegate", tasks=[{"prompt": "x", "continue_task": t}]), "sessions of its own")
+        link(a, two, False)
+        check("not in a project" in call(a, "read_file", path=P + "/two/f.txt"), "cutting the line cuts the access")
+        check("not in a project" in call(a, "delegate", tasks=[{"prompt": "x", "continue_task": t}]), "also for old sessions")
+        # Soul and memory.
+        v = req("/api/bots/%d" % a)[1]
+        check(v["soul"] == "" and v["memory"] == "" and v["dir"] == conf + "/bots/ana-silva", v)
+        def save(**kw): return req("/api/bots/%d" % a, kw)
+        check(save(soul="You are terse.", was={"soul": ""}, model="fake/m2")[0] == 200, "save")
+        check(save(soul="lost", was={"soul": ""})[0] == 409 and save(soul="x")[0] == 409, "stale")
+        for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "}): check(save(**bad)[0] == 400, bad)
+        c, q = call(a, "update_memory", add="likes tea\n\x1b# fake")
+        check(q["question"] == "Change the memory of Ana Silva?\nRemember: likes tea # fake", q)
+        check("did not authorize" in answer(c, q, False) and req("/api/bots/%d" % a)[1]["memory"] == "", "denied")
+        for note in ("likes tea", "hates noise"):
+            c, q = call(a, "update_memory", add=note); check(answer(c, q, True) == "done", "approved")
+        check(open(conf + "/bots/ana-silva/memory.md").read() == "- likes tea\n- hates noise\n", "file")
+        check(save(memory="", was={"memory": ""})[0] == 409, "what the bot wrote is not lost")
+        c = req("/api/bots/%d/chats" % a, {"text": "hello"})[1]["id"]; finish(c)
+        m = requests[-1]; system = m["messages"][0]["content"]
+        check(m["model"] == "m2" and "You are terse." in system and "- likes tea" in system and "- one: " + P + "/one" in system and "/two" not in system, system)
+        check("update_memory" in str(m["tools"]), "tool")
+        c2 = req("/api/bots/%d/chats" % b, {"text": "hello"})[1]["id"]; finish(c2)
+        check("likes tea" not in str(requests[-1]) and "terse" not in str(requests[-1]), "memories are separate")
+        finish(send("plain")); check("update_memory" not in str(requests[-1]), "only for bots")
+        check("unknown tool" in finish(send(tool("update_memory", add="x")))["items"][1]["result"], "refused without a bot")
+        check("must be exactly one" in call(a, "update_memory", remove="e"), "ambiguous note")
+        c3, q = call(a, "update_memory", remove="tea"); check("Forget: - likes tea" in q["question"], q)
+        check(req("/api/bots/%d/remove" % a, {})[0] == 409, "busy"); answer(c3, q, True)
+        check(req("/api/bots/%d" % a)[1]["memory"] == "- hates noise\n", "forgotten")
+        # Conversations of a bot are only its own, and the terminal does not pick them up.
+        titles = [x["title"] for x in req("/api/bots/%d/chats" % a)[1]["chats"]]
+        check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 3, titles)
+        check("hello" not in [x["title"] for x in req("/api/workspaces/1/projects/%d/chats" % one)[1]["chats"]], "not of the project")
+        req("/api/workspaces/1/layout", {"items": {"chat:%d" % c: {"open": True}, "bot:%d" % a: {"x": 1}}})
+        l = req("/api/workspaces/1/layout")[1]
+        check(l["chats"][str(c)] == {"bot": a, "title": "hello"} and l["items"]["bot:%d" % a] == {"x": 1}, l)
+        w = req("/api/home")[1]["workspaces"][0]
+        check([(x["id"], x["name"], x["projects"]) for x in w["bots"]] == [(a, "Ana Silva", [one]), (b, "../Ana silva", [two])], w)
+        # Taking a project out of the workspace cuts its lines; a workspace with bots stays.
+        req("/api/workspaces/1/projects/%d/remove" % one, {})
+        check(req("/api/bots/%d" % a)[1]["projects"] == [] and link(a, one, True) == 404, "project out")
+        ws = req("/api/workspaces", {"name": "w"})[1]["id"]
+        z = req("/api/workspaces/%d/bots" % ws, {"name": "Z"})[1]["id"]
+        check(link(z, two, True) == 404, "projects of another workspace"); check(req("/api/workspaces/%d/remove" % ws, {})[0] == 409, "has bots")
+        check(req("/api/bots/%d/remove" % a, {}, {"X-Mico-Token": None})[0] == 403, "token")
+        check(req("/api/bots/%d/remove" % a, {})[0] == 200 and req("/api/chats/%d" % c, {"text": "x"})[0] == 409, "a removed bot does not answer")
+        check(open(conf + "/bots/ana-silva/soul.md").read() == "You are terse." and str(c) not in req("/api/workspaces/1/layout")[1]["chats"], "files are kept")
+        put(conf + "/bots/ana-silva-2/memory.md", "x" * 70000)
+        check(req("/api/bots/%d" % b)[0] == 409, "too large"); v = finish(req("/api/bots/%d/chats" % b, {"text": "hi"})[1]["id"])
+        check("too large" in v["error"], v)
+        req("/api/bots/%d/remove" % b, {}); req("/api/bots/%d/remove" % z, {})
+
+    @test
     def codes_give_the_token_once():
         def exchange(code): return req("/api/token", b"", {"X-Mico-Token": None, "X-Mico-Code": code})
         code = req("/api/codes", {})[1]["code"]

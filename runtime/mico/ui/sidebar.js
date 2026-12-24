@@ -1,10 +1,9 @@
 // The sidebar: the workspaces, and the projects and conversations of the one on screen.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { Dot, Icon, nameOf } from "./canvas.js";
+import { Dot, Icon, nameOf, summary } from "./canvas.js";
 
 const LIST_MS = 4000;
-const summary = active => active.some(a => a.activity === "waiting") ? "waiting" : active.length ? "busy" : null;
 
 // A button that turns into a form with one field. submit throws to keep the form open.
 function Ask({ label, field, placeholder, value, action, options, submit, act, onClose }) {
@@ -29,14 +28,14 @@ function Ask({ label, field, placeholder, value, action, options, submit, act, o
 }
 
 // version changes when a conversation starts or ends, to reload without waiting.
-function Project({ workspace, project, active, version, isOpen, act }) {
-  const [expanded, setExpanded] = useState(localStorage.getItem("fold " + project.id) !== "1");
+function Board({ workspace, board, path, name, title, active, version, isOpen, act }) {
+  const [expanded, setExpanded] = useState(localStorage.getItem("fold " + board) !== "1");
   const [chats, setChats] = useState([]);
   useEffect(() => {
     if (!expanded) return;
     let timer, stopped = false;
     const load = async () => {
-      const r = await api(`/api/workspaces/${workspace}/projects/${project.id}/chats`).catch(() => null);
+      const r = await api(path).catch(() => null);
       if (stopped) return;
       if (r) setChats(r.chats);
       timer = setTimeout(load, LIST_MS);
@@ -44,14 +43,14 @@ function Project({ workspace, project, active, version, isOpen, act }) {
     load();
     return () => { stopped = true; clearTimeout(timer); };
   }, [expanded, version]);
-  const fold = () => { localStorage.setItem("fold " + project.id, expanded ? "1" : ""); setExpanded(!expanded); };
+  const fold = () => { localStorage.setItem("fold " + board, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;
-  const go = what => act.go(workspace, { project: project.id, ...what });
+  const go = what => act.go(workspace, { board, ...what });
   return html`<section>
     <div class="row">
       <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} sign=${expanded ? "▾" : "▸"} onClick=${fold} />
-      <button class="name" title=${project.path} onClick=${() => go({})}>
-        ${!expanded && html`<${Dot} activity=${summary(active)} />`}${nameOf(project.path)}</button>
+      <button class="name" title=${title} onClick=${() => go({})}>
+        ${!expanded && html`<${Dot} activity=${summary(active)} />`}${name}</button>
       <${Icon} label="New conversation" sign="+" onClick=${() => go({ create: true })} />
     </div>
     ${expanded && chats.map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
@@ -87,17 +86,30 @@ function Workspace({ workspace, home, current, isOpen, act }) {
         <small>Conversations, tasks and files are kept.</small>`}
     </div>`}
     ${current && html`
+      <h3>bots</h3>
+      ${workspace.bots.map(b => {
+        const mine = active.filter(a => a.bot === b.id);
+        return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
+          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
+      })}
+      <${Ask} label="new bot" field="Bot name" placeholder="name" action="Create" act=${act}
+        submit=${async v => {
+          const r = await api(`/api/workspaces/${id}/bots`, { name: v });
+          await act.reload();
+          act.go(id, { board: "bot:" + r.id, details: true });
+        }} />
+      <h3>projects</h3>
       ${projects.map(p => {
-        const mine = active.filter(a => a.project === p.id);
-        return html`<${Project} key=${p.id} workspace=${id} project=${p} active=${mine} version=${mine.map(a => a.chat).join()}
-          isOpen=${isOpen} act=${act} />`;
+        const mine = active.filter(a => !a.bot && a.project === p.id);
+        return html`<${Board} key=${"project:" + p.id} workspace=${id} board=${"project:" + p.id} path=${`/api/workspaces/${id}/projects/${p.id}/chats`}
+          name=${nameOf(p.path)} title=${p.path} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
       })}
       <${Ask} label="add project" field="Project directory" placeholder="/full/path/of/the/project" action="Add" act=${act}
         options=${home.projects.filter(p => !workspace.projects.includes(p.id)).map(p => p.path)}
         submit=${async v => {
           const r = await api("/api/projects", { path: v, workspace: id });
           await act.reload();
-          act.go(id, { project: r.id });
+          act.go(id, { board: "project:" + r.id });
         }} />`}
   </div>`;
 }

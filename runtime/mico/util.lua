@@ -62,4 +62,23 @@ function M.which(bin)
   end
 end
 
+-- Whole content of a small regular file, or nil.
+function M.read_file(path, max)
+  local st = core.stat(path)
+  if not st or st.type ~= "file" or st.size > max then return nil end
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+-- Whoever reads at the same time sees the old content or the new one, never a part.
+function M.write_file(path, s)
+  local f = assert(io.open(path .. ".tmp", "wb"))
+  assert(f:write(s))
+  assert(f:close())
+  assert(os.rename(path .. ".tmp", path))
+end
+
 return M

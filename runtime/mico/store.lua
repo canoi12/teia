@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 5
+local VERSION = 6
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -24,7 +24,7 @@ CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id);
 CREATE INDEX IF NOT EXISTS events_task ON events(task_id);
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
-  workspace_id INTEGER REFERENCES workspaces(id));
+  workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS workspace_projects (
 CREATE TABLE IF NOT EXISTS canvas (
   workspace_id INTEGER NOT NULL REFERENCES workspaces(id), key TEXT NOT NULL, json TEXT NOT NULL,
   PRIMARY KEY (workspace_id, key));
+CREATE TABLE IF NOT EXISTS bots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bot_projects (
+  bot_id INTEGER NOT NULL REFERENCES bots(id), project_id INTEGER NOT NULL REFERENCES projects(id),
+  PRIMARY KEY (bot_id, project_id));
 ]]
 
 local function upgrade(h)
@@ -47,22 +53,27 @@ local function upgrade(h)
   local version = h:query("PRAGMA user_version")[1].user_version
   if version < VERSION then
     h:exec(SCHEMA)
-    if version > 0 and version < 3 then h:exec("ALTER TABLE tasks ADD COLUMN chat_id INTEGER REFERENCES chats(id)") end
-    h:exec("INSERT OR IGNORE INTO projects (path, created_at) SELECT cwd, min(created_at) FROM chats GROUP BY cwd ORDER BY 2")
-    h:exec("CREATE INDEX IF NOT EXISTS tasks_chat ON tasks(chat_id)")
-    if version > 0 then h:exec("ALTER TABLE chats ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id)") end
-    -- What was there before workspaces goes to the first one, but for projects taken off the canvas.
-    h:query("INSERT INTO workspaces (name, created_at) VALUES ('main', ?)", core.now())
-    if version == 4 then
-      h:exec([[INSERT INTO workspace_projects SELECT 1, id FROM projects WHERE NOT EXISTS (SELECT 1 FROM layout
-          WHERE key = 'project:' || projects.id AND json_extract(json, '$.hidden'));
-        INSERT INTO canvas SELECT 1, key, json_remove(json, '$.hidden') FROM layout;
-        DROP TABLE layout;]])
-    else
-      h:exec("INSERT INTO workspace_projects SELECT 1, id FROM projects")
+    if version > 0 and version < 3 then
+      h:exec("ALTER TABLE tasks ADD COLUMN chat_id INTEGER REFERENCES chats(id)")
+      h:exec("INSERT OR IGNORE INTO projects (path, created_at) SELECT cwd, min(created_at) FROM chats GROUP BY cwd ORDER BY 2")
     end
-    h:exec([[UPDATE chats SET workspace_id = 1 WHERE cwd IN
-      (SELECT path FROM projects JOIN workspace_projects ON project_id = projects.id)]])
+    h:exec("CREATE INDEX IF NOT EXISTS tasks_chat ON tasks(chat_id)")
+    if version < 5 then
+      if version > 0 then h:exec("ALTER TABLE chats ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id)") end
+      -- What was there before workspaces goes to the first one, but for projects taken off the canvas.
+      h:query("INSERT INTO workspaces (name, created_at) VALUES ('main', ?)", core.now())
+      if version == 4 then
+        h:exec([[INSERT INTO workspace_projects SELECT 1, id FROM projects WHERE NOT EXISTS (SELECT 1 FROM layout
+            WHERE key = 'project:' || projects.id AND json_extract(json, '$.hidden'));
+          INSERT INTO canvas SELECT 1, key, json_remove(json, '$.hidden') FROM layout;
+          DROP TABLE layout;]])
+      else
+        h:exec("INSERT INTO workspace_projects SELECT 1, id FROM projects")
+      end
+      h:exec([[UPDATE chats SET workspace_id = 1 WHERE cwd IN
+        (SELECT path FROM projects JOIN workspace_projects ON project_id = projects.id)]])
+    end
+    if version > 0 then h:exec("ALTER TABLE chats ADD COLUMN bot_id INTEGER") end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
   h:exec("COMMIT")
@@ -193,7 +204,33 @@ function M.unplace_project(project, workspace)
     db:query("DELETE FROM workspace_projects WHERE workspace_id = ? AND project_id = ?", workspace, project)
     db:query([[UPDATE chats SET workspace_id = NULL WHERE workspace_id = ?
       AND cwd = (SELECT path FROM projects WHERE id = ?)]], workspace, project)
+    db:query("DELETE FROM bot_projects WHERE project_id = ? AND bot_id IN (SELECT id FROM bots WHERE workspace_id = ?)", project, workspace)
   end)
+end
+
+-- A bot lives in one workspace. dir names the directory with its soul and memory; see bots.lua.
+function M.bots() return conn():query("SELECT id, workspace_id, name, model FROM bots ORDER BY id") end
+function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model FROM bots WHERE id = ?", id)[1] end
+function M.bot_dir_used(dir) return conn():query("SELECT 1 FROM bots WHERE dir = ?", dir)[1] ~= nil end
+function M.create_bot(workspace, name, dir)
+  conn():query("INSERT INTO bots (workspace_id, name, dir, created_at) VALUES (?, ?, ?, ?)", workspace, name, dir, core.now())
+  return db:last_id()
+end
+function M.update_bot(id, name, model) conn():query("UPDATE bots SET name = ?, model = ? WHERE id = ?", name, model, id) end
+-- Its conversations keep the id, which is never used again, so nothing else can continue them.
+function M.remove_bot(id)
+  transaction(function()
+    db:query("DELETE FROM bot_projects WHERE bot_id = ?", id)
+    db:query("DELETE FROM bots WHERE id = ?", id)
+  end)
+end
+function M.bot_links() return conn():query("SELECT bot_id, project_id FROM bot_projects ORDER BY 1, 2") end
+function M.bot_projects(id)
+  return conn():query("SELECT p.id, p.path FROM bot_projects JOIN projects p ON p.id = project_id WHERE bot_id = ? ORDER BY p.id", id)
+end
+function M.link_bot(bot, project, on)
+  conn():query(on and "INSERT OR IGNORE INTO bot_projects (bot_id, project_id) VALUES (?, ?)"
+    or "DELETE FROM bot_projects WHERE bot_id = ? AND project_id = ?", bot, project)
 end
 
 -- Where things are on the canvas of a workspace. items: key -> JSON text, or false to forget it.
@@ -223,31 +260,35 @@ function M.projects()
     LEFT JOIN messages m ON m.chat_id = c.id GROUP BY p.id ORDER BY max(p.created_at, ifnull(max(m.at), 0)) DESC]])
 end
 
-function M.create_chat(cwd, model, workspace)
-  M.add_project(cwd)
-  conn():query("INSERT INTO chats (cwd, model, workspace_id, created_at) VALUES (?, ?, ?, ?)", cwd, model, workspace, core.now())
+-- cwd is the project or, for a conversation with a bot, the directory of the bot.
+function M.create_chat(cwd, model, workspace, bot)
+  if not bot then M.add_project(cwd) end
+  conn():query("INSERT INTO chats (cwd, model, workspace_id, bot_id, created_at) VALUES (?, ?, ?, ?, ?)", cwd, model, workspace, bot, core.now())
   return db:last_id()
 end
 
 function M.last_chat(cwd)
-  local row = conn():query([[SELECT id, model FROM chats c WHERE cwd = ?
+  local row = conn():query([[SELECT id, model FROM chats c WHERE cwd = ? AND bot_id IS NULL
     AND EXISTS (SELECT 1 FROM messages WHERE chat_id = c.id) ORDER BY id DESC LIMIT 1]], cwd)[1]
   if row then return row.id, row.model end
 end
 
 function M.chat(id)
-  return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, p.id AS project FROM chats c
-    LEFT JOIN projects p ON p.path = c.cwd WHERE c.id = ?]], id)[1]
+  return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project FROM chats c
+    LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
 -- Latest conversations that have messages, with the first message of each.
-function M.chats(cwd, workspace, limit)
+local function chats(where, a, b, limit)
   return conn():query([[SELECT * FROM (SELECT id, model,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
-      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c
-      WHERE cwd = ?1 AND ifnull(workspace_id, ?2) = ?2)
-    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], cwd, workspace, limit)
+      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c WHERE ]] .. where .. [[)
+    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], a, b, limit)
 end
+function M.chats(cwd, workspace, limit)
+  return chats("bot_id IS NULL AND cwd = ?1 AND ifnull(workspace_id, ?2) = ?2", cwd, workspace, limit)
+end
+function M.bot_chats(bot, limit) return chats("bot_id = ?1 AND ?2", bot, 1, limit) end
 
 -- Changes whenever a message is added or removed.
 function M.chat_rev(id)
