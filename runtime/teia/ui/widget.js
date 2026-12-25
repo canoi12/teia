@@ -114,7 +114,7 @@ export function WidgetFrame({
   projects = [], defaultProject = "", approvalMode = "ask",
   onAsk, onAction, onProblem, onToast,
 }) {
-  const [blobUrl, setBlobUrl] = useState("");
+  const [frameUrl, setFrameUrl] = useState("");
   const [confirmQueue, setConfirmQueue] = useState([]);
   const [activeRun, setActiveRun] = useState(null);
 
@@ -143,9 +143,18 @@ export function WidgetFrame({
     for (const t of timersRef.current) clearTimeout(t);
     timersRef.current.clear();
     const wrapped = wrapWidgetHtml(htmlContent, loadWidgetState(botId, slug), projectsRefSafe(projectsKey));
-    const url = URL.createObjectURL(new Blob([wrapped], { type: "text/html; charset=utf-8" }));
-    setBlobUrl(url);
-    return () => URL.revokeObjectURL(url);
+    // Served, not a blob: blob documents inherit this page's policy, which forbids the inline
+    // script and style a widget is made of.
+    let cancelled = false;
+    api("/api/widget-frames", { html: wrapped }).then(
+      r => { if (!cancelled) setFrameUrl(r.url || ""); },
+      err => {
+        if (cancelled) return;
+        setFrameUrl("");
+        if (propsRef.current.onProblem) propsRef.current.onProblem(err.message || "Cannot show the widget");
+      }
+    );
+    return () => { cancelled = true; };
   }, [botId, slug, htmlContent, reloadSeq, projectsKey]);
 
   const reply = (id, result) => {
@@ -458,7 +467,7 @@ export function WidgetFrame({
       <span class="widget-confirm-cwd" title=${activeRun.cwd}>${activeRun.cwd}</span>
       <button type="button" class="widget-btn" onClick=${stopActiveRun}>Stop</button>
     </div>`}
-    ${blobUrl && html`<iframe ref=${iframeRef} class="widget-frame" sandbox="allow-scripts" src=${blobUrl} title=${title} />`}
+    ${frameUrl && html`<iframe ref=${iframeRef} class="widget-frame" sandbox="allow-scripts" src=${frameUrl} title=${title} />`}
   </div>`;
 }
 

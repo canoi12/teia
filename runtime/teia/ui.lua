@@ -28,11 +28,16 @@ local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
 local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
-  .. "frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  .. "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+-- A widget is a blob-less document served by us: a blob: iframe inherits the policy above, which
+-- refuses the inline script and style every widget is made of. Here it is all it may use.
+local FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+  .. "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+local FRAME_MS, FRAME_MAX = 60000, 160 * 1024
 
 local M = {}
 
-local function response(status, kind, body)
+local function response(status, kind, body, csp)
   return table.concat({
     ("HTTP/1.1 %d %s"):format(status, REASONS[status]),
     "Content-Type: " .. TYPES[kind] .. "; charset=utf-8",
@@ -41,7 +46,7 @@ local function response(status, kind, body)
     "Cache-Control: no-store",
     "X-Content-Type-Options: nosniff",
     "Referrer-Policy: no-referrer",
-    "Content-Security-Policy: " .. CSP,
+    "Content-Security-Policy: " .. (csp or CSP),
     "", body,
   }, "\r\n")
 end
@@ -55,6 +60,24 @@ local function clean(row)
 end
 
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
+
+-- The page composes a widget document; an iframe cannot send the token, so it gets a random name
+-- that lives for a minute. It holds no database content and its policy allows nothing but inline.
+local frames = {}
+
+local function purge_frames()
+  local now = core.hrtime()
+  for id, f in pairs(frames) do if now > f.expires then frames[id] = nil end end
+end
+
+local function new_frame(html)
+  if type(html) ~= "string" or html == "" then error({ status = 400, message = "html must be a string" }, 0) end
+  if #html > FRAME_MAX then error({ status = 413, message = "the widget document is too large to show" }, 0) end
+  purge_frames()
+  local id = util.random_hex()
+  frames[id] = { html = html, expires = core.hrtime() + FRAME_MS }
+  return { url = "/frame/" .. id }
+end
 
 local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes"
 
@@ -313,6 +336,7 @@ local GET = {
 local new_code -- set by M.start
 local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
+  { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
   { "^/api/workspaces/(%d+)$", function(b, w) return webchat.rename_workspace(tonumber(w), b.name) end },
@@ -412,7 +436,14 @@ local function handle(request, hosts, token, codes)
 
   local file = FILES[path]
   if file and method == "POST" then return fail(405) end
-  if file then return response(200, file:match("%w+$"), assert(core.asset(file), "missing asset")) end
+  if file then return response(200, file:match("%w+$"), (assert(core.asset(file), "missing asset"))) end
+  local frame = method == "GET" and path:match("^/frame/(%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x)$")
+  if frame then
+    purge_frames()
+    local f = frames[frame]
+    if not f then return fail(404) end
+    return response(200, "html", f.html, FRAME_CSP)
+  end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
   -- The files above are public; everything else needs the token, or a code to get it.
   local code = method == "POST" and path == "/api/token" and headers["x-teia-code"]

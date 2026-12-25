@@ -17,13 +17,17 @@ url = ui.stdout.readline().split()[-1]
 port, token = int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0]
 host = "127.0.0.1:%d" % port
 
-def get(path, headers=None, method="GET", auth=True):
+def get(path, headers=None, method="GET", auth=True, body=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     h = {"Host": host, **({"X-Teia-Token": token} if auth else {}), **(headers or {})}
     c.putrequest(method, path, skip_host=True)
     for k, v in h.items():
         c.putheader(k, v)
+    if body is not None:
+        c.putheader("Content-Length", str(len(body)))
     c.endheaders()
+    if body is not None:
+        c.send(body)
     r = c.getresponse()
     return r.status, dict(r.getheaders()), r.read()
 
@@ -51,7 +55,7 @@ try:
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
-        check("script-src 'self'" in csp and "unsafe-inline" not in csp and "frame-src blob:" in csp, "csp " + path)
+        check("script-src 'self'" in csp and "unsafe-inline" not in csp and "frame-src 'self'" in csp, "csp " + path)
         check(token.encode() not in body, "token in " + path)
 
     status, _, body = get("/api/state")
@@ -77,6 +81,27 @@ try:
     check(raw(two.encode()).startswith(b"HTTP/1.1 400"), "repeated header")
     check(raw(b"nonsense\r\n\r\n").startswith(b"HTTP/1.1 400"), "bad request line")
     check(raw(b"GET / HTTP/1.1\r\nX: " + b"a" * 100000)[:12] in (b"", b"HTTP/1.1 400"), "oversized request")
+
+    # A widget is a document the page composes and we serve for a minute, because a blob: iframe
+    # would inherit the policy above and could not run its own inline script or style.
+    doc = b'<!DOCTYPE html><html><head><script>var x = 1;</script></head><body>hi</body></html>'
+    widget = json.dumps({"html": doc.decode()}).encode()
+    js = {"Content-Type": "application/json"}
+    check(get("/api/widget-frames", js, "POST", auth=False, body=widget)[0] == 403, "widget frame needs the token")
+    for bad in ({"html": 3}, {"html": ""}, {"html": "a" * (200 * 1024)}):
+        raw_body = json.dumps(bad).encode()
+        check(get("/api/widget-frames", js, "POST", body=raw_body)[0] in (400, 413), "widget frame body")
+    status, _, body_out = get("/api/widget-frames", js, "POST", body=widget)
+    url = json.loads(body_out)["url"]
+    check(status == 200 and url.startswith("/frame/") and len(url) == len("/frame/") + 32, "widget frame url")
+    status, headers, served = get(url, auth=False)
+    frame_csp = headers["Content-Security-Policy"]
+    check(status == 200 and served == doc and "text/html" in headers["Content-Type"], "served widget document")
+    check("script-src 'unsafe-inline'" in frame_csp and "style-src 'unsafe-inline'" in frame_csp
+          and "frame-ancestors 'self'" in frame_csp, "widget frame csp")
+    check(get("/frame/" + "0" * 32, auth=False)[0] == 404, "unknown widget frame")
+    check(get("/frame/xyz", auth=False)[0] == 404, "malformed widget frame")
+    check(get(url, {"Host": "evil.example"}, auth=False)[0] == 403, "foreign host on a widget frame")
 
     # Idle clients hold at most the fixed number of slots, and only for a while.
     idle = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(40)]
