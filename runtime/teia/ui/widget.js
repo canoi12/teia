@@ -752,8 +752,9 @@ export function WidgetWindow({
   const activeTab = tabs.find(t => t.tabId === activeTabId) || tabs[0];
   const byteLen = new Blob([draft]).size;
 
-  return html`<div class=${"widget-win widget-window" + (chatOpen ? " with-chat" : "")}>
-    <div class="widget-topbar">
+  return html`<div class=${"widget-window" + (chatOpen ? " with-chat" : "")}>
+    <div class="widget-shell">
+      <div class="widget-topbar">
       ${onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back to Files</button>`}
       <span class="widget-bar-icon"><${WidgetIcon} /></span>
       <span class="widget-title" title=${title}>${title}</span>
@@ -789,9 +790,8 @@ export function WidgetWindow({
         ${onClose && html`<button type="button" class="icon head-btn danger-hover" aria-label="Close" title="Close"
           onClick=${onClose}><${CloseIcon} /></button>`}
       </div>
-    </div>
+      </div>
 
-    <div class="widget-workspace">
       <div class="widget-main-pane">
         ${problem && html`<div class="notice problem">${problem}</div>`}
         ${loading
@@ -820,49 +820,51 @@ export function WidgetWindow({
                 </div>
               </div>`}
       </div>
-
-      ${chatOpen && activeTab && html`<div class="widget-side-chat" role="complementary" aria-label="Widget chat">
-        <div class="widget-chat-tabs" role="tablist" aria-label="Widget chat tabs">
-          ${tabs.map(tab => {
-            const active = tab.tabId === activeTab.tabId;
-            return html`<div key=${tab.tabId} role="tab" aria-selected=${active} tabindex="0"
-              class=${"widget-chat-tab" + (active ? " active" : "")}
-              onClick=${() => setChatState(prev => ({ ...prev, activeTabId: tab.tabId }))}
-              onKeyDown=${e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setChatState(prev => ({ ...prev, activeTabId: tab.tabId })); } }}>
-              <span class="widget-chat-tab-title" title=${tab.title}>${tab.title}</span>
-              ${tabs.length > 1 && html`<button type="button" class="widget-chat-tab-close"
-                aria-label=${"Close " + tab.title} title="Close tab"
-                onClick=${e => closeTab(e, tab.tabId)}>×</button>`}
-            </div>`;
-          })}
-          <button type="button" class="widget-chat-tab-add" aria-label="New chat tab" title="New chat tab"
-            onClick=${addTab}>+</button>
-        </div>
-        <div class="widget-chat-body">
-          <${Chat} key=${activeTab.tabId} window=${"widget:" + slug + ":" + activeTab.tabId}
-            id=${activeTab.chatId} isBot=${true} workspace=${workspaceId}
-            start=${"/api/bots/" + botId + "/chats"}
-            widgetContext=${{ botId, slug, onBeforeAsk: dirty ? save : null }}
-            pollSignal=${chatPollSeq}
-            defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
-            onCreated=${newId => {
-              const tid = activeTab.tabId;
-              setChatState(prev => ({
-                ...prev,
-                tabs: prev.tabs.map(t => t.tabId === tid ? { ...t, chatId: newId } : t),
-              }));
-              if (act && act.registerArtifactChat) act.registerArtifactChat(newId, { botId, kind: "widget", slug, title: title || slug });
-              if (act && act.reload) act.reload();
-            }}
-            onTitle=${(cid, t) => {
-              if (t) setChatState(prev => ({
-                ...prev,
-                tabs: prev.tabs.map(tab => tab.chatId === cid ? { ...tab, title: t } : tab),
-              }));
-            }}
-            onTask=${act && act.showTask} />
-        </div>
-      </div>`}
     </div>
+
+    ${chatOpen && activeTab && html`<div class="widget-side-chat" role="complementary" aria-label="Widget chat">
+      <div class="widget-chat-tabs" role="tablist" aria-label="Widget chat tabs">
+        ${tabs.map(tab => {
+          const active = tab.tabId === activeTab.tabId;
+          return html`<div key=${tab.tabId} role="tab" aria-selected=${active} tabindex="0"
+            class=${"widget-chat-tab" + (active ? " active" : "")}
+            onClick=${() => setChatState(prev => ({ ...prev, activeTabId: tab.tabId }))}
+            onKeyDown=${e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setChatState(prev => ({ ...prev, activeTabId: tab.tabId })); } }}>
+            <span class="widget-chat-tab-title" title=${tab.title}>${tab.title}</span>
+            ${tabs.length > 1 && html`<button type="button" class="widget-chat-tab-close"
+              aria-label=${"Close " + tab.title} title="Close tab"
+              onClick=${e => closeTab(e, tab.tabId)}>×</button>`}
+          </div>`;
+        })}
+        <button type="button" class="widget-chat-tab-add" aria-label="New chat tab" title="New chat tab"
+          onClick=${addTab}>+</button>
+        <button type="button" class="icon head-btn widget-chat-close" aria-label="Close chat" title="Close chat"
+          onClick=${() => setChatState(prev => ({ ...prev, open: false }))}><${CloseIcon} /></button>
+      </div>
+      <div class="widget-chat-body">
+        <${Chat} key=${activeTab.tabId} window=${"widget:" + slug + ":" + activeTab.tabId}
+          id=${activeTab.chatId} isBot=${true} workspace=${workspaceId}
+          start=${"/api/bots/" + botId + "/chats"}
+          widgetContext=${{ botId, slug, onBeforeAsk: dirty ? save : null }}
+          pollSignal=${chatPollSeq}
+          defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
+          onCreated=${newId => {
+            const tid = activeTab.tabId;
+            setChatState(prev => ({
+              ...prev,
+              tabs: prev.tabs.map(t => t.tabId === tid ? { ...t, chatId: newId } : t),
+            }));
+            if (act && act.registerArtifactChat) act.registerArtifactChat(newId, { botId, kind: "widget", slug, title: title || slug });
+            if (act && act.reload) act.reload();
+          }}
+          onTitle=${(cid, t) => {
+            if (t) setChatState(prev => ({
+              ...prev,
+              tabs: prev.tabs.map(tab => tab.chatId === cid ? { ...tab, title: t } : tab),
+            }));
+          }}
+          onTask=${act && act.showTask} />
+      </div>
+    </div>`}
   </div>`;
 }

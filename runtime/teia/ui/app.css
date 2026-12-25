@@ -1349,7 +1349,7 @@ button.g-bot-chip:hover { background:rgba(42, 48, 60, 0.95); border-color:rgba(2
   padding:8px 10px; font:inherit; font-size:13px; line-height:1.4; resize:vertical; outline:none; }
 .fg-create-plan textarea:focus { border-color:var(--running); }
 .fg-create-actions { display:flex; gap:6px; margin-left:auto; }
-.graph-modal-backdrop { position:absolute; inset:0; z-index:40; display:flex; align-items:center; justify-content:center; padding:20px;
+.graph-modal-backdrop { position:absolute; inset:0; z-index:40; display:flex; align-items:center; justify-content:center; padding:12px;
   background:rgba(10, 12, 16, 0.54); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }
 .graph-modal { width:min(940px, 100%); height:min(88vh, 820px); max-height:100%; display:flex; flex-direction:column; overflow:hidden;
   background:color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter:blur(18px) saturate(1.2); -webkit-backdrop-filter:blur(18px) saturate(1.2);
@@ -1360,10 +1360,17 @@ button.g-bot-chip:hover { background:rgba(42, 48, 60, 0.95); border-color:rgba(2
 .graph-modal.graph-modal-files { width:min(860px, 100%); }
 .graph-modal.graph-modal-sketch { width:min(1040px, 100%); height:min(90vh, 840px); transition:width .18s var(--ease-spring); }
 .graph-modal.graph-modal-sketch:has(.sketch-window.with-chat) { width:min(1240px, 95vw); }
-.graph-modal.graph-modal-widget { width:min(1040px, 100%); height:min(90vh, 840px); transition:width .18s var(--ease-spring); }
-.graph-modal.graph-modal-widget:has(.widget-window.with-chat) { width:min(1240px, 95vw); }
-.widget-win { position:relative; display:flex; flex-direction:column; flex:1; min-height:0; height:100%; }
-.widget-workspace { flex:1; min-height:0; display:flex; overflow:hidden; }
+.graph-modal.graph-modal-widget { display:flex; flex-direction:row; align-items:stretch; justify-content:center; gap:14px;
+  background:transparent; border:0; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; overflow:visible;
+  width:min(96vw, 1760px); height:min(94vh, 1120px); max-width:100%; max-height:100%; pointer-events:none;
+  transition:width .18s var(--ease-spring), height .18s var(--ease-spring); }
+.widget-window { position:relative; display:flex; flex-direction:row; align-items:stretch; justify-content:center; gap:14px;
+  width:100%; height:100%; min-width:0; min-height:0; background:transparent; pointer-events:none; }
+.widget-shell { flex:1; min-width:0; min-height:0; max-width:min(1480px, 92vw); display:flex; flex-direction:column;
+  border-radius:16px; border:1px solid rgba(255, 255, 255, 0.12); background:rgba(16, 20, 26, 0.94);
+  backdrop-filter:blur(18px) saturate(1.2); -webkit-backdrop-filter:blur(18px) saturate(1.2);
+  box-shadow:0 24px 70px rgba(0, 0, 0, 0.62); overflow:hidden; pointer-events:auto; }
+.widget-window.with-chat .widget-shell { max-width:none; }
 .widget-main-pane { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:#0f1218; }
 .widget-topbar { flex:none; display:flex; align-items:center; gap:8px; padding:9px 12px;
   border-bottom:1px solid rgba(255, 255, 255, 0.08); background:rgba(24, 27, 32, 0.85); min-width:0; }
@@ -1410,11 +1417,14 @@ button.g-bot-chip:hover { background:rgba(42, 48, 60, 0.95); border-color:rgba(2
   background:#0d1016; color:#dfe6f2; font:12.5px/1.55 var(--mono); tab-size:2; }
 .widget-code-foot { flex:none; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 12px;
   border-top:1px solid rgba(255, 255, 255, 0.08); background:#14171d; color:var(--dim); font-size:11.5px; }
-.widget-side-chat { width:380px; max-width:48%; flex:none; display:flex; flex-direction:column; min-height:0;
-  border-left:1px solid rgba(255, 255, 255, 0.08); background:rgba(16, 19, 24, 0.88); }
+.widget-side-chat { flex:none; width:clamp(350px, 28vw, 440px); min-height:0; display:flex; flex-direction:column;
+  border-radius:16px; border:1px solid rgba(255, 255, 255, 0.12); background:rgba(18, 22, 29, 0.94);
+  backdrop-filter:blur(18px) saturate(1.2); -webkit-backdrop-filter:blur(18px) saturate(1.2);
+  box-shadow:0 24px 70px rgba(0, 0, 0, 0.62); overflow:hidden; margin:0; pointer-events:auto; }
 .widget-chat-tabs { flex:none; display:flex; align-items:center; gap:4px; padding:6px 8px;
   border-bottom:1px solid rgba(255, 255, 255, 0.08); background:rgba(22, 25, 31, 0.9);
   overflow-x:auto; scrollbar-width:none; }
+.widget-chat-close { margin-left:auto; flex:none; }
 .widget-chat-tabs::-webkit-scrollbar { display:none; }
 .widget-chat-tab { display:inline-flex; align-items:center; gap:4px; max-width:140px; min-width:0;
   padding:3px 8px; border-radius:7px; border:1px solid rgba(255, 255, 255, 0.08);
@@ -1545,4 +1555,8 @@ button.g-bot-chip:hover { background:rgba(42, 48, 60, 0.95); border-color:rgba(2
   }
 }
 @media (max-width: 800px) { main { flex-direction:column; } aside, aside.wide { width:auto; height:45%; border-left:0; border-top:1px solid var(--line); }
-  .side { width:auto; max-height:30%; border-right:0; border-bottom:1px solid var(--line); } }
+  .side { width:auto; max-height:30%; border-right:0; border-bottom:1px solid var(--line); }
+  .graph-modal-backdrop { padding:8px; }
+  .widget-window { flex-direction:column; gap:10px; }
+  .widget-shell { max-width:none; }
+  .widget-side-chat { width:100%; height:45%; min-height:220px; } }
