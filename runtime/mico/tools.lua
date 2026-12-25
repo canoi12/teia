@@ -15,6 +15,15 @@ end
 
 function M.get(name) return tools[name] end
 
+function M.unregister(name)
+  if not tools[name] then return false end
+  tools[name] = nil
+  for i, n in ipairs(order) do
+    if n == name then table.remove(order, i); break end
+  end
+  return true
+end
+
 function M.specs(ctx)
   local out = {}
   for _, name in ipairs(order) do

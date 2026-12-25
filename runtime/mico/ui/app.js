@@ -9,6 +9,7 @@ import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
+import { SkillsIcon, SkillsPanel } from "./skills_panel.js";
 import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
@@ -321,6 +322,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       if (opts.engine) body.engine = opts.engine;
       if (opts.model) body.model = opts.model;
       if (opts.notes) body.notes = opts.notes;
+      if (opts.section) body.section = opts.section;
       const r = await api(`/api/bots/${botId}/plans/${slug}/execute`, body);
       await reload();
       setModal(m => m && m.kind === "plan" ? null : m);
@@ -466,7 +468,7 @@ function App() {
   const [focusByWs, setFocusByWs] = useState({});
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
-  const [showUsage, setShowUsage] = useState(false);
+  const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills"
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
   const focusChat = workspace ? focusByWs[workspace.id] || null : null;
@@ -618,8 +620,12 @@ function App() {
         <${SearchIcon} />
         <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
-      <button type="button" class=${showUsage ? "usage-btn active" : "usage-btn"}
-        aria-label="Usage & Quotas" title="Usage & Quotas" onClick=${() => setShowUsage(v => !v)}><${UsageIcon} /></button>
+      <button type="button" class=${sidePanel === "skills" ? "usage-btn active" : "usage-btn"}
+        aria-label="Skills & Tools" title="Skills & Tools"
+        onClick=${() => setSidePanel(v => v === "skills" ? null : "skills")}><${SkillsIcon} /></button>
+      <button type="button" class=${sidePanel === "usage" ? "usage-btn active" : "usage-btn"}
+        aria-label="Usage & Quotas" title="Usage & Quotas"
+        onClick=${() => setSidePanel(v => v === "usage" ? null : "usage")}><${UsageIcon} /></button>
     </header>
     <main>
       ${workspace && mode === "chat" && html`
@@ -646,7 +652,8 @@ function App() {
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onOpen=${setOpen} onFocusChat=${setFocusChat} onChatTitle=${updateChatTitle}
           ask=${act.ask} reload=${act.reload} onProblem=${setProblem} />`}
-      ${showUsage && html`<${UsagePanel} onClose=${() => setShowUsage(false)} />`}
+      ${sidePanel === "usage" && html`<${UsagePanel} onClose=${() => setSidePanel(null)} />`}
+      ${sidePanel === "skills" && html`<${SkillsPanel} onClose=${() => setSidePanel(null)} />`}
     </main>
     <${Palette} open=${paletteOpen} onClose=${() => setPaletteOpen(false)} home=${home} workspace=${workspace} mode=${mode}
       onSwitchMode=${switchMode}
@@ -656,7 +663,8 @@ function App() {
       onSelectWorkspace=${wsId => act.go(wsId)}
       onOpenPlan=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, plan: { bot: botId, slug, title } })}
       onNewPlan=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlan: true })}
-      onOpenUsage=${() => setShowUsage(true)}
+      onOpenUsage=${() => setSidePanel("usage")}
+      onOpenSkills=${() => setSidePanel("skills")}
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }

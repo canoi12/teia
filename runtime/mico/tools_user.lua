@@ -9,12 +9,66 @@ local util = require("mico.util")
 
 local M = {}
 local MAX_TOOLS, MAX_CODE, MAX_DESCRIPTION, MAX_PARAMETERS = 50, 16000, 1000, 4000
+local MAX_SOURCE = 64 * 1024
 local TEST_TIMEOUT = 60
 local TYPES = { string = true, number = true, integer = true, boolean = true, array = true, object = true }
 
 local function root() return config.dir() .. "/tools" end
 
 local function valid_name(name) return type(name) == "string" and #name <= 40 and name:match("^[a-z][a-z0-9_]*$") ~= nil end
+
+local function check_tool_name(name)
+  if type(name) ~= "string" or name == "" or #name > 60 or name:find("%z") or not name:match("^[%w_-]+$") then
+    error("invalid tool name", 0)
+  end
+  return name
+end
+
+local function is_link(dir, name)
+  for _, e in ipairs(core.scandir(dir) or {}) do
+    if e.name == name then return e.type == "link" end
+  end
+  return false
+end
+
+local function confine_tools_root()
+  local conf = config.dir()
+  if is_link(conf, "tools") then return nil, "tools directory is a link" end
+  local base_real = core.realpath(root())
+  if not base_real then return nil, nil end
+  local conf_real = core.realpath(conf)
+  if not conf_real or base_real ~= conf_real .. "/tools" then return nil, "tool path escapes tools directory" end
+  local st = core.stat(base_real)
+  if not st or st.type ~= "dir" then return nil, nil end
+  return base_real, nil
+end
+
+local function confine_tool_dir(name)
+  local base_real, err = confine_tools_root()
+  if err then error(err, 0) end
+  if not base_real then error("tool not found: " .. name, 0) end
+  if is_link(base_real, name) then error("tool path is a link", 0) end
+  local dir = base_real .. "/" .. name
+  local st = core.stat(dir)
+  if not st then error("tool not found: " .. name, 0) end
+  local dir_real = core.realpath(dir)
+  if not dir_real or dir_real ~= dir or st.type ~= "dir" then error("tool path escapes tools directory", 0) end
+  return dir_real
+end
+
+local function read_plain(dir_real, fname)
+  if is_link(dir_real, fname) then error("tool file is a link: " .. fname, 0) end
+  local full = dir_real .. "/" .. fname
+  local st = core.stat(full)
+  if not st then return nil end
+  local real = core.realpath(full)
+  if not real or real ~= full or st.type ~= "file" then error("tool path escapes tools directory", 0) end
+  local f, err = io.open(real, "rb")
+  if not f then error(err, 0) end
+  local s = f:read(MAX_SOURCE) or ""
+  f:close()
+  return util.utf8(s)
+end
 
 -- Checks everything that reaches the model or the core. Raises with a message for the model.
 local function check(spec)
@@ -149,6 +203,59 @@ Example: name "count_matches", parameters {"text":{"type":"string","description"
   end,
 })
 
+function M.list_ui()
+  local base_real = confine_tools_root()
+  if not base_real then return {} end
+  local out = {}
+  for _, e in ipairs(core.scandir(base_real) or {}) do
+    if e.type == "dir" and #e.name <= 60 and e.name:match("^[%w_-]+$") then
+      local dir = base_real .. "/" .. e.name
+      if core.realpath(dir) == dir then
+        local ok, raw = pcall(read_plain, dir, "tool.json")
+        local spec = ok and raw and core.json_decode(raw)
+        if type(spec) == "table" then
+          out[#out + 1] = {
+            name = e.name,
+            description = type(spec.description) == "string" and util.utf8(spec.description) or "",
+            parameters = type(spec.parameters) == "table" and spec.parameters or {},
+          }
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.name < b.name end)
+  while #out > MAX_TOOLS do out[#out] = nil end
+  return out
+end
+
+function M.read_source(name)
+  check_tool_name(name)
+  local dir_real = confine_tool_dir(name)
+  local tj = read_plain(dir_real, "tool.json")
+  local rl = read_plain(dir_real, "run.lua")
+  local tl = read_plain(dir_real, "test.lua")
+  if not tj and not rl and not tl then error("tool not found: " .. name, 0) end
+  return { name = name, tool_json = tj or "", run_lua = rl or "", test_lua = tl or "" }
+end
+
+function M.remove(name)
+  check_tool_name(name)
+  local dir_real = confine_tool_dir(name)
+  for _, f in ipairs({ "tool.json", "run.lua", "test.lua" }) do
+    if is_link(dir_real, f) then error("tool file is a link: " .. f, 0) end
+    local full = dir_real .. "/" .. f
+    if core.stat(full) then
+      local real = core.realpath(full)
+      if not real or real ~= full then error("tool path escapes tools directory", 0) end
+    end
+  end
+  for _, f in ipairs({ "tool.json", "run.lua", "test.lua" }) do os.remove(dir_real .. "/" .. f) end
+  local gone = os.remove(dir_real)
+  local cur = tools.get(name)
+  if cur and cur.user then tools.unregister(name) end
+  return { ok = true, name = name, left_files = not gone }
+end
+
 -- `mico tools`, `mico tools show <name>`, `mico tools remove <name>`
 function M.command(args)
   local action, name = args[2], args[3]
@@ -167,10 +274,9 @@ function M.command(args)
     return
   end
   commit("Before removing " .. name) -- keeps edits made by hand
-  for _, f in ipairs({ "tool.json", "run.lua", "test.lua" }) do os.remove(dir .. "/" .. f) end
-  local gone = os.remove(dir)
+  local res = M.remove(name)
   print("removed " .. name .. (commit("Remove " .. name) and "; it is still in the git history of " .. root() or ""))
-  if not gone then print("other files were left in " .. dir) end
+  if res.left_files then print("other files were left in " .. dir) end
 end
 
 return M

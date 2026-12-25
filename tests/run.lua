@@ -1613,6 +1613,53 @@ test("bots: save_plan tool registration, execution, and prompt isolation", funct
   if not ok then error(err, 0) end
 end)
 
+test("bots: plan_progress checklist parsing", function()
+  local bots = require("mico.bots")
+
+  -- Empty / nil / no checkboxes.
+  local p0 = bots.plan_progress("")
+  eq(p0.total, 0); eq(p0.done, 0); eq(p0.current_section, nil)
+  local p_nil = bots.plan_progress(nil)
+  eq(p_nil.total, 0); eq(p_nil.done, 0); eq(p_nil.current_section, nil)
+  local p_plain = bots.plan_progress("# Title\n\n## Goal\n- Plain bullet\n1. Numbered\n")
+  eq(p_plain.total, 0); eq(p_plain.done, 0); eq(p_plain.current_section, nil)
+
+  -- Mixed checked/unchecked, bullet markers (-, *, +), upper/lowercase X, fenced blocks ignored.
+  local md = table.concat({
+    "# Plan",
+    "",
+    "## 1. Setup",
+    "- [x] Create schema",
+    "* [X] Add parser",
+    "",
+    "```markdown",
+    "## Fake Section",
+    "- [ ] Ignored inside backtick fence",
+    "- [x] Also ignored",
+    "```",
+    "",
+    "~~~",
+    "- [ ] Ignored inside tilde fence",
+    "~~~",
+    "",
+    "## 2. UI",
+    "  + [ ] Add checkbox",
+    "- [x] Style pill",
+    "",
+    "## 3. Tests",
+    "- [ ] Run ctest",
+  }, "\n")
+  local pm = bots.plan_progress(md)
+  eq(pm.total, 5)
+  eq(pm.done, 3)
+  eq(pm.current_section, "2. UI")
+
+  -- All done: current_section is nil.
+  local done_md = "## 1. Setup\n- [x] One\n- [X] Two\n"
+  local pd = bots.plan_progress(done_md)
+  eq(pd.total, 2); eq(pd.done, 2); eq(pd.current_section, nil)
+end)
+
 test("diff: unified, context, and truncation", function()
   local diff = require("mico.diff")
   eq(diff.unified("a\nb\n", "a\nb\n", "f.txt"), "")
@@ -2034,8 +2081,133 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     for _, s in ipairs(list2) do
       assert(s.path ~= "escape.md" and s.path ~= "dangling.md", s.path)
     end
+
+    -- 5. read_info, save, remove (reset built-in override & delete custom), and save/remove security
+    local info_plan = skills.read_info("planning/SKILL.md")
+    eq(info_plan.path, "planning/SKILL.md"); eq(info_plan.builtin, true); eq(info_plan.overridden, false)
+    local info_orch = skills.read_info("orchestration/SKILL.md")
+    eq(info_orch.builtin, true); eq(info_orch.overridden, true)
+    local info_cust = skills.read_info("custom.md")
+    eq(info_cust.builtin, false); eq(info_cust.overridden, false)
+
+    local sv1 = skills.save("planning/SKILL.md", "---\nname: planning\ndescription: Custom planning.\n---\n# Custom Plan\n")
+    eq(sv1.ok, true); eq(sv1.path, "planning/SKILL.md")
+    local info_plan2 = skills.read_info("planning/SKILL.md")
+    eq(info_plan2.builtin, true); eq(info_plan2.overridden, true)
+    assert(info_plan2.text:find("# Custom Plan", 1, true))
+    local list_after_save = skills.list()
+    local p_entry
+    for _, s in ipairs(list_after_save) do if s.path == "planning/SKILL.md" then p_entry = s end end
+    eq(p_entry.builtin, false); eq(p_entry.overridden, true)
+
+    local sv2 = skills.save("fresh-skill/SKILL.md", "---\nname: fresh-skill\ndescription: Fresh.\n---\n# Fresh\n")
+    eq(sv2.ok, true)
+    assert(skills.read("fresh-skill/SKILL.md"):find("# Fresh", 1, true))
+
+    local rm1 = skills.remove("planning/SKILL.md")
+    eq(rm1.ok, true); eq(rm1.reset_to_builtin, true)
+    eq(core.stat(conf .. "/skills/planning"), nil)
+    local info_plan3 = skills.read_info("planning/SKILL.md")
+    eq(info_plan3.builtin, true); eq(info_plan3.overridden, false)
+    assert(info_plan3.text:find("## 1. Goal & Scope", 1, true))
+
+    local rm2 = skills.remove("fresh-skill/SKILL.md")
+    eq(rm2.ok, true); eq(rm2.reset_to_builtin, false)
+    eq(core.stat(conf .. "/skills/fresh-skill"), nil)
+
+    for _, bad in ipairs({
+      "../evil.md", "/tmp/evil.md", "a/b/SKILL.md", "a/other.md", ".hidden.md",
+      "bad\0.md", string.rep("a", 78) .. ".md", "escape.md", "escape-dir/SKILL.md", "dangling.md",
+    }) do
+      eq(pcall(skills.save, bad, "x"), false, "save must refuse: " .. bad)
+      eq(pcall(skills.remove, bad), false, "remove must refuse: " .. bad)
+    end
+    eq(pcall(skills.save, "ok.md", string.rep("a", 64 * 1024 + 1)), false, "save enforces 64KB cap")
+    eq(pcall(skills.save, "ok.md", "a\0b"), false, "save refuses NUL bytes")
+    eq(pcall(skills.remove, "missing.md"), false, "remove missing fails")
+
+    -- Symlinked skills/ directory must be refused
+    assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/skills-sym")))
+    local sym_conf = tmp .. "/symconf"
+    assert(core.mkdir(sym_conf))
+    assert(os.execute(("ln -s %q %q"):format(outside, sym_conf .. "/skills")))
+    config.dir = function() return sym_conf end
+    eq(pcall(skills.save, "x.md", "x"), false, "save refuses symlinked skills dir")
+    eq(pcall(skills.remove, "x.md"), false, "remove refuses symlinked skills dir")
+    config.dir = function() return conf end
   end, debug.traceback)
 
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("tools_user: list_ui, read_source, remove, and symlink security", function()
+  local config = require("mico.config")
+  local tools = require("mico.tools")
+  local tools_user = require("mico.tools_user")
+  local util = require("mico.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-tools-" .. util.random_hex()
+  local conf = tmp .. "/conf"
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(conf .. "/tools/my_tool"))
+  assert(core.mkdir(outside))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local marker = tmp .. "/executed.txt"
+    util.write_file(conf .. "/tools/my_tool/tool.json", core.json_encode({
+      description = "Sample user tool",
+      parameters = { q = { type = "string", description = "query" } },
+      required = { "q" },
+    }))
+    util.write_file(conf .. "/tools/my_tool/run.lua", ("io.open(%q, 'w'):write('ran')\nreturn args.q\n"):format(marker))
+    util.write_file(conf .. "/tools/my_tool/test.lua", ("io.open(%q, 'w'):write('ran')\nassert(tool({q='a'})=='a')\n"):format(marker))
+
+    tools_user.load_all(function(w) error("unexpected warn: " .. w) end)
+    assert(tools.get("my_tool") and tools.get("my_tool").user, "tool loaded")
+    eq(core.stat(marker), nil, "load_all must not execute run.lua/test.lua")
+
+    local listed = tools_user.list_ui()
+    eq(#listed, 1)
+    eq(listed[1].name, "my_tool")
+    eq(listed[1].description, "Sample user tool")
+    eq(listed[1].parameters.q.type, "string")
+
+    local src = tools_user.read_source("my_tool")
+    eq(src.name, "my_tool")
+    assert(src.tool_json:find("Sample user tool", 1, true))
+    assert(src.run_lua:find("return args.q", 1, true))
+    assert(src.test_lua:find("assert%(tool"))
+    eq(core.stat(marker), nil, "read_source/list_ui must never execute run.lua/test.lua")
+
+    -- Security: traversal, missing, symlinks
+    util.write_file(outside .. "/secret.lua", "return 'secret'\n")
+    assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/tools/sym_tool")))
+    assert(core.mkdir(conf .. "/tools/bad_file_tool"))
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.lua", conf .. "/tools/bad_file_tool/run.lua")))
+    for _, bad in ipairs({ "../x", "a/b", ".git", "missing", "sym_tool", "bad_file_tool" }) do
+      eq(pcall(tools_user.read_source, bad), false, "read_source refuses: " .. bad)
+      eq(pcall(tools_user.remove, bad), false, "remove refuses: " .. bad)
+    end
+
+    local rm_res = tools_user.remove("my_tool")
+    eq(rm_res.ok, true)
+    eq(core.stat(conf .. "/tools/my_tool"), nil)
+    eq(tools.get("my_tool"), nil, "remove unregisters loaded user tool")
+    eq(#tools_user.list_ui(), 0)
+  end, debug.traceback)
+
+  tools.unregister("my_tool")
   config.dir = orig_dir
   rm(tmp)
   if not ok then error(err, 0) end
@@ -2226,6 +2398,238 @@ test("agent.prune_messages: non-destructive pruning of old large tool outputs", 
   for i = 5, 10 do
     eq(pruned[i].content, orig[i].content)
   end
+end)
+
+test("search.build_fts_query: sanitizes operators and punctuation", function()
+  local search = require("mico.search")
+  local and_q, or_q = search.build_fts_query("foo-bar: (baz) NOT *")
+  eq(and_q, '"foo" AND "bar" AND "baz" AND "NOT"')
+  eq(or_q, '"foo" OR "bar" OR "baz" OR "NOT"')
+
+  local q1, q1_or = search.build_fts_query('alpha "NEAR/2" + AND OR')
+  eq(q1, '"alpha" AND "NEAR" AND "AND" AND "OR"')
+  eq(q1_or, '"alpha" OR "NEAR" OR "AND" OR "OR"')
+
+  local single, single_or = search.build_fts_query("x single !")
+  eq(single, '"single"')
+  eq(single_or, nil)
+
+  eq(search.build_fts_query("a b !@#"), nil)
+  eq(search.build_fts_query(""), nil)
+  eq(search.build_fts_query(nil), nil)
+
+  local many = search.build_fts_query("t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13 t14")
+  local count_terms = 0
+  for _ in many:gmatch('"%w+"') do count_terms = count_terms + 1 end
+  eq(count_terms, 12)
+end)
+
+test("search.search_roots: ranking, chunking, filters, symlinks, and cache", function()
+  local search = require("mico.search")
+  local util = require("mico.util")
+  search.clear_cache()
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-search-" .. util.random_hex()
+  local root1, root2, outside = tmp .. "/r1", tmp .. "/r2", tmp .. "/outside"
+  assert(core.mkdir(root1 .. "/src"))
+  assert(core.mkdir(root1 .. "/.git"))
+  assert(core.mkdir(root1 .. "/node_modules/pkg"))
+  assert(core.mkdir(root2))
+  assert(core.mkdir(outside))
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    -- Markdown with fenced code block and distinct heading sections
+    local md = {
+      "# Overview",
+      "Intro paragraph.",
+      "```lua",
+      "# fake heading inside fence",
+      "local ignore_me = true",
+      "```",
+      "## OAuth Session Exchange",
+      "Token exchange exchanges an authorization code for oauth access tokens.",
+      "OAuth token refresh and session rotation happen here.",
+      "## Other Section",
+      "Unrelated notes about builds.",
+    }
+    util.write_file(root1 .. "/guide.md", table.concat(md, "\n") .. "\n")
+
+    -- Lua file > 50 lines to verify 50-line chunking with 10-line overlap
+    local lua_lines = {}
+    for i = 1, 65 do lua_lines[i] = ("local line_%d = %d"):format(i, i) end
+    lua_lines[55] = "-- secondary oauth helper"
+    util.write_file(root1 .. "/src/auth.lua", table.concat(lua_lines, "\n") .. "\n")
+
+    -- Skipped entries: .git, node_modules, dotfile, binary, oversized, outside symlinks
+    util.write_file(root1 .. "/.git/HEAD", "oauth token secret\n")
+    util.write_file(root1 .. "/node_modules/pkg/index.js", "oauth token noise\n")
+    util.write_file(root1 .. "/.hidden.md", "oauth token hidden\n")
+    util.write_file(root1 .. "/bin.dat", "oauth\0binary\0payload")
+    util.write_file(root1 .. "/huge.txt", ("oauth token\n"):rep(30000))
+    util.write_file(outside .. "/secret.lua", "oauth token outside leak\n")
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.lua", root1 .. "/leak.lua")))
+    assert(os.execute(("ln -s %q %q"):format(outside, root1 .. "/leak_dir")))
+
+    -- Second root for multi-root prefixing and OR fallback
+    util.write_file(root2 .. "/notes.md", "# Session\nFallback hit for session only.\n")
+
+    -- Long markdown section (> 80 lines) sub-splits into ~60-line windows
+    local long_md = { "# Long Guide" }
+    for i = 2, 95 do long_md[i] = ("Detail line %d"):format(i) end
+    long_md[75] = "Detail line 75 LongSectionZirconia"
+    util.write_file(root1 .. "/long.md", table.concat(long_md, "\n") .. "\n")
+
+    local hits = search.search_roots({ { name = "proj", path = root1 } }, "oauth-token: (exchange) NOT *")
+    assert(#hits >= 1, "expected at least 1 hit")
+    eq(hits[1].path, "guide.md")
+    eq(hits[1].start_line, 7)
+    eq(hits[1].end_line, 9)
+    assert(hits[1].snippet:find("»", 1, true), hits[1].snippet)
+    for _, h in ipairs(hits) do
+      assert(not h.path:find(".git", 1, true), h.path)
+      assert(not h.path:find("node_modules", 1, true), h.path)
+      assert(not h.path:find("hidden", 1, true), h.path)
+      assert(not h.path:find("bin.dat", 1, true), h.path)
+      assert(not h.path:find("huge.txt", 1, true), h.path)
+      assert(not h.path:find("leak", 1, true), h.path)
+    end
+
+    local lua_hits = search.search_roots({ { name = "proj", path = root1 } }, "secondary oauth helper")
+    assert(#lua_hits >= 1)
+    eq(lua_hits[1].path, "src/auth.lua")
+    eq(lua_hits[1].start_line, 41)
+    eq(lua_hits[1].end_line, 65)
+
+    local long_hits = search.search_roots({ { name = "proj", path = root1 } }, "LongSectionZirconia")
+    eq(#long_hits, 1)
+    eq(long_hits[1].path, "long.md")
+    eq(long_hits[1].start_line, 61)
+    eq(long_hits[1].end_line, 95)
+
+    local multi = search.search_roots({
+      { name = "alpha", path = root1 },
+      { name = "beta", path = root2 },
+    }, "oauth session", { limit = 10 })
+    assert(#multi >= 2)
+    eq(multi[1].path, "alpha/guide.md")
+    local saw_beta = false
+    for _, h in ipairs(multi) do if h.path == "beta/notes.md" then saw_beta = true end end
+    assert(saw_beta, "expected OR fallback hit from beta/notes.md")
+
+    -- Cache refresh picks up new files
+    util.write_file(root1 .. "/fresh.md", "# BrandNew\nUniqueZirconiaMarker here.\n")
+    eq(#search.search_roots({ { name = "proj", path = root1 } }, "UniqueZirconiaMarker"), 0)
+    local refreshed = search.search_roots({ { name = "proj", path = root1 } }, "UniqueZirconiaMarker", { refresh = true })
+    eq(#refreshed, 1)
+    eq(refreshed[1].path, "fresh.md")
+
+    local formatted = search.format(hits, "oauth exchange")
+    assert(formatted:find("1. guide.md:7-9\n   ", 1, true), formatted)
+    eq(search.format({}, "nothing"), "no matches for nothing")
+  end, debug.traceback)
+
+  search.clear_cache()
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("search_knowledge tool: project and bot scopes and confinement", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local search = require("mico.search")
+  local tools = require("mico.tools")
+  local util = require("mico.util")
+  require("mico.tools_search")
+  search.clear_cache()
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-search-tool-" .. util.random_hex()
+  local proj, outside = tmp .. "/proj", tmp .. "/outside"
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(proj))
+  assert(core.mkdir(outside))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    util.write_file(proj .. "/engine.lua", "local function calibrate_flux() return 42 end\n")
+    util.write_file(outside .. "/secret.md", "# Secret\ncalibrate_flux outside_leak_token\n")
+
+    local proj_ctx = { cwd = proj, turn = Turn.new(), approve = function() return false end }
+    local p_out, p_ok = tools.call("search_knowledge", core.json_encode({ query = "calibrate_flux", scope = "code" }), proj_ctx)
+    eq(p_ok, true)
+    assert(p_out:find("engine.lua:1-1", 1, true), p_out)
+    assert(not p_out:find("outside_leak_token", 1, true), p_out)
+
+    local bad_out, bad_ok = tools.call("search_knowledge", core.json_encode({ query = "calibrate_flux", scope = "bot" }), proj_ctx)
+    eq(bad_ok, false)
+    assert(bad_out:find("only available in bot conversations", 1, true), bad_out)
+
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "SearchBot")
+    local bot = store.bot(bid)
+    local bdir = bots.dir(bot)
+    assert(core.mkdir(bdir .. "/docs"))
+    assert(core.mkdir(bdir .. "/history"))
+    assert(core.mkdir(bdir .. "/skills/custom"))
+    util.write_file(bdir .. "/memory.md", "- Remember calibrate_flux baseline 42\n")
+    util.write_file(bdir .. "/docs/arch.md", "# Flux Architecture\nDesign notes for calibrate_flux.\n")
+    util.write_file(bdir .. "/history/2026-01.md", "## Archived\nHistorical calibrate_flux incident.\n")
+    util.write_file(bdir .. "/skills/custom/SKILL.md", "# Calibration\nSteps for calibrate_flux.\n")
+    -- Symlink escaping bots.dir(bot) must be refused/skipped
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.md", bdir .. "/docs/escape.md")))
+
+    local real_proj = assert(core.realpath(proj))
+    local pid = store.add_project(real_proj)
+    store.place_project(pid, ws)
+    store.link_bot(bid, pid, true)
+
+    local bot_ctx = {
+      bot = bot,
+      home = bdir,
+      roots = function() return bots.roots(bot) end,
+      turn = Turn.new(),
+      approve = function() return false end,
+    }
+
+    local b_out, b_ok = tools.call("search_knowledge", core.json_encode({ query = "calibrate_flux", scope = "bot" }), bot_ctx)
+    eq(b_ok, true)
+    assert(b_out:find("@me/docs/arch.md", 1, true), b_out)
+    assert(b_out:find("@me/history/2026-01.md", 1, true), b_out)
+    assert(not b_out:find("engine.lua", 1, true), b_out)
+    assert(not b_out:find("escape.md", 1, true), b_out)
+    assert(not b_out:find("outside_leak_token", 1, true), b_out)
+
+    local a_out, a_ok = tools.call("search_knowledge", core.json_encode({ query = "calibrate_flux", scope = "all", limit = 10 }), bot_ctx)
+    eq(a_ok, true)
+    assert(a_out:find("engine.lua", 1, true), a_out)
+    assert(a_out:find("@me/docs/arch.md", 1, true), a_out)
+    assert(a_out:find("@me/history/2026-01.md", 1, true), a_out)
+    assert(not a_out:find("outside_leak_token", 1, true), a_out)
+
+    local c_out, c_ok = tools.call("search_knowledge", core.json_encode({ query = "calibrate_flux", scope = "code" }), bot_ctx)
+    eq(c_ok, true)
+    assert(c_out:find("engine.lua", 1, true), c_out)
+    assert(not c_out:find("@me/", 1, true), c_out)
+  end, debug.traceback)
+
+  search.clear_cache()
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
 end)
 
 print(count .. " tests ok")

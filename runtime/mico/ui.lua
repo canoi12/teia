@@ -1,7 +1,9 @@
 -- `mico ui`: the web page, on the loopback interface. Routes and access checks.
 local core = require("mico.core")
 local files_api = require("mico.files_api")
+local skills = require("mico.skills")
 local store = require("mico.store")
+local tools_user = require("mico.tools_user")
 local util = require("mico.util")
 local webchat = require("mico.webchat")
 local worker = require("mico.worker")
@@ -15,8 +17,8 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js", ["/skills_panel.js"] = "skills_panel.js",
+  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -124,6 +126,17 @@ local function parse_query(qs)
   return q
 end
 
+local function call_api(fn, ...)
+  local ok, res = pcall(fn, ...)
+  if ok then return res end
+  if type(res) == "table" then error(res, 0) end
+  local msg = tostring(res)
+  local status = (msg:find("no such", 1, true) or msg:find("not found", 1, true)) and 404
+    or (msg:find("is a link", 1, true) or msg:find("escape", 1, true)) and 403
+    or 400
+  error({ status = status, message = msg }, 0)
+end
+
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
@@ -169,6 +182,18 @@ local GET = {
     local q = parse_query(qs)
     return files_api.read(q.scope, q.id, q.cwd, q.path)
   end },
+  { "^/api/skills$", function() return { skills = core.json_array(skills.list()) } end },
+  { "^/api/skills/read$", function() return call_api(skills.read_info, nil) end },
+  { "^/api/skills/read%?(.*)$", function(_, qs)
+    local q = parse_query(qs)
+    return call_api(skills.read_info, q.path)
+  end },
+  { "^/api/tools$", function() return { tools = core.json_array(tools_user.list_ui()) } end },
+  { "^/api/tools/read$", function() return call_api(tools_user.read_source, nil) end },
+  { "^/api/tools/read%?(.*)$", function(_, qs)
+    local q = parse_query(qs)
+    return call_api(tools_user.read_source, q.name)
+  end },
 }
 local new_code -- set by M.start
 local POST = {
@@ -204,6 +229,9 @@ local POST = {
   { "^/api/fs/write$", function(b)
     return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)
   end },
+  { "^/api/skills/save$", function(b) return call_api(skills.save, b.path, b.text) end },
+  { "^/api/skills/remove$", function(b) return call_api(skills.remove, b.path) end },
+  { "^/api/tools/remove$", function(b) return call_api(tools_user.remove, b.name) end },
 }
 
 local function route(routes, path, body)

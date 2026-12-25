@@ -996,15 +996,36 @@ try:
         # 6. Execute plan.
         check(req("/api/bots/%d/plans/missing/execute" % bid, {})[0] == 404, "execute missing plan returns 404")
         check(req("/api/bots/%d/plans/api-cleanup/execute" % bid, {"notes": 123})[0] == 400, "execute notes must be string")
+        check(req("/api/bots/%d/plans/api-cleanup/execute" % bid, {"section": 123})[0] == 400, "execute section must be string")
         st_e, e_res = req("/api/bots/%d/plans/api-cleanup/execute" % bid, {"notes": "Focus on tests first."})
         check(st_e == 200 and e_res["slug"] == "api-cleanup" and e_res["title"] == "Updated Plan" and e_res["chat_id"], e_res)
         ev = finish(e_res["chat_id"])
         exec_prompt = ev["items"][0]["text"]
         check(ev["bot"] == bid and "Updated goal." in exec_prompt and "Focus on tests first." in exec_prompt
-              and "delegate" in exec_prompt, ev["items"])
+              and "delegate" in exec_prompt and "save_plan" in exec_prompt, ev["items"])
         home_runs = req("/api/home")[1]["plan_runs"]
         check(any(r["bot"] == bid and r["slug"] == "api-cleanup" and r["title"] == "Updated Plan"
                   and r["chat_id"] == e_res["chat_id"] and r["busy"] is False for r in home_runs), home_runs)
+
+        checklist_md = (
+            "# Updated Plan\n\n"
+            "## 1. Backend\n"
+            "- [x] Add progress parser\n\n"
+            "## 2. UI\n"
+            "- [x] Render progress pill\n"
+            "- [ ] Wire section Run button\n"
+        )
+        check(req("/api/bots/%d/plans/api-cleanup" % bid, {"text": checklist_md})[0] == 200, "save checklist plan")
+        st_es, es_res = req("/api/bots/%d/plans/api-cleanup/execute" % bid, {"section": "2. UI"})
+        check(st_es == 200 and es_res["slug"] == "api-cleanup" and es_res["section"] == "2. UI" and es_res["chat_id"], es_res)
+        evs = finish(es_res["chat_id"])
+        sec_prompt = evs["items"][0]["text"]
+        check(evs["bot"] == bid and 'Execute ONLY section "2. UI"' in sec_prompt and "save_plan" in sec_prompt, evs["items"])
+        home_runs2 = req("/api/home")[1]["plan_runs"]
+        sec_run = next((r for r in home_runs2 if r["bot"] == bid and r["slug"] == "api-cleanup"), None)
+        check(sec_run is not None and sec_run["chat_id"] == es_res["chat_id"]
+              and sec_run["section"] == "2. UI"
+              and sec_run["progress"] == {"total": 3, "done": 2, "current_section": "2. UI"}, home_runs2)
 
         # 7. Remove plan.
         check(req("/api/bots/%d/plans/api-cleanup/remove" % bid, {})[0] == 200, "remove plan")
@@ -1064,6 +1085,67 @@ try:
         check(req("/api/fs/read?scope=project&id=1&path=ext-sym.txt")[0] == 403, "symlink escape read refused")
         check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "ext-sym.txt", "text": "x"})[0] == 403, "symlink write refused")
         check(req("/api/fs/tree?scope=bogus&id=1")[0] == 400, "invalid scope")
+
+    @test
+    def skills_and_tools_api():
+        q = urllib.parse.quote
+        # Auth checks: 403 without token
+        check(req("/api/skills", headers={"X-Mico-Token": None})[0] == 403, "skills requires token")
+        check(req("/api/skills/read?path=planning/SKILL.md", headers={"X-Mico-Token": None})[0] == 403, "skills read requires token")
+        check(req("/api/skills/save", {"path": "x.md", "text": "x"}, {"X-Mico-Token": None})[0] == 403, "skills save requires token")
+        check(req("/api/skills/remove", {"path": "x.md"}, {"X-Mico-Token": None})[0] == 403, "skills remove requires token")
+        check(req("/api/tools", headers={"X-Mico-Token": None})[0] == 403, "tools requires token")
+        check(req("/api/tools/read?name=x", headers={"X-Mico-Token": None})[0] == 403, "tools read requires token")
+        check(req("/api/tools/remove", {"name": "x"}, {"X-Mico-Token": None})[0] == 403, "tools remove requires token")
+
+        # Skills CRUD
+        st, sl = req("/api/skills")
+        check(st == 200 and any(s["path"] == "planning/SKILL.md" and s["builtin"] for s in sl["skills"]), sl)
+        check(req("/api/skills/read?path=missing.md")[0] == 404, "missing skill returns 404")
+
+        st, sr = req("/api/skills/read?path=" + q("planning/SKILL.md"))
+        check(st == 200 and sr["builtin"] is True and sr["overridden"] is False and "save_plan" in sr["text"], sr)
+
+        # Save override + custom skill
+        st, sv = req("/api/skills/save", {"path": "planning/SKILL.md", "text": "---\nname: planning\ndescription: Custom.\n---\n# Override\n"})
+        check(st == 200 and sv == {"ok": True, "path": "planning/SKILL.md"}, sv)
+        st, sr2 = req("/api/skills/read?path=" + q("planning/SKILL.md"))
+        check(st == 200 and sr2["builtin"] is True and sr2["overridden"] is True and "# Override" in sr2["text"], sr2)
+
+        st, svc = req("/api/skills/save", {"path": "team-review/SKILL.md", "text": "---\nname: team-review\ndescription: Review.\n---\n# Review\n"})
+        check(st == 200 and svc == {"ok": True, "path": "team-review/SKILL.md"}, svc)
+        check(any(s["path"] == "team-review/SKILL.md" and not s["builtin"] and not s["overridden"] for s in req("/api/skills")[1]["skills"]), "custom listed")
+
+        # Remove resets built-in override and deletes custom skill
+        st, rm1 = req("/api/skills/remove", {"path": "planning/SKILL.md"})
+        check(st == 200 and rm1 == {"ok": True, "path": "planning/SKILL.md", "reset_to_builtin": True}, rm1)
+        check(req("/api/skills/read?path=" + q("planning/SKILL.md"))[1]["overridden"] is False, "reset to builtin")
+
+        st, rm2 = req("/api/skills/remove", {"path": "team-review/SKILL.md"})
+        check(st == 200 and rm2 == {"ok": True, "path": "team-review/SKILL.md", "reset_to_builtin": False}, rm2)
+        check(req("/api/skills/read?path=" + q("team-review/SKILL.md"))[0] == 404, "custom removed")
+
+        # Traversal refusal
+        for bad in ("../config.lua", "/etc/passwd", "a/b/SKILL.md", ".hidden.md"):
+            check(req("/api/skills/save", {"path": bad, "text": "x"})[0] == 400, "save refuses " + bad)
+            check(req("/api/skills/remove", {"path": bad})[0] == 400, "remove refuses " + bad)
+
+        # Tools listing / read / remove
+        st, tl = req("/api/tools")
+        check(st == 200 and tl == {"tools": []}, tl)
+        tdir = T.name + "/conf/tools/demo_tool"
+        os.makedirs(tdir, exist_ok=True)
+        put(tdir + "/tool.json", json.dumps({"description": "Demo tool", "parameters": {"x": {"type": "string"}}, "required": ["x"]}))
+        put(tdir + "/run.lua", "return args.x\n")
+        put(tdir + "/test.lua", "assert(tool({x='ok'}) == 'ok')\n")
+        st, tl2 = req("/api/tools")
+        check(st == 200 and len(tl2["tools"]) == 1 and tl2["tools"][0]["name"] == "demo_tool", tl2)
+        st, tr = req("/api/tools/read?name=demo_tool")
+        check(st == 200 and tr["name"] == "demo_tool" and "return args.x" in tr["run_lua"] and "Demo tool" in tr["tool_json"], tr)
+        check(req("/api/tools/read?name=nope")[0] == 404, "missing tool returns 404")
+        st, trm = req("/api/tools/remove", {"name": "demo_tool"})
+        check(st == 200 and trm["ok"] is True and not os.path.exists(tdir), trm)
+        check(req("/api/tools")[1] == {"tools": []}, "tools empty after remove")
 
     @test
     def ctrl_c_stops_the_workers():

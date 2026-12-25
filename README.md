@@ -31,7 +31,10 @@ In the chat, `/model provider/model` switches models mid-conversation and keeps 
 | Tool | What it does |
 |---|---|
 | `read_file`, `list_dir`, `find_files`, `search_text` | Direct reading by mico |
-| `delegate` | Up to 8 parallel tasks for claude, opencode, codex, pi, agy or hermes |
+| `outline_file` | Lists functions, classes, types, or headings with line numbers before reading large files |
+| `search_knowledge` | BM25 full-text search (SQLite FTS5) across project files and bot `@me/` knowledge |
+| `edit_file`, `write_file`, `run_command` | Direct file edits (with diff preview), file writes, and shell commands after approval |
+| `delegate` | Up to 8 parallel tasks for `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes` |
 | `read_task` | Answer, diff, raw output events, or status of a delegated task |
 | `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
 | `cancel_task` | Cancels a running or queued delegated task by id |
@@ -41,10 +44,10 @@ In the chat, `/model provider/model` switches models mid-conversation and keeps 
 | `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
 | `save_tool` | The model turns a script into a tool of its own, kept for future conversations |
 
-The chat asks for approval before delegating an edit, working or reading outside the project, or
-reading a file that looks secret (`.env`, keys, credentials). Without a terminal, the answer is no.
-This covers mico's own tools; a delegated agent follows its own CLI's rules. Whatever mico reads is
-sent to the configured provider.
+The chat asks for approval before editing or writing files, running commands, delegating an edit,
+working or reading outside the project, or reading a file that looks secret (`.env`, keys,
+credentials). Without a terminal, the answer is no. This covers mico's own tools; a delegated agent
+follows its own CLI's rules. Whatever mico reads is sent to the configured provider.
 
 Ctrl-C interrupts the turn and its workers. Use `/compact [focus]` in `mico chat` (or the **Compact**
 button next to the context badge in the web chat) to summarize the conversation and free context,
@@ -86,6 +89,7 @@ config.lua            return { model = "ollama/qwen3:8b", max_parallel = 4 }
 secrets.env           optional NAME=value API keys (fallback when unset; never passed to agents)
 providers/<name>.lua
 agents/<name>.lua
+skills/<name>/SKILL.md global skills (overrides/additions over built-ins, available as `@skills/...`)
 tools/<name>/          written by mico; see "Self-made tools"
 ```
 
@@ -202,9 +206,10 @@ mico open               # in the directory of a project
   project can be in several. A bot lives in one. Removing a workspace, or taking a project out of one,
   keeps conversations, tasks and files: the conversations then show wherever their project is, like those
   of `mico chat`, until one workspace uses them.
-- **Projects:** a project is a directory with conversations. Add it from the page, or with
-  `mico open [dir]`, which puts it in the first workspace if it is in none. Agents and file rules use the
-  directory of the conversation.
+- **Projects & Worktrees:** a project is a directory with conversations. Add it from the page, or with
+  `mico open [dir]`, which puts it in the first workspace if it is in none. Git worktrees under a
+  project can be browsed, selected for new conversations, and inspected in the built-in file explorer.
+  Agents and file rules use the directory of the conversation.
 - **Bots:** orchestrators with their own model, soul (who they are and how they work, written by you) and
   memory. Drag the dot of a bot to a project to let it work there; a bot can use several projects and
   reaches only those. The agents it starts there follow the limits of their own command line. Cutting the
@@ -218,21 +223,31 @@ mico open               # in the directory of a project
   the bot reads both only when needed. The bot adds documents by itself. It asks you before changing its
   memory, saving a skill, replacing a file or deleting one. The panel of the bot shows these files and
   can delete them.
+- **Plans:** bots write structured Markdown plans in `@me/docs/plans/<slug>.md` (and read `SOUL.md` /
+  `MEMORY.md` in floating or modal doc windows). Plans support interactive task checkboxes, inline
+  section or excerpt revision, and live execution tracking with section targeting.
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
-  with Allow and Deny. New project chats can also run directly against an ACP-capable agent (`agy`,
-  `opencode`, `hermes`) via its own model and session with live tool calls and permission prompts.
-  Several conversations can work at once; a button at the top leads to the ones waiting for an answer.
-  Do not use one conversation here and in the terminal at the same moment.
+  with Allow and Deny. New project or bot chats can also run directly against an ACP-capable agent
+  (`agy`, `opencode`, `hermes`) via its own model and persistent session with live tool calls and
+  permission prompts. Several conversations can work at once; a button at the top leads to the ones
+  waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
+- **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
+  global skills (`~/.config/mico/skills/`) and inspect or delete self-made tools. Projects, worktrees,
+  and bot directories share a reusable file explorer (tree or icon grid with syntax-highlighted
+  viewer/editor).
 - **Usage:** click **Usage** in the top bar to open the Usage & Quota panel, showing live agent and
   provider quotas (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local
   usage tracked by `mico.db` across `5h`, `24h`, `7d`, and `All` windows, with 3-minute caching and
   manual refresh.
-- **Sidebar:** the workspaces, with the bots, projects and conversations of the current one, and which are
-  working or waiting for you.
-- **Canvas:** each project of the workspace is a board that holds its conversations as windows, and each conversation is
-  linked to the tasks it started. Move things by their title, resize a window by its corner, minimize or
-  close it (the conversation is kept). Drag the background to pan and use the wheel to zoom. Positions
-  are saved in the database; "tidy up" arranges everything again.
+- **Sidebar & Palette:** the sidebar lists workspaces, bots, projects, git worktrees, and conversations,
+  showing which are working or waiting for you. Press `Ctrl+K` (`Cmd+K`) to open the **Command Palette**
+  and jump to any conversation, bot, project, worktree, workspace, or action.
+- **Views (Graph, Canvas & Focus):** switch between the **Living Organic Graph** (spring-simulated
+  floating nodes with curved edges and frosted-glass focus modals), **Focus Mode** (full-height
+  conversation view with linked tasks), and the **Canvas** (free-form project boards and windows).
+  Move things by their title, resize a window by its corner, minimize or close it (the conversation is
+  kept). Drag the background to pan and use the wheel to zoom. Positions are saved in the database;
+  "tidy up" arranges everything again.
 - **Tasks:** the canvas shows the latest 100. Click one for prompt, answer, diff and raw output. Tasks started
   by scripts are grouped under "from scripts". A card turns yellow when its agent has been silent for a
   minute. From the card you can cancel one task (the conversation goes on with the others), repeat it,

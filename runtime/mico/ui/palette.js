@@ -50,7 +50,7 @@ const GROUP_ORDER = ["Plans", "Conversations", "Bots", "Projects & Worktrees", "
 
 export function Palette({
   open, onClose, home, workspace, mode,
-  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenUsage, onCanvasAction,
+  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenUsage, onOpenSkills, onCanvasAction,
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -242,6 +242,14 @@ export function Palette({
     subtitle: "Provider quotas & token usage",
     icon: html`<${ActionIcon} />`,
     run: () => onOpenUsage(),
+  });
+  items.push({
+    id: "act:skills",
+    group: "Actions",
+    title: "Open Skills & Tools",
+    subtitle: "Global skills & self-made tools",
+    icon: html`<${ActionIcon} />`,
+    run: () => onOpenSkills(),
   });
   if (mode === "canvas") {
     items.push({

@@ -275,6 +275,12 @@ button:disabled { opacity:.5; cursor:default; }
 .md pre code { background:none; border-radius:0; padding:0; font-size:inherit; }
 .md a { color:var(--running); }
 .md .item { display:flex; gap:8px; }
+.md .item-check { align-items:flex-start; }
+.md-check { display:inline-flex; align-items:flex-start; gap:8px; min-width:0; color:var(--fg); }
+.md-check.interactive { cursor:pointer; }
+.md-check input[type="checkbox"] { flex:none; width:14px; height:14px; margin:3px 0 0; accent-color:var(--succeeded); cursor:inherit; }
+.md-check input[type="checkbox"]:disabled { opacity:.75; cursor:default; }
+.md-check.done > span { color:var(--dim); text-decoration:line-through; text-decoration-color:rgba(160, 174, 192, 0.55); }
 .md .scroll { overflow-x:auto; }
 .md table { border-collapse:collapse; }
 .md th, .md td { border:1px solid var(--line); padding:4px 8px; text-align:left; }
@@ -491,6 +497,11 @@ button.danger-outline:hover { background:#2b1619; border-color:var(--failed); }
 .plan-bar { background:#1a1e26; border-bottom-color:#262c38; border-radius:12px 12px 0 0; }
 .plan-bar:only-child { border-radius:12px; }
 .plan-bar-icon { display:inline-flex; align-items:center; justify-content:center; color:#8fb8f0; flex:none; }
+.plan-progress-pill { display:inline-flex; align-items:center; gap:6px; flex:none; padding:2px 8px; border-radius:999px;
+  background:#151c26; border:1px solid #2b384d; font-size:11px; font-weight:600; color:#b6cae6; font-variant-numeric:tabular-nums; }
+.plan-progress-pill.all-done { background:#132820; border-color:#2a684f; color:#9ef0c8; }
+.plan-progress-bar { width:34px; height:4px; border-radius:999px; background:rgba(255, 255, 255, 0.1); overflow:hidden; flex:none; }
+.plan-progress-bar i { display:block; height:100%; border-radius:999px; background:var(--succeeded); transition:width .22s var(--ease-spring); }
 .plan-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:500;
   color:#9cc8ff; background:#162233; border:1px solid #2c4a73; flex:none; }
 .plan-revising-badge, .plan-exec-badge { cursor:pointer; transition:background .16s var(--ease-spring), border-color .16s var(--ease-spring), transform .16s var(--ease-spring), box-shadow .16s var(--ease-spring); }
@@ -519,22 +530,27 @@ button.danger-outline:hover { background:#2b1619; border-color:var(--failed); }
   display:flex; flex-direction:column; gap:8px;
   transition:background .18s var(--ease-spring), border-color .18s var(--ease-spring), box-shadow .18s var(--ease-spring); }
 .plan-section:hover, .plan-section:focus-within { background:#1c212a; border-color:#353f52; }
-.plan-sec-btn { position:absolute; top:8px; right:8px; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;
+.plan-sec-actions { position:absolute; top:8px; right:8px; display:inline-flex; align-items:center; gap:5px;
+  opacity:0; transform:translateY(-2px) scale(0.94); pointer-events:none; z-index:5;
+  transition:opacity .16s var(--ease-spring), transform .18s var(--ease-pop); }
+.plan-section:hover .plan-sec-actions, .plan-section:focus-within .plan-sec-actions {
+  opacity:1; transform:translateY(0) scale(1); pointer-events:auto; }
+.plan-sec-btn, .plan-sec-run-btn { display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;
   background:var(--glass); backdrop-filter:blur(10px) saturate(1.2); -webkit-backdrop-filter:blur(10px) saturate(1.2);
   border:1px solid rgba(255, 255, 255, 0.12); color:var(--dim); font-size:11.5px; font-weight:500; line-height:1.3;
   box-shadow:0 4px 12px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  opacity:0; transform:translateY(-2px) scale(0.92); pointer-events:none; z-index:5;
-  transition:opacity .16s var(--ease-spring), transform .18s var(--ease-pop), color .14s var(--ease-spring), border-color .14s var(--ease-spring), background .14s var(--ease-spring); }
-.plan-section:hover .plan-sec-btn, .plan-section:focus-within .plan-sec-btn, .plan-sec-btn:focus-visible {
-  opacity:1; transform:translateY(0) scale(1); pointer-events:auto; }
+  transition:color .14s var(--ease-spring), border-color .14s var(--ease-spring), background .14s var(--ease-spring), transform .14s var(--ease-spring); }
 .plan-sec-btn:hover { color:var(--fg); border-color:rgba(90, 169, 255, 0.55); background:color-mix(in srgb, #1d2838 88%, transparent); }
-.plan-sec-btn:active { transform:scale(0.96); }
+.plan-sec-run-btn { color:#b8f5d6; border-color:rgba(76, 195, 138, 0.32); }
+.plan-sec-run-btn:hover { color:#e2ffef; border-color:rgba(76, 195, 138, 0.72); background:color-mix(in srgb, #152b22 90%, transparent); }
+.plan-sec-btn:active, .plan-sec-run-btn:active { transform:scale(0.96); }
 .plan-sec-btn svg { color:var(--running); flex:none; }
+.plan-sec-run-btn svg { color:var(--succeeded); flex:none; }
 .plan-section.revising { border-color:rgba(90, 169, 255, 0.55); background-color:#18202c;
   background-image:linear-gradient(115deg, transparent 0%, transparent 35%, rgba(90, 169, 255, 0.12) 50%, transparent 65%, transparent 100%);
   background-size:220% 100%;
   animation:plan-shimmer 1.8s linear infinite, plan-border-pulse 1.6s ease-in-out infinite alternate; }
-.plan-section.revising .plan-sec-btn { opacity:0; pointer-events:none; }
+.plan-section.revising .plan-sec-actions { opacity:0; pointer-events:none; }
 .plan-section.revised { animation:plan-flash 1.8s var(--ease-spring) forwards; }
 @keyframes pop-in {
   from { opacity:0; transform:translateY(6px) scale(0.94); }
@@ -590,7 +606,7 @@ button.danger-outline:hover { background:#2b1619; border-color:var(--failed); }
 .revise-model-toggle.active { color:var(--fg); border-color:var(--running); background:#1d2838; }
 .revise-model-toggle:active { transform:scale(0.96); }
 .revise-pill-actions { display:flex; align-items:center; gap:6px; margin-left:auto; }
-.plan-section-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-right:74px; }
+.plan-section-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-right:128px; }
 .plan-section-title { margin:0; font-size:14.5px; font-weight:600; color:var(--fg); letter-spacing:-.01em; }
 .plan-section .md { gap:7px; font-size:13.5px; line-height:1.5; }
 .plan-section .md h4 { font-size:13.5px; color:#c8d3e3; }
@@ -710,6 +726,33 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .explorer-edit { flex:1; min-height:0; width:100%; resize:none; border:0; outline:none; padding:10px 12px; background:var(--bg); color:var(--fg); font-family:var(--mono); font-size:12px; line-height:1.45; tab-size:2; }
 .explorer-hint { flex:1; display:flex; align-items:center; justify-content:center; padding:20px; text-align:center; color:var(--dim); font-size:13px; }
 .explorer-err { flex:none; padding:6px 10px; background:#2b1619; border-bottom:1px solid #742a2a; color:var(--failed); font-size:12px; }
+.skills-panel { display:flex; flex-direction:column; overflow:hidden; padding:12px; gap:8px; }
+.skills-panel > * { flex:none; }
+.skills-panel h2 { margin:0; }
+.skills-tabs { margin:0; align-items:center; }
+.skills-count { font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums; }
+.skills-new-btn { margin-left:auto; }
+.skills-new-form { display:flex; flex-direction:column; gap:6px; padding:8px; background:var(--card); border:1px solid var(--line); border-radius:8px; }
+.skills-new-form input, .skills-new-form textarea { width:100%; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; font-size:12.5px; outline:none; }
+.skills-new-form textarea { font-family:var(--mono); font-size:12px; resize:vertical; }
+.skills-new-form input:focus, .skills-new-form textarea:focus { border-color:var(--running); }
+.skills-new-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.skills-list { flex:0 1 38%; min-height:90px; max-height:42%; overflow-y:auto; display:flex; flex-direction:column; gap:5px; }
+.skills-list > * { flex:none; }
+.skills-empty { margin:8px 0; font-size:12.5px; line-height:1.45; }
+.skill-item { text-align:left; display:flex; flex-direction:column; gap:3px; padding:8px 10px; background:var(--card); border:1px solid var(--line); border-radius:7px; color:var(--fg); min-width:0; }
+.skill-item:hover { border-color:#525968; background:#232730; }
+.skill-item.active { border-color:var(--running); background:#1d2838; }
+.skill-item-head { display:flex; align-items:center; gap:6px; min-width:0; }
+.skill-item-head b { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.skill-badge { flex:none; font-size:10.5px; padding:1px 6px; border-radius:999px; border:1px solid var(--line); color:var(--dim); background:var(--bg); }
+.skill-badge.builtin { color:#9cc8ff; border-color:#2c5282; background:#162233; }
+.skill-badge.override { color:#f0b86c; border-color:#594426; background:#261f16; }
+.skill-badge.custom { color:#6ad1a3; border-color:#265441; background:#162620; }
+.skill-path { margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.skill-desc { font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.skills-viewer { flex:1 1 58%; }
+.skills-subtabs { flex:none; display:flex; align-items:center; gap:4px; }
 .world > svg path.chat-link { stroke:#485a75; stroke-width:2; opacity:.8; }
 .world > svg path.task-link { stroke:#404856; stroke-width:1.75; opacity:.78; }
 @keyframes flow-dash {
@@ -733,6 +776,11 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .g-planrun-top { display:flex; align-items:center; gap:6px; min-width:0; }
 .g-planrun-icon { flex:none; display:inline-flex; align-items:center; justify-content:center; color:var(--succeeded); }
 .g-planrun-title { flex:1; min-width:0; font-size:12.5px; font-weight:600; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.g-planrun-sec { font-size:11px; color:#9eb2cc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.g-planrun-progress { display:flex; align-items:center; gap:6px; }
+.g-planrun-bar { flex:1; height:4px; border-radius:999px; background:rgba(255, 255, 255, 0.1); overflow:hidden; }
+.g-planrun-bar i { display:block; height:100%; border-radius:999px; background:var(--succeeded); transition:width .22s var(--ease-spring); }
+.g-planrun-steps { flex:none; font-size:10.5px; font-weight:600; color:#b8f5d6; font-variant-numeric:tabular-nums; }
 .g-planrun-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11px; color:var(--dim); }
 .g-planrun-status { display:inline-flex; align-items:center; gap:5px; color:#b8f5d6; font-weight:500; }
 .g-planrun:not(.busy) .g-planrun-status { color:#9ed9b9; }
@@ -893,12 +941,12 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
   .selection-pill, .revise-pill, .plan-popover, .palette, .plan-section.revising, .plan-section.revised,
   .plan-exec-badge, .g-planrun.busy .g-planrun-card, .g-edge.plan-flow.active, .g-edge.plan-target.active,
   .g-bot.busy .g-bot-orb, .g-bot.waiting .g-bot-orb, .graph-actions, .graph-modal { animation:none; }
-  .plan-section, .plan-sec-btn, .selection-pill, .revise-model-toggle, .plan-revising-badge, .plan-exec-badge, .plan-exec-btn,
+  .plan-section, .plan-sec-actions, .plan-sec-btn, .plan-sec-run-btn, .plan-progress-bar i, .g-planrun-bar i, .selection-pill, .revise-model-toggle, .plan-revising-badge, .plan-exec-badge, .plan-exec-btn,
   .node.artifact-card, .node.wt-card, .node.task, .head-btn, .usage-btn, .cmd-btn, .mode-switch button, .send-btn, .stop-btn,
   .g-body, .g-port, .graph-act-btn, .fg-tile {
     transition:none; transform:none;
   }
-  .plan-sec-btn:active, .selection-pill:active, .revise-model-toggle:active, .plan-revising-badge:active, .plan-exec-badge:active, .plan-exec-btn:active,
+  .plan-sec-btn:active, .plan-sec-run-btn:active, .selection-pill:active, .revise-model-toggle:active, .plan-revising-badge:active, .plan-exec-badge:active, .plan-exec-btn:active,
   .node.artifact-card:active, .node.wt-card:active, .node.task:active, .head-btn:active, .usage-btn:active,
   .cmd-btn:active, .mode-switch button:active, .send-btn:active:not(:disabled), .stop-btn:active,
   .g-node:hover .g-body, .g-node:active .g-body, .fg-tile:hover, .fg-tile:active {

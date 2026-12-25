@@ -72,6 +72,13 @@ local function inside(path, root)
   return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
 end
 
+local function is_link(dir, name)
+  for _, e in ipairs(core.scandir(dir) or {}) do
+    if e.name == name then return e.type == "link" end
+  end
+  return false
+end
+
 local function clean_rel(path)
   if type(path) ~= "string" or path == "" or path:find("%z") then error("invalid skill path", 0) end
   local rel = path:gsub("^@skills/", "")
@@ -80,6 +87,28 @@ local function clean_rel(path)
     if seg == "" or seg:sub(1, 1) == "." then error("invalid skill path", 0) end
   end
   return rel
+end
+
+local function check_rel(rel)
+  if type(rel) ~= "string" or rel == "" or #rel > 80 or rel:find("%z") then error("invalid skill path", 0) end
+  if not rel:match("^[%w_-]+%.md$") and not rel:match("^[%w_-]+/SKILL%.md$") then error("invalid skill path", 0) end
+  return rel
+end
+
+local function check_skills_dir(create)
+  local conf, dir = config.dir(), M.dir()
+  if is_link(conf, "skills") then error("skills directory is a link", 0) end
+  if not core.stat(dir) then
+    if not create then return nil end
+    assert(core.mkdir(dir))
+  end
+  local conf_real, dir_real = core.realpath(conf), core.realpath(dir)
+  if not conf_real or not dir_real or dir_real ~= conf_real .. "/skills" then
+    error("skill path escapes skills directory", 0)
+  end
+  local st = core.stat(dir_real)
+  if not st or st.type ~= "dir" then error("skills path is not a directory", 0) end
+  return dir_real
 end
 
 local function parse_meta(text, rel)
@@ -125,14 +154,18 @@ end
 
 function M.list()
   local dir = M.dir()
-  local root = core.realpath(dir)
+  local conf_real, root = core.realpath(config.dir()), core.realpath(dir)
+  if is_link(config.dir(), "skills") or (root and conf_real and root ~= conf_real .. "/skills") then root = nil end
   local by_path = {}
   local function add_user(rel, full)
     local st, real = core.stat(full), core.realpath(full)
     if st and st.type == "file" and real and inside(real, root) then
       local text = util.utf8(util.read_file(real, MAX_FILE) or "")
       local name, desc = parse_meta(text, rel)
-      by_path[rel] = { name = name, path = rel, description = desc, builtin = false, realpath = real }
+      by_path[rel] = {
+        name = name, path = rel, description = desc,
+        builtin = false, overridden = BUILTINS[rel] ~= nil, realpath = real,
+      }
     end
   end
   if root then
@@ -153,7 +186,7 @@ function M.list()
   for rel, text in pairs(BUILTINS) do
     if not by_path[rel] then
       local name, desc = parse_meta(text, rel)
-      by_path[rel] = { name = name, path = rel, description = desc, builtin = true, realpath = nil }
+      by_path[rel] = { name = name, path = rel, description = desc, builtin = true, overridden = false, realpath = nil }
     end
   end
   local out = {}
@@ -163,21 +196,99 @@ function M.list()
   return out
 end
 
-function M.read(path)
+function M.read_info(path)
   local rel = clean_rel(path)
   local dir = M.dir()
-  local root = core.realpath(dir)
+  local conf_real, root = core.realpath(config.dir()), core.realpath(dir)
   if root then
+    if is_link(config.dir(), "skills") or not conf_real or root ~= conf_real .. "/skills" then
+      error("skill path escapes skills directory", 0)
+    end
     if has_escaping_link(dir, rel) then error("skill path escapes skills directory", 0) end
     local full = dir .. "/" .. rel
     if core.stat(full) then
       local real = core.realpath(full)
       if not real or not inside(real, root) then error("skill path escapes skills directory", 0) end
-      return read_user(real, rel)
+      local is_builtin = BUILTINS[rel] ~= nil
+      return { path = rel, text = read_user(real, rel), builtin = is_builtin, overridden = is_builtin }
     end
   end
-  if BUILTINS[rel] then return BUILTINS[rel] end
+  if BUILTINS[rel] then
+    return { path = rel, text = BUILTINS[rel], builtin = true, overridden = false }
+  end
   error("no such skill: " .. rel, 0)
+end
+
+function M.read(path)
+  return M.read_info(path).text
+end
+
+function M.save(rel, text)
+  check_rel(rel)
+  if type(text) ~= "string" then error("skill content must be a string", 0) end
+  if #text > MAX_FILE then error(("skill file too large (%d bytes, max %d)"):format(#text, MAX_FILE), 0) end
+  if text:find("%z") then error("binary skill file: " .. rel, 0) end
+  text = util.utf8(text)
+
+  local root = check_skills_dir(false)
+  local sub_name = rel:match("^([^/]+)/SKILL%.md$")
+  if root then
+    if sub_name then
+      if is_link(root, sub_name) then error("skill path is a link", 0) end
+      local sub = root .. "/" .. sub_name
+      if core.stat(sub) then
+        local sub_real = core.realpath(sub)
+        if not sub_real or sub_real ~= root .. "/" .. sub_name then error("skill path escapes skills directory", 0) end
+        local sst = core.stat(sub_real)
+        if not sst or sst.type ~= "dir" then error("skill parent is not a directory", 0) end
+        if is_link(sub_real, "SKILL.md") then error("skill file is a link", 0) end
+      end
+    else
+      if is_link(root, rel) then error("skill file is a link", 0) end
+    end
+    local full = root .. "/" .. rel
+    if core.stat(full) then
+      local real = core.realpath(full)
+      if not real or real ~= root .. "/" .. rel then error("skill path escapes skills directory", 0) end
+      local fst = core.stat(real)
+      if not fst or fst.type ~= "file" then error("not a regular skill file: " .. rel, 0) end
+    end
+  end
+
+  root = check_skills_dir(true)
+  local parent = sub_name and (root .. "/" .. sub_name) or root
+  if sub_name then assert(core.mkdir(parent)) end
+  local real_parent = core.realpath(parent)
+  if not real_parent or not inside(real_parent, root) then error("skill path escapes skills directory", 0) end
+  local target = real_parent .. "/" .. (sub_name and "SKILL.md" or rel)
+  util.write_file(target, text)
+  return { ok = true, path = rel }
+end
+
+function M.remove(rel)
+  check_rel(rel)
+  local root = check_skills_dir(false)
+  if not root then error("skill not found: " .. rel, 0) end
+  local sub_name = rel:match("^([^/]+)/SKILL%.md$")
+  if sub_name then
+    if is_link(root, sub_name) then error("skill path is a link", 0) end
+    local sub = root .. "/" .. sub_name
+    local sub_real = core.realpath(sub)
+    if not sub_real or sub_real ~= root .. "/" .. sub_name then error("skill not found: " .. rel, 0) end
+    if is_link(sub_real, "SKILL.md") then error("skill file is a link", 0) end
+  else
+    if is_link(root, rel) then error("skill file is a link", 0) end
+  end
+  local full = root .. "/" .. rel
+  local st = core.stat(full)
+  if not st then error("skill not found: " .. rel, 0) end
+  local real = core.realpath(full)
+  if not real or real ~= root .. "/" .. rel then error("skill path escapes skills directory", 0) end
+  if st.type ~= "file" then error("not a regular skill file: " .. rel, 0) end
+  local ok, err = os.remove(real)
+  if not ok then error(err, 0) end
+  if sub_name then os.remove(root .. "/" .. sub_name) end
+  return { ok = true, path = rel, reset_to_builtin = BUILTINS[rel] ~= nil }
 end
 
 function M.prompt_block()

@@ -1,6 +1,5 @@
 -- Conversations for `mico ui`: starts turns, keeps what is in progress and answers for the page.
 -- Finished messages always come from the database, so `mico chat -c` and the page see the same ones.
-local acp = require("mico.acp")
 local agent = require("mico.agent")
 local bots = require("mico.bots")
 local changes = require("mico.changes")
@@ -14,6 +13,8 @@ local store = require("mico.store")
 local Turn = require("mico.turn")
 local usage_mod = require("mico.usage")
 local util = require("mico.util")
+local webchat_acp = require("mico.webchat_acp")
+local webchat_plans = require("mico.webchat_plans")
 local worker = require("mico.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
@@ -21,10 +22,14 @@ local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
 
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
-local plan_runs = {} -- "bot_id:slug" -> { bot, slug, title, chat_id, started_at }
 local approvals, run = 0, nil
 
 local function refuse(status, message) error({ status = status, message = message }, 0) end
+
+local function ensure_run()
+  run = run or store.begin_run("ui")
+  return run
+end
 
 -- "env/..." is the one-off provider of MICO_BASE_URL, which has no name to look up.
 local function model(ref)
@@ -39,6 +44,20 @@ local function project(id) return store.project(id) or refuse(404, "project not 
 
 local function workspace(id) return store.workspace(id) or refuse(404, "workspace not found") end
 local function bot(id) return store.bot(id) or refuse(404, "bot not found") end
+
+local plans = webchat_plans({
+  turns = turns,
+  bot = bot,
+  refuse = refuse,
+  send = function(...) return M.send(...) end,
+})
+M.list_plans = plans.list_plans
+M.get_plan = plans.get_plan
+M.create_plan = plans.create_plan
+M.update_plan = plans.update_plan
+M.revise_plan = plans.revise_plan
+M.execute_plan = plans.execute_plan
+M.remove_plan = plans.remove_plan
 -- A project is only used from a workspace that holds it.
 local function placed(workspace_id, project_id)
   workspace(workspace_id)
@@ -136,10 +155,10 @@ function M.home()
     local ok, text = pcall(bots.read, b, what)
     return ok and type(text) == "string" and text:match("%S") ~= nil
   end
-  local links, bot_exists = {}, {}
+  local links, bot_rows = {}, {}
   for _, b in ipairs(store.bots()) do
     links[b.id] = core.json_array()
-    bot_exists[b.id] = true
+    bot_rows[b.id] = b
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, projects = links[b.id],
       plans = core.json_array(bots.plans(b)),
@@ -148,23 +167,7 @@ function M.home()
     })
   end
   for _, l in ipairs(store.bot_links()) do table.insert(links[l.bot_id], l.project_id) end
-  local runs = core.json_array()
-  for _, r in pairs(plan_runs) do
-    if bot_exists[r.bot] then
-      runs[#runs + 1] = {
-        bot = r.bot,
-        slug = r.slug,
-        title = r.title,
-        chat_id = r.chat_id,
-        busy = (turns[r.chat_id] ~= nil and turns[r.chat_id].busy) or false,
-        started_at = r.started_at,
-      }
-    end
-  end
-  table.sort(runs, function(x, y)
-    if x.started_at ~= y.started_at then return x.started_at > y.started_at end
-    return x.chat_id > y.chat_id
-  end)
+  local runs = plans.home_plan_runs(bot_rows)
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
   return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
@@ -265,187 +268,12 @@ function M.update_bot(id, b)
   return M.bot(id)
 end
 
-local function plan_call(fn, ...)
-  local ok, res = pcall(fn, ...)
-  if ok then return res end
-  local msg = tostring(res)
-  if msg:find("invalid", 1, true) or msg:find("up to", 1, true) or msg:find("must be", 1, true) then
-    refuse(400, msg)
-  elseif msg:find("no such file", 1, true) then
-    refuse(404, msg)
-  else
-    refuse(409, msg)
-  end
-end
-
-function M.list_plans(bot_id)
-  return { plans = core.json_array(bots.plans(bot(bot_id))) }
-end
-
-function M.get_plan(bot_id, slug)
-  return plan_call(bots.read_plan, bot(bot_id), slug)
-end
-
-local function plan_target(bot_row, slug, engine)
-  local is_acp = type(engine) == "string" and engine ~= "" and engine ~= "mico"
-  local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
-  local target = is_acp
-    and (bot_dir .. "/docs/plans/" .. slug .. ".md")
-    or (("@me/docs/plans/%s.md by calling `save_plan(slug=%q, content=...)`"):format(slug, slug))
-  return target, is_acp
-end
-
-local function fence_for(s)
-  local max_run = 2
-  for ticks in tostring(s or ""):gmatch("(`+)") do
-    if #ticks > max_run then max_run = #ticks end
-  end
-  return string.rep("`", max_run + 1)
-end
-
-function M.create_plan(bot_id, b)
-  local bot_row = bot(bot_id)
-  if type(b.content) == "string" then
-    if b.slug ~= nil and type(b.slug) ~= "string" then refuse(400, "slug must be a string") end
-    if b.title ~= nil and type(b.title) ~= "string" then refuse(400, "title must be a string") end
-    local slug = (b.slug and b.slug ~= "") and bots.slugify(b.slug)
-      or bots.unique_plan_slug(bot_row, b.title or b.content:match("[^\n]+") or "plan")
-    return plan_call(bots.save_plan, bot_row, slug, b.content)
-  end
-  if type(b.goal) == "string" and b.goal:match("%S") then
-    if b.title ~= nil and type(b.title) ~= "string" then refuse(400, "title must be a string") end
-    if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-    if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
-    local slug = bots.unique_plan_slug(bot_row, b.title or b.goal)
-    local target, is_acp = plan_target(bot_row, slug, b.engine)
-    local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-    local prompt = table.concat({
-      "Create a clear, structured Markdown implementation plan for the following goal:",
-      "",
-      b.goal,
-      "",
-      "Inspect the connected projects as needed to ground the plan in the actual codebase, then save the plan to " .. target .. ".",
-      "Start with a `# <Title>` heading and organize the plan into clear `##` sections (such as `## Goal`, `## Approach`, `## Steps`, and `## Verification`).",
-      "After saving the plan file, reply with a short summary.",
-    }, "\n")
-    local res = M.send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
-    return {
-      slug = slug,
-      path = "docs/plans/" .. slug .. ".md",
-      title = util.oneline(b.title or b.goal, 80),
-      chat_id = res.id,
-    }
-  end
-  refuse(400, "provide a goal or content for the plan")
-end
-
-function M.revise_plan(bot_id, slug, b)
-  local bot_row = bot(bot_id)
-  if type(b.instruction) ~= "string" or not b.instruction:match("%S") then
-    refuse(400, "provide a revision instruction")
-  end
-  if b.section ~= nil and type(b.section) ~= "string" then refuse(400, "section must be a string") end
-  if b.selection ~= nil and type(b.selection) ~= "string" then refuse(400, "selection must be a string") end
-  if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-  if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
-  local plan = plan_call(bots.read_plan, bot_row, slug)
-  if not plan.exists then refuse(404, "plan not found") end
-  local target, is_acp = plan_target(bot_row, slug, b.engine)
-  local parts = {
-    ("Revise the existing Markdown plan `@me/docs/plans/%s.md` (%s)."):format(slug, plan.title),
-    "",
-  }
-  if b.section and b.section:match("%S") then
-    parts[#parts + 1] = "Target section heading: " .. b.section
-  end
-  if b.selection and b.selection:match("%S") then
-    local sf = fence_for(b.selection)
-    parts[#parts + 1] = "Selected excerpt to revise:"
-    parts[#parts + 1] = sf .. "markdown"
-    parts[#parts + 1] = b.selection
-    parts[#parts + 1] = sf
-  end
-  parts[#parts + 1] = "Revision instruction:"
-  parts[#parts + 1] = b.instruction
-  parts[#parts + 1] = ""
-  parts[#parts + 1] = "Rules:"
-  parts[#parts + 1] = "- Revise ONLY the requested section/excerpt while preserving all other sections, headings, and details intact."
-  parts[#parts + 1] = "- Save the complete updated Markdown plan to " .. target .. "."
-  parts[#parts + 1] = "- Reply with a brief summary of what changed."
-  parts[#parts + 1] = ""
-  local pf = fence_for(plan.text)
-  parts[#parts + 1] = "Current full plan Markdown:"
-  parts[#parts + 1] = pf .. "markdown"
-  parts[#parts + 1] = plan.text
-  parts[#parts + 1] = pf
-  local prompt = table.concat(parts, "\n")
-  local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-  local res = M.send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
-  return { slug = slug, chat_id = res.id }
-end
-
-function M.execute_plan(bot_id, slug, b)
-  b = type(b) == "table" and b or {}
-  local bot_row = bot(bot_id)
-  local p = plan_call(bots.read_plan, bot_row, slug)
-  if not p.exists then refuse(404, "plan not found") end
-  if b.notes ~= nil and type(b.notes) ~= "string" then refuse(400, "notes must be a string") end
-  if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-  if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
-  local parts = {
-    ("Execute the following implementation plan (`@me/docs/plans/%s.md`, %s)."):format(slug, p.title),
-    "",
-    "Instructions:",
-    "- Execute the plan step-by-step across the connected projects/worktrees.",
-    "- Use `delegate` for parallel or larger tasks, or `edit_file`, `write_file`, and `run_command` for direct changes.",
-    "- Verify all relevant tests and checks pass before reporting completion.",
-    "",
-  }
-  if b.notes and b.notes:match("%S") then
-    parts[#parts + 1] = "User execution notes:"
-    parts[#parts + 1] = b.notes
-    parts[#parts + 1] = ""
-  end
-  local pf = fence_for(p.text)
-  parts[#parts + 1] = "Plan Markdown:"
-  parts[#parts + 1] = pf .. "markdown"
-  parts[#parts + 1] = p.text
-  parts[#parts + 1] = pf
-  local prompt = table.concat(parts, "\n")
-  local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "mico"
-  local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-  local res = M.send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
-  plan_runs[bot_id .. ":" .. slug] = {
-    bot = bot_id,
-    slug = slug,
-    title = p.title,
-    chat_id = res.id,
-    started_at = core.now(),
-  }
-  return { slug = slug, chat_id = res.id, title = p.title }
-end
-
-function M.update_plan(bot_id, slug, text)
-  local bot_row = bot(bot_id)
-  if type(text) ~= "string" then refuse(400, "text must be a string") end
-  return plan_call(bots.save_plan, bot_row, slug, text)
-end
-
-function M.remove_plan(bot_id, slug)
-  plan_call(bots.remove_plan, bot(bot_id), slug)
-  plan_runs[bot_id .. ":" .. slug] = nil
-  return { ok = true }
-end
-
 -- The files stay in its directory.
 function M.remove_bot(id)
   bot(id)
   idle("this bot is still working", function(c) return c.bot == id end)
   store.remove_bot(id)
-  local prefix = id .. ":"
-  for k in pairs(plan_runs) do
-    if k:sub(1, #prefix) == prefix then plan_runs[k] = nil end
-  end
+  plans.clear_bot_runs(id)
   return { ok = true }
 end
 
@@ -649,220 +477,14 @@ local function make_ui(t)
   return ui
 end
 
-local function acp_tool_args(input)
-  if input == nil or input == core.null then return nil end
-  local s = type(input) == "string" and input or core.json_encode(input)
-  if not s then return nil end
-  return util.utf8(util.cut(s, MAX_ARGS))
-end
-
-local function acp_tool_result(output, content, status)
-  local text
-  if output ~= nil and output ~= core.null then
-    text = type(output) == "string" and output or core.json_encode(output)
-  elseif type(content) == "table" and #content > 0 then
-    local parts = {}
-    for _, block in ipairs(content) do
-      if type(block) == "table" then
-        if block.type == "content" and type(block.content) == "table" and type(block.content.text) == "string" then
-          parts[#parts + 1] = block.content.text
-        elseif block.type == "text" and type(block.text) == "string" then
-          parts[#parts + 1] = block.text
-        elseif block.type == "diff" and type(block.path) == "string" then
-          parts[#parts + 1] = "diff: " .. block.path
-        end
-      end
-    end
-    text = #parts > 0 and table.concat(parts, "\n") or core.json_encode(content)
-  end
-  if text then
-    text = util.utf8(util.cut(text, MAX_RESULT))
-    if (status == "failed" or status == "error") and not text:match("^error:") then
-      text = "error: " .. text
-    end
-    return text
-  end
-  if status == "failed" or status == "error" then return "error: failed" end
-  if status == "completed" then return "" end
-  return nil
-end
-
-local function acp_permission_question(engine, params)
-  local tc = type(params.toolCall) == "table" and params.toolCall or params
-  local what = util.oneline(tc.title or tc.kind or "tool", 120)
-  local q = ("Allow %s to run %s?"):format(engine, what)
-  local details = acp_tool_args(tc.rawInput or tc.input or params.rawInput)
-  if details and details ~= "" and details ~= "{}" then
-    q = q .. "\n" .. util.cut(details, 500)
-  end
-  return q
-end
-
-local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd)
-  if not acp.supported(engine) then
-    refuse(400, "agent " .. engine .. " does not support direct ACP chat")
-  end
-  if b then
-    local ok_s, serr = pcall(bots.ensure_default_skills, b)
-    if not ok_s then refuse(409, tostring(serr)) end
-  end
-  local prof = worker.profile(engine)
-  local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
-  run = run or store.begin_run("ui")
-  if not id then
-    id = store.create_chat(cwd, chosen_model, workspace_id, b and b.id or nil, engine, project_cwd)
-  else
-    if joins then store.set_chat_workspace(id, workspace_id) end
-    if ref and ref ~= c.model then store.set_chat_model(id, ref) end
-  end
-  local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
-  local t = { turn = Turn.new(), acp = true, cwd = cwd, busy = true, text = {}, thought = {}, log = {},
-    live_tools = {}, live_tools_by_id = {}, at = 0 }
-  turns[id] = t
-  local ui = make_ui(t)
-  future.go(function()
-    local client, err = acp.acquire(engine, cwd)
-    if not client then return nil, err end
-    local sid = c and c.ext_session_id
-    local fresh_session = false
-    client.loaded_sessions = client.loaded_sessions or {}
-    client.session_models = client.session_models or {}
-    if sid and not client.loaded_sessions[sid] then
-      if client.capabilities and client.capabilities.loadSession then
-        local ok_load = client:load_session(sid, cwd)
-        if ok_load then
-          client.loaded_sessions[sid] = true
-        else
-          sid = nil
-        end
-      else
-        sid = nil
-      end
-    end
-    if not sid then
-      local nerr
-      sid, nerr = client:new_session(cwd)
-      if not sid then return nil, nerr end
-      client.loaded_sessions[sid] = true
-      store.set_chat_ext_session(id, sid)
-      fresh_session = true
-    end
-    if chosen_model and client.session_models[sid] ~= chosen_model then
-      local ok_m, merr = client:set_model(sid, chosen_model)
-      if ok_m or (merr and merr:lower():find("method not found", 1, true)) then
-        client.session_models[sid] = chosen_model
-      else
-        ui.notify("! model: " .. tostring(merr))
-      end
-    end
-    local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
-    local res, perr = client:prompt(sid, prompt_text, {
-      turn = t.turn,
-      on_text = function(s) t.text[#t.text + 1] = util.printable(s) end,
-      on_thought = function(s) t.thought[#t.thought + 1] = util.printable(s) end,
-      on_tool = function(ev)
-        local now = core.now()
-        local tl = ev.id and t.live_tools_by_id[ev.id]
-        if not tl then
-          tl = {
-            id = ev.id,
-            kind = type(ev.kind) == "string" and ev.kind or nil,
-            name = util.utf8(ev.title or ev.kind or "tool"),
-            args = acp_tool_args(ev.input),
-            status = ev.status,
-            started_at = now,
-            at = now,
-          }
-          t.live_tools[#t.live_tools + 1] = tl
-          if ev.id then t.live_tools_by_id[ev.id] = tl end
-        else
-          if type(ev.kind) == "string" then tl.kind = ev.kind end
-          if ev.title or ev.kind then tl.name = util.utf8(ev.title or ev.kind) end
-          if ev.input ~= nil and ev.input ~= core.null then tl.args = acp_tool_args(ev.input) end
-          if ev.status ~= nil then tl.status = ev.status end
-          tl.at = now
-        end
-        local res_str = acp_tool_result(ev.output, ev.content, ev.status)
-        if res_str ~= nil and (res_str ~= "" or tl.result == nil) then
-          tl.result = res_str
-        end
-      end,
-      on_permission = function(params)
-        local perm_options = {}
-        if type(params.options) == "table" then
-          for _, o in ipairs(params.options) do
-            if type(o) == "table" and type(o.optionId) == "string" and o.optionId ~= "" then
-              perm_options[#perm_options + 1] = {
-                id = util.utf8(o.optionId),
-                label = util.utf8(util.oneline(o.name or o.kind or o.optionId, 60)),
-                kind = type(o.kind) == "string" and o.kind or nil,
-              }
-            end
-          end
-        end
-        return ui.approve(acp_permission_question(engine, params), #perm_options > 0 and perm_options or nil)
-      end,
-    })
-    if not res then return nil, perr end
-    return res
-  end):on_done(function(f)
-    local ok, res, err = f.value[1], f.value[2], f.value[3]
-    if not ok then res, err = nil, res end
-    local is_cancel = t.turn.cancelled or err == "cancelled" or (res and res.stop_reason == "cancelled")
-    local answer = res and res.text or table.concat(t.text)
-    local has_tools = #t.live_tools > 0
-    if is_cancel then
-      t.error = "interrupted"
-    elseif err then
-      t.error = util.utf8(util.printable(err))
-    end
-    if has_tools then
-      local calls = {}
-      for i, tl in ipairs(t.live_tools) do
-        local call_id = tl.id or ("acp_" .. i)
-        calls[i] = {
-          id = call_id,
-          type = "function",
-          ["function"] = {
-            name = util.utf8(tl.name or "tool"),
-            arguments = tl.args or "{}",
-          },
-        }
-      end
-      store.add_message(id, core.json_encode({ role = "assistant", tool_calls = calls }))
-      for i, tl in ipairs(t.live_tools) do
-        local result = tl.result
-        if result == nil and not err and not is_cancel then result = "" end
-        if result ~= nil then
-          store.add_message(id, core.json_encode({
-            role = "tool",
-            tool_call_id = calls[i].id,
-            content = util.utf8(result),
-          }))
-        end
-      end
-    end
-    if is_cancel then
-      store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer .. "[interrupted by the user]") }))
-    elseif answer ~= "" then
-      store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer) }))
-    elseif err and not has_tools then
-      store.delete_message(user_row)
-      t.lost = util.utf8(text)
-    end
-    if res and type(res.usage) == "table" then
-      local u = res.usage
-      local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
-      local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
-      local tcached = tonumber(u.cachedReadTokens or u.cacheReadTokens or u.cached_tokens or u.cache_hit or u.prompt_cache_hit_tokens)
-      if tin or tout or tcached then
-        store.set_chat_usage(id, tin, tout, tcached)
-      end
-    end
-    t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil
-  end)
-  return { id = id }
-end
+local acp_chat = webchat_acp({
+  turns = turns,
+  make_ui = make_ui,
+  ensure_run = ensure_run,
+  refuse = refuse,
+  MAX_ARGS = MAX_ARGS,
+  MAX_RESULT = MAX_RESULT,
+})
 
 -- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
 -- A conversation without a workspace joins the one it is used from.
@@ -910,7 +532,7 @@ function M.send(id, place, text, ref, opts)
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
-  if engine then return send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd) end
+  if engine then return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd) end
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
@@ -931,7 +553,7 @@ function M.send(id, place, text, ref, opts)
   if da and not worker.profile(da) then refuse(400, "unknown agent: " .. da) end
   if dm and not da then refuse(400, "choose an agent before setting a delegation model") end
   local provider = model(ref or c and c.model or b and b.model)
-  run = run or store.begin_run("ui")
+  ensure_run()
   local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b,
     delegate_agent = da, delegate_model = dm, project_cwd = project_cwd })
   if joins then store.set_chat_workspace(id, workspace_id) end
@@ -1030,7 +652,7 @@ local function start_task(t, request)
   local b = t.bot_id and (store.bot(t.bot_id) or refuse(409, "the bot of this task was removed"))
   local ctx = { cwd = t.cwd, bot = b, home = b and bots.dir(b), roots = b and function() return bots.roots(b) end,
     chat = t.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
-  run = run or store.begin_run("ui")
+  ensure_run()
   local ok, w = pcall(function()
     local o = delegation.plan(request, ctx)
     delegation.authorize(o, ctx)

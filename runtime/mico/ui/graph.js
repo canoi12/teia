@@ -128,6 +128,8 @@ export function buildGraph({ workspaceId, bots = [], projects = [], tasks = [], 
     const flowCls = "plan-flow" + (run.busy ? " active" : "");
     pushNode({
       key: prKey, kind: "planrun", botId: run.bot, slug: run.slug, title: run.title,
+      section: run.section || (run.progress && run.progress.current_section) || "",
+      progress: run.progress || null,
       chatId: run.chat_id, busy: !!run.busy, tasks: rTasks, r: 42, mass: 1.2, parent: "bot:" + run.bot,
     });
     edges.push({ a: "bot:" + run.bot, b: prKey, rest: 185, strength: 0.08, cls: flowCls });
@@ -325,6 +327,9 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver }) {
     const done = (node.tasks || []).filter(t => t.status === "succeeded" || t.status === "failed" || t.status === "cancelled").length;
     const statusText = node.busy ? "Executing..." : "Completed";
     const taskText = total > 0 ? `${done}/${total} task${total === 1 ? "" : "s"}` : "";
+    const p = node.progress;
+    const hasSteps = !!(p && p.total > 0);
+    const pct = hasSteps ? Math.round((p.done / p.total) * 100) : 0;
     return html`<div class=${"g-node g-planrun" + (node.busy ? " busy" : "") + (selected ? " selected" : "")}
         data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
       <div class="g-body g-planrun-card">
@@ -332,6 +337,11 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver }) {
           <span class="g-planrun-icon"><${PlanIcon} /></span>
           <b class="g-planrun-title" title=${node.title || node.slug}>${node.title || node.slug}</b>
         </div>
+        ${node.section && html`<div class="g-planrun-sec" title=${node.section}>${node.section}</div>`}
+        ${hasSteps && html`<div class="g-planrun-progress">
+          <div class="g-planrun-bar"><i style=${{ width: pct + "%" }} /></div>
+          <span class="g-planrun-steps">${p.done}/${p.total}</span>
+        </div>`}
         <div class="g-planrun-meta">
           <span class="g-planrun-status">
             ${node.busy ? html`<i class="dot" />` : html`<i class="g-planrun-done-dot" />`}

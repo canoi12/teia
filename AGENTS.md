@@ -57,19 +57,21 @@ the real CLI and say so in your report.
 | `src/serve.c` | Loopback-only request/response server |
 | `runtime/mico/ui.lua`, `ui/` | `mico ui`: routes and access checks; the page (Preact + htm, no build) |
 | `runtime/mico/daemon.lua` | `mico daemon install`, `mico open`; the systemd unit |
-| `runtime/mico/webchat.lua` | Workspaces, projects and conversations of the page: turns, approvals, saved layout, what the page shows |
-| `runtime/mico/ui/layout.js` | Pure: saved positions and data in, nodes and links of the canvas out |
-| `runtime/mico/ui/canvas.js`, `sidebar.js`, `chat.js`, `bot.js`, `task.js` | Canvas, sidebar, inside of a conversation window, panels of a bot and of a task; `app.js` joins them |
+| `runtime/mico/webchat.lua`, `webchat_acp.lua`, `webchat_plans.lua` | Workspaces, projects, and page conversations: turns, ACP direct chats, plans, approvals, layout |
+| `runtime/mico/files_api.lua`, `usage.lua`, `skills.lua`, `models.lua` | Scoped UI file explorer API, usage/quota probes, global skills, provider/agent model discovery |
+| `runtime/mico/ui/layout.js`, `graph.js`, `physics.js`, `overlay.js` | Pure canvas layout, organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
+| `runtime/mico/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `bot.js`, `task.js` | Canvas, sidebar, Focus mode, `Ctrl+K` palette, conversation window, bot/task panels; `app.js` joins them |
+| `runtime/mico/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/mico/boot.lua` | Command line |
 | `runtime/mico/init.lua` | Public script API (`mico.*`) |
 | `runtime/mico/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
-| `runtime/mico/worker.lua` | Queue and lifecycle of external agents |
-| `runtime/mico/changes.lua`, `exec.lua` | Diff of a git repository around a task; plain commands |
+| `runtime/mico/acp.lua`, `worker.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents |
+| `runtime/mico/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search |
 | `runtime/mico/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/mico/config.lua` | Built-in plus user providers and agents |
 | `runtime/mico/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
 | `runtime/mico/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
-| `runtime/mico/tools*.lua` | Tools offered to the model |
+| `runtime/mico/tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua` | Model tools: FS/outline, direct code edits/commands, delegation/agents, models, FTS5 search, `run_lua` |
 | `runtime/mico/tools_user.lua` | Self-made tools: `save_tool`, loading, `mico tools` |
 | `runtime/mico/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` and self-made tools |
 | `runtime/mico/agents/`, `providers/` | One file per built-in |

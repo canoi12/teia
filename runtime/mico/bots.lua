@@ -134,6 +134,42 @@ function M.plan_title(text, fallback_slug)
   return fb ~= "" and fb or "plan"
 end
 
+function M.plan_progress(text)
+  local total, done = 0, 0
+  local section, current_section = nil, nil
+  local fence_char, fence_len = nil, 0
+  for raw_line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local line = raw_line:gsub("\r$", "")
+    if fence_char then
+      local close = line:match("^%s*([" .. fence_char .. "]+)%s*$")
+      if close and #close >= fence_len then
+        fence_char, fence_len = nil, 0
+      end
+    else
+      local fm = line:match("^%s*(```+)") or line:match("^%s*(~~~+)")
+      if fm then
+        fence_char, fence_len = fm:sub(1, 1), #fm
+      else
+        local hm = line:match("^##%s+(.-)%s*$")
+        if hm and hm ~= "" then
+          section = hm
+        else
+          local mark = line:match("^%s*[-*+]%s+%[([ xX])%]%s+")
+          if mark then
+            total = total + 1
+            if mark == "x" or mark == "X" then
+              done = done + 1
+            elseif not current_section and section then
+              current_section = section
+            end
+          end
+        end
+      end
+    end
+  end
+  return { total = total, done = done, current_section = current_section }
+end
+
 function M.plans(bot)
   local out = {}
   for _, f in ipairs(M.files(bot)) do

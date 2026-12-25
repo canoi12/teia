@@ -20,9 +20,9 @@ function inline(text) {
 const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
 const ITEM = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
 
-export function Markdown({ text }) {
+export function Markdown({ text, onToggleCheck }) {
   const lines = text.split("\n"), out = [];
-  let i = 0, paragraph = [];
+  let i = 0, paragraph = [], checkCount = 0;
   const flush = () => {
     if (paragraph.length) out.push(html`<p>${inline(paragraph.join("\n"))}</p>`);
     paragraph = [];
@@ -45,8 +45,21 @@ export function Markdown({ text }) {
       out.push(html`<h4>${inline(heading[1])}</h4>`);
     } else if (item) {
       flush();
-      out.push(html`<div class="item" style=${{ marginLeft: Math.min(item[1].length, 12) * 8 + "px" }}>
-        <span>${item[2] ? item[2] + "." : "•"}</span><div>${inline(item[3])}</div></div>`);
+      const cb = !item[2] && item[3].match(/^\[([ xX])\]\s+(.*)$/);
+      if (cb) {
+        const isDone = cb[1] === "x" || cb[1] === "X";
+        const idx = checkCount++;
+        out.push(html`<div class="item item-check" style=${{ marginLeft: Math.min(item[1].length, 12) * 8 + "px" }}>
+          <label class=${"md-check" + (isDone ? " done" : "") + (onToggleCheck ? " interactive" : "")}>
+            <input type="checkbox" checked=${isDone} disabled=${!onToggleCheck}
+              onChange=${onToggleCheck ? () => onToggleCheck(idx) : undefined} />
+            <span>${inline(cb[2])}</span>
+          </label>
+        </div>`);
+      } else {
+        out.push(html`<div class="item" style=${{ marginLeft: Math.min(item[1].length, 12) * 8 + "px" }}>
+          <span>${item[2] ? item[2] + "." : "•"}</span><div>${inline(item[3])}</div></div>`);
+      }
     } else if (line.includes("|") && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1] || "") && lines[i + 1].includes("|")) {
       flush();
       const head = cells(line), rows = [];
