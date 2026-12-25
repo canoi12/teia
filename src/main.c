@@ -7,7 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#define mkdir_p(d) _mkdir(d)
+#define is_sep(c) ((c) == '/' || (c) == '\\')
+#else
 #include <unistd.h>
+#define mkdir_p(d) mkdir((d), 0700)
+#define is_sep(c) ((c) == '/')
+#endif
 
 teia_t teia;
 
@@ -105,6 +114,27 @@ static int l_cwd(lua_State *L) {
   lua_pushlstring(L, buf, n);
   return 1;
 }
+static int l_exepath(lua_State *L) {
+  char buf[4096]; size_t n = sizeof buf;
+  int r = uv_exepath(buf, &n);
+  if (r) {
+    lua_pushnil(L);
+    lua_pushstring(L, uv_strerror(r));
+    return 2;
+  }
+  lua_pushlstring(L, buf, n);
+  return 1;
+}
+static int l_random(lua_State *L) {
+  lua_Integer n = luaL_checkinteger(L, 1);
+  if (n < 1) n = 1;
+  if (n > 256) n = 256;
+  char buf[256];
+  int r = uv_random(NULL, NULL, buf, (size_t)n, 0, NULL);
+  if (r) return luaL_error(L, "random: %s", uv_strerror(r));
+  lua_pushlstring(L, buf, (size_t)n);
+  return 1;
+}
 static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
   char p[4096];
   size_t n;
@@ -112,11 +142,16 @@ static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
   if (!n) return luaL_error(L, "empty path");
   if (n >= sizeof p) return luaL_error(L, "path too long");
   memcpy(p, s, n + 1);
-  for (char *c = p + 1;; c++) {
-    if (*c != '/' && *c) continue;
+  char *c = p + 1;
+#ifdef _WIN32
+  if (n >= 2 && p[1] == ':') c = p + (is_sep(p[2]) ? 3 : 2);
+#endif
+  for (;; c++) {
+    if (*c && !is_sep(*c)) continue;
+    if (c > p && is_sep(c[-1])) { if (!*c) break; continue; }
     char old = *c;
     *c = 0;
-    if (mkdir(p, 0700) && errno != EEXIST) {
+    if (mkdir_p(p) && errno != EEXIST) {
       lua_pushnil(L);
       lua_pushfstring(L, "%s: %s", p, strerror(errno));
       return 2;
@@ -162,8 +197,8 @@ static int l_asset(lua_State *L) {
 
 static const luaL_Reg core[] = {
   {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
-  {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd},
-  {"mkdir", l_mkdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
+  {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd}, {"exepath", l_exepath},
+  {"random", l_random}, {"mkdir", l_mkdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);
@@ -234,17 +269,25 @@ static int setup(lua_State *L) {
 }
 
 int main(int argc, char **argv) {
-  static uv_signal_t sigs[3];
-  static const int signums[] = {SIGINT, SIGTERM, SIGHUP};
+  static const int signums[] = {
+    SIGINT,
+    SIGTERM,
+#ifdef SIGHUP
+    SIGHUP,
+#endif
+  };
+  static uv_signal_t sigs[sizeof signums / sizeof *signums];
   if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return teia_sandbox_main();
   argv = uv_setup_args(argc, argv);
+#ifdef SIGPIPE
   signal(SIGPIPE, SIG_IGN);
+#endif
   const char *d = getenv("TEIA_DEPTH");
   if (!d || !*d) d = getenv("MICO_DEPTH");
   teia.depth = d ? atoi(d) : 0;
   if (teia.depth < 0) teia.depth = 0;
   uv_loop_init(&teia.loop);
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < (int)(sizeof signums / sizeof *signums); i++) {
     uv_signal_init(&teia.loop, &sigs[i]);
     uv_signal_start(&sigs[i], on_signal, signums[i]);
     uv_unref((uv_handle_t *)&sigs[i]);

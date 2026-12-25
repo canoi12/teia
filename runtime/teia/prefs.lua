@@ -12,7 +12,7 @@ local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true 
 
 function M.expand_home(path)
   if type(path) ~= "string" then return path end
-  local home = os.getenv("HOME") or ""
+  local home = util.home() or ""
   if home == "" then return path end
   if path == "~" then return home end
   if path:sub(1, 2) == "~/" then return home .. path:sub(2) end

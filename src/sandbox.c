@@ -4,8 +4,15 @@
  * child gives up everything except computing and talking over pipes 0, 1 and 2. Whoever
  * escapes Lua is still trapped here, and the core validates every request it receives. */
 #include "teia.h"
-#include <errno.h>
 #include <stdio.h>
+
+#ifdef _WIN32
+int teia_sandbox_main(void) {
+  fputs("isolation unavailable: unsupported system or architecture\n", stderr);
+  return 1;
+}
+#else
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -211,3 +218,4 @@ int teia_sandbox_main(void) {
   }
   _exit(0); /* no atexit: nothing here needs cleanup */
 }
+#endif

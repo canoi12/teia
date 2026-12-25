@@ -5,13 +5,14 @@ local core = require("teia.core")
 local future = require("teia.future")
 local teia = require("teia")
 local store = require("teia.store")
+local util = require("teia.util")
 
 local M = {}
 local UNIT = "teia.service"
 
 local function unit_path()
   local base = os.getenv("XDG_CONFIG_HOME")
-  if not base or base == "" then base = assert(os.getenv("HOME"), "set HOME") .. "/.config" end
+  if not base or base == "" then base = assert(util.home(), "set HOME or USERPROFILE") .. "/.config" end
   return base .. "/systemd/user", base .. "/systemd/user/" .. UNIT
 end
 
@@ -38,7 +39,7 @@ function M.unit(port)
     "StartLimitBurst=5",
     "",
     "[Service]",
-    "ExecStart=" .. quote(assert(core.realpath("/proc/self/exe")), true) .. " daemon" .. (port and " " .. port or ""),
+    "ExecStart=" .. quote(assert(core.exepath()), true) .. " daemon" .. (port and " " .. port or ""),
     table.concat(env, "\n"),
     "EnvironmentFile=-" .. ((config.dir() .. "/secrets.env"):gsub("%%", "%%%%")),
     "WorkingDirectory=%h",
@@ -62,7 +63,14 @@ local function systemctl(...)
   end
 end
 
+local function require_linux()
+  if util.is_macos or util.is_windows then
+    error("teia daemon (systemd) is only supported on Linux; run `teia ui` directly on this platform", 0)
+  end
+end
+
 function M.install(port)
+  require_linux()
   local dir, path = unit_path()
   local text = M.unit(port)
   assert(core.mkdir(dir))
@@ -80,6 +88,7 @@ function M.install(port)
 end
 
 function M.uninstall()
+  require_linux()
   local _, path = unit_path()
   if not core.stat(path) then error("the service is not installed", 0) end
   systemctl("disable", "--now", UNIT)
@@ -113,7 +122,7 @@ function M.open(dir)
   local d = M.running()
   if not d then error("the daemon is not running; use `teia daemon install`, or `teia ui` for a page that lasts while the terminal does", 0) end
   local fragment = ""
-  if dir or core.cwd() ~= os.getenv("HOME") then
+  if dir or core.cwd() ~= util.home() then
     local path, err = core.realpath(dir or core.cwd())
     if not path then error(err, 0) end
     fragment = "&project=" .. post(d, "/api/projects", { path = path }).id
@@ -121,7 +130,10 @@ function M.open(dir)
   -- Command lines are visible to other programs, so the address carries a code that works once.
   local url = ("http://127.0.0.1:%d/#code=%s%s"):format(d.port, post(d, "/api/codes", {}).code, fragment)
   print(url .. "\n(works once, for one minute)")
-  teia.exec({ "xdg-open", url }, { timeout = 10 })
+  local open_cmd = util.is_macos and { "open", url }
+    or util.is_windows and { "cmd.exe", "/c", "start", "", url }
+    or { "xdg-open", url }
+  teia.exec(open_cmd, { timeout = 10 })
 end
 
 -- args: what follows "daemon". The server itself is started by boot.lua.

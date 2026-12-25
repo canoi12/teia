@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build
+        run: cmake -S . -B build && cmake --build build --target teia -j
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j3
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teia-linux-x86_64
+          path: build/teia
+          retention-days: 7
+
+  linux-asan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build (ASan/UBSan)
+        run: cmake -S . -B build-asan -DTEIA_SANITIZE=ON && cmake --build build-asan --target teia -j
+
+      - name: Test
+        run: ctest --test-dir build-asan --output-on-failure -j3
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build
+        run: cmake -S . -B build && cmake --build build --target teia -j
+
+      - name: Verify and test
+        run: |
+          ./build/teia --version
+          ctest --test-dir build --output-on-failure -j3
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teia-macos-arm64
+          path: build/teia
+          retention-days: 7
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-python
+
+      - name: Configure
+        shell: msys2 {0}
+        run: cmake -S . -B build -G "MinGW Makefiles"
+
+      - name: Build
+        shell: msys2 {0}
+        run: cmake --build build --target teia -j
+
+      - name: Verify
+        shell: msys2 {0}
+        run: ./build/teia.exe --version
+
+      - name: Test
+        shell: msys2 {0}
+        run: ctest --test-dir build --output-on-failure -j2
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teia-windows-x86_64
+          path: build/teia.exe
+          retention-days: 7

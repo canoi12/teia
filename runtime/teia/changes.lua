@@ -72,7 +72,7 @@ function M.snapshot(cwd)
   local r = git(cwd, {}, { "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects" }, 10)
   local top, index, objects = r.stdout:match("^([^\n]+)\n([^\n]+)\n([^\n]+)\n$")
   if not r.ok or not top then return nil end
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-" .. util.random_hex()
+  local tmp = util.tmpdir() .. "/teia-" .. util.random_hex()
   if not core.mkdir(tmp .. "/objects") then return nil end
   local snap = { top = top, tmp = tmp, env = {
     GIT_INDEX_FILE = tmp .. "/index", GIT_OBJECT_DIRECTORY = tmp .. "/objects", GIT_ALTERNATE_OBJECT_DIRECTORIES = objects,

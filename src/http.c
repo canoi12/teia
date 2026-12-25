@@ -3,7 +3,11 @@
 #include <curl/curl.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 #define HTTP_MT "teia.http"
 
@@ -165,7 +169,11 @@ static const char *ca_bundle(void) {
   if (!probed) {
     probed = 1;
     for (int i = 0; paths[i]; i++)
+#ifdef _WIN32
+      if (_access(paths[i], 4) == 0) { cached = paths[i]; break; }
+#else
       if (access(paths[i], R_OK) == 0) { cached = paths[i]; break; }
+#endif
   }
   return cached;
 }
@@ -237,6 +245,9 @@ static int l_http(lua_State *L) {
   /* No redirects: the API key never follows to another host. */
   const char *ca = ca_bundle();
   if (ca) curl_easy_setopt(r->e, CURLOPT_CAINFO, ca);
+#ifdef _WIN32
+  curl_easy_setopt(r->e, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+#endif
 
   req_ud *u = lua_newuserdata(L, sizeof *u); /* 10 */
   u->r = r;

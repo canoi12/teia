@@ -451,7 +451,8 @@ function M.new(deps)
     run_order[#run_order + 1] = job.id
 
     future.go(function()
-      local res = exec({ "/bin/sh", "-c", b.cmd }, {
+      local argv = util.is_windows and { "cmd.exe", "/C", b.cmd } or { "/bin/sh", "-c", b.cmd }
+      local res = exec(argv, {
         cwd = target_cwd,
         timeout = timeout,
         max_output = 65536,

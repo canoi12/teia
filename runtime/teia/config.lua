@@ -17,7 +17,7 @@ end
 function M.dir()
   local explicit = env("TEIA_CONFIG_DIR") or env("MICO_CONFIG_DIR")
   if explicit then return explicit end
-  local base = env("XDG_CONFIG_HOME") or (os.getenv("HOME") or "") .. "/.config"
+  local base = env("XDG_CONFIG_HOME") or (util.home() or "") .. "/.config"
   local teia_dir = base .. "/teia"
   if core.stat(teia_dir) then return teia_dir end
   local mico_dir = base .. "/mico"

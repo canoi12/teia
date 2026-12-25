@@ -1,5 +1,6 @@
 -- Durable record of runs, tasks and events.
 local core = require("teia.core")
+local util = require("teia.util")
 
 local M = {}
 local db, run_id
@@ -133,7 +134,7 @@ end
 local function default_path()
   local base = env("XDG_STATE_HOME")
   if not base then
-    base = assert(os.getenv("HOME"), "set HOME, TEIA_DB or MICO_DB") .. "/.local/state"
+    base = assert(util.home(), "set HOME, USERPROFILE, TEIA_DB or MICO_DB") .. "/.local/state"
   end
   local teia_db = base .. "/teia/teia.db"
   if core.stat(teia_db) then return teia_db end

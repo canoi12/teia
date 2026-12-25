@@ -2,7 +2,14 @@
 #include "teia.h"
 #include <errno.h>
 #include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#define isatty _isatty
+#define read _read
+#else
 #include <unistd.h>
+#endif
 
 static int fs_fail(lua_State *L, const char *path, int rc) {
   lua_pushnil(L);

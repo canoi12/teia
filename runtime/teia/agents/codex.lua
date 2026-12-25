@@ -27,7 +27,7 @@ end
 
 local function codex_dir()
   local dir = os.getenv("CODEX_HOME")
-  if not dir or dir == "" then dir = (os.getenv("HOME") or "") .. "/.codex" end
+  if not dir or dir == "" then dir = (util.home() or "") .. "/.codex" end
   return dir
 end
 

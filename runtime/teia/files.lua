@@ -8,8 +8,13 @@ local MAX_FILE, MAX_VISIT = 2 * 1024 * 1024, 50000
 local SKIP = {}
 for _, d in ipairs({ ".git", ".hg", ".svn", "node_modules", "target", "build", "dist", "__pycache__", ".venv", "venv", ".cache" }) do SKIP[d] = true end
 
+local function norm(p)
+  return util.is_windows and p:gsub("\\", "/") or p
+end
+
 -- What is read goes to the provider; anything that looks secret needs approval first.
 local function secret(path)
+  path = norm(path)
   local name = path:match("[^/]*$"):lower()
   if name:match("^%.env") and not name:match("example$") and not name:match("sample$") then return true end
   return name:match("%.pem$") or name:match("%.key$") or name:match("^id_%w+$") or name:match("credentials")
@@ -18,7 +23,10 @@ local function secret(path)
 end
 
 local function inside(path, root)
-  return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
+  path, root = norm(path), norm(root)
+  if path == root or root == "/" then return true end
+  if util.is_windows and root:match("^[A-Za-z]:/$") then return path:sub(1, #root):lower() == root:lower() end
+  return path:sub(1, #root + 1) == root .. "/"
 end
 
 -- A relative path is relative to the project. With several (a bot), it starts with the name of one;
@@ -26,8 +34,8 @@ end
 function M.absolute(path, ctx)
   path = path or "."
   if path:find("%z") then error("invalid path", 0) end
-  if path:sub(1, 2) == "~/" then path = os.getenv("HOME") .. path:sub(2) end
-  if path:sub(1, 1) == "/" then return path end
+  if path:sub(1, 2) == "~/" then path = (util.home() or "") .. path:sub(2) end
+  if path:sub(1, 1) == "/" or path:match("^[A-Za-z]:[/\\]") then return path end
   if ctx.home and (path == "@me" or path:sub(1, 4) == "@me/") then return ctx.home .. path:sub(4) end
   if not ctx.roots then return ctx.cwd .. "/" .. path end
   local roots, names = ctx.roots(), {}
@@ -62,6 +70,7 @@ end
 function M.resolve(path, ctx, verb)
   local real, err = core.realpath(M.absolute(path, ctx))
   if not real then error(err, 0) end
+  real = norm(real)
   local why = not allowed(real, ctx) and "outside the project" or secret(real) and "looks like it holds secrets"
   if why and not ctx.approve(("%s %s (%s)?"):format(verb or "Read", real, why), "read") then
     error("the user did not authorize access to " .. real .. " (" .. why .. ")", 0)

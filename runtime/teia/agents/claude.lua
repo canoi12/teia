@@ -31,7 +31,7 @@ end
 
 local function claude_dir()
   local cfg_dir = os.getenv("CLAUDE_CONFIG_DIR")
-  if not cfg_dir or cfg_dir == "" then cfg_dir = (os.getenv("HOME") or "") .. "/.claude" end
+  if not cfg_dir or cfg_dir == "" then cfg_dir = (util.home() or "") .. "/.claude" end
   return cfg_dir
 end
 

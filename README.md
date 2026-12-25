@@ -4,6 +4,10 @@ An agent orchestrator: a small C core (event loop, processes, HTTP, limits, SQLi
 logic in Lua (LuaJIT). teia reads and investigates the project itself, and delegates to other agents
 whatever requires editing files or running commands.
 
+> **Status:** `teia` is currently in **alpha (`0.1.0-alpha.1`)**. Linux is the primary platform
+> (with full seccomp sandbox and systemd daemon); macOS and Windows (MinGW-w64) builds are
+> experimental and tested via CI.
+
 ## Build
 
 All you need is CMake, `make` and a C compiler. The dependencies live in

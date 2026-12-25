@@ -1,5 +1,11 @@
 /* Child processes: own group, timeouts, output limit and guaranteed termination. */
 #include "teia.h"
+#ifdef _WIN32
+#include <windows.h>
+#ifndef SIGKILL
+#define SIGKILL 9
+#endif
+#endif
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +28,9 @@ struct proc {
   uint64_t idle_ms;
   size_t bytes, max_bytes;
   int ref_out, ref_err, ref_exit, ref_ud;
+#ifdef _WIN32
+  HANDLE job;
+#endif
 };
 typedef struct { proc *p; } proc_ud;
 
@@ -31,12 +40,21 @@ static int nprocs;
 int teia_live_procs(void) { return nprocs; }
 
 static void kill_group(proc *p, int sig) {
-  if (p->spawned) uv_kill(-p->h.pid, sig);
+  if (!p->spawned) return;
+#ifdef _WIN32
+  if (p->job) TerminateJobObject(p->job, 1);
+  else uv_process_kill(&p->h, sig);
+#else
+  uv_kill(-p->h.pid, sig);
+#endif
 }
 
 static void on_close(uv_handle_t *h) {
   proc *p = h->data;
   if (--p->nhandles) return;
+#ifdef _WIN32
+  if (p->job) { CloseHandle(p->job); p->job = NULL; }
+#endif
   free(p->input);
   free(p);
 }
@@ -109,6 +127,9 @@ static void on_exit_cb(uv_process_t *h, int64_t code, int sig) {
   uv_timer_stop(&p->idle);
   uv_timer_stop(&p->timer);
   if (p->reason) kill_group(p, SIGKILL); /* leftovers of the group we stopped */
+#ifdef _WIN32
+  if (p->job) { CloseHandle(p->job); p->job = NULL; }
+#endif
   uv_timer_start(&p->timer, on_drain, TEIA_DRAIN_MS, 0);
   finish(p);
 }
@@ -316,6 +337,19 @@ int teia_process(lua_State *L) {
     return 2;
   }
   p->spawned = p->out_open = p->err_open = 1;
+#ifdef _WIN32
+  p->job = CreateJobObjectA(NULL, NULL);
+  if (p->job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};
+    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(p->job, JobObjectExtendedLimitInformation, &jeli, sizeof jeli);
+    HANDLE hp = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD)p->h.pid);
+    if (hp) {
+      AssignProcessToJobObject(p->job, hp);
+      CloseHandle(hp);
+    }
+  }
+#endif
   p->has_in = input != NULL || keep_in;
   p->next = procs;
   if (procs) procs->prev = p;

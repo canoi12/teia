@@ -109,7 +109,7 @@ local function find_vad_model(model_path)
 end
 
 local function default_model_dirs()
-  local home = os.getenv("HOME") or ""
+  local home = util.home() or ""
   return {
     home .. "/Sources/whisper.cpp/models",
     home .. "/.local/share/whisper",
@@ -208,7 +208,7 @@ local function find_bin(cfg_bin)
   end
   local found = util.which("whisper-cli") or util.which("whisper-cpp")
   if found then return found end
-  local local_bin = (os.getenv("HOME") or "") .. "/.local/bin/whisper-cli"
+  local local_bin = (util.home() or "") .. "/.local/bin/whisper-cli"
   local st = core.stat(local_bin)
   return st and st.type == "file" and local_bin or nil
 end
@@ -310,7 +310,7 @@ function M.start(opts)
     lang = opts.lang
   end
   local id = util.random_hex()
-  local tmp_dir = (env("TMPDIR") or "/tmp") .. "/teia-voice-" .. id
+  local tmp_dir = util.tmpdir() .. "/teia-voice-" .. id
   assert(core.mkdir(tmp_dir))
   local vad = resolve_vad(cfg, st.model)
   local job = {

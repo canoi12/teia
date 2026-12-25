@@ -1,6 +1,25 @@
 local core = require("teia.core")
 local M = {}
 
+M.is_windows = (os and os.getenv and os.getenv("OS") == "Windows_NT") or false
+M.is_macos = (not M.is_windows) and core.stat ~= nil and (core.stat("/System/Library") ~= nil)
+
+function M.home()
+  local h = os.getenv("HOME")
+  if h and h ~= "" then return h end
+  local u = os.getenv("USERPROFILE")
+  if u and u ~= "" then return u end
+  return nil
+end
+
+function M.tmpdir()
+  for _, k in ipairs({ "TMPDIR", "TEMP", "TMP" }) do
+    local v = os.getenv(k)
+    if v and v ~= "" then return v end
+  end
+  return "/tmp"
+end
+
 -- Replaces bytes that are not valid UTF-8; JSON does not accept them.
 function M.utf8(s)
   if core.json_encode(s) then return s end
@@ -71,17 +90,35 @@ function M.line_splitter(fn)
 end
 
 function M.which(bin)
+  if M.is_windows then
+    local has_ext = bin:match("%.[^/\\]+$") ~= nil
+    local exts = { "" }
+    if not has_ext then
+      local pathext = os.getenv("PATHEXT")
+      if pathext and pathext ~= "" then
+        for ext in pathext:gmatch("[^;]+") do exts[#exts + 1] = ext:lower() end
+      else
+        exts = { "", ".exe", ".cmd", ".bat" }
+      end
+    end
+    for dir in (os.getenv("PATH") or ""):gmatch("[^;]+") do
+      dir = dir:gsub("[/\\]+$", "")
+      for _, ext in ipairs(exts) do
+        local p = dir .. "/" .. bin .. ext
+        local st = core.stat(p)
+        if st and st.type == "file" then return p end
+      end
+    end
+    return nil
+  end
   for dir in (os.getenv("PATH") or ""):gmatch("[^:]+") do
     local st = core.stat(dir .. "/" .. bin)
     if st and st.type == "file" then return dir .. "/" .. bin end
   end
 end
 
-function M.random_hex()
-  local f = assert(io.open("/dev/urandom", "rb"))
-  local bytes = f:read(16)
-  f:close()
-  assert(bytes and #bytes == 16, "cannot read random bytes")
+function M.random_hex(n)
+  local bytes = assert(core.random(n or 16))
   return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
 end
 
@@ -98,10 +135,16 @@ end
 
 -- Whoever reads at the same time sees the old content or the new one, never a part.
 function M.write_file(path, s)
-  local f = assert(io.open(path .. ".tmp", "wb"))
+  local tmp = path .. ".tmp"
+  local f = assert(io.open(tmp, "wb"))
   assert(f:write(s))
   assert(f:close())
-  assert(os.rename(path .. ".tmp", path))
+  local ok, err = os.rename(tmp, path)
+  if not ok and M.is_windows then
+    os.remove(path)
+    ok, err = os.rename(tmp, path)
+  end
+  assert(ok, err)
 end
 
 function M.fmt_tokens(n)
