@@ -85,8 +85,9 @@ function wrapWidgetHtml(rawHtml, initialState, projects) {
   const safeState = safeJson(initialState ?? null);
   const safeProjects = safeJson(Array.isArray(projects) ? projects : []);
   const meta = `<meta http-equiv="Content-Security-Policy" content="${INNER_CSP}" />`;
+  const scrollbarStyle = `<style>*{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent;}*::-webkit-scrollbar{width:8px;height:8px;}*::-webkit-scrollbar-track{background:transparent;}*::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:999px;border:2px solid transparent;background-clip:content-box;}*::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.30);border:2px solid transparent;background-clip:content-box;}*::-webkit-scrollbar-corner{background:transparent;}</style>`;
   const bridge = `<script>(function(){var S=${safeState};var P=${safeProjects};var pending={};var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}window.addEventListener("message",function(e){var m=e.data;if(!m||typeof m!=="object"||(m.type!=="teia:reply"&&m.type!=="teia:run:result"))return;var cb=pending[m.id];if(!cb)return;delete pending[m.id];cb(m.result)});function req(type,payload,onErr){return new Promise(function(resolve){var id="r"+(++seq)+"_"+Date.now();pending[id]=resolve;try{var m={type:type,id:id};if(payload){for(var k in payload)m[k]=payload[k]}window.parent.postMessage(m,"*")}catch(e){delete pending[id];resolve(onErr?onErr(e):{error:String(e)})}})}window.teia={ask:function(t){try{window.parent.postMessage({type:"teia:ask",text:String(t==null?"":t)},"*")}catch(e){}},action:function(n,p){try{window.parent.postMessage({type:"teia:action",name:String(n==null?"":n),payload:cl(p)},"*")}catch(e){}},getState:function(){return cl(S)},saveState:function(d){S=cl(d);try{window.parent.postMessage({type:"teia:saveState",state:S},"*")}catch(e){}return cl(S)},projects:function(){return cl(P)||[]},run:function(cmd,opts){return req("teia:run",{cmd:String(cmd==null?"":cmd),opts:cl(opts)},function(e){return{ok:false,exit_code:-1,stdout:"",stderr:"",error:String(e)}})},fs:{tree:function(path,opts){if(path&&typeof path==="object"){opts=path;path=""}return req("teia:fs:tree",{path:path==null?"":String(path),opts:cl(opts)})},read:function(path,opts){return req("teia:fs:read",{path:path==null?"":String(path),opts:cl(opts)})},write:function(path,text,opts){return req("teia:fs:write",{path:path==null?"":String(path),text:text==null?"":String(text),opts:cl(opts)},function(e){return{ok:false,error:String(e)}})}},tasks:function(){return req("teia:tasks",{})},blocks:{list:function(){return req("blocks",{action:"list"})},create:function(opts){var p={action:"create"},c=cl(opts);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},update:function(id,patch){var p={action:"update",id:id},c=cl(patch);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},remove:function(id){return req("blocks",{action:"remove",id:id})},clear:function(){return req("blocks",{action:"clear"})}}}})();<\/script>`;
-  const inject = meta + bridge;
+  const inject = meta + scrollbarStyle + bridge;
   const src = String(rawHtml || "");
   if (/<head\b[^>]*>/i.test(src)) return src.replace(/<head\b[^>]*>/i, m => m + inject);
   if (/<html\b[^>]*>/i.test(src)) return src.replace(/<html\b[^>]*>/i, m => m + `<head>${inject}</head>`);
@@ -520,8 +521,16 @@ export function WidgetWindow({
   const [chatPollSeq, setChatPollSeq] = useState(0);
   const [chatState, setChatState] = useState(() => loadChatState(botId, slug));
   const [defaultProject, setDefaultProject] = useState(() => (projects && projects[0] ? projects[0].id : ""));
+  const [chatWidth, setChatWidth] = useState(() => {
+    try {
+      const v = parseInt(localStorage.getItem("teia.widgetChatWidth"), 10);
+      return Number.isFinite(v) && v >= 280 ? v : null;
+    } catch { return null; }
+  });
 
   const codeRef = useRef();
+  const windowRef = useRef();
+  const sideChatRef = useRef();
   const lastRemoteRef = useRef("");
   const nextTabSeq = useRef(chatState.nextSeq);
   const toastTimerRef = useRef(0);
@@ -752,7 +761,41 @@ export function WidgetWindow({
   const activeTab = tabs.find(t => t.tabId === activeTabId) || tabs[0];
   const byteLen = new Blob([draft]).size;
 
-  return html`<div class=${"widget-window" + (chatOpen ? " with-chat" : "")}>
+  const startSplitResize = e => {
+    if (e.button !== 0) return;
+    const sideChatEl = sideChatRef.current;
+    if (!sideChatEl) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sideChatEl.getBoundingClientRect().width;
+    const winWidth = (windowRef.current && windowRef.current.getBoundingClientRect().width) || window.innerWidth;
+    const maxW = Math.max(280, Math.min(760, Math.round(winWidth * 0.65)));
+    let latestW = Math.max(280, Math.min(maxW, Math.round(startW)));
+    const onMove = ev => {
+      latestW = Math.max(280, Math.min(maxW, Math.round(startW + (startX - ev.clientX))));
+      setChatWidth(latestW);
+    };
+    const onUp = ev => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("resizing");
+      if (ev.type === "pointerup") {
+        try { localStorage.setItem("teia.widgetChatWidth", String(latestW)); } catch {}
+      }
+    };
+    document.body.classList.add("resizing");
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onUp);
+  };
+
+  const resetSplitWidth = () => {
+    setChatWidth(null);
+    try { localStorage.removeItem("teia.widgetChatWidth"); } catch {}
+  };
+
+  return html`<div ref=${windowRef} class=${"widget-window" + (chatOpen ? " with-chat" : "")}>
     <div class="widget-shell">
       <div class="widget-topbar">
       ${onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back to Files</button>`}
@@ -822,7 +865,11 @@ export function WidgetWindow({
       </div>
     </div>
 
-    ${chatOpen && activeTab && html`<div class="widget-side-chat" role="complementary" aria-label="Widget chat">
+    ${chatOpen && activeTab && html`<div class="widget-split-handle" role="separator" aria-orientation="vertical"
+      aria-label="Resize widget chat" title="Drag to resize (double-click to reset)"
+      onPointerDown=${startSplitResize} onDblClick=${resetSplitWidth} />`}
+    ${chatOpen && activeTab && html`<div ref=${sideChatRef} class="widget-side-chat" role="complementary" aria-label="Widget chat"
+      style=${chatWidth ? { width: chatWidth + "px" } : undefined}>
       <div class="widget-chat-tabs" role="tablist" aria-label="Widget chat tabs">
         ${tabs.map(tab => {
           const active = tab.tabId === activeTab.tabId;

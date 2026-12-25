@@ -1,5 +1,5 @@
 // Searchable popovers for selecting the agent (Aranha or external) and its model.
-import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { html, useState, useEffect, useLayoutEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 
 const MAX_SHOW = 120;
@@ -45,6 +45,69 @@ export function usePopoverClose(open, setOpen, rootRef) {
       removeEventListener("keydown", onKey, true);
     };
   }, [open]);
+}
+
+// Clamp an open .popover horizontally inside the viewport and any clipping ancestor,
+// and flip vertically if it would overflow the top/bottom edge.
+export function usePopoverPos(open, popRef, down = false) {
+  const [flipped, setFlipped] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!open) { setFlipped(false); return; }
+    const el = popRef.current;
+    if (!el) return;
+
+    const place = () => {
+      el.style.transform = "";
+      const rect = el.getBoundingClientRect();
+      if (!rect.width && !rect.height) return;
+
+      let minLeft = 8;
+      let maxRight = window.innerWidth - 8;
+      let minTop = 8;
+      let maxBottom = window.innerHeight - 8;
+      let p = el.parentElement;
+      while (p && p !== document.body && p !== document.documentElement) {
+        const cs = getComputedStyle(p);
+        if (cs.overflowX === "hidden" || cs.overflowX === "clip") {
+          const pr = p.getBoundingClientRect();
+          minLeft = Math.max(minLeft, pr.left + 6);
+          maxRight = Math.min(maxRight, pr.right - 6);
+        }
+        if (cs.overflowY === "hidden" || cs.overflowY === "clip") {
+          const pr = p.getBoundingClientRect();
+          minTop = Math.max(minTop, pr.top + 6);
+          maxBottom = Math.min(maxBottom, pr.bottom - 6);
+        }
+        p = p.parentElement;
+      }
+
+      let dxScreen = 0;
+      if (rect.right > maxRight) dxScreen = maxRight - rect.right;
+      if (rect.left + dxScreen < minLeft) dxScreen = minLeft - rect.left;
+      if (dxScreen) {
+        const scale = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
+        el.style.transform = `translateX(${(dxScreen / scale).toFixed(1)}px)`;
+      }
+
+      if (!flipped) {
+        const anchor = el.parentElement && el.parentElement.getBoundingClientRect();
+        if (anchor) {
+          if (!down && rect.top < minTop && (maxBottom - anchor.bottom) > (anchor.top - minTop)) {
+            setFlipped(true);
+          } else if (down && rect.bottom > maxBottom && (anchor.top - minTop) > (maxBottom - anchor.bottom)) {
+            setFlipped(true);
+          }
+        }
+      }
+    };
+
+    place();
+    addEventListener("resize", place);
+    return () => removeEventListener("resize", place);
+  }, [open, down, flipped]);
+
+  return down ? !flipped : flipped;
 }
 
 function splitProviders(models) {
@@ -112,8 +175,10 @@ export function useAgentModels(agent) {
 export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down, onSelect }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
+  const popRef = useRef();
 
   usePopoverClose(open, setOpen, rootRef);
+  const effectiveDown = usePopoverPos(open, popRef, !!down);
 
   if (locked) {
     const tag = lockedTag || "ACP";
@@ -147,7 +212,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
       ${isCli && html`<span class="cli-tag">CLI</span>`}
       <${ChevronIcon} />
     </button>
-    ${open && html`<div class=${"popover popover-narrow" + (down ? " down" : "")} role="dialog" aria-label="Choose agent">
+    ${open && html`<div ref=${popRef} class=${"popover popover-narrow" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose agent">
       <div class="popover-list">
         <button type="button" class=${"popover-item agent-item" + (!value ? " active" : "")}
           title="Aranha — Native orchestrator (auto-delegates)" onClick=${() => choose("")}>
@@ -181,9 +246,11 @@ export function ModelPicker({
   const [query, setQuery] = useState("");
   const [prov, setProv] = useState("");
   const rootRef = useRef();
+  const popRef = useRef();
   const searchRef = useRef();
 
   usePopoverClose(open, setOpen, rootRef);
+  const effectiveDown = usePopoverPos(open, popRef, !!down);
   useEffect(() => {
     if (open) {
       setQuery("");
@@ -232,7 +299,7 @@ export function ModelPicker({
       <span class="pill-text">${shortModel(shownValue) || "default"}</span>
       <${ChevronIcon} />
     </button>
-    ${open && html`<div class=${"popover" + (align === "right" ? " right" : "") + (down ? " down" : "")} role="dialog" aria-label=${label || "Choose model"}>
+    ${open && html`<div ref=${popRef} class=${"popover" + (align === "right" ? " right" : "") + (effectiveDown ? " down" : "")} role="dialog" aria-label=${label || "Choose model"}>
       <div class="popover-head">
         <input ref=${searchRef} type="text" placeholder="Filter or type model..." value=${query}
           onInput=${e => setQuery(e.currentTarget.value)} onKeyDown=${onEnter} />

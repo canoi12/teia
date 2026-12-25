@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
-import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, shortModel } from "./picker.js";
+import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
 import { VoiceButton } from "./voice.js";
 
 const BUSY_MS = 250, IDLE_MS = 3000;
@@ -112,7 +112,9 @@ const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fi
 function PermissionSelect({ value, onSelect }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
+  const popRef = useRef();
   usePopoverClose(open, setOpen, rootRef);
+  const effectiveDown = usePopoverPos(open, popRef, false);
 
   const cur = APPROVAL_OPTIONS.find(o => o.value === value) || APPROVAL_OPTIONS[0];
   const tone = value === "edits" ? " perm-edits"
@@ -132,7 +134,7 @@ function PermissionSelect({ value, onSelect }) {
       <span class="pill-text">${cur.label}</span>
       <${ChevronIcon} />
     </button>
-    ${open && html`<div class="popover popover-narrow" role="dialog" aria-label="Choose approval level">
+    ${open && html`<div ref=${popRef} class=${"popover popover-narrow" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose approval level">
       <div class="popover-list">
         ${APPROVAL_OPTIONS.map(o => html`<button type="button" key=${o.value || "default"}
           class=${"popover-item agent-item" + (value === o.value ? " active" : "")}

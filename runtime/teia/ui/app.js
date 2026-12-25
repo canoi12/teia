@@ -179,7 +179,40 @@ function storedSpread() {
 let windows = 0;
 
 // The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, focusKey?, action? }.
-function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onChatRemoved, ask, reload, onProblem }) {
+function AsideResizeHandle({ onResize, onReset }) {
+  const onPointerDown = e => {
+    if (e.button !== 0) return;
+    const asideEl = e.currentTarget.nextElementSibling;
+    if (!asideEl) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = asideEl.getBoundingClientRect().width;
+    const maxW = Math.max(280, Math.round(window.innerWidth * 0.72));
+    let latestW = Math.max(280, Math.min(maxW, Math.round(startW)));
+    const onMove = ev => {
+      latestW = Math.max(280, Math.min(maxW, Math.round(startW + (startX - ev.clientX))));
+      onResize(latestW);
+    };
+    const onUp = ev => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("resizing");
+      if (ev.type === "pointerup") {
+        try { localStorage.setItem("teia.asideWidth", String(latestW)); } catch {}
+      }
+    };
+    document.body.classList.add("resizing");
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onUp);
+  };
+  return html`<div class="aside-resize-handle" role="separator" aria-orientation="vertical"
+    aria-label="Resize side panel" title="Drag to resize (double-click to reset)"
+    onPointerDown=${onPointerDown} onDblClick=${onReset} />`;
+}
+
+function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onChatRemoved, ask, reload, onProblem, onAsideResize, onAsideReset }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
@@ -779,6 +812,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         catalog=${catalog} refreshModels=${refreshModels} chats=${chats} plans=${plans} docs=${docs}
         planRuns=${home.plan_runs || []} act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
     </div>
+    ${(explorer || bot || task) && html`<${AsideResizeHandle} onResize=${onAsideResize} onReset=${onAsideReset} />`}
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
       title=${explorer.title}
       onOpenPlan=${(slug, t) => act.openPlan(explorer.id, slug, t)}
@@ -877,6 +911,16 @@ function App() {
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
   const [chatListVersion, setChatListVersion] = useState(0);
   const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills" | "settings"
+  const [asideWidth, setAsideWidth] = useState(() => {
+    try {
+      const v = parseInt(localStorage.getItem("teia.asideWidth"), 10);
+      return Number.isFinite(v) && v >= 280 ? v : null;
+    } catch { return null; }
+  });
+  const resetAsideWidth = () => {
+    setAsideWidth(null);
+    try { localStorage.removeItem("teia.asideWidth"); } catch {}
+  };
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
   const focusChat = workspace ? focusByWs[workspace.id] || null : null;
@@ -1081,7 +1125,7 @@ function App() {
         aria-label="Settings" title="Settings"
         onClick=${() => setSidePanel(v => v === "settings" ? null : "settings")}><${SettingsIcon} /></button>
     </header>
-    <main>
+    <main style=${asideWidth ? { "--aside-w": asideWidth + "px" } : undefined}>
       ${workspace && mode === "chat" && html`
         <${Sidebar} home=${home} current=${workspace.id} act=${act} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
         <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)} now=${now}
@@ -1106,7 +1150,9 @@ function App() {
           catalog=${catalog} refreshModels=${() => loadModels(true)}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onOpen=${setOpen} onFocusChat=${setFocusChat} onChatTitle=${updateChatTitle} onChatRemoved=${onChatRemoved}
-          ask=${act.ask} reload=${act.reload} onProblem=${setProblem} />`}
+          ask=${act.ask} reload=${act.reload} onProblem=${setProblem}
+          onAsideResize=${setAsideWidth} onAsideReset=${resetAsideWidth} />`}
+      ${sidePanel && html`<${AsideResizeHandle} onResize=${setAsideWidth} onReset=${resetAsideWidth} />`}
       ${sidePanel === "usage" && html`<${UsagePanel} onClose=${() => setSidePanel(null)} />`}
       ${sidePanel === "skills" && html`<${SkillsPanel} onClose=${() => setSidePanel(null)} />`}
       ${sidePanel === "settings" && html`<${SettingsPanel} onClose=${() => setSidePanel(null)} onSaved=${() => { invalidateVoiceStatus(); reloadAll(); }} />`}

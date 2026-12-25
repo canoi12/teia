@@ -493,14 +493,30 @@ function BlockKindIcon({ kind }) {
   </svg>`;
 }
 
-function InlineWidgetCard({ node, approvalMode, act }) {
+function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
+  const sizeKey = "teia.widgetSize." + node.key;
   const [htmlContent, setHtmlContent] = useState("");
   const [title, setTitle] = useState(node.title || node.slug);
   const [loading, setLoading] = useState(true);
   const [problem, setProblem] = useState("");
   const [toast, setToast] = useState("");
   const [reloadSeq, setReloadSeq] = useState(0);
+  const [size, setSize] = useState(() => {
+    try {
+      const raw = localStorage.getItem(sizeKey);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      if (p && Number.isFinite(p.w) && Number.isFinite(p.h)) {
+        return {
+          w: Math.max(300, Math.min(960, Math.round(p.w))),
+          h: Math.max(220, Math.min(760, Math.round(p.h))),
+        };
+      }
+    } catch {}
+    return null;
+  });
   const toastTimerRef = useRef(0);
+  const cardRef = useRef();
 
   useEffect(() => () => clearTimeout(toastTimerRef.current), []);
 
@@ -547,7 +563,47 @@ function InlineWidgetCard({ node, approvalMode, act }) {
   const handleAction = (instruction, action) =>
     sendWidgetAsk(instruction, action, action && action.name ? "Triggered: " + action.name : "Sent to bot");
 
-  return html`<div class="g-widget-inline jelly-expand">
+  const startResize = (e, dir) => {
+    if (e.button !== 0) return;
+    const el = cardRef.current;
+    if (!el) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const startX = e.clientX, startY = e.clientY;
+    const startW = el.offsetWidth, startH = el.offsetHeight;
+    const z = zoom || 1;
+    let latest = { w: startW, h: startH };
+    const onMove = ev => {
+      const dx = (ev.clientX - startX) / z;
+      const dy = (ev.clientY - startY) / z;
+      const w = dir.includes("e") ? Math.max(300, Math.min(960, Math.round(startW + dx))) : startW;
+      const h = dir.includes("s") ? Math.max(220, Math.min(760, Math.round(startH + dy))) : startH;
+      latest = { w, h };
+      setSize(latest);
+    };
+    const onUp = ev => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("resizing");
+      if (ev.type === "pointerup") {
+        try { localStorage.setItem(sizeKey, JSON.stringify(latest)); } catch {}
+      }
+    };
+    document.body.classList.add("resizing");
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onUp);
+  };
+
+  const resetSize = e => {
+    e.stopPropagation();
+    setSize(null);
+    try { localStorage.removeItem(sizeKey); } catch {}
+  };
+
+  return html`<div ref=${cardRef} class="g-widget-inline jelly-expand"
+    style=${size ? { width: size.w + "px", height: size.h + "px" } : undefined}>
     <div class="g-widget-inline-bar">
       <span class="g-widget-inline-icon"><${WidgetIcon} /></span>
       <span class="g-widget-inline-title" title=${title}>${title}</span>
@@ -579,10 +635,16 @@ function InlineWidgetCard({ node, approvalMode, act }) {
             onToast=${showToast}
             act=${act} />`}
     </div>
+    <div class="g-widget-resize-e" title="Drag to resize width (double-click to reset)"
+      onPointerDown=${e => startResize(e, "e")} onDblClick=${resetSize} />
+    <div class="g-widget-resize-s" title="Drag to resize height (double-click to reset)"
+      onPointerDown=${e => startResize(e, "s")} onDblClick=${resetSize} />
+    <div class="g-widget-resize-se" title="Drag to resize (double-click to reset)"
+      onPointerDown=${e => startResize(e, "se")} onDblClick=${resetSize} />
   </div>`;
 }
 
-function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act }) {
+function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
@@ -971,7 +1033,7 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
           data-gnode=${node.key}
           style=${{ ...style, zIndex: 20 + zOrder }}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-widget-inline-actions")) act.raise(node.key); }}>
-        <${InlineWidgetCard} node=${node} approvalMode=${approvalMode} act=${act} />
+        <${InlineWidgetCard} node=${node} approvalMode=${approvalMode} act=${act} zoom=${camera ? camera.z : 1} />
       </div>`;
     }
     return html`<div class=${"g-node g-widget" + (selected ? " selected" : "")}
@@ -1170,7 +1232,7 @@ export function GraphCanvas({
   };
 
   const down = e => {
-    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-proj-inline-body, .g-widget-inline-body, .g-block-inline-body")) return;
+    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-proj-inline-body, .g-widget-inline-body, .g-widget-resize-e, .g-widget-resize-s, .g-widget-resize-se, .g-block-inline-body")) return;
     if (e.target.closest(".g-chat-inline") && !e.target.closest(".g-chat-inline-bar")) return;
     if (e.target.closest(".g-task-inline") && !e.target.closest(".g-task-inline-bar")) return;
     if (e.target.closest(".g-bot-inline") && !e.target.closest(".g-bot-inline-bar") && !e.target.closest("[data-port]")) return;
@@ -1316,7 +1378,7 @@ export function GraphCanvas({
           again=${again} onChat=${onChat}
           planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
           defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
-          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} act=${act} />` : null;
+          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} camera=${camera} act=${act} />` : null;
       })}
     </div>
     ${activeNode && activePos && !planBot && !(activeNode.kind === "bot" && expandedBots[activeNode.key]) && html`<${ActionPill} node=${activeNode} pos=${activePos} camera=${camera} viewEl=${view.current}
