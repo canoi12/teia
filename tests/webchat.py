@@ -993,10 +993,25 @@ try:
         check(rv["bot"] == bid and "Add rollback steps" in rev_prompt and "Target section heading: Goal" in rev_prompt
               and "Updated goal." in rev_prompt and "save_plan" in rev_prompt, rv["items"])
 
-        # 6. Remove plan.
+        # 6. Execute plan.
+        check(req("/api/bots/%d/plans/missing/execute" % bid, {})[0] == 404, "execute missing plan returns 404")
+        check(req("/api/bots/%d/plans/api-cleanup/execute" % bid, {"notes": 123})[0] == 400, "execute notes must be string")
+        st_e, e_res = req("/api/bots/%d/plans/api-cleanup/execute" % bid, {"notes": "Focus on tests first."})
+        check(st_e == 200 and e_res["slug"] == "api-cleanup" and e_res["title"] == "Updated Plan" and e_res["chat_id"], e_res)
+        ev = finish(e_res["chat_id"])
+        exec_prompt = ev["items"][0]["text"]
+        check(ev["bot"] == bid and "Updated goal." in exec_prompt and "Focus on tests first." in exec_prompt
+              and "delegate" in exec_prompt, ev["items"])
+        home_runs = req("/api/home")[1]["plan_runs"]
+        check(any(r["bot"] == bid and r["slug"] == "api-cleanup" and r["title"] == "Updated Plan"
+                  and r["chat_id"] == e_res["chat_id"] and r["busy"] is False for r in home_runs), home_runs)
+
+        # 7. Remove plan.
         check(req("/api/bots/%d/plans/api-cleanup/remove" % bid, {})[0] == 200, "remove plan")
         check(req("/api/bots/%d/plans/api-cleanup" % bid)[1]["exists"] is False, "removed plan no longer exists")
         check(req("/api/bots/%d/plans/api-cleanup/remove" % bid, {})[0] == 404, "removing missing plan returns 404")
+        check(not any(r["bot"] == bid and r["slug"] == "api-cleanup" for r in req("/api/home")[1]["plan_runs"]),
+              "removed plan run cleaned from home")
         req("/api/bots/%d/remove" % bid, {})
         lay_after = req("/api/workspaces/1/layout")[1]
         check(plan_key not in lay_after["plans"], "removed bot plan hidden from layout")

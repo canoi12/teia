@@ -1926,4 +1926,306 @@ test("files_api: tree, read, write, scopes and confinement", function()
   if not ok then error(err, 0) end
 end)
 
+test("skills: builtins, overrides, security, read_file, and acp_context", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local skills = require("mico.skills")
+  local tools = require("mico.tools")
+  local util = require("mico.util")
+  require("mico.tools_fs")
+  require("mico.tools_code")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-skills-" .. util.random_hex()
+  local conf = tmp .. "/conf"
+  local proj = tmp .. "/proj"
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(conf))
+  assert(core.mkdir(proj))
+  assert(core.mkdir(outside))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    eq(skills.dir(), conf .. "/skills")
+
+    -- 1. Built-in defaults when skills dir does not exist yet
+    local list0 = skills.list()
+    eq(#list0, 2)
+    eq(list0[1].path, "orchestration/SKILL.md"); eq(list0[1].name, "orchestration"); eq(list0[1].builtin, true); eq(list0[1].realpath, nil)
+    eq(list0[2].path, "planning/SKILL.md"); eq(list0[2].name, "planning"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
+
+    local pb0 = skills.prompt_block()
+    assert(pb0:find("- @skills/orchestration/SKILL.md:", 1, true), pb0)
+    assert(pb0:find("- @skills/planning/SKILL.md:", 1, true), pb0)
+    eq(pb0:find("## 1. Goal & Scope", 1, true), nil)
+
+    local plan_txt = skills.read("@skills/planning/SKILL.md")
+    assert(plan_txt:find("name: planning", 1, true) and plan_txt:find("save_plan", 1, true) and plan_txt:find("## 1. Goal & Scope", 1, true))
+    local orch_txt = skills.read("orchestration/SKILL.md")
+    assert(orch_txt:find("name: orchestration", 1, true) and orch_txt:find("list_models", 1, true) and orch_txt:find("continue_task", 1, true))
+
+    -- 2. read_file integration (numbered lines, offset/limit) and read-only enforcement
+    local ctx = { cwd = proj, turn = Turn.new(), approve = function() return true end }
+    local res, call_ok = tools.call("read_file", core.json_encode({ path = "@skills/planning/SKILL.md", offset = 1, limit = 5 }), ctx)
+    eq(call_ok, true)
+    assert(res:find("1\t---", 1, true) and res:find("name: planning", 1, true) and res:find("continues: use offset=6", 1, true), res)
+
+    local lres, lok = tools.call("list_dir", core.json_encode({ path = "@skills/" }), ctx)
+    eq(lok, false); assert(lres:find("@skills/", 1, true), lres)
+    local wres, wok = tools.call("write_file", core.json_encode({ path = "@skills/x.md", content = "hi" }), ctx)
+    eq(wok, false); assert(wres:find("read-only", 1, true), wres)
+    local eres, eok = tools.call("edit_file", core.json_encode({ path = "@skills/planning/SKILL.md", old_text = "planning", new_text = "x" }), ctx)
+    eq(eok, false); assert(eres:find("read-only", 1, true), eres)
+
+    -- 3. User override, custom skill, dotfiles skipped, acp_context lists disk skills with realpath
+    assert(core.mkdir(conf .. "/skills/orchestration"))
+    util.write_file(conf .. "/skills/orchestration/SKILL.md", "---\nname: orchestration\ndescription: Custom team orchestration.\n---\n# Custom Orch\n")
+    util.write_file(conf .. "/skills/custom.md", "# Custom Workflow\nUse tests.\n")
+    util.write_file(conf .. "/skills/.hidden.md", "# Secret\n")
+
+    local list1 = skills.list()
+    eq(#list1, 3)
+    eq(list1[1].path, "custom.md"); eq(list1[1].name, "custom"); eq(list1[1].description, "Custom Workflow"); eq(list1[1].builtin, false)
+    eq(list1[2].path, "orchestration/SKILL.md"); eq(list1[2].description, "Custom team orchestration."); eq(list1[2].builtin, false)
+    eq(list1[3].path, "planning/SKILL.md"); eq(list1[3].builtin, true)
+    assert(skills.read("@skills/orchestration/SKILL.md"):find("# Custom Orch", 1, true))
+    assert(skills.read("@skills/custom.md"):find("Use tests.", 1, true))
+
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "SkillBot")
+    local bot = store.bot(bid)
+    local acp = bots.acp_context(bot)
+    assert(acp:find(list1[1].realpath, 1, true), acp)
+    assert(acp:find(list1[2].realpath, 1, true), acp)
+    eq(acp:find(".hidden.md", 1, true), nil)
+
+    -- 4. Security: traversal, absolute paths, NUL, and symlinks escaping skills/
+    util.write_file(conf .. "/config.lua", "return {}\n")
+    util.write_file(outside .. "/secret.md", "TOP_SECRET\n")
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.md", conf .. "/skills/escape.md")))
+    assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/skills/escape-dir")))
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/missing.md", conf .. "/skills/dangling.md")))
+
+    for _, bad in ipairs({
+      "@skills/../config.lua",
+      "../config.lua",
+      "/etc/passwd",
+      "@skills//etc/passwd",
+      "@skills/.hidden.md",
+      "a\0b.md",
+      "@skills/",
+      "@skills",
+      "@skills/escape.md",
+      "@skills/escape-dir/secret.md",
+      "@skills/dangling.md",
+      "@skills/nonexistent.md",
+    }) do
+      local ok_r = pcall(skills.read, bad)
+      eq(ok_r, false, "expected refusal for: " .. bad)
+    end
+    local list2 = skills.list()
+    for _, s in ipairs(list2) do
+      assert(s.path ~= "escape.md" and s.path ~= "dangling.md", s.path)
+    end
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("outline: extract and format across languages", function()
+  local outline = require("mico.outline")
+
+  local lua_src = table.concat({
+    "-- comment",
+    "local function helper(a, b)",
+    "  return a + b",
+    "end",
+    "function M.run(ctx)",
+    "end",
+    "M.extra = function(x)",
+    "end",
+  }, "\n")
+  local r_lua = outline.extract(lua_src, "mod.lua")
+  eq(r_lua.total_lines, 8)
+  eq(r_lua.truncated, false)
+  eq(#r_lua.symbols, 3)
+  eq(r_lua.symbols[1].line, 2); eq(r_lua.symbols[1].kind, "fn"); eq(r_lua.symbols[1].sig, "local function helper(a, b)")
+  eq(r_lua.symbols[2].line, 5); eq(r_lua.symbols[2].sig, "function M.run(ctx)")
+  eq(r_lua.symbols[3].line, 7); eq(r_lua.symbols[3].sig, "M.extra = function(x)")
+  local fmt = outline.format(r_lua)
+  assert(fmt:find("^8 lines, 3 symbols:\nL2  fn  local function helper%(a, b%)\nL5  fn  function M%.run%(ctx%)"))
+
+  local js_src = table.concat({
+    "export default async function initApp(cfg) {",
+    "export class Store {",
+    "export const load = async (id: string): Promise<void> => {",
+    "const notFn = (1 + 2);",
+    "export interface Config {",
+    "type Item = string | number;",
+  }, "\n")
+  local r_js = outline.extract(js_src, "app.tsx")
+  eq(#r_js.symbols, 5)
+  eq(r_js.symbols[1].kind, "fn"); eq(r_js.symbols[1].line, 1)
+  eq(r_js.symbols[2].kind, "class"); eq(r_js.symbols[2].line, 2)
+  eq(r_js.symbols[3].kind, "fn"); eq(r_js.symbols[3].line, 3)
+  eq(r_js.symbols[4].kind, "interface"); eq(r_js.symbols[4].line, 5)
+  eq(r_js.symbols[5].kind, "type"); eq(r_js.symbols[5].line, 6)
+
+  local py_src = "class Worker:\n    async def run(self, x):\n        pass\ndef top():\n    return 1\n"
+  local r_py = outline.extract(py_src, "w.py")
+  eq(#r_py.symbols, 3)
+  eq(r_py.symbols[1].kind, "class"); eq(r_py.symbols[1].line, 1)
+  eq(r_py.symbols[2].kind, "fn"); eq(r_py.symbols[2].line, 2)
+  eq(r_py.symbols[3].kind, "fn"); eq(r_py.symbols[3].line, 4)
+
+  local rs_src = table.concat({
+    "pub(crate) async fn serve() {",
+    "pub struct Server {",
+    "enum Mode { Fast, Safe }",
+    "pub trait Handler {",
+    "impl Server {",
+    "mod internal;",
+  }, "\n")
+  local r_rs = outline.extract(rs_src, "lib.rs")
+  eq(#r_rs.symbols, 6)
+  eq(r_rs.symbols[1].kind, "fn")
+  eq(r_rs.symbols[2].kind, "struct")
+  eq(r_rs.symbols[3].kind, "enum")
+  eq(r_rs.symbols[4].kind, "trait")
+  eq(r_rs.symbols[5].kind, "impl")
+  eq(r_rs.symbols[6].kind, "mod")
+
+  local c_src = table.concat({
+    "#define MAX_LEN 64",
+    "typedef struct Node {",
+    "    int val;",
+    "} Node;",
+    "struct Forward;",
+    "static int helper(int x);",
+    "int main(int argc, char **argv) {",
+    "    if (argc > 1) {",
+    "        for (int i = 0; i < argc; i++) {",
+    "        }",
+    "    }",
+    "    return 0;",
+    "}",
+  }, "\n")
+  local r_c = outline.extract(c_src, "main.c")
+  eq(#r_c.symbols, 3)
+  eq(r_c.symbols[1].kind, "macro"); eq(r_c.symbols[1].line, 1)
+  eq(r_c.symbols[2].kind, "struct"); eq(r_c.symbols[2].line, 2)
+  eq(r_c.symbols[3].kind, "fn"); eq(r_c.symbols[3].line, 7)
+
+  local md_src = table.concat({
+    "# Title",
+    "```bash",
+    "# comment inside fence",
+    "## not a heading",
+    "```",
+    "#### Details",
+    "##### Too Deep",
+  }, "\n")
+  local r_md = outline.extract(md_src, "README.md")
+  eq(#r_md.symbols, 2)
+  eq(r_md.symbols[1].line, 1); eq(r_md.symbols[1].kind, "h1")
+  eq(r_md.symbols[2].line, 6); eq(r_md.symbols[2].kind, "h4")
+
+  local empty_res = outline.extract("plain text\nonly\n", "notes.txt")
+  eq(outline.format(empty_res), "2 lines, no structural symbols found")
+
+  local many = {}
+  for i = 1, 210 do many[i] = ("local function f%d() end"):format(i) end
+  local r_many = outline.extract(table.concat(many, "\n"), ".lua")
+  eq(r_many.total_lines, 210)
+  eq(#r_many.symbols, 200)
+  eq(r_many.truncated, true)
+end)
+
+test("outline_file tool: valid file, binary, @skills, and outside-project refusal", function()
+  local tools = require("mico.tools")
+  local util = require("mico.util")
+  require("mico.tools_fs")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-outline-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(tmp))
+  assert(core.mkdir(proj))
+  assert(core.mkdir(outside))
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    util.write_file(proj .. "/sample.go", "package main\ntype Config struct {\n}\nfunc run() {\n}\n")
+    util.write_file(proj .. "/bin.dat", "abc\0def")
+    util.write_file(outside .. "/secret.lua", "function leak() end\n")
+
+    local deny_ctx = { cwd = proj, turn = Turn.new(), approve = function() return false end }
+    local out, call_ok = tools.call("outline_file", core.json_encode({ path = "sample.go" }), deny_ctx)
+    eq(call_ok, true)
+    assert(out:find("5 lines, 2 symbols:", 1, true), out)
+    assert(out:find("L2  struct  type Config struct", 1, true), out)
+    assert(out:find("L4  fn  func run()", 1, true), out)
+
+    local o_out, o_ok = tools.call("outline_file", core.json_encode({ path = outside .. "/secret.lua" }), deny_ctx)
+    eq(o_ok, false)
+    assert(o_out:find("did not authorize", 1, true), o_out)
+
+    local s_out, s_ok = tools.call("outline_file", core.json_encode({ path = "@skills/planning/SKILL.md" }), deny_ctx)
+    eq(s_ok, false)
+    assert(s_out:find("@skills/", 1, true), s_out)
+
+    local b_out, b_ok = tools.call("outline_file", core.json_encode({ path = "bin.dat" }), deny_ctx)
+    eq(b_ok, false)
+    assert(b_out:find("binary", 1, true), b_out)
+  end, debug.traceback)
+
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("agent.prune_messages: non-destructive pruning of old large tool outputs", function()
+  local agent = require("mico.agent")
+  local orig = {}
+  local big1 = ("A"):rep(1500)
+  local small_old = "short old output"
+  orig[1] = { role = "user", content = "start" }
+  orig[2] = { role = "assistant", tool_calls = { { id = "t1" }, { id = "t2" } } }
+  orig[3] = { role = "tool", tool_call_id = "t1", content = big1 }
+  orig[4] = { role = "tool", tool_call_id = "t2", content = small_old }
+  for i = 1, 6 do
+    orig[#orig + 1] = { role = "tool", tool_call_id = "r" .. i, content = ("R%d:"):format(i) .. ("x"):rep(1500) }
+  end
+
+  local pruned = agent.prune_messages(orig)
+  eq(#pruned, #orig)
+  -- Original table and messages must remain untouched
+  eq(orig[3].content, big1)
+  eq(orig[4].content, small_old)
+  -- Old oversized tool output is pruned while preserving role and tool_call_id
+  eq(pruned[3].role, "tool")
+  eq(pruned[3].tool_call_id, "t1")
+  assert(pruned[3].content:find("^%[pruned old tool output: 1500 bytes; preview: A+%.%.%.%]$"), pruned[3].content)
+  -- Small old tool output is untouched
+  eq(pruned[4].content, small_old)
+  -- Last 6 tool outputs remain intact
+  for i = 5, 10 do
+    eq(pruned[i].content, orig[i].content)
+  end
+end)
+
 print(count .. " tests ok")

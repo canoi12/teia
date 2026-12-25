@@ -168,7 +168,7 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
 }
 
 export function GraphOverlay({
-  modal, workspace, home, tasks, now, catalog, refreshModels, chats, plans = {}, docs = {}, act, onNavigate, onClose,
+  modal, workspace, home, tasks, now, catalog, refreshModels, chats, plans = {}, docs = {}, planRuns = [], act, onNavigate, onClose,
 }) {
   useEffect(() => {
     if (!modal) return;
@@ -205,7 +205,7 @@ export function GraphOverlay({
         aria-label=${plan.title || modal.slug || "Plan"}>
       <${PlanWindow} key=${modal.key} modal=${true} onBack=${modal.back ? () => onNavigate(modal.back) : null}
         onClose=${onClose} focused=${true} plan=${plan} botModel=${botObj && botObj.model}
-        defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} />
+        defaults=${home} planRuns=${planRuns} catalog=${catalog} refreshModels=${refreshModels} act=${act} />
     </div>`;
   } else if (modal.kind === "doc") {
     const doc = docs[modal.key] || { board: "bot:" + modal.botId, bot: modal.botId, what: modal.what };

@@ -1,6 +1,7 @@
 // Unity/Finder-style icon-grid file browser for bots and project directories.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { highlightText, langFromPath } from "./highlight.js";
 
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 
@@ -282,7 +283,7 @@ export function FileGrid({
             }} />`
         : fileData && viewFile.readOnly && !fileData.text.trim()
           ? html`<div class="fg-empty">MEMORY.md is empty. Ask the bot to remember something.</div>`
-          : html`<pre class="explorer-code">${fileData ? fileData.text : ""}</pre>`}
+          : html`<pre class="explorer-code">${highlightText(fileData ? fileData.text : "", langFromPath((fileData && fileData.path) || viewFile.path))}</pre>`}
     </div>` : html`<div class="fg-scroll">
       ${error ? html`<div class="fg-empty fg-err">${error}</div>`
         : loading && !entries ? html`<div class="fg-empty">Loading files...</div>`

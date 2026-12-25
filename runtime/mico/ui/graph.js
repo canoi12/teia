@@ -19,7 +19,7 @@ function pickTasks(list) {
   return [...active, ...rest.slice(-keep)];
 }
 
-export function buildGraph({ workspaceId, bots = [], projects = [], tasks = [], chats = {}, active = [], saved = {} }) {
+export function buildGraph({ workspaceId, bots = [], projects = [], tasks = [], chats = {}, active = [], planRuns = [], saved = {} }) {
   const nodes = [], edges = [], nodeMap = new Map();
   const pushNode = n => { nodes.push(n); nodeMap.set(n.key, n); };
   const botIds = new Set(bots.map(b => b.id));
@@ -119,16 +119,47 @@ export function buildGraph({ workspaceId, bots = [], projects = [], tasks = [], 
     }
   };
 
+  const planRunByChat = new Map();
+  for (const run of planRuns) {
+    if (!botIds.has(run.bot)) continue;
+    const prKey = "planrun:" + run.bot + "-" + run.slug;
+    if (nodeMap.has(prKey)) continue;
+    const rTasks = tasks.filter(t => t.chat_id === run.chat_id);
+    const flowCls = "plan-flow" + (run.busy ? " active" : "");
+    pushNode({
+      key: prKey, kind: "planrun", botId: run.bot, slug: run.slug, title: run.title,
+      chatId: run.chat_id, busy: !!run.busy, tasks: rTasks, r: 42, mass: 1.2, parent: "bot:" + run.bot,
+    });
+    edges.push({ a: "bot:" + run.bot, b: prKey, rest: 185, strength: 0.08, cls: flowCls });
+    if (run.chat_id) planRunByChat.set(run.chat_id, { key: prKey, cls: flowCls });
+    const targets = new Map();
+    for (const t of rTasks) {
+      const tk = t.project ? wtFor(t.project, t.cwd) : null;
+      const targetKey = (tk && nodeMap.has(tk)) ? tk : (t.project && nodeMap.has("project:" + t.project) ? "project:" + t.project : null);
+      if (!targetKey) continue;
+      const running = t.status === "running" || t.status === "queued";
+      targets.set(targetKey, (targets.get(targetKey) || false) || running);
+    }
+    for (const [targetKey, hasRunningTask] of targets.entries()) {
+      edges.push({
+        a: prKey, b: targetKey, rest: 260, strength: 0.02,
+        cls: "plan-target" + (run.busy || hasRunningTask ? " active" : ""),
+      });
+    }
+  }
+
   for (const c of chatEntries.values()) {
+    const pr = c.chatId ? planRunByChat.get(c.chatId) : null;
     const [kind, oid] = c.board.split(":");
-    const parentKey = kind === "bot" ? c.board : wtFor(+oid, c.cwd);
+    const parentKey = pr && nodeMap.has(pr.key) ? pr.key : (kind === "bot" ? c.board : wtFor(+oid, c.cwd));
     const mine = tasksByChat.get(c.key) || [];
     const actItem = active.find(a => "chat:" + a.chat === c.key);
     pushNode({
       key: c.key, kind: "chat", chatId: c.chatId, board: c.board, cwd: c.cwd, title: c.title,
       activity: actItem && actItem.activity, tasksCount: mine.length, r: 40, mass: 1.0, parent: parentKey,
     });
-    edges.push({ a: parentKey, b: c.key, rest: 215, strength: 0.075, cls: parentKey.startsWith("wt:") ? "wt-link" : "chat-link" });
+    const edgeCls = pr ? pr.cls : (parentKey.startsWith("wt:") ? "wt-link" : "chat-link");
+    edges.push({ a: parentKey, b: c.key, rest: pr ? 185 : 215, strength: 0.075, cls: edgeCls });
     emitTasks(c.key, mine);
   }
   for (const [parentKey, list] of scriptTasks.entries()) {
@@ -289,6 +320,28 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver }) {
       </div>
     </div>`;
   }
+  if (node.kind === "planrun") {
+    const total = (node.tasks || []).length;
+    const done = (node.tasks || []).filter(t => t.status === "succeeded" || t.status === "failed" || t.status === "cancelled").length;
+    const statusText = node.busy ? "Executing..." : "Completed";
+    const taskText = total > 0 ? `${done}/${total} task${total === 1 ? "" : "s"}` : "";
+    return html`<div class=${"g-node g-planrun" + (node.busy ? " busy" : "") + (selected ? " selected" : "")}
+        data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
+      <div class="g-body g-planrun-card">
+        <div class="g-planrun-top">
+          <span class="g-planrun-icon"><${PlanIcon} /></span>
+          <b class="g-planrun-title" title=${node.title || node.slug}>${node.title || node.slug}</b>
+        </div>
+        <div class="g-planrun-meta">
+          <span class="g-planrun-status">
+            ${node.busy ? html`<i class="dot" />` : html`<i class="g-planrun-done-dot" />`}
+            <span>${statusText}</span>
+          </span>
+          ${taskText && html`<span class="g-planrun-count">${taskText}</span>`}
+        </div>
+      </div>
+    </div>`;
+  }
   if (node.kind === "chat") {
     return html`<div class=${"g-node g-chat" + (node.activity ? " " + node.activity : "")} data-gnode=${node.key} style=${style} title=${node.title || "new conversation"}>
       <div class="g-body g-chat-card">
@@ -315,7 +368,7 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver }) {
 }
 
 export function GraphCanvas({
-  view, graphRef, workspaceId, bots, projects, tasks, chats, active, saved, now, selected,
+  view, graphRef, workspaceId, bots, projects, tasks, chats, active, planRuns = [], saved, now, selected,
   planPopoverBot, setPlanPopoverBot, spread = 1,
   defaults, catalog, refreshModels, camera, setCamera, act,
 }) {
@@ -328,7 +381,7 @@ export function GraphCanvas({
   const rafRef = useRef(0), draggingRef = useRef(false), warmupRef = useRef(false), lastTsRef = useRef(0);
   const latest = useRef();
 
-  const { nodes: gNodes, edges: gEdges } = buildGraph({ workspaceId, bots, projects, tasks, chats, active, saved });
+  const { nodes: gNodes, edges: gEdges } = buildGraph({ workspaceId, bots, projects, tasks, chats, active, planRuns, saved });
   const changed = sim.sync(gNodes, gEdges, saved);
   if (!warmupRef.current && sim.nodes.size > 0) {
     warmupRef.current = true;
@@ -462,6 +515,10 @@ export function GraphCanvas({
       if (node.kind === "bot" || node.kind === "project" || node.kind === "wt") {
         setPlanPopoverBot && setPlanPopoverBot(null);
         setActionKey(cur => cur === key ? null : key);
+      } else if (node.kind === "planrun") {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        latest.current.act.openPlan(node.botId, node.slug, node.title, node.chatId);
       } else if (node.kind === "chat") {
         setActionKey(null);
         latest.current.act.openChatNode(node);
@@ -492,7 +549,7 @@ export function GraphCanvas({
       <svg>${gEdges.map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;
-        return html`<path key=${e.a + ">" + e.b} class=${e.cls || ""} d=${edgeCurve(a, b).d} />`;
+        return html`<path key=${e.a + ">" + e.b} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${edgeCurve(a, b).d} />`;
       })}
       ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${edgeCurve(sim.nodes.get(wire.from.key), wire).d} />`}</svg>
       ${gEdges.filter(e => e.cls === "access").map(e => {

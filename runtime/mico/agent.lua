@@ -3,6 +3,7 @@ local bots = require("mico.bots")
 local core = require("mico.core")
 local future = require("mico.future")
 local llm = require("mico.llm")
+local skills = require("mico.skills")
 local store = require("mico.store")
 local tools = require("mico.tools")
 local util = require("mico.util")
@@ -39,6 +40,8 @@ local function system_prompt(self)
     self.bot and bots.prompt(self.bot) .. "\n" or "Project directory: " .. self.cwd,
     "Available agents:",
     #agents > 0 and table.concat(agents, "\n") or "(none installed; do not use delegate)",
+    "",
+    skills.prompt_block(),
   }
   if self.delegate_agent then
     lines[#lines + 1] = ("Preferred delegation agent for this conversation: %s%s. Use it unless the user asks for another.")
@@ -116,6 +119,34 @@ local function outgoing(m, provider)
   return out
 end
 
+-- Prunes oversized older tool outputs on a shallow copy so prompt caching stays intact
+-- across recent turns while keeping full history in self.messages and SQLite.
+function M.prune_messages(messages, opts)
+  local keep = (opts and opts.keep_recent) or 6
+  local threshold = (opts and opts.threshold) or 1200
+  local tool_count = 0
+  for i = 1, #messages do
+    if messages[i].role == "tool" then tool_count = tool_count + 1 end
+  end
+  local cutoff = tool_count - keep
+  local out, seen = {}, 0
+  for i = 1, #messages do
+    local m = messages[i]
+    if m.role == "tool" then
+      seen = seen + 1
+      if seen <= cutoff and type(m.content) == "string" and #m.content > threshold then
+        local copy = {}
+        for k, v in pairs(m) do copy[k] = v end
+        copy.content = ("[pruned old tool output: %d bytes; preview: %s]"):format(
+          #m.content, util.oneline(m.content, 160))
+        m = copy
+      end
+    end
+    out[i] = m
+  end
+  return out
+end
+
 function Session:set_provider(provider)
   self.provider = provider
   store.set_chat_model(self.chat_id, provider.ref)
@@ -161,7 +192,7 @@ function Session:run(input, turn, ui)
     delegate_agent = self.delegate_agent, delegate_model = self.delegate_model }
   for _ = 1, MAX_STEPS do
     local messages = { { role = "system", content = system_prompt(self) } }
-    for _, m in ipairs(self.messages) do messages[#messages + 1] = outgoing(m, self.provider.name) end
+    for _, m in ipairs(M.prune_messages(self.messages)) do messages[#messages + 1] = outgoing(m, self.provider.name) end
     local msg, info, partial = llm.complete(self.provider, messages, tools.specs(ctx),
       { turn = turn, on_text = ui.text, on_retry = ui.retry })
     if turn.cancelled then

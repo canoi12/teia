@@ -16,7 +16,7 @@ local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", js
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
   ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -192,6 +192,7 @@ local POST = {
   { "^/api/bots/(%d+)/plans$", function(b, id) return webchat.create_plan(tonumber(id), b) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)$", function(b, id, slug) return webchat.update_plan(tonumber(id), slug, b.text) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)/revise$", function(b, id, slug) return webchat.revise_plan(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/plans/([%w_-]+)/execute$", function(b, id, slug) return webchat.execute_plan(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_plan(tonumber(id), slug) end },
   { "^/api/tasks/(%d+)/cancel$", function(_, id) return webchat.cancel_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },

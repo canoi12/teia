@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { FileGrid } from "./filegrid.js";
 import { FileTree, FilesIcon } from "./filetree.js";
+import { highlightText, langFromPath } from "./highlight.js";
 
 const TreeViewIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M2.5 3.5h4.5M5 6.5h8.5M5 9.5h8.5M2.5 12.5h6.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
@@ -215,7 +216,7 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
                         }} />`
                     : fileData && readOnly && !fileData.text.trim()
                       ? html`<div class="explorer-hint">MEMORY.md is empty. Ask the bot to remember something.</div>`
-                      : html`<pre class="explorer-code">${fileData ? fileData.text : ""}</pre>`}
+                      : html`<pre class="explorer-code">${highlightText(fileData ? fileData.text : "", langFromPath((fileData && fileData.path) || selected))}</pre>`}
         `}
     </div>
   </aside>`;

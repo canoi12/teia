@@ -8,6 +8,11 @@ local util = require("mico.util")
 
 local MAX_FILE, MAX_OUT = 1024 * 1024, 24000
 local OWN_MSG = "use write_own_file, save_plan or update_memory for your own directory"
+local SKILLS_MSG = "@skills/ is read-only; read skills with read_file"
+
+local function check_not_skills(path)
+  if type(path) == "string" and (path == "@skills" or path:sub(1, 8) == "@skills/") then error(SKILLS_MSG, 0) end
+end
 
 local function join(dir, name) return dir == "/" and ("/" .. name) or (dir .. "/" .. name) end
 
@@ -113,6 +118,7 @@ tools.register({
   },
   required = { "path", "old_text", "new_text" },
   run = function(a, ctx)
+    check_not_skills(a.path)
     if a.old_text == "" then error("old_text cannot be empty", 0) end
     if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
     local full = files.resolve(a.path, ctx, "Edit")
@@ -150,6 +156,7 @@ tools.register({
   },
   required = { "path", "content" },
   run = function(a, ctx)
+    check_not_skills(a.path)
     if #a.content > MAX_FILE then error(("content too large (%d bytes, max %d)"):format(#a.content, MAX_FILE), 0) end
     local full, missing = resolve_write_target(a.path, ctx)
 

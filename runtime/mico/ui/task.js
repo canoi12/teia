@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { seconds, silent, shortModel } from "./canvas.js";
 import { FileTree } from "./filetree.js";
+import { highlightLine, langFromPath } from "./highlight.js";
 
 const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
@@ -31,14 +32,43 @@ const Section = ({ title, text }) => text ? html`<h3>${title}</h3><pre>${text}</
 
 const kind = l => /^(diff |index |--- |\+\+\+ |new file|deleted file|old mode|new mode|similarity|rename )/.test(l) ? "file"
   : l[0] === "+" ? "add" : l[0] === "-" ? "del" : l[0] === "@" ? "at" : "";
+const diffGitPath = line => {
+  const rest = line.slice(11);
+  const half = (rest.length - 3) / 2;
+  if (rest.length > 3 && (rest.length - 3) % 2 === 0 && rest.slice(half, half + 3) === " b/" && rest.slice(0, half) === rest.slice(half + 3)) {
+    return rest.slice(0, half);
+  }
+  const idx = rest.lastIndexOf(" b/");
+  return idx >= 0 ? rest.slice(idx + 3) : rest;
+};
+
 // Neighbour lines of the same kind share an element: a long diff would be thousands.
 function Diff({ text }) {
   const parts = [];
+  const canHighlight = text.length <= 60000;
+  let curLang = null;
   for (const l of text.split("\n")) {
-    const k = kind(l), last = parts[parts.length - 1];
-    if (last && last.k === k) last.lines.push(l); else parts.push({ k, lines: [l] });
+    if (canHighlight) {
+      if (l.startsWith("diff --git ")) curLang = langFromPath(diffGitPath(l));
+      else if (l.startsWith("+++ b/")) curLang = langFromPath(l.slice(6));
+    }
+    const k = kind(l);
+    let last = parts[parts.length - 1];
+    if (!last || last.k !== k) {
+      last = { k, nodes: [] };
+      parts.push(last);
+    }
+    if (canHighlight && curLang && (k === "add" || k === "del" || (k === "" && l[0] === " "))) {
+      last.nodes.push(l[0]);
+      const hi = highlightLine(l.slice(1), curLang);
+      if (Array.isArray(hi)) last.nodes.push(...hi);
+      else if (hi) last.nodes.push(hi);
+      last.nodes.push("\n");
+    } else {
+      last.nodes.push(l + "\n");
+    }
   }
-  return html`<pre class="diff">${parts.map((p, i) => html`<span key=${i} class=${p.k}>${p.lines.join("\n") + "\n"}</span>`)}</pre>`;
+  return html`<pre class="diff">${parts.map((p, i) => html`<span key=${i} class=${p.k}>${p.nodes}</span>`)}</pre>`;
 }
 
 export function parseDiff(text) {
@@ -57,15 +87,7 @@ export function parseDiff(text) {
       flush();
       inHunk = false;
       lines = [line];
-      const rest = line.slice(11);
-      let headerPath = "";
-      const half = (rest.length - 3) / 2;
-      if (rest.length > 3 && (rest.length - 3) % 2 === 0 && rest.slice(half, half + 3) === " b/" && rest.slice(0, half) === rest.slice(half + 3)) {
-        headerPath = rest.slice(0, half);
-      } else {
-        const idx = rest.lastIndexOf(" b/");
-        headerPath = idx >= 0 ? rest.slice(idx + 3) : rest;
-      }
+      const headerPath = diffGitPath(line);
       cur = { path: "", headerPath, added: 0, removed: 0, status: "modified", patch: "" };
       continue;
     }

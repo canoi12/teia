@@ -67,6 +67,10 @@ const SlidersMiniIcon = () => html`<svg width="12" height="12" viewBox="0 0 16 1
   <circle cx="7" cy="11.5" r="1.4" stroke="currentColor" stroke-width="1.35" />
 </svg>`;
 
+const PlayIcon = () => html`<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M4.25 3.1v9.8a.45.45 0 0 0 .68.38l8.1-4.9a.45.45 0 0 0 0-.76l-8.1-4.9a.45.45 0 0 0-.68.38Z" fill="currentColor" />
+</svg>`;
+
 export function splitSections(text) {
   const lines = String(text || "").split("\n");
   const sections = [];
@@ -96,7 +100,7 @@ export function splitSections(text) {
 
 const box = (n, z) => ({ left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px", zIndex: z });
 
-export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, plan, botModel, defaults, catalog, refreshModels, act }) {
+export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, plan, botModel, defaults, planRuns, catalog, refreshModels, act }) {
   const botId = plan?.bot;
   const slug = plan?.slug;
   const chatId = plan?.chatId;
@@ -118,15 +122,26 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
   const [showOptions, setShowOptions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [reviseErr, setReviseErr] = useState("");
+  const [execOpen, setExecOpen] = useState(false);
+  const [execNotes, setExecNotes] = useState("");
+  const [execAgent, setExecAgent] = useState("");
+  const [execModel, setExecModel] = useState("");
+  const [execBusy, setExecBusy] = useState(false);
+  const [execErr, setExecErr] = useState("");
   const winRef = useRef();
   const bodyRef = useRef();
   const pillRef = useRef();
   const reviseRef = useRef();
   const reviseInputRef = useRef();
+  const execRef = useRef();
+  const execBtnRef = useRef();
+  const execNotesRef = useRef();
   const editorRef = useRef();
   const prevExists = useRef(false);
   const agentModels = useAgentModels(reviseAgent);
+  const execAgentModels = useAgentModels(execAgent);
   const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
+  const activeRun = (planRuns || (defaults && defaults.plan_runs) || []).find(r => r.bot === botId && r.slug === slug);
 
   useEffect(() => {
     if (!botId || !slug || editing) return;
@@ -204,8 +219,42 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
     if (isMin || editing) {
       setSelPill(null);
       setReviseTarget(null);
+      setExecOpen(false);
     }
   }, [isMin, editing]);
+
+  useEffect(() => {
+    if (revising || (activeRun && activeRun.busy)) setExecOpen(false);
+  }, [!!revising, !!(activeRun && activeRun.busy)]);
+
+  useEffect(() => {
+    if (execOpen && execNotesRef.current) {
+      requestAnimationFrame(() => execNotesRef.current && execNotesRef.current.focus({ preventScroll: true }));
+    }
+  }, [execOpen]);
+
+  useEffect(() => {
+    if (!execOpen) return;
+    const onDown = e => {
+      if (execRef.current && execRef.current.contains(e.target)) return;
+      if (execBtnRef.current && execBtnRef.current.contains(e.target)) return;
+      if (e.target.closest && e.target.closest(".popover")) return;
+      setExecOpen(false);
+    };
+    const onKey = e => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setExecOpen(false);
+      }
+    };
+    addEventListener("pointerdown", onDown, true);
+    addEventListener("keydown", onKey, true);
+    return () => {
+      removeEventListener("pointerdown", onDown, true);
+      removeEventListener("keydown", onKey, true);
+    };
+  }, [execOpen]);
 
   useEffect(() => {
     if (!selPill) return;
@@ -279,10 +328,31 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
 
   const openRevise = target => {
     if (revising) return;
+    setExecOpen(false);
     setSelPill(null);
     setReviseErr("");
     setReviseText("");
     setReviseTarget(target);
+  };
+
+  const submitExecute = async e => {
+    if (e) e.preventDefault();
+    if (execBusy || !data || !data.exists) return;
+    setExecBusy(true);
+    setExecErr("");
+    try {
+      await act.executePlan(botId, slug, {
+        model: execModel || undefined,
+        engine: execAgent || undefined,
+        notes: execNotes.trim() || undefined,
+      });
+      setExecOpen(false);
+      setExecNotes("");
+    } catch (err) {
+      setExecErr(err.message);
+    } finally {
+      setExecBusy(false);
+    }
   };
 
   const closeRevise = () => {
@@ -412,6 +482,20 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
         title="Revision in progress — click to open chat"
         onClick=${() => revising.chatId && act.openChat("bot:" + botId, revising.chatId, title)}>
         <i class="dot" />Revising...
+      </button>`}
+      ${!isDrafting && !editing && activeRun && activeRun.busy && html`<button type="button"
+        class="plan-badge plan-exec-badge"
+        title="Execution in progress — click to open chat"
+        onClick=${() => act.openChat("bot:" + botId, activeRun.chat_id, title)}>
+        <i class="dot" />Executing...
+      </button>`}
+      ${!isDrafting && !editing && !(activeRun && activeRun.busy) && !revising && html`<button type="button"
+        ref=${execBtnRef}
+        class=${"plan-exec-btn" + (execOpen ? " active" : "")}
+        title="Execute this plan"
+        aria-expanded=${execOpen}
+        onClick=${() => { setExecErr(""); setReviseTarget(null); setExecOpen(o => !o); }}>
+        <${PlayIcon} /><span>Execute</span>
       </button>`}
       <div class="head-actions">
         ${undoStack.length > 0 && !editing && !revising && data && data.exists && html`<button type="button" class="icon head-btn"
@@ -555,6 +639,45 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
               ${submitting ? "Revising..." : "Revise"}
             </button>
           </div>
+        </div>
+      </form>`}
+      ${!editing && execOpen && data && data.exists && !(activeRun && activeRun.busy) && !revising && html`<form ref=${execRef}
+        class="plan-popover plan-exec-popover"
+        onSubmit=${submitExecute}
+        onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setExecOpen(false); } }}>
+        <div class="plan-popover-head">
+          <strong>Execute plan</strong>
+          <small>${slug}</small>
+        </div>
+        <textarea ref=${execNotesRef} rows="2" placeholder="Optional notes or constraints for execution..." value=${execNotes}
+          onInput=${e => { setExecErr(""); setExecNotes(e.currentTarget.value); }}
+          onKeyDown=${e => {
+            if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitExecute(); }
+          }} />
+        <div class="plan-popover-controls">
+          <${AgentSelect} value=${execAgent} agents=${acpAgents} directAcp=${true} down=${true}
+            onSelect=${a => { setExecAgent(a); setExecModel(""); setExecErr(""); }} />
+          ${!execAgent
+            ? html`<${ModelPicker} key="mico" value=${execModel}
+                placeholder=${botModel || (defaults && defaults.model) || "provider/model"}
+                models=${catalog && catalog.models} loading=${catalog && catalog.loading}
+                onRefresh=${refreshModels} down=${true} label="mico model" defaultLabel="Use default"
+                onSelect=${m => { setExecModel(m); setExecErr(""); }} />`
+            : html`<${ModelPicker} key=${execAgent} value=${execModel}
+                placeholder=${(execAgentModels.entry && execAgentModels.entry.default) || "default"}
+                models=${execAgentModels.entry && execAgentModels.entry.models}
+                providers=${execAgentModels.entry && execAgentModels.entry.providers}
+                loading=${execAgentModels.loading} error=${execAgentModels.error}
+                listable=${execAgentModels.entry ? execAgentModels.entry.listable : true}
+                onRefresh=${execAgentModels.refresh} down=${true} label=${execAgent + " model"} defaultLabel="Agent default"
+                onSelect=${m => { setExecModel(m); setExecErr(""); }} />`}
+        </div>
+        ${execErr && html`<div class="plan-popover-err">${execErr}</div>`}
+        <div class="plan-popover-foot">
+          <button type="button" onClick=${() => setExecOpen(false)}>Cancel</button>
+          <button type="submit" class="plan-create-btn" disabled=${execBusy}>
+            ${execBusy ? "Starting..." : "Start execution"}
+          </button>
         </div>
       </form>`}
       ${!modal && html`<div class="grip" data-resize=${nodeKey} title="Resize"></div>`}

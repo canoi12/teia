@@ -7,6 +7,7 @@
 local changes = require("mico.changes")
 local config = require("mico.config")
 local core = require("mico.core")
+local skills_mod = require("mico.skills")
 local store = require("mico.store")
 local tools = require("mico.tools")
 local util = require("mico.util")
@@ -342,7 +343,13 @@ function M.acp_context(bot)
   local mem_cut
   memory, mem_cut = util.cut(memory, M.max_text)
   local known = skills(bot, home .. "/")
-  return table.concat({
+  local global_lines = {}
+  for _, s in ipairs(skills_mod.list()) do
+    if s.realpath then
+      global_lines[#global_lines + 1] = ("- %s: %s"):format(util.oneline(s.realpath, 200), util.oneline(s.description, 200))
+    end
+  end
+  local out = {
     "You are acting as the bot \"" .. bot.name .. "\".",
     "",
     "Connected project directories (the only project directories you should read or edit in):",
@@ -364,7 +371,13 @@ function M.acp_context(bot)
     "",
     "Available skills (read the relevant skill before acting, especially bot-memory before editing memory.md and bot-soul before editing soul.md; always ask the user for confirmation showing the exact change before writing to memory.md, soul.md, or skills/):",
     #known > 0 and table.concat(known, "\n") or "(no skills yet)",
-  }, "\n")
+  }
+  if #global_lines > 0 then
+    out[#out + 1] = ""
+    out[#out + 1] = "Global skills (read when relevant):"
+    out[#out + 1] = table.concat(global_lines, "\n")
+  end
+  return table.concat(out, "\n")
 end
 
 tools.register({

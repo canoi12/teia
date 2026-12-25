@@ -316,6 +316,16 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       await reload();
       return r;
     },
+    executePlan: async (botId, slug, opts = {}) => {
+      const body = {};
+      if (opts.engine) body.engine = opts.engine;
+      if (opts.model) body.model = opts.model;
+      if (opts.notes) body.notes = opts.notes;
+      const r = await api(`/api/bots/${botId}/plans/${slug}/execute`, body);
+      await reload();
+      setModal(m => m && m.kind === "plan" ? null : m);
+      return r;
+    },
     closePlan: key => {
       change({ [key]: { open: false } });
       setModal(m => m && m.key === key ? null : m);
@@ -393,7 +403,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   return html`<div class="stage">
       <${GraphCanvas} view=${view} graphRef=${graphRef} workspaceId=${id}
         bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats}
-        active=${home.active} saved=${saved || {}} now=${now} selected=${selected}
+        active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
         planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}
         defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
         camera=${camera} setCamera=${setCamera} act=${act} />
@@ -415,7 +425,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       </div>
       <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} now=${now}
         catalog=${catalog} refreshModels=${refreshModels} chats=${chats} plans=${plans} docs=${docs}
-        act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
+        planRuns=${home.plan_runs || []} act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
     </div>
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
       title=${explorer.title}

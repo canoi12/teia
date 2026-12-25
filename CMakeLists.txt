@@ -34,6 +34,7 @@ set(MICO_ASSETS
   "filetree.js=mico/ui/filetree.js"
   "filegrid.js=mico/ui/filegrid.js"
   "explorer.js=mico/ui/explorer.js"
+  "highlight.js=mico/ui/highlight.js"
   "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")
 set(MICO_ASSET_ABS ${MICO_ASSETS})

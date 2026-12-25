@@ -21,6 +21,7 @@ local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
 
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
+local plan_runs = {} -- "bot_id:slug" -> { bot, slug, title, chat_id, started_at }
 local approvals, run = 0, nil
 
 local function refuse(status, message) error({ status = status, message = message }, 0) end
@@ -135,9 +136,10 @@ function M.home()
     local ok, text = pcall(bots.read, b, what)
     return ok and type(text) == "string" and text:match("%S") ~= nil
   end
-  local links = {}
+  local links, bot_exists = {}, {}
   for _, b in ipairs(store.bots()) do
     links[b.id] = core.json_array()
+    bot_exists[b.id] = true
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, projects = links[b.id],
       plans = core.json_array(bots.plans(b)),
@@ -146,9 +148,26 @@ function M.home()
     })
   end
   for _, l in ipairs(store.bot_links()) do table.insert(links[l.bot_id], l.project_id) end
+  local runs = core.json_array()
+  for _, r in pairs(plan_runs) do
+    if bot_exists[r.bot] then
+      runs[#runs + 1] = {
+        bot = r.bot,
+        slug = r.slug,
+        title = r.title,
+        chat_id = r.chat_id,
+        busy = (turns[r.chat_id] ~= nil and turns[r.chat_id].busy) or false,
+        started_at = r.started_at,
+      }
+    end
+  end
+  table.sort(runs, function(x, y)
+    if x.started_at ~= y.started_at then return x.started_at > y.started_at end
+    return x.chat_id > y.chat_id
+  end)
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
-  return { workspaces = spaces, projects = out, active = active, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
+  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
 end
 
 local function name_of(name)
@@ -365,6 +384,47 @@ function M.revise_plan(bot_id, slug, b)
   return { slug = slug, chat_id = res.id }
 end
 
+function M.execute_plan(bot_id, slug, b)
+  b = type(b) == "table" and b or {}
+  local bot_row = bot(bot_id)
+  local p = plan_call(bots.read_plan, bot_row, slug)
+  if not p.exists then refuse(404, "plan not found") end
+  if b.notes ~= nil and type(b.notes) ~= "string" then refuse(400, "notes must be a string") end
+  if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
+  if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
+  local parts = {
+    ("Execute the following implementation plan (`@me/docs/plans/%s.md`, %s)."):format(slug, p.title),
+    "",
+    "Instructions:",
+    "- Execute the plan step-by-step across the connected projects/worktrees.",
+    "- Use `delegate` for parallel or larger tasks, or `edit_file`, `write_file`, and `run_command` for direct changes.",
+    "- Verify all relevant tests and checks pass before reporting completion.",
+    "",
+  }
+  if b.notes and b.notes:match("%S") then
+    parts[#parts + 1] = "User execution notes:"
+    parts[#parts + 1] = b.notes
+    parts[#parts + 1] = ""
+  end
+  local pf = fence_for(p.text)
+  parts[#parts + 1] = "Plan Markdown:"
+  parts[#parts + 1] = pf .. "markdown"
+  parts[#parts + 1] = p.text
+  parts[#parts + 1] = pf
+  local prompt = table.concat(parts, "\n")
+  local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "mico"
+  local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
+  local res = M.send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
+  plan_runs[bot_id .. ":" .. slug] = {
+    bot = bot_id,
+    slug = slug,
+    title = p.title,
+    chat_id = res.id,
+    started_at = core.now(),
+  }
+  return { slug = slug, chat_id = res.id, title = p.title }
+end
+
 function M.update_plan(bot_id, slug, text)
   local bot_row = bot(bot_id)
   if type(text) ~= "string" then refuse(400, "text must be a string") end
@@ -373,6 +433,7 @@ end
 
 function M.remove_plan(bot_id, slug)
   plan_call(bots.remove_plan, bot(bot_id), slug)
+  plan_runs[bot_id .. ":" .. slug] = nil
   return { ok = true }
 end
 
@@ -381,6 +442,10 @@ function M.remove_bot(id)
   bot(id)
   idle("this bot is still working", function(c) return c.bot == id end)
   store.remove_bot(id)
+  local prefix = id .. ":"
+  for k in pairs(plan_runs) do
+    if k:sub(1, #prefix) == prefix then plan_runs[k] = nil end
+  end
   return { ok = true }
 end
 
