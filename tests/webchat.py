@@ -1163,6 +1163,73 @@ try:
         check(soul_key not in lay_after["docs"] and mem_key not in lay_after["docs"], "removed bot docs hidden from layout")
 
     @test
+    def bot_sketches():
+        bid = req("/api/workspaces/1/bots", {"name": "SketchBot"})[1]["id"]
+        bot_dir = req("/api/bots/%d" % bid)[1]["dir"]
+
+        # 1. Create sketches (default and titled with elements).
+        st1, c1 = req("/api/bots/%d/sketches" % bid, {})
+        check(st1 == 200 and c1["slug"] == "untitled-sketch" and c1["title"] == "Untitled sketch" and c1["data"]["elements"] == [], c1)
+        st2, c2 = req("/api/bots/%d/sketches" % bid, {
+            "title": "Service Flow",
+            "data": {
+                "version": 1,
+                "title": "Service Flow",
+                "elements": [
+                    {"id": "b1", "type": "box", "x": 40, "y": 50, "w": 180, "h": 96, "label": "Client", "color": "blue"},
+                    {"id": "b2", "type": "box", "x": 320, "y": 50, "w": 180, "h": 96, "label": "Worker", "color": "emerald"},
+                    {"id": "a1", "type": "arrow", "from": "b1", "to": "b2", "label": "dispatch", "color": "slate"},
+                ],
+            },
+        })
+        check(st2 == 200 and c2["slug"] == "service-flow" and len(c2["data"]["elements"]) == 3, c2)
+
+        # 2. List & get sketches.
+        listed = req("/api/bots/%d/sketches" % bid)[1]["sketches"]
+        check(set(s["slug"] for s in listed) == {"untitled-sketch", "service-flow"}, listed)
+        got = req("/api/bots/%d/sketches/service-flow" % bid)[1]
+        check(got["exists"] is True and got["title"] == "Service Flow" and len(got["data"]["elements"]) == 3, got)
+        missing = req("/api/bots/%d/sketches/not-here" % bid)[1]
+        check(missing["exists"] is False and missing["data"]["elements"] == [], missing)
+
+        # 3. Update sketch & verify /api/home integration.
+        check(req("/api/bots/%d/sketches/service-flow" % bid, {"data": "bad"})[0] == 400, "update requires object data")
+        st_u, upd = req("/api/bots/%d/sketches/service-flow" % bid, {
+            "data": {
+                "version": 1,
+                "title": "Updated Service Flow",
+                "elements": [
+                    {"id": "b1", "type": "box", "x": 40, "y": 50, "w": 180, "h": 96, "label": "Gateway", "color": "purple"},
+                    {"id": "t1", "type": "text", "x": 40, "y": 180, "label": "Rate limited", "color": "amber"},
+                ],
+            },
+        })
+        check(st_u == 200 and upd["title"] == "Updated Service Flow", upd)
+        home_bots = req("/api/home")[1]["workspaces"][0]["bots"]
+        sbot = next(b for b in home_bots if b["id"] == bid)
+        check(any(s["slug"] == "service-flow" and s["title"] == "Updated Service Flow" and s["count"] == 2 for s in sbot["sketches"]), sbot)
+
+        # 4. Ask bot about sketch.
+        check(req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": ""})[0] == 400, "ask requires instruction")
+        check(req("/api/bots/%d/sketches/missing/ask" % bid, {"instruction": "Review"})[0] == 404, "ask missing sketch returns 404")
+        st_a, a_res = req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": "Add a Redis cache box"})
+        check(st_a == 200 and a_res["slug"] == "service-flow" and a_res["chat_id"], a_res)
+        av = finish(a_res["chat_id"])
+        ask_prompt = av["items"][0]["text"]
+        check(av["bot"] == bid
+              and "@me/docs/sketches/service-flow.sketch.json" in ask_prompt
+              and os.path.realpath(bot_dir) + "/docs/sketches/service-flow.sketch.json" in ask_prompt
+              and "Gateway" in ask_prompt
+              and "Add a Redis cache box" in ask_prompt
+              and "save_sketch" in ask_prompt, av["items"])
+
+        # 5. Remove sketch.
+        check(req("/api/bots/%d/sketches/service-flow/remove" % bid, {})[0] == 200, "remove sketch")
+        check(req("/api/bots/%d/sketches/service-flow" % bid)[1]["exists"] is False, "removed sketch no longer exists")
+        check(req("/api/bots/%d/sketches/service-flow/remove" % bid, {})[0] == 404, "removing missing sketch returns 404")
+        req("/api/bots/%d/remove" % bid, {})
+
+    @test
     def fs_explorer_api():
         q = urllib.parse.quote
         # Auth checks: 403 without token
@@ -1335,6 +1402,16 @@ try:
         check(st == 200 and isinstance(sres.get("voice"), dict), sres)
         check(isinstance(sres["voice"].get("models"), list) and "status" in sres["voice"], sres)
         check(sres.get("permissions") == {"approval_mode": "ask"}, sres)
+        check(sres.get("default_model") == "fake/m1", sres)
+        provs = sres.get("providers")
+        check(isinstance(provs, list) and len(provs) > 0, sres)
+        check(all(isinstance(p, dict) and "api_key" not in p and isinstance(p.get("name"), str) for p in provs), provs)
+        check(any(p.get("name") == "fake" and p.get("ready") is True for p in provs), provs)
+        ags = sres.get("agents")
+        check(isinstance(ags, list) and len(ags) > 0, sres)
+        check(all(isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("installed"), bool)
+                  and isinstance(a.get("acp"), bool) and isinstance(a.get("direct"), bool) for a in ags), ags)
+        check([a["name"] for a in ags] == sorted(a["name"] for a in ags), ags)
 
         # Validation errors return 400
         check(req("/api/settings", {})[0] == 400, "empty settings refused")
@@ -1353,13 +1430,14 @@ try:
         # Test against a ui instance without MICO_WHISPER_MODEL so prefs.voice.model takes effect live
         sconf = T.name + "/sconf"
         smodels = T.name + "/smodels"
-        os.makedirs(sconf, exist_ok=True)
+        os.makedirs(sconf + "/providers", exist_ok=True)
         os.makedirs(smodels, exist_ok=True)
         put(sconf + "/config.lua", 'return { model = "fake/m1" }')
+        put(sconf + "/providers/secretp.lua", 'return { base_url = "http://127.0.0.1:9/v1", api_key_env = "MICO_TEST_SECRET", model = "m-sec" }')
         put(smodels + "/ggml-base.bin", "base-model")
         put(smodels + "/ggml-small-q5_1.bin", "small-model")
         put(smodels + "/ggml-silero-v5.1.2.bin", "vad-model")
-        senv = dict(env, MICO_CONFIG_DIR=sconf, MICO_DB=T.name + "/s.db")
+        senv = dict(env, MICO_CONFIG_DIR=sconf, MICO_DB=T.name + "/s.db", MICO_TEST_SECRET="super-secret-value")
         del senv["MICO_WHISPER_MODEL"]
         sui = subprocess.Popen([MICO, "ui", "0"], cwd=P, env=senv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -1395,6 +1473,10 @@ try:
             check(apst == 200 and apres["permissions"] == {"approval_mode": "commands"}, apres)
             gst, gres = req("/api/settings", at=sat)
             check(gst == 200 and gres["permissions"] == {"approval_mode": "commands"}, gres)
+            check(gres.get("default_model") is None, gres)
+            sec_p = [p for p in gres.get("providers", []) if p.get("name") == "secretp"]
+            check(len(sec_p) == 1 and sec_p[0].get("ready") is True and sec_p[0].get("key_env") == "MICO_TEST_SECRET", sec_p)
+            check(all("api_key" not in p for p in gres.get("providers", [])) and "super-secret-value" not in json.dumps(gres), gres)
         finally:
             sui.terminate()
             sui.wait(timeout=5)

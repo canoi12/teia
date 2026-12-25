@@ -18,6 +18,7 @@ local util = require("mico.util")
 local webchat_acp = require("mico.webchat_acp")
 local webchat_cli = require("mico.webchat_cli")
 local webchat_plans = require("mico.webchat_plans")
+local webchat_sketches = require("mico.webchat_sketches")
 local worker = require("mico.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
@@ -61,6 +62,18 @@ M.update_plan = plans.update_plan
 M.revise_plan = plans.revise_plan
 M.execute_plan = plans.execute_plan
 M.remove_plan = plans.remove_plan
+
+local sketches = webchat_sketches({
+  bot = bot,
+  refuse = refuse,
+  send = function(...) return M.send(...) end,
+})
+M.list_sketches = sketches.list_sketches
+M.get_sketch = sketches.get_sketch
+M.create_sketch = sketches.create_sketch
+M.update_sketch = sketches.update_sketch
+M.ask_sketch = sketches.ask_sketch
+M.remove_sketch = sketches.remove_sketch
 -- A project is only used from a workspace that holds it.
 local function placed(workspace_id, project_id)
   workspace(workspace_id)
@@ -165,6 +178,7 @@ function M.home()
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, projects = links[b.id],
       plans = core.json_array(bots.plans(b)),
+      sketches = core.json_array(bots.sketches(b)),
       has_soul = has_doc(b, "soul"),
       has_memory = has_doc(b, "memory"),
     })
@@ -229,6 +243,7 @@ function M.bot(id)
   out.files = core.json_array(bots.files(b))
   for _, f in ipairs(out.files) do f.path = util.utf8(f.path) end
   out.plans = core.json_array(bots.plans(b))
+  out.sketches = core.json_array(bots.sketches(b))
   return out
 end
 

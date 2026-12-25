@@ -1,4 +1,4 @@
-// Settings & Preferences side panel: Permissions and local Voice (Whisper) configuration.
+// Settings & Preferences side panel: Permissions, Voice, Providers, and Agents.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 
@@ -12,6 +12,38 @@ const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" f
   <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
   <path d="M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`;
+
+const ShieldIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 1.75 13 3.8v3.7c0 3.25-2.15 5.65-5 6.75-2.85-1.1-5-3.5-5-6.75V3.8L8 1.75Z"
+    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
+  <path d="M5.75 8.1 7.3 9.65 10.4 6.55" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+const MicIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="5.5" y="1.75" width="5" height="8" rx="2.5" stroke="currentColor" stroke-width="1.45" />
+  <path d="M3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2M5.75 14.25h4.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+</svg>`;
+
+const ProvidersIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M4.75 12.25h6.75a2.75 2.75 0 0 0 .35-5.48A4 4 0 0 0 4.2 5.6a2.65 2.65 0 0 0 .55 6.65Z"
+    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
+</svg>`;
+
+const AgentsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 1.75v2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+  <circle cx="8" cy="1.5" r=".75" fill="currentColor" />
+  <rect x="2.75" y="4" width="10.5" height="8.5" rx="2.5" stroke="currentColor" stroke-width="1.45" />
+  <circle cx="6" cy="8" r=".9" fill="currentColor" />
+  <circle cx="10" cy="8" r=".9" fill="currentColor" />
+  <path d="M6 10.5h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+</svg>`;
+
+const TABS = [
+  { id: "permissions", title: "Permissions", Icon: ShieldIcon },
+  { id: "voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
+  { id: "providers", title: "Providers", Icon: ProvidersIcon },
+  { id: "agents", title: "Agents", Icon: AgentsIcon },
+];
 
 const LANG_OPTIONS = [
   { value: "auto", label: "Auto-detect" },
@@ -36,6 +68,7 @@ function baseName(path) {
 }
 
 export function SettingsPanel({ onClose, onSaved }) {
+  const [tab, setTab] = useState("permissions");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -135,9 +168,12 @@ export function SettingsPanel({ onClose, onSaved }) {
     }
   };
 
-  const voice = (data && data.voice) || {};
+  const settings = data || {};
+  const voice = settings.voice || {};
   const status = voice.status || {};
   const models = Array.isArray(voice.models) ? voice.models : [];
+  const providers = Array.isArray(settings.providers) ? settings.providers : [];
+  const agents = Array.isArray(settings.agents) ? settings.agents : [];
   const hasSavedModel = !model || models.some(m => m.path === model);
   const hasLangOpt = !lang || LANG_OPTIONS.some(o => o.value === lang);
 
@@ -148,6 +184,8 @@ export function SettingsPanel({ onClose, onSaved }) {
     : status.reason || "Unavailable";
   const statusCls = "settings-status " + (loading && !data ? "loading" : status.available ? "ok" : "err");
 
+  const activeTab = TABS.find(t => t.id === tab) || TABS[0];
+
   return html`<aside class="wide settings-panel">
     <h2>
       <span>Settings</span>
@@ -157,94 +195,173 @@ export function SettingsPanel({ onClose, onSaved }) {
       </span>
     </h2>
 
-    <form class="settings-form" onSubmit=${handleSave}>
-      ${err && html`<div class="settings-err">${err}</div>`}
+    <div class="settings-nav" role="tablist" aria-label="Settings categories">
+      ${TABS.map(t => html`<button key=${t.id} type="button" role="tab"
+        aria-selected=${tab === t.id}
+        aria-label=${t.title}
+        title=${t.title}
+        class=${tab === t.id ? "settings-tab active" : "settings-tab"}
+        onClick=${() => { setTab(t.id); setErr(""); }}>
+        <${t.Icon} />
+      </button>`)}
+    </div>
 
-      <div class="settings-section">
-        <div class="settings-section-head">
-          <h3>Permissions</h3>
+    ${err && html`<div class="settings-err">${err}</div>`}
+
+    <div key=${tab} class="settings-pane" role="tabpanel" aria-label=${activeTab.title}>
+      ${tab === "permissions" && html`<form class="settings-form" onSubmit=${handleSave}>
+        <div class="settings-section">
+          <div class="settings-section-head">
+            <h3>${activeTab.title}</h3>
+          </div>
+
+          <label class="settings-field">
+            <span>Default approval level</span>
+            <select value=${approvalMode} disabled=${loading && !data}
+              onChange=${e => { clearSaved(); setApprovalMode(e.currentTarget.value); }}>
+              <option value="ask">Ask every time (safest)</option>
+              <option value="edits">Auto-approve file edits</option>
+              <option value="commands">Auto-approve edits & commands</option>
+              <option value="full">Full auto (edits, commands & reads)</option>
+            </select>
+            <small class="settings-hint">Bot memory, skills, and self-made tools always require explicit approval.</small>
+          </label>
         </div>
 
-        <label class="settings-field">
-          <span>Default approval level</span>
-          <select value=${approvalMode} disabled=${loading && !data}
-            onChange=${e => { clearSaved(); setApprovalMode(e.currentTarget.value); }}>
-            <option value="ask">Ask every time (safest)</option>
-            <option value="edits">Auto-approve file edits</option>
-            <option value="commands">Auto-approve edits & commands</option>
-            <option value="full">Full auto (edits, commands & reads)</option>
-          </select>
-          <small class="settings-hint">Bot memory, skills, and self-made tools always require explicit approval.</small>
-        </label>
-      </div>
+        <div class="settings-actions">
+          <button type="submit" class="explorer-btn primary" disabled=${saving || (loading && !data)}>
+            ${saving ? "Saving..." : "Save"}
+          </button>
+          ${saved && html`<span class="settings-saved" role="status">Saved</span>`}
+        </div>
+      </form>`}
 
-      <div class="settings-section">
+      ${tab === "voice" && html`<form class="settings-form" onSubmit=${handleSave}>
+        <div class="settings-section">
+          <div class="settings-section-head">
+            <h3>${activeTab.title}</h3>
+            <span class=${statusCls} title=${status.model || status.reason || ""}>
+              <span class="settings-status-dot" aria-hidden="true" />
+              <span>${statusText}</span>
+            </span>
+          </div>
+
+          <label class="settings-field">
+            <span>Model</span>
+            <select value=${model} disabled=${loading && !data} onChange=${e => { clearSaved(); setModel(e.currentTarget.value); }}>
+              <option value="">Auto (recommended)</option>
+              ${models.map(m => {
+                const sz = formatMB(m.size);
+                return html`<option key=${m.path} value=${m.path}>${m.name}${sz ? ` (${sz})` : ""}</option>`;
+              })}
+              ${!hasSavedModel && html`<option key=${model} value=${model}>${baseName(model)} (saved)</option>`}
+            </select>
+            ${models.length === 0 && !loading && html`<small class="settings-hint">No ggml-*.bin models found in default directories.</small>`}
+          </label>
+
+          <label class="settings-field">
+            <span>Models directory</span>
+            <input type="text" value=${modelsDir} placeholder="~/Sources/whisper.cpp/models"
+              disabled=${loading && !data}
+              onInput=${e => { clearSaved(); setModelsDir(e.currentTarget.value); }} />
+            <small class="settings-hint">Optional folder scanned first for ggml-*.bin and Silero VAD models.</small>
+          </label>
+
+          <div class="settings-row">
+            <label class="settings-field">
+              <span>Language</span>
+              <select value=${lang} disabled=${loading && !data} onChange=${e => { clearSaved(); setLang(e.currentTarget.value); }}>
+                ${LANG_OPTIONS.map(o => html`<option key=${o.value} value=${o.value}>${o.label}</option>`)}
+                ${!hasLangOpt && html`<option key=${lang} value=${lang}>${lang}</option>`}
+              </select>
+            </label>
+
+            <label class="settings-field">
+              <span>Threads</span>
+              <input type="number" min="1" max="64" step="1" value=${threads} placeholder="8"
+                disabled=${loading && !data}
+                onInput=${e => { clearSaved(); setThreads(e.currentTarget.value); }} />
+            </label>
+          </div>
+
+          <label class="settings-check">
+            <input type="checkbox" checked=${vad} disabled=${loading && !data}
+              onChange=${e => { clearSaved(); setVad(e.currentTarget.checked); }} />
+            <span>Skip silence (Silero VAD)</span>
+          </label>
+
+          ${data && html`<div class="settings-meta">
+            <span>Binary: ${status.bin || "not found"}</span>
+            <span> · </span>
+            <span>VAD: ${status.vad_available ? (status.vad_enabled ? "active" : "disabled") : (status.vad_enabled ? "enabled (no silero model)" : "no silero model")}</span>
+            ${!status.ffmpeg && html`<span> · ffmpeg missing (WebM/Ogg decode)</span>`}
+          </div>`}
+        </div>
+
+        <div class="settings-actions">
+          <button type="submit" class="explorer-btn primary" disabled=${saving || (loading && !data)}>
+            ${saving ? "Saving..." : "Save"}
+          </button>
+          ${saved && html`<span class="settings-saved" role="status">Saved</span>`}
+        </div>
+      </form>`}
+
+      ${tab === "providers" && html`<div class="settings-section settings-section-list">
         <div class="settings-section-head">
-          <h3>Voice (Speech-to-Text)</h3>
-          <span class=${statusCls} title=${status.model || status.reason || ""}>
-            <span class="settings-status-dot" aria-hidden="true" />
-            <span>${statusText}</span>
+          <h3>${activeTab.title}</h3>
+          <span class="settings-summary-pill" title=${settings.default_model || "No default model configured"}>
+            <span class="settings-summary-label">Default</span>
+            <code>${settings.default_model || "none"}</code>
           </span>
         </div>
 
-        <label class="settings-field">
-          <span>Model</span>
-          <select value=${model} disabled=${loading && !data} onChange=${e => { clearSaved(); setModel(e.currentTarget.value); }}>
-            <option value="">Auto (recommended)</option>
-            ${models.map(m => {
-              const sz = formatMB(m.size);
-              return html`<option key=${m.path} value=${m.path}>${m.name}${sz ? ` (${sz})` : ""}</option>`;
-            })}
-            ${!hasSavedModel && html`<option key=${model} value=${model}>${baseName(model)} (saved)</option>`}
-          </select>
-          ${models.length === 0 && !loading && html`<small class="settings-hint">No ggml-*.bin models found in default directories.</small>`}
-        </label>
+        ${loading && !data
+          ? html`<div class="settings-empty">Loading providers...</div>`
+          : providers.length === 0
+          ? html`<div class="settings-empty">No providers configured.</div>`
+          : html`<div class="settings-list">
+            ${providers.map(p => html`<div key=${p.name} class="settings-item">
+              <div class="settings-item-head">
+                <b>${p.name}</b>
+                <span class=${p.ready ? "settings-pill ok" : "settings-pill warn"}>
+                  ${p.ready ? "ready" : (p.key_env ? `needs ${p.key_env}` : "needs key")}
+                </span>
+                ${p.model && html`<code class="settings-item-model" title=${p.model}>${p.model}</code>`}
+              </div>
+              ${p.base_url && html`<div class="settings-item-url" title=${p.base_url}>${p.base_url}</div>`}
+              ${p.description && html`<div class="settings-item-desc">${p.description}</div>`}
+            </div>`)}
+          </div>`}
 
-        <label class="settings-field">
-          <span>Models directory</span>
-          <input type="text" value=${modelsDir} placeholder="~/Sources/whisper.cpp/models"
-            disabled=${loading && !data}
-            onInput=${e => { clearSaved(); setModelsDir(e.currentTarget.value); }} />
-          <small class="settings-hint">Optional folder scanned first for ggml-*.bin and Silero VAD models.</small>
-        </label>
+        <small class="settings-hint settings-footer-hint">Configure providers in ~/.config/mico/config.lua and API keys in ~/.config/mico/secrets.env.</small>
+      </div>`}
 
-        <div class="settings-row">
-          <label class="settings-field">
-            <span>Language</span>
-            <select value=${lang} disabled=${loading && !data} onChange=${e => { clearSaved(); setLang(e.currentTarget.value); }}>
-              ${LANG_OPTIONS.map(o => html`<option key=${o.value} value=${o.value}>${o.label}</option>`)}
-              ${!hasLangOpt && html`<option key=${lang} value=${lang}>${lang}</option>`}
-            </select>
-          </label>
-
-          <label class="settings-field">
-            <span>Threads</span>
-            <input type="number" min="1" max="64" step="1" value=${threads} placeholder="8"
-              disabled=${loading && !data}
-              onInput=${e => { clearSaved(); setThreads(e.currentTarget.value); }} />
-          </label>
+      ${tab === "agents" && html`<div class="settings-section settings-section-list">
+        <div class="settings-section-head">
+          <h3>${activeTab.title}</h3>
+          ${data && html`<span class="settings-count">${agents.filter(a => a.installed).length}/${agents.length} installed</span>`}
         </div>
 
-        <label class="settings-check">
-          <input type="checkbox" checked=${vad} disabled=${loading && !data}
-            onChange=${e => { clearSaved(); setVad(e.currentTarget.checked); }} />
-          <span>Skip silence (Silero VAD)</span>
-        </label>
+        ${loading && !data
+          ? html`<div class="settings-empty">Loading agents...</div>`
+          : agents.length === 0
+          ? html`<div class="settings-empty">No agents registered.</div>`
+          : html`<div class="settings-list">
+            ${agents.map(a => html`<div key=${a.name} class="settings-item">
+              <div class="settings-item-head">
+                <b>${a.name}</b>
+                <span class=${a.acp ? "acp-tag" : "cli-tag"}>${a.acp ? "ACP" : "CLI"}</span>
+                <span class=${a.installed ? "settings-pill ok" : "settings-pill muted"}>
+                  ${a.installed ? "installed" : "not found"}
+                </span>
+                ${a.default_model && html`<code class="settings-item-model" title=${a.default_model}>${a.default_model}</code>`}
+              </div>
+              ${a.description && html`<div class="settings-item-desc">${a.description}</div>`}
+            </div>`)}
+          </div>`}
 
-        ${data && html`<div class="settings-meta">
-          <span>Binary: ${status.bin || "not found"}</span>
-          <span> · </span>
-          <span>VAD: ${status.vad_available ? (status.vad_enabled ? "active" : "disabled") : (status.vad_enabled ? "enabled (no silero model)" : "no silero model")}</span>
-          ${!status.ffmpeg && html`<span> · ffmpeg missing (WebM/Ogg decode)</span>`}
-        </div>`}
-      </div>
-
-      <div class="settings-actions">
-        <button type="submit" class="explorer-btn primary" disabled=${saving || (loading && !data)}>
-          ${saving ? "Saving..." : "Save"}
-        </button>
-        ${saved && html`<span class="settings-saved" role="status">Saved</span>`}
-      </div>
-    </form>
+        <small class="settings-hint settings-footer-hint">Custom agents live in ~/.config/mico/agents/*.lua.</small>
+      </div>`}
+    </div>
   </aside>`;
 }

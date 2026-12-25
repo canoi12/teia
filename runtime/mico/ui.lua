@@ -1,4 +1,5 @@
 -- `mico ui`: the web page, on the loopback interface. Routes and access checks.
+local config = require("mico.config")
 local core = require("mico.core")
 local files_api = require("mico.files_api")
 local prefs = require("mico.prefs")
@@ -18,9 +19,9 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
-  ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
+  ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/fx.js"] = "fx.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
   ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js", ["/skills_panel.js"] = "skills_panel.js", ["/settings_panel.js"] = "settings_panel.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/voice.js"] = "voice.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/sketch.js"] = "sketch.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/voice.js"] = "voice.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -142,6 +143,23 @@ end
 local function settings_payload()
   local vp = prefs.get("voice")
   local pp = prefs.get("permissions")
+  local ok, m = pcall(config.model)
+  local agents = core.json_array()
+  for _, name in ipairs(worker.names()) do
+    local p = worker.profile(name)
+    if p then
+      local has_acp = type(p.acp) == "table" and type(p.acp[1]) == "string" and p.acp[1] ~= ""
+      agents[#agents + 1] = {
+        name = name,
+        bin = p.bin,
+        installed = (not p.bin) or (util.which(p.bin) ~= nil),
+        acp = has_acp,
+        direct = has_acp or (type(p.command) == "function" and type(p.on_line) == "function"),
+        default_model = (type(p.defaults) == "table" and p.defaults.model) or nil,
+        description = p.description,
+      }
+    end
+  end
   return {
     voice = {
       prefs = vp,
@@ -151,6 +169,9 @@ local function settings_payload()
     permissions = {
       approval_mode = pp.approval_mode or "ask",
     },
+    default_model = ok and m.ref or nil,
+    providers = core.json_array(config.providers()),
+    agents = agents,
   }
 end
 
@@ -174,6 +195,8 @@ local GET = {
   { "^/api/bots/(%d+)/chats$", function(_, b) return webchat.bot_list(tonumber(b)) end },
   { "^/api/bots/(%d+)/plans$", function(_, b) return webchat.list_plans(tonumber(b)) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)$", function(_, b, slug) return webchat.get_plan(tonumber(b), slug) end },
+  { "^/api/bots/(%d+)/sketches$", function(_, b) return webchat.list_sketches(tonumber(b)) end },
+  { "^/api/bots/(%d+)/sketches/([%w_-]+)$", function(_, b, slug) return webchat.get_sketch(tonumber(b), slug) end },
   { "^/api/models$", function() return webchat.models(false) end },
   { "^/api/models%?refresh=1$", function() return webchat.models(true) end },
   { "^/api/agents/([%w_-]+)/models$", function(_, name) return webchat.agent_models(name, false) end },
@@ -239,6 +262,10 @@ local POST = {
   { "^/api/bots/(%d+)/plans/([%w_-]+)/revise$", function(b, id, slug) return webchat.revise_plan(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)/execute$", function(b, id, slug) return webchat.execute_plan(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_plan(tonumber(id), slug) end },
+  { "^/api/bots/(%d+)/sketches$", function(b, id) return webchat.create_sketch(tonumber(id), b) end },
+  { "^/api/bots/(%d+)/sketches/([%w_-]+)$", function(b, id, slug) return webchat.update_sketch(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/sketches/([%w_-]+)/ask$", function(b, id, slug) return webchat.ask_sketch(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/sketches/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_sketch(tonumber(id), slug) end },
   { "^/api/tasks/(%d+)/cancel$", function(_, id) return webchat.cancel_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },

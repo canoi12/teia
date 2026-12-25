@@ -22,6 +22,7 @@ const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" f
 </svg>`;
 
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
+const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
 
 function formatSize(bytes) {
   if (bytes == null) return "";
@@ -35,7 +36,7 @@ function planTitle(text, slug) {
   return m ? m[1].trim() : slug;
 }
 
-export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClose }) {
+export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpenSketch, onClose }) {
   const [viewMode, setViewMode] = useState(() => scope === "bot" ? "grid" : "tree");
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState(null);
@@ -143,6 +144,7 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
   const editable = !!(!readOnly && fileData && !fileData.binary && !fileData.too_large && typeof fileData.text === "string" && !loading && !loadErr);
   const dirty = editing && fileData && draft !== fileData.text;
   const planMatch = scope === "bot" && selected ? selected.match(PLAN_RE) : null;
+  const sketchMatch = scope === "bot" && selected ? selected.match(SKETCH_RE) : null;
 
   return html`<aside class="wide explorer-panel">
     <h2>
@@ -169,6 +171,7 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
         ? html`<${FileGrid} scope=${scope} id=${id} cwd=${cwd} title=${title}
             refreshKey=${refreshKey} selectedPath=${selected}
             onOpenPlan=${scope === "bot" ? onOpenPlan : null}
+            onOpenSketch=${scope === "bot" ? onOpenSketch : null}
             onOpenFile=${openFile} />`
         : html`<${FileTree} scope=${scope} id=${id} cwd=${cwd} badges=${badges}
             refreshKey=${refreshKey} selectedPath=${selected} onSelect=${openFile} />`}
@@ -188,6 +191,8 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
               ${readOnly && html`<span class="doc-readonly-badge">Read-only</span>`}
               ${planMatch && onOpenPlan && html`<button type="button" class="explorer-btn"
                 onClick=${() => onOpenPlan(planMatch[1], planTitle(fileData && fileData.text, planMatch[1]))}>Open on canvas</button>`}
+              ${sketchMatch && onOpenSketch && html`<button type="button" class="explorer-btn"
+                onClick=${() => onOpenSketch(sketchMatch[1], sketchMatch[1])}>Open sketch</button>`}
               ${editable && (!editing
                 ? html`<button type="button" class="explorer-btn" onClick=${startEdit}>Edit</button>`
                 : html`

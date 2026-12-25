@@ -9,6 +9,7 @@ import {
 } from "./canvas.js";
 import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 import { BotDocWindow, PlanWindow } from "./plan.js";
+import { SketchWindow } from "./sketch.js";
 
 function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels, chats, act, onClose }) {
   const live = (chats && chats[modal.key]) || {};
@@ -85,13 +86,15 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
 }
 
 function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUpdateModal, onClose }) {
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(false); // false | "plan" | "sketch"
   const [goal, setGoal] = useState("");
+  const [sketchTitle, setSketchTitle] = useState("");
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const inputRef = useRef();
+  const sketchRef = useRef();
   const agentModels = useAgentModels(agent);
   const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
   const title = modal.title || (botObj && botObj.name) || "Files";
@@ -99,11 +102,13 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
   useEffect(() => {
     setCreating(false);
     setGoal("");
+    setSketchTitle("");
     setProblem("");
   }, [modal.scope, modal.id]);
 
   useEffect(() => {
-    if (creating) requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
+    if (creating === "plan") requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
+    if (creating === "sketch") requestAnimationFrame(() => sketchRef.current && sketchRef.current.focus({ preventScroll: true }));
   }, [creating]);
 
   const submitPlan = async e => {
@@ -123,9 +128,22 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
     }
   };
 
+  const submitSketch = async e => {
+    if (e) e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      await act.createSketch(modal.id, sketchTitle.trim(), modal);
+    } catch (err) {
+      setProblem(err.message);
+      setBusy(false);
+    }
+  };
+
   return html`<div class="graph-modal graph-modal-files" role="dialog" aria-modal="true"
       aria-label=${title + " files"}>
-    ${creating && html`<form class="fg-create-plan" onSubmit=${submitPlan}
+    ${creating === "plan" && html`<form class="fg-create-plan" onSubmit=${submitPlan}
         onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); } }}>
       <div class="plan-popover-head">
         <strong>New plan</strong>
@@ -157,12 +175,30 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       </div>
       ${problem && html`<div class="plan-popover-err">${problem}</div>`}
     </form>`}
+    ${creating === "sketch" && html`<form class="fg-create-plan" onSubmit=${submitSketch}
+        onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); } }}>
+      <div class="plan-popover-head">
+        <strong>New sketch</strong>
+        <small>${title}</small>
+      </div>
+      <div class="plan-popover-controls">
+        <input ref=${sketchRef} type="text" class="fg-sketch-title-input" placeholder="Untitled sketch"
+          value=${sketchTitle} onInput=${e => { setProblem(""); setSketchTitle(e.currentTarget.value); }} />
+        <div class="fg-create-actions">
+          <button type="button" onClick=${() => setCreating(false)}>Cancel</button>
+          <button type="submit" class="plan-create-btn" disabled=${busy}>${busy ? "Creating..." : "Create"}</button>
+        </div>
+      </div>
+      ${problem && html`<div class="plan-popover-err">${problem}</div>`}
+    </form>`}
     <${FileGrid} scope=${modal.scope || "bot"} id=${modal.id} cwd=${modal.cwd || null} title=${title}
       initialPath=${modal.path || ""}
       onPathChange=${p => onUpdateModal && onUpdateModal({ ...modal, path: p })}
       onOpenDoc=${what => act.openDoc(modal.id, what, modal)}
       onOpenPlan={(slug, name) => act.openPlan(modal.id, slug, name, undefined, modal)}
-      onCreatePlan=${() => { setProblem(""); setCreating(c => !c); }}
+      onCreatePlan=${() => { setProblem(""); setCreating(c => c === "plan" ? false : "plan"); }}
+      onOpenSketch={(slug, name) => act.openSketch(modal.id, slug, name, modal)}
+      onCreateSketch=${() => { setProblem(""); setCreating(c => c === "sketch" ? false : "sketch"); }}
       onClose=${onClose} />
   </div>`;
 }
@@ -206,6 +242,16 @@ export function GraphOverlay({
       <${PlanWindow} key=${modal.key} modal=${true} onBack=${modal.back ? () => onNavigate(modal.back) : null}
         onClose=${onClose} focused=${true} plan=${plan} botModel=${botObj && botObj.model}
         defaults=${home} planRuns=${planRuns} catalog=${catalog} refreshModels=${refreshModels} act=${act} />
+    </div>`;
+  } else if (modal.kind === "sketch") {
+    const botObj = workspace.bots.find(b => b.id === modal.botId);
+    content = html`<div class="graph-modal graph-modal-sketch" role="dialog" aria-modal="true"
+        aria-label=${modal.title || modal.slug || "Sketch"}>
+      <${SketchWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
+        botModel=${botObj && botObj.model} defaults=${home}
+        catalog=${catalog} refreshModels=${refreshModels}
+        onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} act=${act} />
     </div>`;
   } else if (modal.kind === "doc") {
     const doc = docs[modal.key] || { board: "bot:" + modal.botId, bot: modal.botId, what: modal.what };

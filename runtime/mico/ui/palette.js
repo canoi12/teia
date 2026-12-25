@@ -5,6 +5,7 @@ import {
   BotAvatar, BranchIcon, ChatPlusIcon, Dot, FolderIcon, PlanIcon, SlidersIcon,
   nameOf, shortModel, wtLabel,
 } from "./canvas.js";
+import { SketchIcon } from "./sketch.js";
 
 const SearchIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5" />
@@ -46,11 +47,11 @@ function matchScore(item, terms) {
   return total;
 }
 
-const GROUP_ORDER = ["Plans", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
+const GROUP_ORDER = ["Plans", "Sketches", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
 
 export function Palette({
   open, onClose, home, workspace, mode,
-  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
+  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onNewSketch, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -148,6 +149,16 @@ export function Palette({
           run: () => onOpenPlan(b.id, p.slug, p.title),
         });
       }
+      for (const s of b.sketches || []) {
+        items.push({
+          id: `sketch:${b.id}:${s.slug}`,
+          group: "Sketches",
+          title: `Open sketch: ${s.title || s.slug}`,
+          subtitle: `${b.name} · ${s.path}`,
+          icon: html`<${SketchIcon} />`,
+          run: () => onOpenSketch(b.id, s.slug, s.title),
+        });
+      }
       items.push({
         id: "bot-chat:" + b.id,
         group: "Bots",
@@ -163,6 +174,14 @@ export function Palette({
         subtitle: "Draft a Markdown plan on the canvas",
         icon: html`<${PlanIcon} />`,
         run: () => onNewPlan(b.id),
+      });
+      items.push({
+        id: "bot-sketch:" + b.id,
+        group: "Bots",
+        title: `New sketch with ${b.name}`,
+        subtitle: "Create a structured JSON canvas sketch",
+        icon: html`<${SketchIcon} />`,
+        run: () => onNewSketch(b.id),
       });
       items.push({
         id: "bot-settings:" + b.id,

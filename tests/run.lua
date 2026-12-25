@@ -1660,6 +1660,197 @@ test("bots: plan_progress checklist parsing", function()
   eq(pd.total, 2); eq(pd.done, 2); eq(pd.current_section, nil)
 end)
 
+test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local util = require("mico.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-sketches-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/outside"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "SketchBot")
+    local bot = store.bot(bid)
+    local bdir = assert(core.realpath(bots.dir(bot)))
+
+    local missing = bots.read_sketch(bot, "not-yet")
+    eq(missing.slug, "not-yet")
+    eq(missing.path, "docs/sketches/not-yet.sketch.json")
+    eq(missing.title, "not yet")
+    eq(missing.exists, false)
+    eq(#missing.data.elements, 0)
+
+    throws("invalid sketch slug", bots.read_sketch, bot, "../escape")
+    throws("invalid sketch slug", bots.save_sketch, bot, "bad/slug", { elements = {} })
+    throws("must be an array", bots.save_sketch, bot, "bad-el", { elements = { a = 1 } })
+    throws("invalid sketch element type", bots.save_sketch, bot, "bad-type", {
+      elements = { { id = "x1", type = "circle", x = 1, y = 2 } },
+    })
+    throws("from and to", bots.save_sketch, bot, "bad-arr", {
+      elements = { { id = "a1", type = "arrow", from = "b1" } },
+    })
+
+    local too_many = {}
+    for i = 1, 201 do too_many[i] = { id = "b" .. i, type = "box", x = i, y = i } end
+    throws("up to 200", bots.save_sketch, bot, "too-many", { elements = too_many })
+
+    local s1 = bots.unique_sketch_slug(bot, "Auth Flow")
+    eq(s1, "auth-flow")
+    local saved1 = bots.save_sketch(bot, s1, {
+      title = "Auth Flow",
+      elements = {
+        { id = "b1", type = "box", x = 40, y = 60, w = 180, h = 96, label = "SECRET_SKETCH_CLIENT", color = "blue" },
+        { id = "b2", type = "box", x = 300, y = 60, label = "API", color = "emerald" },
+        { id = "t1", type = "text", x = 40, y = 200, label = "JWT token note" },
+        { id = "a1", type = "arrow", from = "b1", to = "b2", label = "POST /login" },
+      },
+    })
+    eq(saved1.slug, "auth-flow")
+    eq(saved1.path, "docs/sketches/auth-flow.sketch.json")
+    eq(saved1.title, "Auth Flow")
+
+    local s2 = bots.unique_sketch_slug(bot, "Auth Flow")
+    eq(s2, "auth-flow-2")
+    bots.save_sketch(bot, s2, { title = "Auth Flow v2", elements = { { id = "n1", type = "text", x = 10, y = 10, label = "v2" } } })
+
+    local r1 = bots.read_sketch(bot, "auth-flow")
+    eq(r1.exists, true)
+    eq(r1.title, "Auth Flow")
+    eq(#r1.data.elements, 4)
+    eq(r1.data.elements[2].w, 180)
+    eq(r1.data.elements[2].h, 96)
+
+    util.write_file(bdir .. "/docs/sketches/.hidden.sketch.json", '{"title":"Hidden","elements":[]}')
+    util.write_file(tmp .. "/outside/leak.sketch.json", '{"title":"SECRET_OUTSIDE_SKETCH","elements":[]}')
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.sketch.json", bdir .. "/docs/sketches/sym-sketch.sketch.json")))
+
+    local list = bots.sketches(bot)
+    eq(#list, 2)
+    eq(list[1].slug, "auth-flow")
+    eq(list[1].count, 4)
+    eq(list[2].slug, "auth-flow-2")
+    eq(list[2].count, 1)
+
+    throws("is a link", bots.read_sketch, bot, "sym-sketch")
+    throws("is a link", bots.save_sketch, bot, "sym-sketch", { title = "X", elements = {} })
+    throws("is a link", bots.remove_sketch, bot, "sym-sketch")
+    assert(util.read_file(tmp .. "/outside/leak.sketch.json", 1024):find("SECRET_OUTSIDE_SKETCH", 1, true))
+
+    -- Security invariant: docs/sketches/ never leaks into bots.prompt or bots.acp_context.
+    local prompt = bots.prompt(bot)
+    eq(prompt:find("auth-flow", 1, true), nil)
+    eq(prompt:find("Auth Flow", 1, true), nil)
+    eq(prompt:find("SECRET_SKETCH_CLIENT", 1, true), nil)
+
+    local acp_ctx = bots.acp_context(bot)
+    eq(acp_ctx:find("auth-flow", 1, true), nil)
+    eq(acp_ctx:find("Auth Flow", 1, true), nil)
+    eq(acp_ctx:find("SECRET_SKETCH_CLIENT", 1, true), nil)
+
+    eq(bots.remove_sketch(bot, "auth-flow-2"), true)
+    eq(#bots.sketches(bot), 1)
+    throws("no such file", bots.remove_sketch, bot, "auth-flow-2")
+
+    local bid2 = bots.create(ws, "LinkSketchBot")
+    local bot2 = store.bot(bid2)
+    assert(core.mkdir(bots.dir(bot2) .. "/docs"))
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/sketches")))
+    throws("is a link", bots.save_sketch, bot2, "bad", { title = "Bad", elements = {} })
+    throws("is a link", bots.read_sketch, bot2, "leak")
+    eq(core.stat(tmp .. "/outside/bad.sketch.json"), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("bots: save_sketch tool registration, execution, and prompt isolation", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local tools = require("mico.tools")
+  local util = require("mico.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-save-sketch-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local function has_tool(specs, name)
+    for _, s in ipairs(specs) do
+      if s["function"] and s["function"].name == name then return true end
+    end
+    return false
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "ToolSketchBot")
+    local bot = store.bot(bid)
+
+    eq(has_tool(tools.specs({}), "save_sketch"), false)
+    eq(has_tool(tools.specs({ bot = bot }), "save_sketch"), true)
+
+    local non_bot_res, non_bot_ok = tools.call("save_sketch",
+      '{"slug":"auth-flow","elements":[]}', {})
+    eq(non_bot_ok, false)
+    assert(non_bot_res:find("unknown tool", 1, true))
+
+    local empty_res, empty_ok = tools.call("save_sketch",
+      '{"slug":"   ","elements":[]}', { bot = bot })
+    eq(empty_ok, false)
+    assert(empty_res:find("invalid sketch slug", 1, true))
+
+    local res, call_ok = tools.call("save_sketch", core.json_encode({
+      slug = "Auth Flow!",
+      title = "Auth Flow Diagram",
+      elements = {
+        { id = "b1", type = "box", x = 20, y = 40, label = "SECRET_TOOL_SKETCH", color = "purple" },
+      },
+    }), { bot = bot })
+    eq(call_ok, true)
+    eq(res, "saved sketch @me/docs/sketches/auth-flow.sketch.json")
+
+    local saved = bots.read_sketch(bot, "auth-flow")
+    eq(saved.exists, true)
+    eq(saved.title, "Auth Flow Diagram")
+    eq(saved.data.elements[1].label, "SECRET_TOOL_SKETCH")
+
+    local prompt = bots.prompt(bot)
+    assert(prompt:find("save_sketch", 1, true))
+    eq(prompt:find("auth-flow", 1, true), nil)
+    eq(prompt:find("Auth Flow Diagram", 1, true), nil)
+    eq(prompt:find("SECRET_TOOL_SKETCH", 1, true), nil)
+
+    local acp_ctx = bots.acp_context(bot)
+    eq(acp_ctx:find("auth-flow", 1, true), nil)
+    eq(acp_ctx:find("Auth Flow Diagram", 1, true), nil)
+    eq(acp_ctx:find("SECRET_TOOL_SKETCH", 1, true), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("diff: unified, context, and truncation", function()
   local diff = require("mico.diff")
   eq(diff.unified("a\nb\n", "a\nb\n", "f.txt"), "")

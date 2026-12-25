@@ -4,6 +4,7 @@ import { api } from "./api.js";
 import { highlightText, langFromPath } from "./highlight.js";
 
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
+const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
 
 const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -38,6 +39,13 @@ const PlanTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" 
   <path d="M12.5 17.5h11M12.5 22h11M12.5 26.5h7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
 </svg>`;
 
+const SketchTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+  <rect x="5.5" y="7" width="12" height="10" rx="2.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
+  <rect x="18.5" y="19" width="12" height="10" rx="2.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
+  <path d="M17.5 12h4.5a2.5 2.5 0 0 1 2.5 2.5V19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+  <path d="M21.5 16l3 3 3-3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
 const DocTileIcon = ({ skill }) => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
   <path d="M9.5 5.5h11.6L27.5 12v18.5a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2v-23a2 2 0 0 1 2-2Z"
     fill="currentColor" fill-opacity="0.13" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
@@ -55,7 +63,7 @@ function formatSize(bytes) {
 }
 
 function folderTint(name) {
-  if (name === "skills") return "purple";
+  if (name === "skills" || name === "sketches") return "purple";
   if (name === "docs" || name === "plans") return "blue";
   if (name === "history") return "amber";
   return "slate";
@@ -67,6 +75,8 @@ function classify(entry, scope, path) {
   if (scope === "bot" && entry.path === "memory.md") return { kind: "memory", tint: "emerald", label: "MEMORY.md", sub: "Read-only" };
   const pm = scope === "bot" && entry.path.match(PLAN_RE);
   if (pm) return { kind: "plan", slug: pm[1], tint: "blue", label: entry.name, sub: "Plan" };
+  const sm = scope === "bot" && entry.path.match(SKETCH_RE);
+  if (sm) return { kind: "sketch", slug: sm[1], tint: "purple", label: entry.name, sub: "Sketch" };
   if (scope === "bot" && (entry.path.startsWith("skills/") || path === "skills")) {
     return { kind: "skill", tint: "purple", label: entry.name, sub: "Skill" };
   }
@@ -81,12 +91,13 @@ function tileIcon(kind) {
   if (kind === "soul") return html`<${SoulTileIcon} />`;
   if (kind === "memory") return html`<${MemoryTileIcon} />`;
   if (kind === "plan") return html`<${PlanTileIcon} />`;
+  if (kind === "sketch") return html`<${SketchTileIcon} />`;
   return html`<${DocTileIcon} skill=${kind === "skill"} />`;
 }
 
 export function FileGrid({
   scope, id, cwd, title, refreshKey = 0, initialPath = "", selectedPath,
-  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenFile, onClose,
+  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onCreateSketch, onOpenFile, onClose,
 }) {
   const [path, setPath] = useState(initialPath);
   const [entries, setEntries] = useState(null);
@@ -213,6 +224,7 @@ export function FileGrid({
       return loadInlineFile(entry, meta.kind === "memory");
     }
     if (meta.kind === "plan" && onOpenPlan) return onOpenPlan(meta.slug, entry.name.replace(/\.md$/, ""));
+    if (meta.kind === "sketch" && onOpenSketch) return onOpenSketch(meta.slug, entry.name.replace(/\.sketch\.json$/, ""));
     if (onOpenFile) return onOpenFile(entry);
     return loadInlineFile(entry, false);
   };
@@ -238,6 +250,7 @@ export function FileGrid({
       </nav>
       <div class="fg-bar-actions">
         ${scope === "bot" && onCreatePlan && html`<button type="button" class="fg-new-plan" onClick=${onCreatePlan}>+ New plan</button>`}
+        ${scope === "bot" && onCreateSketch && html`<button type="button" class="fg-new-plan fg-new-sketch" onClick=${onCreateSketch}>+ New sketch</button>`}
         <button type="button" class="icon head-btn" title="Refresh files" aria-label="Refresh files"
           onClick=${() => {
             setInnerRefresh(k => k + 1);

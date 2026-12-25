@@ -2,7 +2,8 @@
 // Text from the database is only ever rendered as text, never as markup.
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { nameOf, zoomAt } from "./canvas.js";
+import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
+import { ChevronIcon, usePopoverClose } from "./picker.js";
 import { GraphCanvas } from "./graph.js";
 import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
@@ -185,6 +186,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   };
   const [order, setOrder] = useState({});
   const [expandedChats, setExpandedChats] = useState({});
+  const [expandedTasks, setExpandedTasks] = useState({});
+  const [expandedBots, setExpandedBots] = useState({});
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
   const [modal, setModal] = useState(null);
   const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
@@ -224,6 +227,26 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
 
   const expandChat = key => setExpandedChats(prev => prev[key] ? prev : { ...prev, [key]: true });
   const collapseChat = key => setExpandedChats(prev => {
+    if (!prev[key]) return prev;
+    const next = { ...prev };
+    delete next[key];
+    return next;
+  });
+  const expandTask = key => {
+    setExpandedTasks(prev => prev[key] ? prev : { ...prev, [key]: true });
+    raise(key);
+  };
+  const collapseTask = key => setExpandedTasks(prev => {
+    if (!prev[key]) return prev;
+    const next = { ...prev };
+    delete next[key];
+    return next;
+  });
+  const expandBot = key => {
+    setExpandedBots(prev => prev[key] ? prev : { ...prev, [key]: true });
+    raise(key);
+  };
+  const collapseBot = key => setExpandedBots(prev => {
     if (!prev[key]) return prev;
     const next = { ...prev };
     delete next[key];
@@ -269,6 +292,14 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const act = {
     change, save, raise, select: selectPanel,
     collapseChat,
+    expandTask,
+    collapseTask,
+    openTaskSide: taskId => {
+      collapseTask("task:" + taskId);
+      selectPanel("task:" + taskId);
+    },
+    expandBot,
+    collapseBot,
     expandToModal: node => {
       collapseChat(node.key);
       raise(node.key);
@@ -412,6 +443,24 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       change({ [key]: { open: false } });
       setModal(m => m && m.key === key ? null : m);
     },
+    openSketch: (botId, slug, title, back = null) => {
+      setModal({
+        kind: "sketch",
+        key: `sketch:${botId}-${slug}`,
+        botId,
+        slug,
+        title: title || slug,
+        back,
+      });
+    },
+    createSketch: async (botId, title, back = null) => {
+      const body = {};
+      if (title && title.trim()) body.title = title.trim();
+      const r = await api(`/api/bots/${botId}/sketches`, body);
+      act.openSketch(botId, r.slug, r.title, back);
+      await reload();
+      return r;
+    },
     openDoc: (botId, what, back = null) => {
       const key = `doc:${botId}-${what}`;
       const board = "bot:" + botId;
@@ -431,19 +480,31 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       change({ [key]: { open: false } });
       setModal(m => m && m.key === key ? null : m);
     },
-    showTask: taskId => { selectPanel("task:" + taskId); },
+    showTask: taskId => {
+      const key = "task:" + taskId;
+      expandTask(key);
+      focusChatNode(key);
+    },
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
     cancelTask: task => ask(`/api/tasks/${task}/cancel`, {}),
     removeTask: async task => {
       if (!await ask(`/api/tasks/${task}/remove`, {})) return false;
+      collapseTask("task:" + task);
       setSelected(s => s === "task:" + task ? null : s);
       return true;
     },
     // what: "repeat", "continue" or null. The panel asks before starting anything.
-    again: (task, what) => { selectPanel("task:" + task); setAgain(what && { id: task, what }); },
-    started: task => { setAgain(null); selectPanel("task:" + task); },
+    again: (task, what) => {
+      if (!expandedTasks["task:" + task]) selectPanel("task:" + task);
+      setAgain(what && { id: task, what });
+    },
+    started: task => {
+      setAgain(null);
+      if (selected && selected.startsWith("task:")) selectPanel("task:" + task);
+      else act.showTask(task);
+    },
   };
   useEffect(() => {
     if (!request || !saved) return;
@@ -463,6 +524,10 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       setPlanPopoverBot(+request.board.split(":")[1]);
     } else if (request.plan) {
       act.openPlan(request.plan.bot, request.plan.slug, request.plan.title, request.plan.chatId);
+    } else if (request.newSketch) {
+      act.createSketch(+request.board.split(":")[1]);
+    } else if (request.sketch) {
+      act.openSketch(request.sketch.bot, request.sketch.slug, request.sketch.title);
     } else if (request.create) act.newChat(request.board, request.cwd);
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
     else {
@@ -483,12 +548,18 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const zoom = f => { const r = view.current.getBoundingClientRect(); setCamera(c => zoomAt(c, f, r.width / 2, r.height / 2)); };
   const bot = selected && workspace.bots.find(b => "bot:" + b.id === selected);
   const task = selected && tasks.find(t => "task:" + t.id === selected);
+  const openTaskChat = t => {
+    const c = chats["chat:" + t.chat_id];
+    const b = (c && c.board) || (t.project ? "project:" + t.project : null);
+    if (b) act.openChat(b, t.chat_id, (c && c.title) || "", (c && c.cwd) || t.cwd);
+  };
 
   return html`<div class="stage">
       <${GraphCanvas} view=${view} graphRef=${graphRef} workspaceId=${id}
         bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats}
         active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
-        expandedChats=${expandedChats} order=${order}
+        expandedChats=${expandedChats} expandedTasks=${expandedTasks} expandedBots=${expandedBots}
+        again=${again} onChat=${openTaskChat} order=${order}
         planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}
         defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
         camera=${camera} setCamera=${setCamera} act=${act} />
@@ -515,14 +586,11 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
       title=${explorer.title}
       onOpenPlan=${(slug, t) => act.openPlan(explorer.id, slug, t)}
+      onOpenSketch=${(slug, t) => act.openSketch(explorer.id, slug, t)}
       onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
-      onChat=${t => {
-        const c = chats["chat:" + t.chat_id];
-        const b = (c && c.board) || (t.project ? "project:" + t.project : null);
-        if (b) act.openChat(b, t.chat_id, (c && c.title) || "", (c && c.cwd) || t.cwd);
-      }} />`}`;
+      onChat=${openTaskChat} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.
@@ -538,6 +606,65 @@ function tasksOf(tasks, home, workspace) {
     return t.chat_id || somewhere.has(proj) ? [proj !== t.project ? { ...t, project: proj } : t]
       : workspace.id === home.workspaces[0].id ? [{ ...t, project: 0 }] : [];
   });
+}
+
+function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) {
+  const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const rootRef = useRef(), inputRef = useRef();
+  usePopoverClose(open, v => { setOpen(v); if (!v) { setCreating(false); setName(""); } }, rootRef);
+  useEffect(() => {
+    if (creating) requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
+  }, [creating]);
+  if (!current) return null;
+  const curAct = summary(active.filter(a => a.workspace === current.id));
+  const submit = async e => {
+    e.preventDefault();
+    const v = name.trim();
+    if (!v || busy) return;
+    setBusy(true);
+    try {
+      await onCreate(v);
+      setOpen(false);
+      setCreating(false);
+      setName("");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<div class="ws-switch" ref=${rootRef}>
+    <button type="button" class=${"ws-btn" + (open ? " open" : "")} aria-haspopup="menu" aria-expanded=${open}
+      title=${"Workspace: " + current.name} onClick=${() => setOpen(o => !o)}>
+      <${Dot} activity=${curAct} />
+      <span class="ws-btn-name">${current.name}</span>
+      <${ChevronIcon} />
+    </button>
+    ${open && html`<div class="ws-menu" role="menu" aria-label="Workspaces">
+      <div class="ws-menu-list">
+        ${workspaces.map(w => {
+          const wAct = summary(active.filter(a => a.workspace === w.id));
+          const isCur = w.id === current.id;
+          return html`<button key=${w.id} type="button" role="menuitemradio" aria-checked=${isCur}
+            class=${"ws-menu-item" + (isCur ? " active" : "")}
+            onClick=${() => { setOpen(false); if (!isCur) onSelect(w.id); }}>
+            <${Dot} activity=${wAct} />
+            <span class="ws-menu-name">${w.name}</span>
+            <small class="ws-menu-meta">${w.bots.length}b · ${w.projects.length}p</small>
+          </button>`;
+        })}
+      </div>
+      <div class="ws-menu-foot">
+        ${creating ? html`<form class="ws-menu-form" onSubmit=${submit}
+            onKeyDown=${e => { if (e.key === "Escape") { e.stopPropagation(); setCreating(false); setName(""); } }}>
+          <input ref=${inputRef} type="text" placeholder="Workspace name" value=${name}
+            onInput=${e => setName(e.currentTarget.value)} />
+          <button type="submit" disabled=${busy || !name.trim()}>${busy ? "..." : "Create"}</button>
+        </form>` : html`<button type="button" class="ws-menu-add" onClick=${() => setCreating(true)}>+ New workspace</button>`}
+      </div>
+    </div>`}
+  </div>`;
 }
 
 function App() {
@@ -652,7 +779,7 @@ function App() {
       localStorage.setItem("workspace", id);
       setChosen(id);
       if (mode === "chat" && what) {
-        if (what.plan || what.newPlan) {
+        if (what.plan || what.newPlan || what.sketch || what.newSketch) {
           localStorage.setItem("mico view", "canvas");
           setMode("canvas");
           setRequest({ ...what, workspace: id });
@@ -688,6 +815,13 @@ function App() {
   return html`
     <header>
       <strong>mico</strong>
+      <${WorkspaceSwitcher} workspaces=${home.workspaces} current=${workspace} active=${home.active}
+        onSelect=${wsId => act.go(wsId)}
+        onCreate=${async name => {
+          const r = await api("/api/workspaces", { name });
+          await act.reload();
+          act.go(r.id);
+        }} />
       <div class="mode-switch" role="group" aria-label="View mode">
         <button type="button" class=${mode === "chat" ? "active" : ""} aria-pressed=${mode === "chat"}
           title="Chat focus mode" onClick=${() => switchMode("chat")}>
@@ -753,6 +887,8 @@ function App() {
       onSelectWorkspace=${wsId => act.go(wsId)}
       onOpenPlan=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, plan: { bot: botId, slug, title } })}
       onNewPlan=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlan: true })}
+      onOpenSketch=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, sketch: { bot: botId, slug, title } })}
+      onNewSketch=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newSketch: true })}
       onOpenUsage=${() => setSidePanel("usage")}
       onOpenSkills=${() => setSidePanel("skills")}
       onOpenSettings=${() => setSidePanel("settings")}

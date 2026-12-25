@@ -162,7 +162,7 @@ function Again({ task, what, onStart, onCancel }) {
   </form>`;
 }
 
-export function TaskPanel({ task, now, what, act, onChat, onClose }) {
+export function TaskPanel({ task, now, what, act, onChat, onClose, inline = false, onExpandSide }) {
   const detail = useDetail(task, now);
   const t = { ...task, ...detail, prompt: detail ? detail.prompt : task.prompt };
   const activity = t.activity || [];
@@ -199,8 +199,8 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
     t.cost_usd !== undefined && "cost: " + money(t.cost_usd),
     t.tokens_in !== undefined && `tokens: ${t.tokens_in} / ${t.tokens_out}`, t.cwd].filter(Boolean).join("\n");
 
-  return html`<aside class="wide task-panel">
-    <h2>
+  const body = html`
+    ${!inline && html`<h2>
       <span class="task-panel-title">
         <span class="task-panel-id">#${t.id} ${t.agent}</span>
         <span class=${"task-panel-model" + (t.model ? "" : " muted")} title=${t.model || "Agent default model"}>
@@ -208,7 +208,7 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
         </span>
       </span>
       <button class="icon" aria-label="Close the details" onClick=${onClose}>×</button>
-    </h2>
+    </h2>`}
     ${task.quiet && html`<p class="quiet">${silent(task)}. It may be stuck, or thinking for long.</p>`}
     <div class="row">
       ${active(task) ? html`<button class="danger" onClick=${() => act.cancelTask(task.id)}>Cancel this task</button>`
@@ -287,5 +287,8 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
         <pre>${t.events.map(e => `${e.stream}  ${e.line}`).join("\n")}</pre>
       </details>`}
     </div>`}
-  </aside>`;
+  `;
+  return inline
+    ? html`<div class="task-panel task-panel-inline">${body}</div>`
+    : html`<aside class="wide task-panel">${body}</aside>`;
 }
