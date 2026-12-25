@@ -571,7 +571,8 @@ try:
         # Its own directory: reads all of it, writes only docs and skills, and nothing of other bots.
         own = conf + "/bots/ana-silva"
         check("You are terse." in call(a, "read_file", path="@me/soul.md") and "memory.md" in call(a, "list_dir", path="@me"), "reads itself")
-        check("hates noise" in call(a, "run_lua", code="return teia.read('@me/memory.md')"), "also from scripts")
+        if sys.platform == "linux":
+            check("hates noise" in call(a, "run_lua", code="return teia.read('@me/memory.md')"), "also from scripts")
         for path in ("@me/../ana-silva-2", "@me/../../config.lua", own + "-2", conf + "/bots"):
             check("error" in call(a, "list_dir", path=path), path)
         check("own directory" in call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": "@me"}]), "no agents there")

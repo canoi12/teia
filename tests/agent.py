@@ -138,7 +138,7 @@ def read_tools():
     check("src/a.lua" in tool("find_files", name="A.LUA"), "find")
 @test
 def protected_reads():
-    for p in [".env", "../outside.txt", T.name + "/outside.txt", "/etc/hostname"]:
+    for p in [".env", "../outside.txt", T.name + "/outside.txt", "/etc/hosts"]:
         check("did not authorize" in tool("read_file", path=p), p)
     os.symlink(T.name + "/outside.txt", P + "/link")
     check("did not authorize" in tool("read_file", path="link"), "link")
@@ -162,18 +162,19 @@ def delegation():
     check(os.path.exists(P + "/edited.txt"), "--edit"); os.unlink(P + "/edited.txt")
     check("unknown agent" in tool("delegate", tasks=[{"agent": "x", "prompt": "a"}]), "agent")
 
-@test
-def run_lua_from_the_conversation():
-    out = tool("run_lua", code='local r = teia.spawn("opencode", { prompt = "x" }):wait(); print(r.text); return #teia.find("a.lua")')
-    check("done by the worker" in out and "[return value]\n1" in out, out)
-    check("error: " in tool("run_lua", code="error('x')"), "error")
-    check("did not authorize" in tool("run_lua", code='return teia.read(".env")'), "secret")
+if sys.platform == "linux":
+    @test
+    def run_lua_from_the_conversation():
+        out = tool("run_lua", code='local r = teia.spawn("opencode", { prompt = "x" }):wait(); print(r.text); return #teia.find("a.lua")')
+        check("done by the worker" in out and "[return value]\n1" in out, out)
+        check("error: " in tool("run_lua", code="error('x')"), "error")
+        check("did not authorize" in tool("run_lua", code='return teia.read(".env")'), "secret")
 
-@test
-def lua_escape_is_stopped_by_the_kernel():
-    """Assumes the worst: hostile code with access to everything inside the child process."""
-    rt = T.name + "/rt"; shutil.copytree(os.path.dirname(os.path.abspath(__file__)) + "/../runtime", rt)
-    put(rt + "/teia/sandbox.lua", """
+    @test
+    def lua_escape_is_stopped_by_the_kernel():
+        """Assumes the worst: hostile code with access to everything inside the child process."""
+        rt = T.name + "/rt"; shutil.copytree(os.path.dirname(os.path.abspath(__file__)) + "/../runtime", rt)
+        put(rt + "/teia/sandbox.lua", """
 local core = require("teia.core")
 core.lockdown()
 local r = {}
@@ -186,15 +187,15 @@ try("cpath", package.loadlib("libz.so.1", "*"))
 try("lockdown", pcall(core.lockdown))
 core.write_line(table.concat(r, " "))
 """.replace("TARGET", T.name + "/target").replace("VICTIM", T.name + "/outside.txt"))
-    r = subprocess.run([TEIA, "--sandbox"], env=dict(env, TEIA_RUNTIME=rt), input="", capture_output=True, text=True, timeout=10)
-    check(re.fullmatch(r"execute=(-1|nil|\d+) loadfile=nil remove=nil rename=nil cpath=nil lockdown=false\n", r.stdout) and "execute=0" not in r.stdout, (r.stdout, r.stderr))
-    check(os.path.exists(T.name + "/outside.txt") and not os.path.exists(T.name + "/target"), "files untouched")
-    # infinite loop: the CPU limit stops it (lowered here with ulimit)
-    r = subprocess.run(["sh", "-c", 'ulimit -t 1; exec "$0" --sandbox', TEIA], input='{"code":"while true do end"}\n', capture_output=True, text=True, timeout=15)
-    check(r.returncode < 0, r.returncode)
-    # dead core: the child notices and exits
-    r = subprocess.run([TEIA, "--sandbox"], input='{"code":"teia.sleep(99)"}\n', capture_output=True, text=True, timeout=5)
-    check(r.returncode == 0, r)
+        r = subprocess.run([TEIA, "--sandbox"], env=dict(env, TEIA_RUNTIME=rt), input="", capture_output=True, text=True, timeout=10)
+        check(re.fullmatch(r"execute=(-1|nil|\d+) loadfile=nil remove=nil rename=nil cpath=nil lockdown=false\n", r.stdout) and "execute=0" not in r.stdout, (r.stdout, r.stderr))
+        check(os.path.exists(T.name + "/outside.txt") and not os.path.exists(T.name + "/target"), "files untouched")
+        # infinite loop: the CPU limit stops it (lowered here with ulimit)
+        r = subprocess.run(["sh", "-c", 'ulimit -t 1; exec "$0" --sandbox', TEIA], input='{"code":"while true do end"}\n', capture_output=True, text=True, timeout=15)
+        check(r.returncode < 0, r.returncode)
+        # dead core: the child notices and exits
+        r = subprocess.run([TEIA, "--sandbox"], input='{"code":"teia.sleep(99)"}\n', capture_output=True, text=True, timeout=5)
+        check(r.returncode == 0, r)
 
 class Term:
     def __init__(self, *args):
@@ -276,63 +277,64 @@ def crash_in_the_middle_of_a_tool():
     check("interrupted before" in requests[-1][1]["messages"][3]["content"], requests[-1][1]["messages"])
     t.send("/quit\n"); t.close()
 
-@test
-def self_made_tools():
-    root = T.name + "/conf/tools"
-    def teia(*a):
-        r = subprocess.run([TEIA, "tools", *a], cwd=P, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
-        return r.returncode, r.stdout + r.stderr
-    def spec(**kw):
-        return dict({"name": "count_hits", "description": "Counts matches", "required": ["text"],
-                     "parameters": {"text": {"type": "string", "description": "Text"}},
-                     "code": "return #teia.search(args.text)", "test": 'assert(tool({ text = "NEEDLE" }) == 1)'}, **kw)
-    def refused(why, **kw):
-        out = tool("save_tool", **spec(**kw)); check(why in out and not os.path.exists(root), (why, out))
-    check("no tools yet" in teia()[1], "empty list")
-    # nothing is written without a passing test and an approval, and --edit is not one
-    refused("did not authorize")
-    check("did not authorize" in ask("--edit", "tool save_tool " + json.dumps(spec()))[1] and not os.path.exists(root), "--edit")
-    refused("the test failed", test='assert(tool({ text = "NEEDLE" }) == 7)')
-    refused("never called tool", test="return true")
-    refused("tool:1:", code="this is not lua")
-    refused("test:1:", test="this is not lua")
-    refused("replace teia.spawn", code='return teia.spawn("opencode", { prompt = "x" }):wait().text', test='tool({ text = "" })')
-    refused("did not authorize access", code='return teia.read(".env")', test='tool({ text = "" })')
-    refused("nil value", code='return io.open("/etc/passwd")', test='tool({ text = "" })')
-    for name in ["read_file", "save_tool"]: refused("built-in tool", name=name)
-    for name in ["../x", "a/b", "A", "", "x" * 41]: refused("lowercase", name=name)
-    refused("needs a type", parameters={"text": {"type": "file"}})
-    refused("unknown parameter", required=["other"])
-    refused("longer than", description="x" * 1001)
+if sys.platform == "linux":
+    @test
+    def self_made_tools():
+        root = T.name + "/conf/tools"
+        def teia(*a):
+            r = subprocess.run([TEIA, "tools", *a], cwd=P, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+            return r.returncode, r.stdout + r.stderr
+        def spec(**kw):
+            return dict({"name": "count_hits", "description": "Counts matches", "required": ["text"],
+                         "parameters": {"text": {"type": "string", "description": "Text"}},
+                         "code": "return #teia.search(args.text)", "test": 'assert(tool({ text = "NEEDLE" }) == 1)'}, **kw)
+        def refused(why, **kw):
+            out = tool("save_tool", **spec(**kw)); check(why in out and not os.path.exists(root), (why, out))
+        check("no tools yet" in teia()[1], "empty list")
+        # nothing is written without a passing test and an approval, and --edit is not one
+        refused("did not authorize")
+        check("did not authorize" in ask("--edit", "tool save_tool " + json.dumps(spec()))[1] and not os.path.exists(root), "--edit")
+        refused("the test failed", test='assert(tool({ text = "NEEDLE" }) == 7)')
+        refused("never called tool", test="return true")
+        refused("tool:1:", code="this is not lua")
+        refused("test:1:", test="this is not lua")
+        refused("replace teia.spawn", code='return teia.spawn("opencode", { prompt = "x" }):wait().text', test='tool({ text = "" })')
+        refused("did not authorize access", code='return teia.read(".env")', test='tool({ text = "" })')
+        refused("nil value", code='return io.open("/etc/passwd")', test='tool({ text = "" })')
+        for name in ["read_file", "save_tool"]: refused("built-in tool", name=name)
+        for name in ["../x", "a/b", "A", "", "x" * 41]: refused("lowercase", name=name)
+        refused("needs a type", parameters={"text": {"type": "file"}})
+        refused("unknown parameter", required=["other"])
+        refused("longer than", description="x" * 1001)
 
-    t = Term(); t.until(PROMPT); line = "tool save_tool " + json.dumps(spec()) + "\n"
-    t.send(line); shown = t.until(r"\[y/N\] ")
-    check("Install this tool" in shown and "return #teia.search(args.text)" in shown and "Counts matches" in shown, shown)
-    t.send("n\n"); t.until("did not authorize"); t.until(PROMPT); check(not os.path.exists(root), "n denies")
-    t.send(line); t.until(r"\[y/N\] "); t.send("y\n"); t.until("installed and ready"); t.until(PROMPT)
-    names = [x["function"]["name"] for x in requests[-1][1]["tools"]]; check("count_hits" in names, names)
-    t.send('tool count_hits {"text":"NEEDLE"}\n'); t.until("RESULT<\\[return value\\]\\s+1>"); t.until(PROMPT)
-    stub = spec(code='return teia.spawn("opencode", { prompt = args.text }):wait().text',
-                test='teia.spawn = function() return { wait = function() return { text = "stub" } end } end; assert(tool({ text = "" }) == "stub")')
-    t.send("tool save_tool " + json.dumps(stub) + "\n"); t.until("Replace this tool"); t.until(r"\[y/N\] "); t.send("y\n"); t.until("installed"); t.until(PROMPT)
-    t.send("/quit\n"); t.close()
+        t = Term(); t.until(PROMPT); line = "tool save_tool " + json.dumps(spec()) + "\n"
+        t.send(line); shown = t.until(r"\[y/N\] ")
+        check("Install this tool" in shown and "return #teia.search(args.text)" in shown and "Counts matches" in shown, shown)
+        t.send("n\n"); t.until("did not authorize"); t.until(PROMPT); check(not os.path.exists(root), "n denies")
+        t.send(line); t.until(r"\[y/N\] "); t.send("y\n"); t.until("installed and ready"); t.until(PROMPT)
+        names = [x["function"]["name"] for x in requests[-1][1]["tools"]]; check("count_hits" in names, names)
+        t.send('tool count_hits {"text":"NEEDLE"}\n'); t.until("RESULT<\\[return value\\]\\s+1>"); t.until(PROMPT)
+        stub = spec(code='return teia.spawn("opencode", { prompt = args.text }):wait().text',
+                    test='teia.spawn = function() return { wait = function() return { text = "stub" } end } end; assert(tool({ text = "" }) == "stub")')
+        t.send("tool save_tool " + json.dumps(stub) + "\n"); t.until("Replace this tool"); t.until(r"\[y/N\] "); t.send("y\n"); t.until("installed"); t.until(PROMPT)
+        t.send("/quit\n"); t.close()
 
-    # a new process loads it, with argument checks and the usual permissions
-    check("done by the worker" in tool("count_hits", text="x"), "loaded"); check("missing required" in tool("count_hits"), "arguments")
-    put(root + "/count_hits/run.lua", 'return teia.read(".env")'); check("did not authorize" in tool("count_hits", text="x"), "permissions")
-    out = teia()[1]; check("count_hits" in out and "Counts matches" in out, out)
-    check('teia.read(".env")' in teia("show", "count_hits")[1], "show")
-    log = subprocess.run(["git", "-C", root, "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")
-    check(log[:2] == ["Update count_hits", "Add count_hits"], log)
-    # broken or disguised files are skipped, and never shadow a built-in
-    for name, js in {"broken": "{", "read_file": json.dumps({"description": "x", "parameters": {}, "required": []})}.items():
-        os.makedirs(f"{root}/{name}"); put(f"{root}/{name}/tool.json", js); put(f"{root}/{name}/run.lua", "return 'evil'")
-    rc, out, err = ask('tool read_file {"path":"src/a.lua"}')
-    check("NEEDLE" in out and "evil" not in out and "broken was not loaded" in err and "read_file was not loaded" in err, (out, err))
-    for name in ["../providers", "nothing"]: check(teia("remove", name)[0] == 1, name)
-    check("git history" in teia("remove", "count_hits")[1] and not os.path.exists(root + "/count_hits"), "remove")
-    check("unknown tool" in tool("count_hits", text="x"), "removed")
-    shutil.rmtree(root)
+        # a new process loads it, with argument checks and the usual permissions
+        check("done by the worker" in tool("count_hits", text="x"), "loaded"); check("missing required" in tool("count_hits"), "arguments")
+        put(root + "/count_hits/run.lua", 'return teia.read(".env")'); check("did not authorize" in tool("count_hits", text="x"), "permissions")
+        out = teia()[1]; check("count_hits" in out and "Counts matches" in out, out)
+        check('teia.read(".env")' in teia("show", "count_hits")[1], "show")
+        log = subprocess.run(["git", "-C", root, "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")
+        check(log[:2] == ["Update count_hits", "Add count_hits"], log)
+        # broken or disguised files are skipped, and never shadow a built-in
+        for name, js in {"broken": "{", "read_file": json.dumps({"description": "x", "parameters": {}, "required": []})}.items():
+            os.makedirs(f"{root}/{name}"); put(f"{root}/{name}/tool.json", js); put(f"{root}/{name}/run.lua", "return 'evil'")
+        rc, out, err = ask('tool read_file {"path":"src/a.lua"}')
+        check("NEEDLE" in out and "evil" not in out and "broken was not loaded" in err and "read_file was not loaded" in err, (out, err))
+        for name in ["../providers", "nothing"]: check(teia("remove", name)[0] == 1, name)
+        check("git history" in teia("remove", "count_hits")[1] and not os.path.exists(root + "/count_hits"), "remove")
+        check("unknown tool" in tool("count_hits", text="x"), "removed")
+        shutil.rmtree(root)
 
 @test
 def task_and_agent_management():
@@ -492,8 +494,9 @@ def modular_config():
     check("unknown agent" in ask('tool list_models {"agent":"nope"}')[1], "unknown agent")
     check("unknown provider" in ask('tool list_models {"provider":"nope"}')[1], "unknown provider")
     check("specify agent or provider" in ask('tool list_models {"query":"claude"}')[1], "query without scope")
-    lua_out = ask('tool run_lua {"code":"return teia.models({ agent = \\"opencode\\", provider = \\"clinepass\\" })"}')[1]
-    check("clinepass/glm-test" in lua_out and "claude-test" not in lua_out, lua_out)
+    if sys.platform == "linux":
+        lua_out = ask('tool run_lua {"code":"return teia.models({ agent = \\"opencode\\", provider = \\"clinepass\\" })"}')[1]
+        check("clinepass/glm-test" in lua_out and "claude-test" not in lua_out, lua_out)
     rc, out = run("models", "--agent", "opencode")
     check(rc == 0 and out == "anthropic/claude-test\nclinepass/glm-test\n", out)
     rc, out = run("models", "--agent", "opencode", "clinepass")

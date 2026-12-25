@@ -162,6 +162,7 @@ test("environment: depth and override", function()
   eq(teia.exec({ "sh", "-c", "echo $TEIA_DEPTH$FOO" }, { env = { FOO = "x" } }).stdout, (core.depth + 1) .. "x\n")
 end)
 
+local util = require("teia.util")
 local runlua = require("teia.runlua")
 local Turn = require("teia.turn")
 local function lua(code, o)
@@ -175,6 +176,7 @@ local function value(code, o)
   return r.value
 end
 
+if not util.is_macos and not util.is_windows then
 test("run_lua: output, return value and errors", function()
   local r = lua('print("a", nil, 1); print("b"); return "end"')
   eq(r.ok, true); eq(r.output, "a\tnil\t1\nb"); eq(r.value, "end")
@@ -237,6 +239,7 @@ test("run_lua: memory and too many requests", function()
   assert(lua('local t = {} for i = 1, 1e4 do t[i] = ("x"):rep(1e7 + i) end').error:find("memory"))
   assert(lua('for i = 1, 3e4 do pcall(teia.agents) end').error:find("too many requests"))
 end)
+end
 
 -- Real formats captured from each CLI.
 local function parse(agent, lines)

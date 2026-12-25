@@ -102,56 +102,57 @@ try:
         rc, out, err = run("open")
         check(rc == 1 and "not running" in err and not out and not calls(), (rc, out, err))
 
-    @test
-    def open_finds_the_daemon():
-        global daemon
-        daemon = start()
-        rc, out, err = run("open")
-        check(rc == 0, err)
-        url = out.split()[0]
-        check(calls() == ["xdg-open " + url], "browser")
-        fragment = dict(p.split("=") for p in url.split("#")[1].split("&"))
-        stored = json.loads(sqlite3.connect(env["TEIA_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])
-        check(stored["token"] not in out + err, "the token is not printed")
-        status, body = req("POST", "/api/token", {"X-Teia-Code": fragment["code"]})
-        check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
-        h = {"X-Teia-Token": stored["token"]}
-        ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/home", h)[1])["projects"]}
-        check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)
-        check("old question" in req("GET", "/api/chats/3", h)[1].decode(), "old conversation")
-        run("open", cwd=D + "/home")
-        check(D + "/home" not in req("GET", "/api/home", h)[1].decode(), "home is not a project by accident")
-        check(run("open", "nope")[0] == 1, "missing directory")
-        rc, _, err = run("ui", str(port))
-        check(rc == 1 and "teia open" in err, "port taken: " + err)
-        check(stop(daemon) == 143, "exit code")
-        daemon = start()
-        check(req("GET", "/api/state", h)[0] == 200, "the token survives a restart")
-        check(stop(daemon) == 143 and run("open")[0] == 1, "stopped")
+    if sys.platform == "linux":
+        @test
+        def open_finds_the_daemon():
+            global daemon
+            daemon = start()
+            rc, out, err = run("open")
+            check(rc == 0, err)
+            url = out.split()[0]
+            check(calls() == ["xdg-open " + url], "browser")
+            fragment = dict(p.split("=") for p in url.split("#")[1].split("&"))
+            stored = json.loads(sqlite3.connect(env["TEIA_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])
+            check(stored["token"] not in out + err, "the token is not printed")
+            status, body = req("POST", "/api/token", {"X-Teia-Code": fragment["code"]})
+            check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
+            h = {"X-Teia-Token": stored["token"]}
+            ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/home", h)[1])["projects"]}
+            check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)
+            check("old question" in req("GET", "/api/chats/3", h)[1].decode(), "old conversation")
+            run("open", cwd=D + "/home")
+            check(D + "/home" not in req("GET", "/api/home", h)[1].decode(), "home is not a project by accident")
+            check(run("open", "nope")[0] == 1, "missing directory")
+            rc, _, err = run("ui", str(port))
+            check(rc == 1 and "teia open" in err, "port taken: " + err)
+            check(stop(daemon) == 143, "exit code")
+            daemon = start()
+            check(req("GET", "/api/state", h)[0] == 200, "the token survives a restart")
+            check(stop(daemon) == 143 and run("open")[0] == 1, "stopped")
 
-    @test
-    def service_file():
-        calls()
-        rc, out, err = run("daemon", "install", str(port))
-        check(rc == 0 and "secrets.env" in out, err)
-        check(calls() == ["systemctl --user " + c for c in ("daemon-reload", "enable teia.service", "restart teia.service")], "systemctl")
-        path = env["XDG_CONFIG_HOME"] + "/systemd/user/teia.service"
-        unit = open(path).read()
-        check('ExecStart="%s" daemon %d' % (os.path.realpath(TEIA), port) in unit and '100%% \\"odd\\" $dir' in unit, unit)
-        check("EnvironmentFile=-%s/conf/secrets.env\n" % D in unit, unit)
-        if shutil.which("systemd-analyze"):
-            shutil.copy(path, D + "/teia-check.service")
-            r = subprocess.run(["systemd-analyze", "--user", "verify", D + "/teia-check.service"], capture_output=True, text=True, timeout=20)
-            check("teia-check" not in r.stderr, r.stderr)
-        check(run("daemon", "install", "99999")[0] == 1 and run("daemon", "install", "x")[0] == 1, "port")
-        old = env["TEIA_DB"]; env["TEIA_DB"] = D + "/a\nExecStartPre=evil"
-        check(run("daemon", "install")[0] == 1 and open(path).read() == unit, "line break"); env["TEIA_DB"] = old
-        calls()
-        check(run("daemon", "uninstall")[0] == 0 and not os.path.exists(path) and len(calls()) == 2, "uninstall")
-        check(run("daemon", "uninstall")[0] == 1, "nothing to uninstall")
-        put(D + "/bin/systemctl", "#!/bin/sh\necho 'no bus' >&2; exit 1\n", 0o755)
-        rc, _, err = run("daemon", "install")
-        check(rc == 1 and "no bus" in err, "systemctl failure")
+        @test
+        def service_file():
+            calls()
+            rc, out, err = run("daemon", "install", str(port))
+            check(rc == 0 and "secrets.env" in out, err)
+            check(calls() == ["systemctl --user " + c for c in ("daemon-reload", "enable teia.service", "restart teia.service")], "systemctl")
+            path = env["XDG_CONFIG_HOME"] + "/systemd/user/teia.service"
+            unit = open(path).read()
+            check('ExecStart="%s" daemon %d' % (os.path.realpath(TEIA), port) in unit and '100%% \\"odd\\" $dir' in unit, unit)
+            check("EnvironmentFile=-%s/conf/secrets.env\n" % D in unit, unit)
+            if shutil.which("systemd-analyze"):
+                shutil.copy(path, D + "/teia-check.service")
+                r = subprocess.run(["systemd-analyze", "--user", "verify", D + "/teia-check.service"], capture_output=True, text=True, timeout=20)
+                check("teia-check" not in r.stderr, r.stderr)
+            check(run("daemon", "install", "99999")[0] == 1 and run("daemon", "install", "x")[0] == 1, "port")
+            old = env["TEIA_DB"]; env["TEIA_DB"] = D + "/a\nExecStartPre=evil"
+            check(run("daemon", "install")[0] == 1 and open(path).read() == unit, "line break"); env["TEIA_DB"] = old
+            calls()
+            check(run("daemon", "uninstall")[0] == 0 and not os.path.exists(path) and len(calls()) == 2, "uninstall")
+            check(run("daemon", "uninstall")[0] == 1, "nothing to uninstall")
+            put(D + "/bin/systemctl", "#!/bin/sh\necho 'no bus' >&2; exit 1\n", 0o755)
+            rc, _, err = run("daemon", "install")
+            check(rc == 1 and "no bus" in err, "systemctl failure")
     print("daemon ok")
 except AssertionError as e:
     sys.exit("FAILED: %s" % (e,))
