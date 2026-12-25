@@ -118,15 +118,15 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 - **C core (`src/`)**: `teia.h`, `main.c`, `process.c`, `http.c`, `json.c`, `db.c`, `fs.c`, `sandbox.c`, `serve.c`. Avoid changing C if Lua can already do it with `teia.core`.
 - **Lua runtime (`runtime/teia/`)**:
   - `boot.lua`, `config.lua`, `prefs.lua`, `store.lua`, `agent.lua`, `llm.lua`, `worker.lua`, `acp.lua`, `mcp.lua`
-  - `bots.lua`, `skills.lua`, `files.lua`, `files_api.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `voice.lua`, `usage.lua`, `models.lua`
-  - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua`, `ui.lua`
+  - `bots.lua`, `skills.lua`, `files.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `usage.lua`, `models.lua`
   - `tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua`, `tools_user.lua`
+- **Web backend (`runtime/teia/web/`)**: `ui.lua`, `daemon.lua`, `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua`, `blocks.lua`, `bot_assets.lua`, `files_api.lua`, `voice.lua`.
 - **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `widget.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
 
 ## Adding New Capabilities
 1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).
-2. **New Lua module**: add `runtime/teia/<name>.lua` (auto-globbed into `embedded.c` by CMake); keep modules small and focused.
-3. **New Web UI JS file**: register it in `TEIA_ASSETS` (`CMakeLists.txt`), `FILES` (`runtime/teia/ui.lua`), and static asset checks (`tests/ui.py`). NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
+2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/web/<name>.lua` for web-only code; auto-globbed into `embedded.c` by CMake); keep modules small and focused. Core modules (`runtime/teia/`) must never `require("teia.web.*")`.
+3. **New Web UI JS file**: register it in `TEIA_ASSETS` (`CMakeLists.txt`), `FILES` (`runtime/teia/web/ui.lua`), and static asset checks (`tests/ui.py`). NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
 4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`.
 
 ## Security Invariants & Verification
@@ -168,6 +168,11 @@ The host injects `window.teia` (also accessible as `teia`) before your scripts r
 - `teia.action(name, payload)`: triggers a named action (`name`, optional JSON-serializable `payload`) into the docked side-chat with a toast badge.
 - `teia.getState()`: returns the persisted JSON state object (or `null`) stored by the host for this widget.
 - `teia.saveState(obj)`: persists JSON state (capped at 32 KB) in the host across widget reloads and live updates.
+- `teia.blocks.list()`: returns `Promise<{ blocks }>` created by this widget on the Canvas.
+- `teia.blocks.create({ title, body?, kind?, meta? })`: spawns a dynamic block on the Canvas attached to this widget. `kind` can be `"card"` (default), `"note"`, `"link"`, `"media"`, or `"checklist"`. `meta` is an optional JSON object (e.g. `{ tag, source, url, color, items: [{ text, done }] }`; `url` must be `http://` or `https://`).
+- `teia.blocks.update(id, patch)`: updates an existing block created by this widget (`title`, `body`, `kind`, `meta`).
+- `teia.blocks.remove(id)`: removes a block created by this widget.
+- `teia.blocks.clear()`: removes all blocks created by this widget.
 
 ## Example: Project File Viewer
 ```html
