@@ -2202,19 +2202,27 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
 
     -- 1. Built-in defaults when skills dir does not exist yet
     local list0 = skills.list()
-    eq(#list0, 2)
+    eq(#list0, 4)
     eq(list0[1].path, "orchestration/SKILL.md"); eq(list0[1].name, "orchestration"); eq(list0[1].builtin, true); eq(list0[1].realpath, nil)
     eq(list0[2].path, "planning/SKILL.md"); eq(list0[2].name, "planning"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
+    eq(list0[3].path, "sketches/SKILL.md"); eq(list0[3].name, "sketches"); eq(list0[3].builtin, true); eq(list0[3].realpath, nil)
+    eq(list0[4].path, "teia-self/SKILL.md"); eq(list0[4].name, "teia-self"); eq(list0[4].builtin, true); eq(list0[4].realpath, nil)
 
     local pb0 = skills.prompt_block()
     assert(pb0:find("- @skills/orchestration/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/planning/SKILL.md:", 1, true), pb0)
+    assert(pb0:find("- @skills/sketches/SKILL.md:", 1, true), pb0)
+    assert(pb0:find("- @skills/teia-self/SKILL.md:", 1, true), pb0)
     eq(pb0:find("## 1. Goal & Scope", 1, true), nil)
 
     local plan_txt = skills.read("@skills/planning/SKILL.md")
     assert(plan_txt:find("name: planning", 1, true) and plan_txt:find("save_plan", 1, true) and plan_txt:find("## 1. Goal & Scope", 1, true))
     local orch_txt = skills.read("orchestration/SKILL.md")
     assert(orch_txt:find("name: orchestration", 1, true) and orch_txt:find("list_models", 1, true) and orch_txt:find("continue_task", 1, true))
+    local sketch_txt = skills.read("@skills/sketches/SKILL.md")
+    assert(sketch_txt:find("save_sketch", 1, true) and sketch_txt:find("arrow", 1, true))
+    local self_txt = skills.read("@skills/teia-self/SKILL.md")
+    assert(self_txt:find("TEIA_ASSETS", 1, true) and self_txt:find("save_tool", 1, true))
 
     -- 2. read_file integration (numbered lines, offset/limit) and read-only enforcement
     local ctx = { cwd = proj, turn = Turn.new(), approve = function() return true end }
@@ -2236,10 +2244,12 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     util.write_file(conf .. "/skills/.hidden.md", "# Secret\n")
 
     local list1 = skills.list()
-    eq(#list1, 3)
+    eq(#list1, 5)
     eq(list1[1].path, "custom.md"); eq(list1[1].name, "custom"); eq(list1[1].description, "Custom Workflow"); eq(list1[1].builtin, false)
     eq(list1[2].path, "orchestration/SKILL.md"); eq(list1[2].description, "Custom team orchestration."); eq(list1[2].builtin, false)
     eq(list1[3].path, "planning/SKILL.md"); eq(list1[3].builtin, true)
+    eq(list1[4].path, "sketches/SKILL.md"); eq(list1[4].builtin, true)
+    eq(list1[5].path, "teia-self/SKILL.md"); eq(list1[5].builtin, true)
     assert(skills.read("@skills/orchestration/SKILL.md"):find("# Custom Orch", 1, true))
     assert(skills.read("@skills/custom.md"):find("Use tests.", 1, true))
 

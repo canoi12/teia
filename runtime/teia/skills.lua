@@ -64,6 +64,74 @@ Exact build, test, and manual verification commands and expected outcomes.
 ## Saving Plans (Bots)
 - When acting as a bot and creating or updating a plan for the user, call `save_plan(slug=..., content=...)` with the full Markdown plan so it appears in the Canvas `PlanWindow`.
 ]],
+  ["sketches/SKILL.md"] = [[---
+name: sketches
+description: Create, read, and edit Teia structured JSON wireframes/diagrams (@me/docs/sketches/<slug>.sketch.json) with boxes, text, and arrows.
+---
+
+# Sketches (Canvas Wireframes & Diagrams)
+
+## File Location & Saving
+- Sketches live at `@me/docs/sketches/<slug>.sketch.json` inside the bot's directory.
+- As the native `Aranha` bot agent, use `save_sketch(slug=..., title=..., elements=[...])` to create or update a sketch cleanly.
+- As an external ACP/CLI agent, read and write `<bot_dir>/docs/sketches/<slug>.sketch.json` directly as valid JSON.
+- The Sketch editor auto-refreshes every ~2.5s when the user has no unsaved local edits, so your saved changes appear live beside the chat.
+
+## Exact JSON Schema (v1)
+```json
+{
+  "version": 1,
+  "title": "Dashboard Layout",
+  "elements": [
+    { "id": "e1", "type": "box", "x": 40, "y": 40, "w": 220, "h": 100, "label": "Header", "color": "blue" },
+    { "id": "e2", "type": "box", "x": 40, "y": 180, "w": 220, "h": 120, "label": "Sidebar", "color": "slate" },
+    { "id": "e3", "type": "text", "x": 320, "y": 60, "label": "Main flow notes", "color": "amber" },
+    { "id": "e4", "type": "arrow", "from": "e1", "to": "e2", "label": "navigates", "color": "emerald" }
+  ]
+}
+```
+
+## Element Types & Valid Colors
+- **`box`**: `{ id, type: "box", x, y, w, h, label, color }` (typical sizes: `160..280` wide, `72..140` tall).
+- **`text`**: `{ id, type: "text", x, y, label, color }` (lightweight label/note).
+- **`arrow`**: `{ id, type: "arrow", from: "<id>", to: "<id>", label?, color }` (connects borders of two existing `box` or `text` elements).
+- **Valid `color` values**: `"slate"`, `"blue"`, `"emerald"`, `"amber"`, `"purple"`.
+- Maximum 200 elements per sketch.
+
+## Layout & Editing Rules
+1. Preserve existing element `id`s when modifying a sketch so arrows (`from`/`to`) never break.
+2. Keep boxes well-spaced (`40–60px` gaps) and non-overlapping; organize flows left-to-right or top-to-bottom on positive coordinates (`x >= 32, y >= 32`).
+3. Use color semantically (e.g. `blue` for UI/frontend, `emerald` for backend/APIs, `amber` for data/storage, `purple` for agents/bots, `slate` for notes/containers).
+]],
+  ["teia-self/SKILL.md"] = [[---
+name: teia-self
+description: Extend or self-program Teia itself: add Lua modules, UI components, self-made tools (save_tool), or MCP tool groups safely.
+---
+
+# Extending & Self-Programming Teia
+
+## Architecture (C = Mechanisms, Lua = Policy, Web UI = Preact + htm)
+- **C core (`src/`)**: `teia.h`, `main.c`, `process.c`, `http.c`, `json.c`, `db.c`, `fs.c`, `sandbox.c`, `serve.c`. Avoid changing C if Lua can already do it with `teia.core`.
+- **Lua runtime (`runtime/teia/`)**:
+  - `boot.lua`, `config.lua`, `prefs.lua`, `store.lua`, `agent.lua`, `llm.lua`, `worker.lua`, `acp.lua`, `mcp.lua`
+  - `bots.lua`, `skills.lua`, `files.lua`, `files_api.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `voice.lua`, `usage.lua`, `models.lua`
+  - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `ui.lua`
+  - `tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua`, `tools_user.lua`
+- **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
+
+## Adding New Capabilities
+1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).
+2. **New Lua module**: add `runtime/teia/<name>.lua` (auto-globbed into `embedded.c` by CMake); keep modules small and focused.
+3. **New Web UI JS file**: register it in `TEIA_ASSETS` (`CMakeLists.txt`), `FILES` (`runtime/teia/ui.lua`), and static asset checks (`tests/ui.py`). NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
+4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`.
+
+## Security Invariants & Verification
+- Never edit `third_party/`. Everything in the repository is in English.
+- Every model path goes through `files.resolve`; every delegation through `delegation.plan` and `delegation.authorize`.
+- Never leak `docs/` or `history/` filenames/contents into bot system prompts, and never expose API keys.
+- Verify UI JS: `for f in runtime/teia/ui/*.js; do node --check "$f" || exit 1; done`
+- Build & test: `cmake --build build --target teia -j && ctest --test-dir build --output-on-failure -j3` (also run `build-asan` with `-DTEIA_SANITIZE=ON` if any C file changed).
+]],
 }
 
 function M.dir() return config.dir() .. "/skills" end
