@@ -1,0 +1,78 @@
+# Configuration (Providers & Agents)
+
+## Config Directory Layout
+
+Configuration lives in `~/.config/teia` (or `$TEIA_CONFIG_DIR`), with one file per provider and per
+agent:
+
+```
+config.lua            return { model = "ollama/qwen3:8b", max_parallel = 4 }
+secrets.env           optional NAME=value API keys (fallback when unset; never passed to agents)
+providers/<name>.lua
+agents/<name>.lua
+skills/<name>/SKILL.md global skills (overrides/additions over built-ins, available as `@skills/...`)
+tools/<name>/          written by teia; see docs/CLI.md ("Self-Made Tools")
+```
+
+A file named after a built-in item overrides only the fields it sets. With `base`, it starts from
+another item and creates a new one. `enabled = false` hides the item.
+
+## Providers
+
+Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
+`ollama`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, and `cline` are built in; just set
+the key's environment variable (`teia providers` shows its name).
+
+```lua
+-- providers/work.lua  ->  use it as work/<model>
+return {
+  base_url = "https://llm.example.com/v1",
+  api_key_env = "WORK_API_KEY",        -- variable name; the key itself stays out of the file
+  model = "default-model",             -- optional: allows plain "work"
+  headers = { ["X-Team"] = "infra" },  -- optional
+  extra = { temperature = 0.2 },       -- optional: additional body fields
+  models_url = "https://...",          -- optional: model list, if it is not at base_url/models
+  models_list = "data",                -- optional: key that holds the list there
+}
+```
+
+`cline` uses the Cline Pass subscription, with the key in `CLINEPASS_API_KEY`. Pick a model from
+`teia models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to
+the prepaid balance and fail with HTTP 402 if it is empty.
+
+## Agents
+
+`claude`, `opencode`, `codex`, `pi`, `agy`, and `hermes` are built in. Fields that are not part of
+the profile (`bin`, `description`, `command`, `on_line`, `models`, `parse_models`, `usage`,
+`parse_usage`) become defaults for `teia.spawn`.
+
+```lua
+-- agents/opencode.lua: changes the built-in's defaults
+return { model = "provider/model", timeout = 900 }
+
+-- agents/reviewer.lua: a second agent on top of the same CLI
+return { base = "claude", model = "opus", description = "careful code review" }
+```
+
+The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
+`command`; see `runtime/teia/agents/` for examples.
+
+## Model Selection & Inspection
+
+The model is chosen in this order:
+1. `-m` flag
+2. The resumed conversation's model
+3. `$TEIA_MODEL`
+4. `config.lua`
+
+With no files at all, `TEIA_BASE_URL`, `TEIA_MODEL`, and `TEIA_API_KEY` define a one-off provider.
+
+Use the CLI inspection commands to check configured items, available models, and quota/usage:
+
+```sh
+teia providers
+teia agents
+teia models <provider>
+teia models --agent <agent> [provider]
+teia usage [5h|24h|7d|all]
+```

@@ -1,0 +1,65 @@
+# Building & Testing
+
+## Prerequisites & Dependencies
+
+All you need is CMake, `make`, and a C compiler. Third-party dependencies (LuaJIT, libuv, yyjson,
+SQLite, curl, Mbed TLS, Preact + htm) live in [third_party/](../third_party/README.md) and are
+linked statically.
+
+## Linux (Primary)
+
+```sh
+cmake -S . -B build
+cmake --build build --target teia -j
+ctest --test-dir build --output-on-failure -j3
+```
+
+The `build/teia` binary embeds the Lua runtime and web UI assets and depends only on libc. It needs
+a glibc at least as new as the build machine's: to distribute it, build on an older distro.
+
+### Sanitizers (ASan & UBSan)
+
+Changes to C code should pass a clean build and test run with AddressSanitizer and
+UndefinedBehaviorSanitizer enabled:
+
+```sh
+cmake -S . -B build-asan -DTEIA_SANITIZE=ON
+cmake --build build-asan --target teia -j
+ctest --test-dir build-asan --output-on-failure -j3
+```
+
+## macOS (Experimental)
+
+macOS builds are tested via CI targeting macOS 11.0+:
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=11.0 cmake -S . -B build
+cmake --build build --target teia -j
+./build/teia --version
+ctest --test-dir build --output-on-failure -j3
+```
+
+## Windows (Experimental)
+
+Windows builds use MSYS2 UCRT64 (MinGW-w64) and are tested via CI. In an **MSYS2 UCRT64** shell
+with `mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-cmake`, `mingw-w64-ucrt-x86_64-make`, and
+`mingw-w64-ucrt-x86_64-python` installed:
+
+```sh
+cmake -S . -B build -G "MinGW Makefiles"
+cmake --build build --target teia -j
+./build/teia.exe --version
+ctest --test-dir build --output-on-failure -j2
+```
+
+> **Note:** `run_lua` seccomp isolation and `teia daemon install` (systemd) are Linux-only.
+
+## Development Workflow Tips
+
+- **`TEIA_RUNTIME`:** Run `TEIA_RUNTIME=$PWD/runtime build/teia ...` to load Lua files and
+  `runtime/teia/ui/` assets directly from disk without rebuilding. Rebuild before running `ctest`
+  or finishing, as tests use the embedded copy.
+- **`TEIA_DB`:** Set `TEIA_DB` to a scratch file (or `:memory:`) when testing by hand so you do not
+  touch `~/.local/state/teia/teia.db`.
+- **`TEIA_CONFIG_DIR`:** Point `TEIA_CONFIG_DIR` at an empty directory to test without relying on
+  your personal `~/.config/teia` configuration.

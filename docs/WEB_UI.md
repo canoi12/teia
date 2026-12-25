@@ -1,0 +1,143 @@
+# Web IDE & Organic Canvas
+
+## Starting the Web UI & Daemon
+
+`teia open` opens a browser UI to operate teia. It uses the daemon, a user service that keeps
+running with the terminal and browser closed. Install it once (Linux with systemd):
+
+```sh
+teia daemon install     # writes ~/.config/systemd/user/teia.service and starts it
+teia open               # in the directory of a project
+```
+
+Without systemd, or for a single sitting, `teia ui [port]` serves the same page until `Ctrl-C` or
+the terminal closes, with a new token on every start. `teia daemon [port]` in the foreground suits
+any other service manager.
+
+### `secrets.env` & Daemon Management
+
+Put API keys in `~/.config/teia/secrets.env`, one `NAME=value` per line, and `chmod 600` it. `teia`
+reads this file automatically for `ui`, `chat`, `ask`, `providers`, `models`, and `daemon` as a
+fallback when the variable is not already set in the environment, without passing those keys to
+delegated agents. The daemon does not inherit your terminal's environment variables and keeps the
+`PATH` from when it was installed to locate agents. Restart it after changing keys, configuration,
+or the `teia` binary (active agents are stopped):
+
+```sh
+systemctl --user restart teia
+journalctl --user -u teia     # log
+teia daemon uninstall         # conversations and tasks are kept
+```
+
+It starts with your session; `loginctl enable-linger` makes it start with the machine and outlive
+the session. `teia chat`, `teia ask`, and scripts never need the daemon.
+
+### Security Model & Asset Reloading
+
+The server listens on `127.0.0.1` only (default port `7878`), validates `Host` and `Origin`, and
+requires a token. The URL printed by `teia open` works once, for one minute; `teia ui`'s URL works
+while it runs. Treat both as secrets: whoever has them can read your conversations, start agents,
+and approve edits. The daemon's token lives in teia's database, so programs running as your user
+(including agents with a shell) can reach it.
+
+The frontend is Preact + htm embedded in the binary with no build step; with `TEIA_RUNTIME` set,
+`runtime/teia/ui/` is read from disk on every reload.
+
+## Workspaces, Projects & Worktrees
+
+- **Workspaces:** each has its own canvas, projects, and conversations, separate from the others. A
+  project can belong to several workspaces; a bot lives in one. Removing a workspace, or removing a
+  project from one, keeps conversations, tasks, and files: conversations appear wherever their
+  project is (like `teia chat` conversations) until a workspace claims them.
+- **Projects & Worktrees:** a project is a directory with conversations. Add it from the page, or
+  with `teia open [dir]`, which places it in the first workspace if it is in none. Project cards
+  expand to show details, git worktrees under a project can be browsed, selected for new
+  conversations, and inspected in the built-in file explorer. Agents and file rules use the
+  directory of the conversation.
+
+## Bots
+
+Bots are orchestrators with their own model, soul (who they are and how they work, written by you),
+and memory. Drag a bot's dot to a project to grant it access; a bot can use several projects and
+reaches only those. Agents it starts there follow the limits of their own CLI. Cutting the line
+removes access immediately, though already-running agents continue until they finish or you press
+Stop.
+
+- **Bot Directory (`@me/`):** `~/.config/teia/bots/<name>/`, which the bot reads as `@me/` and you
+  can edit. It is preserved if you remove the bot.
+  - `soul.md` and `memory.md` are sent to the model provider on every request, so keep secrets out
+    of them.
+  - `skills/` holds instructions for specific kinds of work: the bot sees the first line (or
+    `description:`) and reads the rest when relevant.
+  - `docs/` holds notes written for later, and `history/` holds notes moved out of memory to keep it
+    concise; the bot reads both only when needed.
+  - The bot asks before changing its memory, saving a skill, replacing a file, or deleting one. The
+    bot panel lists these files and lets you delete them.
+- **Customization:** customize each bot's color, avatar (built-in icon, initial letter, or uploaded
+  image), and canvas style (`Web`, `Spider`, or `Orb`).
+
+## Interactive IDE Features
+
+### Views: Living Organic Graph, Focus Mode & Canvas
+
+- **Living Organic Graph:** spring-simulated floating nodes with curved edges, crawling spiders on
+  active threads, frosted-glass focus modals, and resizable side panels and inline widgets.
+- **Focus Mode:** full-height conversation view with linked tasks.
+- **Canvas:** free-form project boards and windows. Move windows by their title, resize from the
+  corner, minimize, or close (conversations are kept). Drag the background to pan and use the wheel
+  to zoom. Positions are saved in the database; **tidy up** arranges everything again.
+
+### Sidebar & Command Palette
+
+The sidebar lists workspaces, bots, projects, git worktrees, and conversations, showing which are
+working or waiting for you. Press `Ctrl+K` (`Cmd+K`) to open the **Command Palette** and jump to
+any conversation, bot, project, worktree, workspace, or action.
+
+### Plans, Sketches & Widgets
+
+- **Plans:** bots write structured Markdown plans in `@me/docs/plans/<slug>.md` (and read `SOUL.md`
+  / `MEMORY.md` in floating or modal doc windows). Plans support interactive task checkboxes, inline
+  section or excerpt revision, and live execution tracking with section targeting.
+- **Sketches:** visual diagrams or mockups saved via `save_sketch` to `@me/docs/sketches/`.
+- **Widgets:** interactive sandboxed HTML/CSS/JS iframes saved via `save_widget` to
+  `@me/docs/widgets/<slug>.html` (with inline CSS/JS, no external network requests). Widgets can be
+  docked inline or popped into a detached floating side-chat, and communicate with teia through the
+  `window.teia` bridge:
+  - `teia.projects()`
+  - `teia.fs.tree(path?, opts?)`, `teia.fs.read(path, opts?)`, `teia.fs.write(path, text, opts?)`
+    (write confirms in `ask` mode)
+  - `teia.tasks()`
+  - `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`,
+    `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`
+  - `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`
+  - `teia.getState()`, `teia.saveState(obj)`
+
+### Dynamic Canvas Blocks (`teia.blocks.*`)
+
+Widgets and IDE tools can spawn persistent custom blocks (`card`, `note`, `link`, `media`,
+`checklist`) scoped to a workspace, project, bot, widget, sketch, or parent block (up to 200 per
+workspace). Users can curate, drag, edit, delete, or turn blocks into new conversations directly on
+the canvas.
+
+## Chat, Tasks, Explorer & Usage
+
+- **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
+  **Allow**/**Deny** approvals. New project or bot chats can also run directly against an ACP-capable
+  agent (`agy`, `opencode`, `hermes`) or direct CLI JSONL agent (`claude`, `codex`, `pi`) via its
+  own model and persistent session with live tool calls and permission prompts. Multiple
+  conversations can run concurrently; a top-bar button jumps to those waiting for an answer. Do not
+  use the same conversation in the browser and terminal simultaneously.
+- **Tasks & Git Diffs:** the canvas shows the latest 100 tasks (script tasks are grouped under
+  "from scripts"). Click a card for prompt, answer, diff, and raw output. A card turns yellow when
+  its agent has been silent for a minute. You can cancel a running task, repeat it, continue its
+  session with new instructions, or remove a finished task. Edit-mode tasks in a git repository
+  show the repository diff while the task ran (excluding ignored files; no diff outside git or if
+  comparison times out).
+- **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
+  global skills (`~/.config/teia/skills/`) and inspect or delete self-made tools. Projects,
+  worktrees, and bot directories share a reusable file explorer (tree or icon grid with a
+  syntax-highlighted viewer/editor).
+- **Usage & Quotas:** click **Usage** in the top bar to inspect live agent and provider quotas
+  (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local usage
+  tracked in `teia.db` across `5h`, `24h`, `7d`, and `All` windows (3-minute cache with manual
+  refresh).

@@ -1,0 +1,149 @@
+# CLI, Scripting & MCP
+
+## Terminal Chat (`teia chat` & `teia ask`)
+
+```sh
+teia chat                                # conversation; -c resumes the last one in this directory
+teia chat -m openrouter/vendor/model     # choose provider and model
+teia ask "..."                           # a single question; --edit approves delegated edits
+```
+
+### Slash Commands & Controls
+
+- `/model provider/model` — switches models mid-conversation while keeping history.
+- `/compact [focus]` — summarizes the conversation to free context (also available via the
+  **Compact** button next to the context badge in the web chat).
+- `/usage` — inspects token and cache-hit counts.
+- `/clear` — starts a fresh conversation.
+- `Ctrl-C` — interrupts the current turn and its active workers.
+
+## Built-in Tools & Approvals
+
+| Tool | What it does |
+|---|---|
+| `read_file`, `list_dir`, `find_files`, `search_text` | Direct reading by teia |
+| `outline_file` | Lists functions, classes, types, or headings with line numbers before reading large files |
+| `search_knowledge` | BM25 full-text search (SQLite FTS5) across project files and bot `@me/` knowledge |
+| `edit_file`, `write_file`, `run_command` | Direct file edits (with diff preview), file writes, and shell commands after approval |
+| `delegate` | Up to 8 parallel tasks for `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes` |
+| `read_task` | Answer, diff, raw output events, or status of a delegated task |
+| `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
+| `cancel_task` | Cancels a running or queued delegated task by id |
+| `delete_task` | Permanently deletes a finished delegated task and its recorded events (asks approval) |
+| `manage_agents` | Lists configured agents or creates, updates, or removes agent profiles |
+| `list_models` | Lists configured providers, agents and their available models |
+| `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
+| `save_tool` | The model turns a script into a tool of its own, kept for future conversations |
+
+The chat asks for approval before editing or writing files, running commands, delegating an edit,
+working or reading outside the project, or reading a file that looks secret (`.env`, keys,
+credentials). Without a terminal (`teia ask`, scripts), the answer is no. This covers teia's own
+tools; a delegated agent follows its own CLI's rules. Whatever teia reads is sent to the configured
+provider.
+
+## `run_lua` Isolation
+
+The script runs in a child process that, before receiving the code, uses seccomp to give up
+everything except computing and exchanging messages with teia: no files, network, other processes,
+or executable memory. The child does not receive your environment variables (or API keys). Reading
+files and delegating are requests to teia, under the same approvals as the other tools.
+
+Limits per script: **20 s of CPU**, **512 MB** memory, **32 workers**, and **1 hour** wall time.
+Whatever is still running at the end is cancelled.
+
+It works on Linux x86-64 and ARM64. Where isolation is unavailable, the script does not run.
+
+## Self-Made Tools
+
+With `save_tool`, teia writes a tool together with a test. The test runs isolated; if it passes,
+teia shows you the name, description, parameters, and code, and only installs it after your
+approval. Not even `--edit` replaces that approval, so a tool can only be created in `teia chat`.
+
+An installed tool runs in the same isolated process as `run_lua`, with the same limits and
+approvals: it can never do more than a script could. Tools live in `~/.config/teia/tools/<name>/`,
+are available in every project, and, if git is installed, keep their history there. Hand edits take
+effect in the next conversation without re-running the test or asking for approval.
+
+```sh
+teia tools                 # list
+teia tools show <name>     # description, code and test
+teia tools remove <name>
+```
+
+## Lua Orchestration Scripts
+
+```lua
+local a = teia.spawn("claude",   { prompt = "Where is the parser?", cwd = repo })
+local b = teia.spawn("opencode", { prompt = "List the tests",       cwd = repo })
+for _, r in ipairs(teia.wait_all({ a, b })) do print(r.agent, r.status, r.text or r.error) end
+```
+
+```sh
+teia script.lua args...   # run a script
+teia tasks                # latest tasks
+teia show 12              # one task and its answer
+teia events 12            # the agent's raw output
+```
+
+### Script API
+
+| Function | What it does |
+|---|---|
+| `teia.spawn(agent, opts)` | Starts (or queues) a worker |
+| `w:wait([s])`, `w:cancel()` | Result, or `nil, "timeout"`; cancels |
+| `teia.wait_all(ws, {timeout=})`, `teia.wait_any(...)` | Waits for all / the first |
+| `teia.go(fn, ...)`, `teia.sleep(s)` | Concurrent Lua tasks |
+| `teia.exec(argv, opts)` | Plain command: git, tests... |
+| `teia.models(opts)` | Lists providers/agents or models (`agent`, `provider`, `query`, `refresh`) |
+| `teia.agent.register(name, profile)` | New agent; see `runtime/teia/agents/` |
+| `teia.set_parallel(n)` | Simultaneous workers (default 4) |
+| `teia.json.encode/decode` | JSON |
+
+- **`opts`:** `prompt`, `cwd`, `mode`, `model`, `session` (continues a session), `timeout`
+  (1800 s), `idle_timeout` (600 s without output), `max_cost_usd` (claude only), `acp` (`true` to
+  run over ACP instead of CLI JSONL for agents that support it, e.g. `agy`, `opencode`, `hermes`),
+  `on_line`, `quiet` (60 s without output gives a warning in conversations and on the page; `false`
+  turns it off).
+- **Result:** `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,
+  `cancelled`), `text`, `error`, `session_id`, `cost_usd`, `usage`, `duration`. In edit mode inside
+  a git repository, also `changes` (a summary such as `2 files, +10 -3`) and `diff`.
+
+### Permissions
+
+`mode = "read"` is the default and relies on each CLI's own restriction: read-only tools in `claude`
+and `pi` (with MCP disabled), the `plan` agent in `opencode`, `--mode plan` in `agy`, and the
+`read-only` sandbox in `codex`. `hermes` has no read-only file mode and therefore refuses
+`mode = "read"` (edit mode only). `mode = "edit"` allows edits; in `opencode` that is `--auto`,
+which approves everything your configuration does not deny. teia passes these options along but does
+not isolate workers itself yet.
+
+### Core Guarantees & Limitations
+
+- Each worker runs in its own process group; timeout, cancellation, `Ctrl-C`, and script end stop
+  the whole group (`SIGTERM` and, 2 s later, `SIGKILL`).
+- At most 64 processes, 64 MB of output per process, and 3 levels of teia inside teia.
+- Prompts, conversations, answers, and raw output are stored in `~/.local/state/teia/teia.db` (or
+  `$TEIA_DB`) as plain text. Tasks of a teia that died show up as `interrupted`.
+- **Limitations:** an infinite loop in your own Lua script does not respond to `Ctrl-C` (use
+  `Ctrl-\`), and a `kill -9` on teia leaves the workers in progress running.
+
+## MCP Server (`teia mcp`)
+
+`teia mcp` exposes teia's tools over stdio (JSON-RPC 2.0 NDJSON) so external agents can delegate
+work, search code/knowledge, and save bot plans without starting a second orchestrator:
+
+```sh
+teia mcp --groups orchestration,plans,search
+teia mcp --bot 1 --groups orchestration,plans,search   # bot scope (adds save_plan / save_sketch)
+```
+
+Groups: `orchestration`, `plans` (bot mode), `search`, `user` (enabled by default, or via
+`mcp = { groups = { ... } }` in `config.lua`), plus opt-in `code`, `bot`, and `lua`. Approvals
+always deny over stdio unless `--allow-edits` is passed (which permits only `edit` approvals).
+
+Plug it into external agents as a stdio MCP server:
+
+- **Claude Code:** `claude mcp add teia -- teia mcp --groups orchestration,plans,search`
+- **Codex:** `codex mcp add teia -- teia mcp --groups orchestration,plans,search`
+- **OpenCode / Antigravity:** add a stdio server entry with `"command": "teia"` and
+  `"args": ["mcp", "--groups", "orchestration,plans,search"]` in the agent's MCP config.
