@@ -8,6 +8,8 @@ P = os.path.join(os.path.realpath(T.name), "proj")
 os.makedirs(P + "/bin"); os.makedirs(P + "/other")
 def normp(p):
     return os.path.normcase(os.path.normpath(p))
+def fwd(p):
+    return p.replace("\\", "/")
 def put(path, s, mode=0o644):
     with open(path, "w") as f: f.write(s)
     os.chmod(path, mode)
@@ -354,7 +356,7 @@ try:
         edit = tool("delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit"}])
         id = send(edit)
         a = until(id, lambda v: v.get("approval"), "approval")["approval"]
-        check("edit files in " + P in a["question"] and not os.path.exists(P + "/edited.txt"), a)
+        check("edit files in " + fwd(P) in fwd(a["question"]) and not os.path.exists(P + "/edited.txt"), a)
         for body in ({"approval": a["id"] + 1, "allow": True}, {"approval": str(a["id"]), "allow": True}, {"allow": True}):
             check(req("/api/chats/%d/approve" % id, body)[0] == 409, "wrong question")
         for allow in ("yes", 1, None):
@@ -429,11 +431,17 @@ try:
         chat = {"x": -10.5, "y": 3, "w": 500, "open": True, "at": 1798000000000}
         def save(items): return req("/api/workspaces/1/layout", {"items": items})[0]
         check(save({"chat:%d" % id: chat, "project:1": {"min": True}, "task:1": {"x": 1, "y": 2}}) == 200, "save")
+        check(save({
+            "widget:1:my-widget": {"x": 120, "y": 80},
+            "sketch:1:my-sketch": {"x": 120, "y": 80},
+            "block:1": {"x": 120, "y": 80},
+            "planrun:1-my-plan": {"x": 120, "y": 80},
+        }) == 200, "save widget/sketch/block/planrun")
         l = req("/api/workspaces/1/layout")[1]
         check(l["items"]["chat:%d" % id] == chat and l["items"]["project:1"] == {"min": True}, l)
         check(l["chats"] == {str(id): {"project": 1, "title": "keep me", "cwd": P}}, l)
         check(save({"task:1": None}) == 200 and "task:1" not in req("/api/workspaces/1/layout")[1]["items"], "forget")
-        for bad in ({"x:1": {}}, {"chat:x": {}}, {"chat:1; DROP": {}}, {"chat:1": 3}, {"chat:1": {"x": "1"}}, {"chat:1": {"html": "x"}},
+        for bad in ({"x:1": {}}, {"chat:x": {}}, {"chat:1; DROP": {}}, {"widget:1:../bad": {}}, {"chat:1": 3}, {"chat:1": {"x": "1"}}, {"chat:1": {"html": "x"}},
                     {"chat:1": {"x": 1e300}}, {"chat:1": {"open": 1}}, 3, {"task:%d" % i: {} for i in range(1001)}):
             check(save({"project:1": {"min": False}, **bad} if isinstance(bad, dict) else bad) == 400, bad)
         check(req("/api/workspaces/1/layout")[1]["items"]["project:1"] == {"min": True}, "all or nothing")
@@ -582,7 +590,7 @@ try:
         check(save(memory="", was={"memory": ""})[0] == 409, "what the bot wrote is not lost")
         c = req("/api/bots/%d/chats" % a, {"text": "hello"})[1]["id"]; finish(c)
         m = requests[-1]; system = m["messages"][0]["content"]
-        check(m["model"] == "m2" and "You are terse." in system and "- likes tea" in system and "- one: " + P + "/one" in system and "/two" not in system, system)
+        check(m["model"] == "m2" and "You are terse." in system and "- likes tea" in system and "- one: " + fwd(P) + "/one" in fwd(system) and "/two" not in system, system)
         check("update_memory" in str(m["tools"]), "tool")
         c2 = req("/api/bots/%d/chats" % b, {"text": "hello"})[1]["id"]; finish(c2)
         check("likes tea" not in str(requests[-1]) and "terse" not in str(requests[-1]), "memories are separate")
@@ -660,10 +668,10 @@ try:
         def task(id): return next(t for t in req("/api/state")[1]["tasks"] if t["id"] == id)
         def last(): return req("/api/state")[1]["tasks"][-1]
         def act(id, what, body=None, **kw): return req("/api/tasks/%d/%s" % (id, what), body or {}, **kw)
-        def ended(id):
+        def ended(id, changes=False):
             for _ in range(300):
                 t = task(id)
-                if t["status"] not in ("queued", "running"): return t
+                if t["status"] not in ("queued", "running") and (not changes or "changes" in t): return t
                 time.sleep(0.03)
             raise AssertionError(t)
         def git(*a): return subprocess.run(["git", "-C", P + "/repo", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout
@@ -687,7 +695,7 @@ try:
         check("1 file, +1 -1" in diff_res and "-before\n+ok\n" in diff_res, diff_res)
         check((git("status", "--porcelain").replace(" M edited.txt\n", ""), git("count-objects")) == before and temporary() == left, "leaves no traces")
         # Again, from the page: no question, in the same conversation, whose model is told.
-        s, r = act(edit["id"], "repeat"); check(s == 200, r); t = ended(r["id"])
+        s, r = act(edit["id"], "repeat"); check(s == 200, r); t = ended(r["id"], changes=True)
         check(t["status"] == "succeeded" and t["mode"] == "edit" and t["chat_id"] == c and t["changes"] == "no files changed", t)
         s, r = act(edit["id"], "continue", {"prompt": "go on", "mode": "read"}); check(s == 200, r); t = ended(r["id"])
         check(t["prompt"] == "go on" and t["mode"] == "read" and t["session_id"] == edit["session_id"] and "changes" not in t, t)
@@ -941,7 +949,7 @@ try:
 
         check(vb["items"][0]["role"] == "user" and vb["items"][0]["text"] == "hello bot acp", vb["items"])
         reply1 = vb["items"][-1]["text"]
-        check("AcpBot" in reply1 and "Be terse and precise." in reply1 and "- likes lua" in reply1 and P in reply1, reply1)
+        check("AcpBot" in reply1 and "Be terse and precise." in reply1 and "- likes lua" in reply1 and fwd(P) in fwd(reply1), reply1)
         check("skills/bot-memory/SKILL.md" in reply1 and "skills/bot-soul/SKILL.md" in reply1, reply1)
         check("secret-note.md" not in reply1 and "top-secret-doc-body" not in reply1, reply1)
         check("old-note.md" not in reply1 and "archived-secret-history" not in reply1, reply1)
@@ -1008,7 +1016,7 @@ try:
         check(vb["bot"] == b_cli and vb["engine"] == "claude" and vb["model"] == "claude-opus-test" and bsid and bsid != sid, vb)
         check(vb["items"][0]["role"] == "user" and vb["items"][0]["text"] == "hello bot cli", vb["items"])
         reply1 = vb["items"][-1]["text"]
-        check("CliBot" in reply1 and "Be concise." in reply1 and "- prefers cli" in reply1 and P in reply1, reply1)
+        check("CliBot" in reply1 and "Be concise." in reply1 and "- prefers cli" in reply1 and fwd(P) in fwd(reply1), reply1)
         check("skills/bot-memory/SKILL.md" in reply1 and "skills/bot-soul/SKILL.md" in reply1, reply1)
         check("secret-note.md" not in reply1 and "top-secret-doc-body" not in reply1, reply1)
         check("old-note.md" not in reply1 and "archived-secret-history" not in reply1, reply1)

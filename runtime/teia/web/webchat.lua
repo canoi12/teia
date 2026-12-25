@@ -420,7 +420,7 @@ function M.add_project(path, workspace_id)
 end
 
 -- The canvas of a workspace. Which conversations are open and where everything is, kept for every browser.
-local KINDS = { bot = true, project = true, wt = true, chat = true, scripts = true, task = true, plan = true, doc = true }
+local KINDS = { bot = true, project = true, wt = true, chat = true, scripts = true, task = true, plan = true, planrun = true, doc = true, widget = true, sketch = true, block = true }
 local FIELDS = { x = "number", y = "number", w = "number", h = "number", at = "number",
   min = "boolean", open = "boolean" }
 local MAX_ITEMS, MAX_NUMBER = 1000, 1e14
@@ -489,6 +489,8 @@ function M.save_layout(workspace_id, items)
     n = n + 1
     local kind = type(key) == "string" and (
       (#key < 90 and key:match("^(plan):%d+-[%w_-]+$")) or
+      (#key < 90 and key:match("^(planrun):%d+-[%w_-]+$")) or
+      (#key < 90 and (key:match("^(widget):%d+:[%w_-]+$") or key:match("^(sketch):%d+:[%w_-]+$"))) or
       (#key < 40 and (key:match("^(doc):%d+-soul$") or key:match("^(doc):%d+-memory$"))) or
       (#key < 40 and key:match("^(%l+):%d[%d-]*$"))
     )
