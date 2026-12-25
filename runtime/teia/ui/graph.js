@@ -259,7 +259,7 @@ function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, 
       ${!agent
         ? html`<${ModelPicker} key="teia" value=${model} placeholder=${bot.model || (defaults && defaults.model) || "provider/model"}
             models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-            onRefresh=${refreshModels} down=${true} label="teia model" defaultLabel="Use default"
+            onRefresh=${refreshModels} down=${true} label="Aranha model" defaultLabel="Use default"
             onSelect=${m => { setModel(m); setProblem(""); }} />`
         : html`<${ModelPicker} key=${agent} value=${model}
             placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}

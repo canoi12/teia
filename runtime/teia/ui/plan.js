@@ -626,7 +626,7 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
             ? html`<${ModelPicker} key="teia" value=${reviseModel}
                 placeholder=${botModel || (defaults && defaults.model) || "provider/model"}
                 models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-                onRefresh=${refreshModels} down=${reviseDown} label="teia model" defaultLabel="Use default"
+                onRefresh=${refreshModels} down=${reviseDown} label="Aranha model" defaultLabel="Use default"
                 onSelect=${m => { setReviseModel(m); setReviseErr(""); }} />`
             : html`<${ModelPicker} key=${reviseAgent} value=${reviseModel}
                 placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
@@ -673,7 +673,7 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
             ? html`<${ModelPicker} key="teia" value=${execModel}
                 placeholder=${botModel || (defaults && defaults.model) || "provider/model"}
                 models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-                onRefresh=${refreshModels} down=${true} label="teia model" defaultLabel="Use default"
+                onRefresh=${refreshModels} down=${true} label="Aranha model" defaultLabel="Use default"
                 onSelect=${m => { setExecModel(m); setExecErr(""); }} />`
             : html`<${ModelPicker} key=${execAgent} value=${execModel}
                 placeholder=${(execAgentModels.entry && execAgentModels.entry.default) || "default"}

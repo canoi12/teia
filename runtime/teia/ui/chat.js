@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
-import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose } from "./picker.js";
+import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, shortModel } from "./picker.js";
 import { VoiceButton } from "./voice.js";
 
 const BUSY_MS = 250, IDLE_MS = 3000;
@@ -174,7 +174,7 @@ const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" f
 </svg>`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, onCreated, onTitle, onTask }) {
   const modeKey = id ? "chat:" + id : key;
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
@@ -186,6 +186,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [round, setRound] = useState(0); // restarts polling right after an action
   const [sending, setSending] = useState(false);
   const [activeTurn, setActiveTurn] = useState(0);
+  const [switchDismissed, setSwitchDismissed] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
   const input = useRef(), delegateDirty = useRef(false);
   const pickerAgent = chat.engine || delegateAgent;
@@ -217,7 +218,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         const have = known.current.id === id ? known.current : null;
         const next = await api(`/api/chats/${id}${have ? "?rev=" + have.rev : ""}`);
         if (stopped) return;
-        if (next.items) onTitle(id, next.title); else next.items = have.items;
+        if (next.items) onTitle && onTitle(id, next.title); else next.items = have.items;
         known.current = next;
         setChat(next);
         if (!delegateDirty.current) {
@@ -280,31 +281,60 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     setSending(true);
     pinned.current = true;
     known.current = {};
-    const body = { text: draft, workspace };
-    if (!id && cwd) body.cwd = cwd;
-    if (approvalMode) body.approval_mode = approvalMode;
-    if (directEngine) {
-      if (!id) body.engine = directEngine;
-      if (delegateModel) body.model = delegateModel;
-    } else {
-      if (model) body.model = model;
-      if (!id || delegateDirty.current) {
-        if (delegateAgent || id) {
+    if (!id && sketchContext && typeof sketchContext.onBeforeAsk === "function") {
+      const ok = await sketchContext.onBeforeAsk();
+      if (ok === false) { setSending(false); return; }
+    }
+    let url, body;
+    if (!id && sketchContext) {
+      url = `/api/bots/${sketchContext.botId}/sketches/${sketchContext.slug}/ask`;
+      body = { instruction: draft };
+      if (approvalMode) body.approval_mode = approvalMode;
+      if (directEngine) {
+        body.engine = directEngine;
+        if (delegateModel) body.model = delegateModel;
+      } else {
+        if (model) body.model = model;
+        if (delegateAgent) {
           body.delegate_agent = delegateAgent;
-          body.delegate_model = delegateModel;
+          if (delegateModel) body.delegate_model = delegateModel;
+        }
+      }
+    } else {
+      url = id ? `/api/chats/${id}` : start;
+      body = { text: draft, workspace };
+      if (!id && cwd) body.cwd = cwd;
+      if (approvalMode) body.approval_mode = approvalMode;
+      if (directEngine) {
+        if (!id) body.engine = directEngine;
+        if (delegateModel) body.model = delegateModel;
+      } else {
+        if (model) body.model = model;
+        if (!id || delegateDirty.current) {
+          if (delegateAgent || id) {
+            body.delegate_agent = delegateAgent;
+            body.delegate_model = delegateModel;
+          }
         }
       }
     }
-    const r = await act(id ? `/api/chats/${id}` : start, body);
+    const r = await act(url, body);
     if (r) {
+      const nextModel = directEngine ? (delegateModel || chat.model) : (model || chat.model);
       setDraft("");
       setModel("");
+      setSwitchDismissed(false);
       delegateDirty.current = false;
       if (!id) {
-        if (approvalMode) approvalModes.set("chat:" + r.id, approvalMode);
+        const newId = r.chat_id ?? r.id;
+        if (approvalMode) approvalModes.set("chat:" + newId, approvalMode);
         approvalModes.delete(key);
-        born = r.id;
-        return onCreated(r.id);
+        born = newId;
+        setSending(false);
+        return onCreated && onCreated(newId);
+      }
+      if (nextModel && nextModel !== chat.model) {
+        setChat(prev => prev === EMPTY ? prev : { ...prev, model: nextModel });
       }
     }
     setSending(false);
@@ -324,6 +354,17 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     option !== undefined ? { approval: chat.approval.id, allow, option } : { approval: chat.approval.id, allow });
   const current = chat.model || defaults.model;
   const effectiveModel = model || (chat.model && chat.model !== defaults.model ? chat.model : "");
+  let switchedModel = "";
+  if (id && chat.items.length > 0) {
+    if (chat.engine) {
+      const baseModel = chat.model || (agentModels.entry && agentModels.entry.default) || "";
+      if (delegateModel && delegateModel !== baseModel) switchedModel = delegateModel;
+    } else if (!delegateAgent) {
+      const baseModel = chat.model || defaults.model || "";
+      const chosen = model || baseModel;
+      if (model && chosen !== baseModel) switchedModel = chosen;
+    }
+  }
   const jumpToTurn = i => {
     const el = log.current;
     const target = el && el.querySelector(`[data-turn="${i}"]`);
@@ -386,6 +427,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       </nav>`}
     </div>
     ${(problem || (!current && defaults.problem)) && html`<div class="problem notice">${problem || defaults.problem}</div>`}
+    ${!switchDismissed && switchedModel && html`<div class="model-switch-alert" role="status">
+      <span class="model-switch-text">
+        Model changed to <strong>${shortModel(switchedModel)}</strong> — the new model will re-read the conversation context (prompt cache resets on next turn).
+      </span>
+      <button type="button" class="model-switch-dismiss" aria-label="Dismiss model switch notice" title="Dismiss"
+        onClick=${() => setSwitchDismissed(true)}>×</button>
+    </div>`}
     <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>
       <textarea ref=${input} aria-label="Message" rows="2" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
         onInput=${e => setDraft(e.target.value)}
@@ -399,8 +447,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${!pickerAgent
             ? html`<${ModelPicker} key="teia" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}
                 models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-                onRefresh=${refreshModels} label="teia model" defaultLabel="Use default"
-                onSelect=${m => setModel(m || (chat.model && defaults.model ? defaults.model : ""))} />`
+                onRefresh=${refreshModels} label="Aranha model" defaultLabel="Use default"
+                onSelect=${m => { setSwitchDismissed(false); setModel(m || (chat.model && defaults.model ? defaults.model : "")); }} />`
             : html`<${ModelPicker} key=${pickerAgent} value=${delegateModel}
                 placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
                 models=${agentModels.entry && agentModels.entry.models}
@@ -408,7 +456,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 loading=${agentModels.loading} error=${agentModels.error}
                 listable=${agentModels.entry ? agentModels.entry.listable : true}
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
-                onSelect=${m => { delegateDirty.current = true; setDelegateModel(m); }} />`}
+                onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
           <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval} />
         </div>
         <div class="composer-right">

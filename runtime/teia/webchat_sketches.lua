@@ -136,10 +136,15 @@ return function(deps)
       ("If you update the sketch, save valid JSON (elements: box, text, arrow) via `save_sketch(slug=%q, title=..., elements=...)` to `%s` (or write directly to `%s`)."):format(slug, me_path, real_path),
     }, "\n")
 
-    local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico"
+    local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico" and b.engine ~= "aranha"
     local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-    local res = send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
-    return { slug = slug, chat_id = res.id }
+    local res = send(nil, { bot = bot_id }, prompt, ref, {
+      engine = b.engine,
+      approval_mode = b.approval_mode,
+      delegate_agent = b.delegate_agent,
+      delegate_model = b.delegate_model,
+    })
+    return { slug = slug, chat_id = res.id, id = res.id }
   end
 
   function S.remove_sketch(bot_id, slug)

@@ -544,7 +544,7 @@ function M.send(id, place, text, ref, opts)
   if ref == "" then ref = nil end
   if opts.engine ~= nil and type(opts.engine) ~= "string" then refuse(400, "engine must be a string") end
   local req_engine = opts.engine
-  if req_engine == "" or req_engine == "teia" or req_engine == "mico" then req_engine = nil end
+  if req_engine == "" or req_engine == "teia" or req_engine == "mico" or req_engine == "aranha" then req_engine = nil end
   if opts.delegate_agent ~= nil and type(opts.delegate_agent) ~= "string" then refuse(400, "delegate_agent must be a string") end
   if opts.delegate_model ~= nil and type(opts.delegate_model) ~= "string" then refuse(400, "delegate_model must be a string") end
   if opts.approval_mode ~= nil and opts.approval_mode ~= core.null then

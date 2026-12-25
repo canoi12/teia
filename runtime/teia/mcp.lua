@@ -75,6 +75,7 @@ local function resolve_groups(groups)
   end
   return { names = names, user = include_user, list = list }
 end
+M.resolve_groups = resolve_groups
 
 function M.parse_args(args)
   local opts = { allow_edits = false }

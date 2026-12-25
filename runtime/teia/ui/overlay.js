@@ -159,7 +159,7 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
           ? html`<${ModelPicker} key="teia" value=${model}
               placeholder=${(botObj && botObj.model) || (defaults && defaults.model) || "provider/model"}
               models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-              onRefresh=${refreshModels} down=${true} label="teia model" defaultLabel="Use default"
+              onRefresh=${refreshModels} down=${true} label="Aranha model" defaultLabel="Use default"
               onSelect=${m => { setModel(m); setProblem(""); }} />`
           : html`<${ModelPicker} key=${agent} value=${model}
               placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
@@ -248,6 +248,7 @@ export function GraphOverlay({
     content = html`<div class="graph-modal graph-modal-sketch" role="dialog" aria-modal="true"
         aria-label=${modal.title || modal.slug || "Sketch"}>
       <${SketchWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
+        workspaceId=${workspace.id}
         botModel=${botObj && botObj.model} defaults=${home}
         catalog=${catalog} refreshModels=${refreshModels}
         onBack=${modal.back ? () => onNavigate(modal.back) : null}

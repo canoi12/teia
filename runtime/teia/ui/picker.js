@@ -1,11 +1,18 @@
-// Searchable popovers for selecting the agent (teia or external) and its model.
+// Searchable popovers for selecting the agent (Aranha or external) and its model.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 
 const MAX_SHOW = 120;
 const agentCache = new Map(); // agent name -> { models, providers, default, listable }
 
-const shortModel = id => (id ? id.split("/").pop() : "");
+export const shortModel = id => (id ? id.split("/").pop() : "");
+
+export const SpiderIcon = ({ size = 15 } = {}) => html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <circle cx="8" cy="5.5" r="1.4" stroke="currentColor" stroke-width="1.4" />
+  <ellipse cx="8" cy="10" rx="2.2" ry="2.7" stroke="currentColor" stroke-width="1.4" />
+  <path d="M6.8 4.9 4.5 3.2 3.1 1.7M9.2 4.9 11.5 3.2 12.9 1.7M6.5 6 3.6 5.3 1.8 4.2M9.5 6 12.4 5.3 14.2 4.2M6.1 7.6 3.2 8.2 1.6 9.8M9.9 7.6 12.8 8.2 14.4 9.8M6.2 9.8 3.8 11.7 2.6 14.1M9.8 9.8 12.2 11.7 13.4 14.1"
+    stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
 
 const ModelIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M8 1.5L9.7 6.3L14.5 8L9.7 9.7L8 14.5L6.3 9.7L1.5 8L6.3 6.3L8 1.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
@@ -129,13 +136,13 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
   const isCli = !!(directAcp && selected && selected.direct && !selected.acp);
   const title = value
     ? (isAcp ? `Direct ACP chat: ${value}` : isCli ? `Direct CLI chat: ${value}` : `Agent: ${value}`)
-    : "Agent: teia (orchestrator, auto-delegation)";
+    : "Agent: Aranha (orchestrator, auto-delegation)";
 
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill" + (value ? " active" : "")} aria-label="Agent"
       aria-expanded=${open} title=${title} onClick=${() => setOpen(o => !o)}>
-      <${AgentIcon} />
-      <span class="pill-text">${value || "teia"}</span>
+      ${value ? html`<${AgentIcon} />` : html`<${SpiderIcon} size=${14} />`}
+      <span class="pill-text">${value || "Aranha"}</span>
       ${isAcp && html`<span class="acp-tag">ACP</span>`}
       ${isCli && html`<span class="cli-tag">CLI</span>`}
       <${ChevronIcon} />
@@ -143,9 +150,12 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
     ${open && html`<div class=${"popover popover-narrow" + (down ? " down" : "")} role="dialog" aria-label="Choose agent">
       <div class="popover-list">
         <button type="button" class=${"popover-item agent-item" + (!value ? " active" : "")}
-          title="teia — Orchestrator (auto-delegates)" onClick=${() => choose("")}>
-          <b>teia</b>
-          <small>Orchestrator (auto-delegates)</small>
+          title="Aranha — Native orchestrator (auto-delegates)" onClick=${() => choose("")}>
+          <div class="agent-item-head">
+            <${SpiderIcon} size=${14} />
+            <b>Aranha</b>
+          </div>
+          <small>Native orchestrator (auto-delegates)</small>
         </button>
         ${(agents || []).map(a => html`<button type="button" key=${a.name}
           class=${"popover-item agent-item" + (value === a.name ? " active" : "")}

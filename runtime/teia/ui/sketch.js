@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { CloseIcon } from "./botdoc.js";
-import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
+import { Chat } from "./chat.js";
 
 const COLORS = [
   { id: "slate", label: "Slate", hex: "#94a3b8" },
@@ -45,12 +45,52 @@ const TrashIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fil
   <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.7 8.5h4.6l.7-8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`;
 
-const SparkleIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.75L9.35 5.65L13.25 7L9.35 8.35L8 12.25L6.65 8.35L2.75 7L6.65 5.65L8 1.75Z"
+const ChatIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.5l-3 2.5V11H4A1.5 1.5 0 0 1 2.5 9.5v-6Z"
     stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
 </svg>`;
 
 const uid = p => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+const DEFAULT_TABS = () => [{ tabId: "t1", chatId: null, title: "Chat 1" }];
+const sketchChatKey = (botId, slug) => `teia sketch chat:${botId}:${slug}`;
+
+function maxTabSeq(tabs) {
+  let max = 1;
+  for (const t of tabs) {
+    const m = typeof t.tabId === "string" && t.tabId.match(/^t(\d+)$/);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return max;
+}
+
+function loadChatState(botId, slug) {
+  const key = botId && slug ? sketchChatKey(botId, slug) : "";
+  const fallback = { key, open: false, activeTabId: "t1", tabs: DEFAULT_TABS(), nextSeq: 1 };
+  if (!key) return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return fallback;
+    const seen = new Set();
+    const tabs = [];
+    for (const t of Array.isArray(parsed.tabs) ? parsed.tabs : []) {
+      if (!t || typeof t !== "object" || typeof t.tabId !== "string" || !t.tabId || seen.has(t.tabId)) continue;
+      seen.add(t.tabId);
+      const chatId = typeof t.chatId === "number" && Number.isFinite(t.chatId) ? t.chatId : null;
+      const title = typeof t.title === "string" && t.title ? t.title : "Chat";
+      tabs.push({ tabId: t.tabId, chatId, title });
+    }
+    if (!tabs.length) return fallback;
+    const activeTabId = typeof parsed.activeTabId === "string" && seen.has(parsed.activeTabId)
+      ? parsed.activeTabId
+      : tabs[0].tabId;
+    return { key, open: Boolean(parsed.open), activeTabId, tabs, nextSeq: maxTabSeq(tabs) };
+  } catch {
+    return fallback;
+  }
+}
+
 const nodeBox = el => el.type === "box"
   ? { x: el.x, y: el.y, w: el.w || 180, h: el.h || 96 }
   : { x: el.x, y: el.y, w: el.w || 140, h: el.h || 34 };
@@ -63,7 +103,7 @@ function anchorPoint(rect, tx, ty) {
   return [cx + dx * t, cy + dy * t];
 }
 
-export function SketchWindow({ botId, slug, botModel, defaults, catalog, refreshModels, onBack, onClose, act }) {
+export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, catalog, refreshModels, onBack, onClose, act }) {
   const [title, setTitle] = useState(slug || "Untitled sketch");
   const [elements, setElements] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -77,19 +117,35 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
   const [editingId, setEditingId] = useState(null);
   const [editVal, setEditVal] = useState("");
   const [dragBox, setDragBox] = useState(null);
-  const [askOpen, setAskOpen] = useState(false);
-  const [askText, setAskText] = useState("");
-  const [askAgent, setAskAgent] = useState("");
-  const [askModel, setAskModel] = useState("");
-  const [askBusy, setAskBusy] = useState(false);
-  const [askErr, setAskErr] = useState("");
+  const [chatState, setChatState] = useState(() => loadChatState(botId, slug));
+  const chatOpen = chatState.open;
+  const tabs = chatState.tabs;
+  const activeTabId = chatState.activeTabId;
+  const nextTabSeq = useRef(chatState.nextSeq);
+  const lastRemoteRef = useRef("");
   const boardRef = useRef();
   const editInputRef = useRef();
-  const askInputRef = useRef();
-  const askPopRef = useRef();
-  const askBtnRef = useRef();
-  const agentModels = useAgentModels(askAgent);
-  const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
+
+  useEffect(() => {
+    const key = botId && slug ? sketchChatKey(botId, slug) : "";
+    if (chatState.key !== key) {
+      const restored = loadChatState(botId, slug);
+      nextTabSeq.current = restored.nextSeq;
+      setChatState(restored);
+    }
+  }, [botId, slug]);
+
+  useEffect(() => {
+    const key = botId && slug ? sketchChatKey(botId, slug) : "";
+    if (!key || chatState.key !== key) return;
+    try {
+      localStorage.setItem(key, JSON.stringify({
+        open: Boolean(chatState.open),
+        activeTabId: chatState.activeTabId,
+        tabs: chatState.tabs.map(t => ({ tabId: t.tabId, chatId: t.chatId ?? null, title: t.title })),
+      }));
+    } catch {}
+  }, [botId, slug, chatState]);
 
   useEffect(() => {
     if (!botId || !slug) return;
@@ -100,8 +156,11 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
       r => {
         if (cancelled) return;
         const d = r.data || {};
-        setTitle(d.title || r.title || slug);
-        setElements(Array.isArray(d.elements) ? d.elements : []);
+        const nextTitle = d.title || r.title || slug;
+        const nextElems = Array.isArray(d.elements) ? d.elements : [];
+        lastRemoteRef.current = JSON.stringify({ title: nextTitle, elements: nextElems });
+        setTitle(nextTitle);
+        setElements(nextElems);
         setDirty(false);
         setSelectedId(null);
         setArrowFrom(null);
@@ -124,23 +183,31 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
     }
   }, [editingId]);
 
+  // Live auto-refresh while side-chat is open and there are no unsaved local edits.
   useEffect(() => {
-    if (askOpen && askInputRef.current) {
-      requestAnimationFrame(() => askInputRef.current && askInputRef.current.focus({ preventScroll: true }));
-    }
-  }, [askOpen]);
-
-  useEffect(() => {
-    if (!askOpen) return;
-    const onDown = e => {
-      if (askPopRef.current && askPopRef.current.contains(e.target)) return;
-      if (askBtnRef.current && askBtnRef.current.contains(e.target)) return;
-      if (e.target.closest && e.target.closest(".popover")) return;
-      setAskOpen(false);
+    if (!botId || !slug || !chatOpen || dirty || loading || editingId) return;
+    let cancelled = false, timer;
+    const poll = async () => {
+      try {
+        const r = await api(`/api/bots/${botId}/sketches/${slug}`);
+        if (cancelled) return;
+        const d = r.data || {};
+        const nextTitle = d.title || r.title || slug;
+        const nextElems = Array.isArray(d.elements) ? d.elements : [];
+        const sig = JSON.stringify({ title: nextTitle, elements: nextElems });
+        if (sig !== lastRemoteRef.current) {
+          lastRemoteRef.current = sig;
+          setTitle(nextTitle);
+          setElements(nextElems);
+          setSelectedId(cur => cur && nextElems.some(el => el.id === cur) ? cur : null);
+          setArrowFrom(cur => cur && nextElems.some(el => el.id === cur) ? cur : null);
+        }
+      } catch {}
+      if (!cancelled) timer = setTimeout(poll, 2500);
     };
-    addEventListener("pointerdown", onDown, true);
-    return () => removeEventListener("pointerdown", onDown, true);
-  }, [askOpen]);
+    timer = setTimeout(poll, 2500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [botId, slug, chatOpen, dirty, loading, editingId]);
 
   const save = async () => {
     if (saving) return false;
@@ -151,7 +218,9 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
       const r = await api(`/api/bots/${botId}/sketches/${slug}`, {
         data: { version: 1, title: cleanTitle, elements },
       });
-      setTitle(r.title || cleanTitle);
+      const savedTitle = r.title || cleanTitle;
+      lastRemoteRef.current = JSON.stringify({ title: savedTitle, elements });
+      setTitle(savedTitle);
       setDirty(false);
       if (act && act.reload) await act.reload();
       return true;
@@ -180,11 +249,11 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
       }
       if (e.key === "Escape") {
         if (editingId) { e.preventDefault(); e.stopPropagation(); setEditingId(null); return; }
-        if (askOpen) { e.preventDefault(); e.stopPropagation(); setAskOpen(false); return; }
         if (arrowFrom) { e.preventDefault(); e.stopPropagation(); setArrowFrom(null); return; }
       }
       const tag = e.target && e.target.tagName;
-      if ((e.key === "Delete" || e.key === "Backspace") && tag !== "INPUT" && tag !== "TEXTAREA" && !editingId) {
+      if ((e.key === "Delete" || e.key === "Backspace") && tag !== "INPUT" && tag !== "TEXTAREA"
+          && !editingId && !(e.target && e.target.closest && e.target.closest(".sketch-side-chat"))) {
         if (selectedId) { e.preventDefault(); deleteSelected(); }
       }
     };
@@ -300,28 +369,32 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
     }
   };
 
-  const submitAsk = async e => {
-    if (e) e.preventDefault();
-    const instruction = askText.trim();
-    if (!instruction || askBusy) return;
-    setAskBusy(true);
-    setAskErr("");
-    try {
-      if (dirty && !(await save())) { setAskBusy(false); return; }
-      const body = { instruction };
-      if (askAgent) body.engine = askAgent;
-      if (askModel) body.model = askModel;
-      const r = await api(`/api/bots/${botId}/sketches/${slug}/ask`, body);
-      setAskOpen(false);
-      setAskText("");
-      if (act && act.openChat) act.openChat("bot:" + botId, r.chat_id, title || slug);
-    } catch (err) {
-      setAskErr(err.message);
-    } finally {
-      setAskBusy(false);
-    }
+  const addTab = () => {
+    const n = ++nextTabSeq.current;
+    const tabId = "t" + n;
+    setChatState(prev => ({
+      ...prev,
+      tabs: [...prev.tabs, { tabId, chatId: null, title: "Chat " + n }],
+      activeTabId: tabId,
+    }));
   };
 
+  const closeTab = (e, tabId) => {
+    e.stopPropagation();
+    setChatState(prev => {
+      if (prev.tabs.length <= 1) return prev;
+      const idx = prev.tabs.findIndex(t => t.tabId === tabId);
+      const next = prev.tabs.filter(t => t.tabId !== tabId);
+      let nextActive = prev.activeTabId;
+      if (nextActive === tabId) {
+        const fallback = next[Math.min(idx, next.length - 1)];
+        if (fallback) nextActive = fallback.tabId;
+      }
+      return { ...prev, tabs: next, activeTabId: nextActive };
+    });
+  };
+
+  const activeTab = tabs.find(t => t.tabId === activeTabId) || tabs[0];
   const selectedEl = elements.find(el => el.id === selectedId) || null;
   const activeColor = (selectedEl && selectedEl.color) || color;
   const byId = new Map(elements.map(el => [el.id, el]));
@@ -330,7 +403,7 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
   const svgW = Math.max(960, ...nodes.map(n => (n.x || 0) + (n.w || 180) + 120));
   const svgH = Math.max(640, ...nodes.map(n => (n.y || 0) + (n.h || 96) + 120));
 
-  return html`<div class="sketch-win">
+  return html`<div class=${"sketch-win sketch-window" + (chatOpen ? " with-chat" : "")}>
     <div class="sketch-topbar">
       ${onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back to Files</button>`}
       <span class="sketch-bar-icon"><${SketchIcon} /></span>
@@ -340,67 +413,41 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
       <div class="sketch-top-actions">
         <button type="button" class=${"sketch-save-btn" + (dirty ? " primary" : "")} disabled=${saving}
           title="Save sketch (Ctrl+S)" onClick=${save}>${saving ? "Saving..." : "Save"}</button>
-        <button type="button" ref=${askBtnRef} class=${"sketch-ask-btn" + (askOpen ? " active" : "")}
-          aria-expanded=${askOpen} onClick=${() => { setAskErr(""); setAskOpen(o => !o); }}>
-          <${SparkleIcon} /><span>Ask bot</span>
+        <button type="button" class=${"sketch-ask-btn" + (chatOpen ? " active" : "")}
+          aria-pressed=${chatOpen} title="Toggle sketch side-chat"
+          onClick=${() => setChatState(prev => ({ ...prev, open: !prev.open }))}>
+          <${ChatIcon} /><span>Chat</span>
         </button>
         ${onClose && html`<button type="button" class="icon head-btn danger-hover" aria-label="Close" title="Close"
           onClick=${onClose}><${CloseIcon} /></button>`}
       </div>
     </div>
 
-    ${askOpen && html`<form ref=${askPopRef} class="plan-popover sketch-ask-popover" onSubmit=${submitAsk}>
-      <div class="plan-popover-head"><strong>Ask bot about sketch</strong><small>${slug}</small></div>
-      <textarea ref=${askInputRef} rows="3" placeholder="e.g. Add error handling boxes and label the auth flow"
-        value=${askText} onInput=${e => { setAskErr(""); setAskText(e.currentTarget.value); }}
-        onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitAsk(); } }} />
-      <div class="plan-popover-controls">
-        <${AgentSelect} value=${askAgent} agents=${acpAgents} directAcp=${true} down=${true}
-          onSelect=${a => { setAskAgent(a); setAskModel(""); setAskErr(""); }} />
-        ${!askAgent
-          ? html`<${ModelPicker} key="teia" value=${askModel}
-              placeholder=${botModel || (defaults && defaults.model) || "provider/model"}
-              models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-              onRefresh=${refreshModels} down=${true} label="teia model" defaultLabel="Use default"
-              onSelect=${m => { setAskModel(m); setAskErr(""); }} />`
-          : html`<${ModelPicker} key=${askAgent} value=${askModel}
-              placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
-              models=${agentModels.entry && agentModels.entry.models} providers=${agentModels.entry && agentModels.entry.providers}
-              loading=${agentModels.loading} error=${agentModels.error}
-              listable=${agentModels.entry ? agentModels.entry.listable : true}
-              onRefresh=${agentModels.refresh} down=${true} label=${askAgent + " model"} defaultLabel="Agent default"
-              onSelect=${m => { setAskModel(m); setAskErr(""); }} />`}
-        <div class="fg-create-actions">
-          <button type="button" onClick=${() => setAskOpen(false)}>Cancel</button>
-          <button type="submit" class="plan-create-btn" disabled=${askBusy || !askText.trim()}>${askBusy ? "Sending..." : "Ask"}</button>
+    <div class="sketch-workspace">
+      <div class="sketch-canvas-pane">
+        <div class="sketch-toolbar" role="toolbar" aria-label="Sketch tools">
+          <div class="sketch-tool-group">
+            ${TOOLS.map(t => html`<button key=${t.id} type="button"
+              class=${"sketch-tool-btn" + (tool === t.id ? " active" : "")}
+              title=${t.label} aria-pressed=${tool === t.id}
+              onClick=${() => { setTool(t.id); setArrowFrom(null); }}>
+              <${ToolIcon} id=${t.id} /><span>${t.label.split(" ")[0]}</span>
+            </button>`)}
+          </div>
+          <div class="sketch-swatches" role="group" aria-label="Element color">
+            ${COLORS.map(c => html`<button key=${c.id} type="button"
+              class=${"sketch-swatch" + (activeColor === c.id ? " active" : "")}
+              style=${{ "--sw": c.hex }} title=${c.label} aria-label=${c.label}
+              onClick=${() => pickColor(c.id)} />`)}
+          </div>
+          <button type="button" class="sketch-tool-btn danger" disabled=${!selectedId} title="Delete selected (Del)"
+            onClick=${deleteSelected}><${TrashIcon} /><span>Delete</span></button>
+          ${tool === "arrow" && html`<span class="sketch-hint">${arrowFrom ? "Click target element" : "Click source element"}</span>`}
         </div>
-      </div>
-      ${askErr && html`<div class="plan-popover-err">${askErr}</div>`}
-    </form>`}
 
-    <div class="sketch-toolbar" role="toolbar" aria-label="Sketch tools">
-      <div class="sketch-tool-group">
-        ${TOOLS.map(t => html`<button key=${t.id} type="button"
-          class=${"sketch-tool-btn" + (tool === t.id ? " active" : "")}
-          title=${t.label} aria-pressed=${tool === t.id}
-          onClick=${() => { setTool(t.id); setArrowFrom(null); }}>
-          <${ToolIcon} id=${t.id} /><span>${t.label.split(" ")[0]}</span>
-        </button>`)}
-      </div>
-      <div class="sketch-swatches" role="group" aria-label="Element color">
-        ${COLORS.map(c => html`<button key=${c.id} type="button"
-          class=${"sketch-swatch" + (activeColor === c.id ? " active" : "")}
-          style=${{ "--sw": c.hex }} title=${c.label} aria-label=${c.label}
-          onClick=${() => pickColor(c.id)} />`)}
-      </div>
-      <button type="button" class="sketch-tool-btn danger" disabled=${!selectedId} title="Delete selected (Del)"
-        onClick=${deleteSelected}><${TrashIcon} /><span>Delete</span></button>
-      ${tool === "arrow" && html`<span class="sketch-hint">${arrowFrom ? "Click target element" : "Click source element"}</span>`}
-    </div>
+        ${problem && html`<div class="notice problem">${problem}</div>`}
 
-    ${problem && html`<div class="notice problem">${problem}</div>`}
-
-    <div ref=${boardRef} class=${"sketch-board tool-" + tool} onPointerDown=${onBoardDown}>
+        <div ref=${boardRef} class=${"sketch-board tool-" + tool} onPointerDown=${onBoardDown}>
       ${loading ? html`<div class="sketch-empty">Loading sketch...</div>`
       : !elements.length && !dragBox && html`<div class="sketch-empty">Choose Box, Text, or Arrow above, or ask the bot to draft a diagram.</div>`}
       <svg class="sketch-svg" style=${{ width: svgW + "px", height: svgH + "px" }} aria-hidden="true">
@@ -476,6 +523,49 @@ export function SketchWindow({ botId, slug, botModel, defaults, catalog, refresh
         width: Math.abs(dragBox.x2 - dragBox.x1) + "px",
         height: Math.abs(dragBox.y2 - dragBox.y1) + "px",
       }} />`}
+        </div>
+      </div>
+
+      ${chatOpen && activeTab && html`<div class="sketch-side-chat" role="complementary" aria-label="Sketch chat">
+        <div class="sketch-chat-tabs" role="tablist" aria-label="Sketch chat tabs">
+          ${tabs.map(tab => {
+            const active = tab.tabId === activeTab.tabId;
+            return html`<div key=${tab.tabId} role="tab" aria-selected=${active} tabindex="0"
+              class=${"sketch-chat-tab" + (active ? " active" : "")}
+              onClick=${() => setChatState(prev => ({ ...prev, activeTabId: tab.tabId }))}
+              onKeyDown=${e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setChatState(prev => ({ ...prev, activeTabId: tab.tabId })); } }}>
+              <span class="sketch-chat-tab-title" title=${tab.title}>${tab.title}</span>
+              ${tabs.length > 1 && html`<button type="button" class="sketch-chat-tab-close"
+                aria-label=${"Close " + tab.title} title="Close tab"
+                onClick=${e => closeTab(e, tab.tabId)}>×</button>`}
+            </div>`;
+          })}
+          <button type="button" class="sketch-chat-tab-add" aria-label="New chat tab" title="New chat tab"
+            onClick=${addTab}>+</button>
+        </div>
+        <div class="sketch-chat-body">
+          <${Chat} key=${activeTab.tabId} window=${"sketch:" + slug + ":" + activeTab.tabId}
+            id=${activeTab.chatId} isBot=${true} workspace=${workspaceId}
+            start=${"/api/bots/" + botId + "/chats"}
+            sketchContext=${{ botId, slug, onBeforeAsk: dirty ? save : null }}
+            defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
+            onCreated=${newId => {
+              const tid = activeTab.tabId;
+              setChatState(prev => ({
+                ...prev,
+                tabs: prev.tabs.map(t => t.tabId === tid ? { ...t, chatId: newId } : t),
+              }));
+              if (act && act.reload) act.reload();
+            }}
+            onTitle=${(cid, t) => {
+              if (t) setChatState(prev => ({
+                ...prev,
+                tabs: prev.tabs.map(tab => tab.chatId === cid ? { ...tab, title: t } : tab),
+              }));
+            }}
+            onTask=${act && act.showTask} />
+        </div>
+      </div>`}
     </div>
   </div>`;
 }

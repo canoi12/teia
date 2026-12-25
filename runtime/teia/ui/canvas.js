@@ -249,7 +249,7 @@ function BotHead({ node, z, activity, selected, planning, onPlanToggle, defaults
           ? html`<${ModelPicker} key="teia" value=${planModel}
               placeholder=${node.model || (defaults && defaults.model) || "provider/model"}
               models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-              onRefresh=${refreshModels} down=${true} label="teia model" defaultLabel="Use default"
+              onRefresh=${refreshModels} down=${true} label="Aranha model" defaultLabel="Use default"
               onSelect=${m => { setPlanModel(m); setProblem(""); }} />`
           : html`<${ModelPicker} key=${planAgent} value=${planModel}
               placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}

@@ -1,6 +1,7 @@
-// Settings & Preferences side panel: Permissions, Voice, Providers, and Agents.
+// Settings & Preferences side panel: Permissions, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { SpiderIcon } from "./picker.js";
 
 export const SettingsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <circle cx="8" cy="8" r="2.25" stroke="currentColor" stroke-width="1.45" />
@@ -38,11 +39,29 @@ const AgentsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fi
   <path d="M6 10.5h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
 </svg>`;
 
+const McpIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <circle cx="8" cy="3" r="1.6" stroke="currentColor" stroke-width="1.4" />
+  <circle cx="3.2" cy="12" r="1.6" stroke="currentColor" stroke-width="1.4" />
+  <circle cx="12.8" cy="12" r="1.6" stroke="currentColor" stroke-width="1.4" />
+  <path d="M7.15 4.4 4.05 10.6M8.85 4.4l3.1 6.2M4.8 12h6.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+</svg>`;
+
+const AranhaTabIcon = () => html`<${SpiderIcon} size=${16} />`;
+
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon },
   { id: "voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
   { id: "providers", title: "Providers", Icon: ProvidersIcon },
   { id: "agents", title: "Agents", Icon: AgentsIcon },
+  { id: "aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
+  { id: "mcp", title: "MCP Server", Icon: McpIcon },
+];
+
+const TOOL_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "read", label: "Read" },
+  { id: "write", label: "Write" },
+  { id: "orchestrate", label: "Orchestrate" },
 ];
 
 const LANG_OPTIONS = [
@@ -81,8 +100,11 @@ export function SettingsPanel({ onClose, onSaved }) {
   const [lang, setLang] = useState("auto");
   const [threads, setThreads] = useState("8");
   const [vad, setVad] = useState(true);
+  const [toolFilter, setToolFilter] = useState("all");
+  const [copied, setCopied] = useState(false);
 
   const savedTimer = useRef();
+  const copyTimer = useRef();
   const reqSeq = useRef(0);
 
   const syncForm = res => {
@@ -116,7 +138,10 @@ export function SettingsPanel({ onClose, onSaved }) {
 
   useEffect(() => {
     load();
-    return () => clearTimeout(savedTimer.current);
+    return () => {
+      clearTimeout(savedTimer.current);
+      clearTimeout(copyTimer.current);
+    };
   }, []);
 
   const clearSaved = () => {
@@ -174,6 +199,23 @@ export function SettingsPanel({ onClose, onSaved }) {
   const models = Array.isArray(voice.models) ? voice.models : [];
   const providers = Array.isArray(settings.providers) ? settings.providers : [];
   const agents = Array.isArray(settings.agents) ? settings.agents : [];
+  const nativeTools = Array.isArray(settings.native_tools) ? settings.native_tools : [];
+  const filteredTools = toolFilter === "all"
+    ? nativeTools
+    : nativeTools.filter(t => t.access === toolFilter);
+  const mcp = settings.mcp || {};
+  const mcpDefaultGroups = Array.isArray(mcp.default_groups) ? mcp.default_groups : [];
+  const mcpGroups = Array.isArray(mcp.groups) ? mcp.groups : [];
+  const mcpCmd = `${mcp.command || "teia"} mcp${mcpDefaultGroups.length ? " --groups " + mcpDefaultGroups.join(",") : ""}`;
+
+  const copyMcpCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(mcpCmd);
+      clearTimeout(copyTimer.current);
+      setCopied(true);
+      copyTimer.current = setTimeout(() => setCopied(false), 1800);
+    } catch {}
+  };
   const hasSavedModel = !model || models.some(m => m.path === model);
   const hasLangOpt = !lang || LANG_OPTIONS.some(o => o.value === lang);
 
@@ -361,6 +403,80 @@ export function SettingsPanel({ onClose, onSaved }) {
           </div>`}
 
         <small class="settings-hint settings-footer-hint">Custom agents live in ~/.config/teia/agents/*.lua.</small>
+      </div>`}
+
+      ${tab === "aranha" && html`<div class="settings-section settings-section-list">
+        <div class="settings-section-head">
+          <h3>${activeTab.title}</h3>
+          ${data && html`<span class="settings-count">${filteredTools.length}${toolFilter !== "all" ? `/${nativeTools.length}` : ""} tools</span>`}
+        </div>
+
+        <div class="settings-filters" role="group" aria-label="Filter tools by access">
+          ${TOOL_FILTERS.map(f => html`<button key=${f.id} type="button"
+            class=${"settings-filter" + (toolFilter === f.id ? " active" : "")}
+            aria-pressed=${toolFilter === f.id}
+            onClick=${() => setToolFilter(f.id)}>${f.label}</button>`)}
+          ${nativeTools.some(t => t.access === "user") && html`<button type="button"
+            class=${"settings-filter" + (toolFilter === "user" ? " active" : "")}
+            aria-pressed=${toolFilter === "user"}
+            onClick=${() => setToolFilter("user")}>User</button>`}
+        </div>
+
+        ${loading && !data
+          ? html`<div class="settings-empty">Loading native tools...</div>`
+          : filteredTools.length === 0
+          ? html`<div class="settings-empty">No tools match this filter.</div>`
+          : html`<div class="settings-list">
+            ${filteredTools.map(t => html`<div key=${t.name} class="settings-item">
+              <div class="settings-item-head">
+                <b>${t.name}</b>
+                <span class=${"settings-pill " + (t.access || "read")}>${t.access || "read"}</span>
+                ${t.bot_only && html`<span class="settings-pill muted">bot</span>`}
+              </div>
+              ${t.description && html`<div class="settings-item-desc single" title=${t.description}>${t.description}</div>`}
+            </div>`)}
+          </div>`}
+      </div>`}
+
+      ${tab === "mcp" && html`<div class="settings-section settings-section-list">
+        <div class="settings-section-head">
+          <h3>${activeTab.title}</h3>
+          <span class="settings-pill orchestrate">${mcp.transport || "stdio"}</span>
+        </div>
+
+        <div class="settings-cmd">
+          <code title=${mcpCmd}>${mcpCmd}</code>
+          <button type="button" class="settings-copy-btn" onClick=${copyMcpCommand}>${copied ? "Copied" : "Copy"}</button>
+        </div>
+
+        ${mcpDefaultGroups.length > 0 && html`<div class="settings-mcp-defaults">
+          <span class="settings-mcp-label">Default groups:</span>
+          ${mcpDefaultGroups.map(g => html`<span key=${g} class="settings-pill ok">${g}</span>`)}
+        </div>`}
+
+        ${loading && !data
+          ? html`<div class="settings-empty">Loading MCP configuration...</div>`
+          : mcpGroups.length === 0
+          ? html`<div class="settings-empty">No MCP tool groups registered.</div>`
+          : html`<div class="settings-list">
+            ${mcpGroups.map(g => {
+              const gtools = Array.isArray(g.tools) ? g.tools : [];
+              return html`<div key=${g.name} class="settings-item">
+                <div class="settings-item-head">
+                  <b>${g.name}</b>
+                  <span class=${g.enabled ? "settings-pill ok" : "settings-pill muted"}>
+                    ${g.enabled ? "enabled" : "optional"}
+                  </span>
+                  <span class="settings-count settings-item-count">${gtools.length} ${gtools.length === 1 ? "tool" : "tools"}</span>
+                </div>
+                ${gtools.length > 0
+                  ? html`<div class="settings-tool-chips">
+                    ${gtools.map(tn => html`<code key=${tn} class="settings-tool-chip">${tn}</code>`)}
+                  </div>`
+                  : html`<div class="settings-item-desc single">No custom user tools loaded.</div>`}
+              </div>`;
+            })}
+          </div>`}
       </div>`}
     </div>
   </aside>`;

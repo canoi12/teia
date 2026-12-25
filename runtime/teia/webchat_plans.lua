@@ -27,7 +27,7 @@ return function(deps)
   end
 
   local function plan_target(bot_row, slug, engine)
-    local is_acp = type(engine) == "string" and engine ~= "" and engine ~= "teia" and engine ~= "mico"
+    local is_acp = type(engine) == "string" and engine ~= "" and engine ~= "teia" and engine ~= "mico" and engine ~= "aranha"
     local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
     local target = is_acp
       and (bot_dir .. "/docs/plans/" .. slug .. ".md")
@@ -179,7 +179,7 @@ return function(deps)
     parts[#parts + 1] = p.text
     parts[#parts + 1] = pf
     local prompt = table.concat(parts, "\n")
-    local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico"
+    local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico" and b.engine ~= "aranha"
     local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
     local res = send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
     plan_runs[bot_id .. ":" .. slug] = {

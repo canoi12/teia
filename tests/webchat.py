@@ -1212,8 +1212,13 @@ try:
         # 4. Ask bot about sketch.
         check(req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": ""})[0] == 400, "ask requires instruction")
         check(req("/api/bots/%d/sketches/missing/ask" % bid, {"instruction": "Review"})[0] == 404, "ask missing sketch returns 404")
-        st_a, a_res = req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": "Add a Redis cache box"})
-        check(st_a == 200 and a_res["slug"] == "service-flow" and a_res["chat_id"], a_res)
+        check(req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": "Review", "approval_mode": "bogus"})[0] == 400,
+              "ask rejects invalid approval_mode")
+        st_a, a_res = req("/api/bots/%d/sketches/service-flow/ask" % bid, {
+            "instruction": "Add a Redis cache box",
+            "approval_mode": "edits",
+        })
+        check(st_a == 200 and a_res["slug"] == "service-flow" and a_res["chat_id"] and a_res["id"] == a_res["chat_id"], a_res)
         av = finish(a_res["chat_id"])
         ask_prompt = av["items"][0]["text"]
         check(av["bot"] == bid
@@ -1412,6 +1417,19 @@ try:
         check(all(isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("installed"), bool)
                   and isinstance(a.get("acp"), bool) and isinstance(a.get("direct"), bool) for a in ags), ags)
         check([a["name"] for a in ags] == sorted(a["name"] for a in ags), ags)
+        mcp_info = sres.get("mcp")
+        check(isinstance(mcp_info, dict) and mcp_info.get("transport") == "stdio", mcp_info)
+        check(isinstance(mcp_info.get("command"), str) and len(mcp_info["command"]) > 0, mcp_info)
+        check(isinstance(mcp_info.get("default_groups"), list) and len(mcp_info["default_groups"]) > 0, mcp_info)
+        mgroups = mcp_info.get("groups")
+        check(isinstance(mgroups, list) and len(mgroups) > 0, mcp_info)
+        check(all(isinstance(g, dict) and isinstance(g.get("name"), str) and isinstance(g.get("enabled"), bool)
+                  and isinstance(g.get("tools"), list) for g in mgroups), mgroups)
+        ntools = sres.get("native_tools")
+        check(isinstance(ntools, list) and len(ntools) > 0, ntools)
+        by_tool = {t.get("name"): t for t in ntools if isinstance(t, dict)}
+        check(by_tool.get("read_file", {}).get("access") == "read", ntools)
+        check(by_tool.get("edit_file", {}).get("access") == "write", ntools)
 
         # Validation errors return 400
         check(req("/api/settings", {})[0] == 400, "empty settings refused")

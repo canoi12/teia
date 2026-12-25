@@ -2,9 +2,11 @@
 local config = require("teia.config")
 local core = require("teia.core")
 local files_api = require("teia.files_api")
+local mcp = require("teia.mcp")
 local prefs = require("teia.prefs")
 local skills = require("teia.skills")
 local store = require("teia.store")
+local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
 local util = require("teia.util")
 local voice = require("teia.voice")
@@ -25,7 +27,7 @@ local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "a
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
-local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
   .. "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 local M = {}
@@ -140,6 +142,18 @@ local function call_api(fn, ...)
   error({ status = status, message = msg }, 0)
 end
 
+local TOOL_ACCESS = {
+  read_file = "read", list_dir = "read", search_text = "read", find_files = "read",
+  outline_file = "read", search_knowledge = "read", list_tasks = "read", read_task = "read",
+  list_models = "read",
+  edit_file = "write", write_file = "write", run_command = "write", delete_task = "write",
+  cancel_task = "write", manage_agents = "write", update_memory = "write", write_own_file = "write",
+  delete_own_file = "write", save_plan = "write", save_sketch = "write", save_tool = "write",
+  delegate = "orchestrate", run_lua = "orchestrate",
+}
+local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
+local MCP_GROUP_ORDER = { "orchestration", "plans", "search", "code", "bot", "lua", "user" }
+
 local function settings_payload()
   local vp = prefs.get("voice")
   local pp = prefs.get("permissions")
@@ -160,6 +174,53 @@ local function settings_payload()
       }
     end
   end
+
+  local all_specs = tools.specs({ bot = true, home = "", roots = function() return {} end })
+  local native_tools_list, user_tool_names = {}, {}
+  for _, spec in ipairs(all_specs) do
+    local f = spec["function"]
+    local t = tools.get(f.name)
+    local is_user = t and t.user == true
+    local access = is_user and "user" or (TOOL_ACCESS[f.name] or "read")
+    if is_user then user_tool_names[#user_tool_names + 1] = f.name end
+    native_tools_list[#native_tools_list + 1] = {
+      name = f.name,
+      description = util.utf8(f.description or ""),
+      access = access,
+      bot_only = (t and t.bot == true) or false,
+    }
+  end
+  table.sort(user_tool_names)
+  table.sort(native_tools_list, function(a, b)
+    if a.access ~= b.access then
+      local ra, rb = ACCESS_ORDER[a.access] or 9, ACCESS_ORDER[b.access] or 9
+      if ra ~= rb then return ra < rb end
+      return a.access < b.access
+    end
+    return a.name < b.name
+  end)
+
+  local resolved_mcp = mcp.resolve_groups()
+  local enabled_mcp = {}
+  for _, g in ipairs(resolved_mcp.list) do enabled_mcp[g] = true end
+  local mcp_groups, seen_groups = {}, {}
+  local function add_mcp_group(g)
+    local spec = mcp.GROUPS[g]
+    if not spec or seen_groups[g] then return end
+    seen_groups[g] = true
+    local gtools = spec == true and user_tool_names or spec
+    mcp_groups[#mcp_groups + 1] = {
+      name = g,
+      enabled = enabled_mcp[g] == true,
+      tools = core.json_array(gtools),
+    }
+  end
+  for _, g in ipairs(MCP_GROUP_ORDER) do add_mcp_group(g) end
+  local extra_groups = {}
+  for g in pairs(mcp.GROUPS) do if not seen_groups[g] then extra_groups[#extra_groups + 1] = g end end
+  table.sort(extra_groups)
+  for _, g in ipairs(extra_groups) do add_mcp_group(g) end
+
   return {
     voice = {
       prefs = vp,
@@ -172,6 +233,13 @@ local function settings_payload()
     default_model = ok and m.ref or nil,
     providers = core.json_array(config.providers()),
     agents = agents,
+    mcp = {
+      transport = "stdio",
+      command = core.realpath("/proc/self/exe") or "teia",
+      default_groups = core.json_array(resolved_mcp.list),
+      groups = core.json_array(mcp_groups),
+    },
+    native_tools = core.json_array(native_tools_list),
   }
 end
 
