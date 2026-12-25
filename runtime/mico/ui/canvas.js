@@ -1,6 +1,7 @@
 // The canvas: pans, zooms, and moves or resizes what is on it. What things mean is up to app.js.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Chat } from "./chat.js";
+import { FilesIcon } from "./filetree.js";
 import { CHAT, DOC, HEAD, PLAN, isBoard } from "./layout.js";
 import { BotDocWindow, MemoryIcon, PlanIcon, PlanWindow, SoulIcon } from "./plan.js";
 import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
@@ -117,6 +118,7 @@ function ProjectHead({ node, z, activity, act }) {
     </div>
     <div class="head-actions">
       ${node.id > 0 && wtCount === 0 && html`<${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>`}
+      ${node.id > 0 && html`<${Icon} cls="head-btn" label="Browse files" onClick=${() => act.openExplorer({ scope: "project", id: node.id, title: nameOf(node.path) })}><${FilesIcon} /></${Icon}>`}
       <${Icon} cls="head-btn" label=${node.min ? "Expand the project" : "Minimize the project"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
       ${node.id > 0 && html`<${Icon} cls="head-btn danger-hover" label="Take the project out of this workspace; everything in it is kept" onClick=${() => act.removeProject(node.id)}><${CloseIcon} /></${Icon}>`}
     </div>
@@ -125,6 +127,7 @@ function ProjectHead({ node, z, activity, act }) {
 
 function WorktreeCard({ node, z, act }) {
   const wt = node.wt, label = wtLabel(wt);
+  const projectId = node.projectId ?? +node.board.split(":")[1];
   return html`<div class="node wt-card" data-key=${node.key} style=${box(node, z)} title=${wtTitle(wt)}>
     <div class="wt-card-top">
       <span class="wt-card-who">
@@ -132,7 +135,10 @@ function WorktreeCard({ node, z, act }) {
         <b title=${label}>${label}</b>
         ${wt.main && html`<span class="wt-main-tag">main</span>`}
       </span>
-      <${Icon} cls="head-btn wt-btn" label=${"New chat in " + label} onClick=${() => act.newChat(node.board, node.path)}><${ChatPlusIcon} /></${Icon}>
+      <div class="wt-card-actions">
+        <${Icon} cls="head-btn wt-btn" label="Browse files" onClick=${() => act.openExplorer({ scope: "project", id: projectId, cwd: node.path, title: `${nameOf(wt.path)} (${label})` })}><${FilesIcon} /></${Icon}>
+        <${Icon} cls="head-btn wt-btn" label=${"New chat in " + label} onClick=${() => act.newChat(node.board, node.path)}><${ChatPlusIcon} /></${Icon}>
+      </div>
     </div>
     <small class="wt-path" title=${wt.path}>${wt.path}</small>
   </div>`;
@@ -223,6 +229,7 @@ function BotHead({ node, z, activity, selected, planning, onPlanToggle, defaults
       <${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>
       <span ref=${toggleRef}><${Icon} cls="head-btn" active=${planning} label="Create a plan"
         onClick=${() => { if (!planning) act.raise(node.key); onPlanToggle(!planning); }}><${PlanIcon} /></${Icon}></span>
+      <${Icon} cls="head-btn" label="Browse files" onClick=${() => act.openExplorer({ scope: "bot", id: node.id, title: node.name })}><${FilesIcon} /></${Icon}>
       <${Icon} cls="head-btn" active=${selected} label="Bot settings & soul" onClick=${() => act.select(node.key)}><${SlidersIcon} /></${Icon}>
       <${Icon} cls="head-btn" label=${node.min ? "Expand the bot" : "Minimize the bot"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
     </div>

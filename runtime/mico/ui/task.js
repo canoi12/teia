@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { seconds, silent, shortModel } from "./canvas.js";
+import { FileTree } from "./filetree.js";
 
 const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
@@ -88,11 +89,6 @@ export function parseDiff(text) {
   return files;
 }
 
-const splitPath = p => {
-  const i = p.lastIndexOf("/");
-  return i >= 0 ? { name: p.slice(i + 1), dir: p.slice(0, i + 1) } : { name: p, dir: "" };
-};
-
 const ACTIVITY_KINDS = new Set(["edit", "cmd", "read", "text", "error"]);
 const kindClass = k => ACTIVITY_KINDS.has(k) ? k : "read";
 
@@ -157,7 +153,7 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
   const listRef = useRef();
   const pinnedRef = useRef(true);
 
-  useEffect(() => { setRemoving(false); setExpanded({}); }, [task.id]);
+  useEffect(() => { setRemoving(false); setExpanded({}); setSelectedFile(null); }, [task.id]);
 
   const hasDiff = files.length > 0 || (t.changes && t.changes !== "no files changed");
   const tab = picked || (startedActive.current ? "activity" : hasDiff ? "files" : "details");
@@ -253,24 +249,8 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
     ${tab === "files" && html`<div class="files-tab">
       ${t.changes && html`<p class="changes-summary" title="Compares the repository before and after the task, so it includes whatever else changed there meanwhile">${t.changes}${t.live_diff ? " (live)" : " in the repository while it ran"}</p>`}
       ${files.length > 0 ? html`
-        <div class="diff-menu">
-          <button class=${"diff-file-btn" + (!activeFile ? " active" : "")} onClick=${() => setSelectedFile(null)}>
-            <span class="diff-file-main"><span class="diff-file-name">All files</span></span>
-            <span class="diff-stats">${files.length}</span>
-          </button>
-          ${files.map(f => {
-            const { name, dir } = splitPath(f.path);
-            const isSel = activeFile && activeFile.path === f.path;
-            return html`<button key=${f.path} class=${"diff-file-btn" + (isSel ? " active" : "")} title=${f.path} onClick=${() => setSelectedFile(f.path)}>
-              <span class="diff-file-main">
-                <span class="diff-file-name">${name}</span>
-                ${dir && html`<span class="diff-file-dir">${dir}</span>`}
-              </span>
-              ${f.status !== "modified" && html`<span class=${"diff-status diff-status-" + f.status}>${f.status === "deleted" ? "del" : f.status === "renamed" ? "ren" : "new"}</span>`}
-              <span class="diff-stats"><span class="stat-add">+${f.added}</span> <span class="stat-del">-${f.removed}</span></span>
-            </button>`;
-          })}
-        </div>
+        <${FileTree} files=${files} selectedPath=${selectedFile}
+          onSelect=${f => setSelectedFile(f ? f.path : null)} allLabel="All files" />
         <${Diff} text=${activeFile ? activeFile.patch : t.diff} />
       ` : t.diff ? html`<${Diff} text=${t.diff} />`
         : html`<p class="hint">${t.mode === "read" ? "Read-only task" : active(task) ? "Waiting for file changes..." : "No files changed."}</p>`}

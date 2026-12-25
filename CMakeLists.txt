@@ -28,6 +28,8 @@ set(MICO_ASSETS
   "usage.js=mico/ui/usage.js"
   "picker.js=mico/ui/picker.js"
   "plan.js=mico/ui/plan.js"
+  "filetree.js=mico/ui/filetree.js"
+  "explorer.js=mico/ui/explorer.js"
   "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")
 set(MICO_ASSET_ABS ${MICO_ASSETS})

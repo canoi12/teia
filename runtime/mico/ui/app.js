@@ -4,6 +4,7 @@ import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Canvas, nameOf, zoomAt } from "./canvas.js";
 import { BotPanel } from "./bot.js";
+import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
 import { Sidebar } from "./sidebar.js";
@@ -157,7 +158,15 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
   const [selected, setSelected] = useState(null);
+  const [explorer, setExplorer] = useState(null);
   const [again, setAgain] = useState(null); // what the panel of a task is asking about
+  const selectPanel = val => {
+    setSelected(prev => {
+      const next = typeof val === "function" ? val(prev) : val;
+      if (next) setExplorer(null);
+      return next;
+    });
+  };
   const [order, setOrder] = useState({});
   const [all, setAll] = useState({}); // windows that show every task
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
@@ -214,7 +223,12 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     onFocusChat(id, { key, id: isNew(key) ? null : +key.slice(5), board, title: title || "", cwd });
   };
   const act = {
-    change, save, raise, select: setSelected,
+    change, save, raise, select: selectPanel,
+    openExplorer: target => {
+      setSelected(null);
+      setExplorer(cur => cur && cur.scope === target.scope && cur.id === target.id && (cur.cwd || null) === (target.cwd || null)
+        ? null : target);
+    },
     pin: node => change(pinNeighbours(node, nodes, current.current), false),
     toggleAll: key => setAll(a => ({ ...a, [key]: !a[key] })),
     title: (chatId, title) => {
@@ -296,7 +310,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     closeDoc: key => {
       change({ [key]: { open: false } });
     },
-    showTask: taskId => { setSelected("task:" + taskId); if (nodes.some(n => n.key === "task:" + taskId)) goTo("task:" + taskId); },
+    showTask: taskId => { selectPanel("task:" + taskId); if (nodes.some(n => n.key === "task:" + taskId)) goTo("task:" + taskId); },
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
@@ -307,8 +321,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       return true;
     },
     // what: "repeat", "continue" or null. The panel asks before starting anything.
-    again: (task, what) => { setSelected("task:" + task); setAgain(what && { id: task, what }); },
-    started: task => { setAgain(null); setSelected("task:" + task); },
+    again: (task, what) => { selectPanel("task:" + task); setAgain(what && { id: task, what }); },
+    started: task => { setAgain(null); selectPanel("task:" + task); },
   };
   useEffect(() => {
     if (!request || !saved) return;
@@ -328,7 +342,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     } else if (request.create) act.newChat(request.board, request.cwd);
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
     else goTo(request.board);
-    if (request.details) setSelected(request.board);
+    if (request.details) selectPanel(request.board);
   });
   const tidy = () => {
     // Sizes and what is open stay; only positions go.
@@ -358,6 +372,10 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         <button type="button" class="tool-icon" aria-label="Tidy up" title="Tidy up — forget positions and arrange everything again" onClick=${tidy}><${GridIcon} /></button>
       </div>
     </div>
+    ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
+      title=${explorer.title}
+      onOpenPlan=${(slug, t) => act.openPlan(explorer.id, slug, t)}
+      onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
       onChat=${t => act.openChat(chats["chat:" + t.chat_id].board, t.chat_id, chats["chat:" + t.chat_id].title)} />`}`;

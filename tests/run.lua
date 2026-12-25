@@ -1786,4 +1786,144 @@ test("tools_code: edit_file, write_file, run_command", function()
   if not ok then error(err, 0) end
 end)
 
+test("files_api: tree, read, write, scopes and confinement", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local files_api = require("mico.files_api")
+  local util = require("mico.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-fapi-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  local wt = tmp .. "/proj-wt"
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(proj .. "/.git/objects"))
+  assert(core.mkdir(proj .. "/.agents"))
+  assert(core.mkdir(proj .. "/Bdir"))
+  assert(core.mkdir(proj .. "/adir"))
+  assert(core.mkdir(outside))
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local function refuses(status, pat, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if ok then error("expected refusal " .. status, 2) end
+    if type(err) ~= "table" or err.status ~= status or not tostring(err.message):find(pat, 1, true) then
+      error(("expected refusal %d (%s), got %s"):format(status, pat, core.json_encode(err) or tostring(err)), 2)
+    end
+  end
+
+  local ok, err = xpcall(function()
+    util.write_file(proj .. "/.git/HEAD", "ref: refs/heads/main\n")
+    util.write_file(proj .. "/.gitignore", "*.tmp\n")
+    util.write_file(proj .. "/.env.example", "KEY=demo\n")
+    util.write_file(proj .. "/.agents/readme.md", "hi\n")
+    util.write_file(proj .. "/b.txt", "b\n")
+    util.write_file(proj .. "/A.txt", "a\n")
+    util.write_file(proj .. "/adir/nested.txt", "nested\n")
+    util.write_file(proj .. "/bin.dat", "abc\0def")
+    util.write_file(proj .. "/big.txt", ("x"):rep(256 * 1024 + 1))
+    util.write_file(outside .. "/secret.txt", "top-secret\n")
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.txt", proj .. "/esc-file")))
+    assert(os.execute(("ln -s %q %q"):format(outside, proj .. "/esc-dir")))
+    assert(os.execute(("ln -s %q %q"):format(proj .. "/A.txt", proj .. "/in-link.txt")))
+    assert(os.execute(("ln -s %q %q"):format(proj .. "/missing.txt", proj .. "/dangling.txt")))
+
+    local pid = store.add_project(assert(core.realpath(proj)))
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "ExplorerBot")
+    local b = store.bot(bid)
+
+    -- Tree sorting: dirs first (case-insensitive), then files (case-insensitive); .git and escaping/dangling links skipped; dotfiles kept.
+    local tr = files_api.tree("project", pid)
+    eq(tr.path, "")
+    local names = {}
+    for i, e in ipairs(tr.entries) do names[i] = e.type .. ":" .. e.name end
+    eq(table.concat(names, ","),
+      "dir:.agents,dir:adir,dir:Bdir,file:.env.example,file:.gitignore,file:A.txt,file:b.txt,file:big.txt,file:bin.dat,file:in-link.txt")
+    eq(tr.entries[1].path, ".agents")
+    eq(tr.entries[1].size, nil)
+    eq(tr.entries[6].size, 2)
+
+    local sub = files_api.tree("project", pid, nil, "adir")
+    eq(sub.path, "adir")
+    eq(#sub.entries, 1)
+    eq(sub.entries[1].path, "adir/nested.txt")
+
+    -- Read: text, binary, too_large, directory refusal
+    local rd = files_api.read("project", pid, nil, "adir/nested.txt")
+    eq(rd.path, "adir/nested.txt"); eq(rd.text, "nested\n"); eq(rd.size, 7)
+
+    local rbin = files_api.read("project", pid, nil, "bin.dat")
+    eq(rbin.binary, true); eq(rbin.text, nil); eq(rbin.size, 7)
+
+    local rbig = files_api.read("project", pid, nil, "big.txt")
+    eq(rbig.too_large, true); eq(rbig.text, nil); eq(rbig.size, 256 * 1024 + 1)
+
+    refuses(400, "not a regular file", files_api.read, "project", pid, nil, "adir")
+    refuses(400, "path is required", files_api.read, "project", pid, nil, "")
+
+    -- Write: create nested file, overwrite, reject >256KB
+    local wr = files_api.write("project", pid, nil, "new/dir/note.txt", "hello world\n")
+    eq(wr.ok, true); eq(wr.path, "new/dir/note.txt"); eq(wr.size, 12)
+    eq(files_api.read("project", pid, nil, "new/dir/note.txt").text, "hello world\n")
+    refuses(400, "maximum size", files_api.write, "project", pid, nil, "x.txt", ("a"):rep(256 * 1024 + 1))
+
+    -- Security: traversal, absolute, NUL, symlink escape, write through symlink
+    for _, bad in ipairs({ "..", "../outside", "adir/../../outside", "/etc/passwd", "a\0b" }) do
+      refuses(400, "", files_api.tree, "project", pid, nil, bad)
+      refuses(400, "", files_api.read, "project", pid, nil, bad)
+      refuses(400, "", files_api.write, "project", pid, nil, bad, "x")
+    end
+    refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-file")
+    refuses(403, "escapes root", files_api.tree, "project", pid, nil, "esc-dir")
+    refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-dir/secret.txt")
+    refuses(403, "symlink", files_api.write, "project", pid, nil, "in-link.txt", "x")
+    refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-file", "x")
+    refuses(403, "symlink", files_api.write, "project", pid, nil, "dangling.txt", "x")
+    refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-dir/pwn.txt", "x")
+    assert(os.execute(("ln -s %q %q"):format(proj .. "/adir", proj .. "/in-dir")))
+    refuses(403, "symlink", files_api.write, "project", pid, nil, "in-dir/pwn.txt", "x")
+
+    -- Worktree cwd validation
+    assert(os.execute(("git -C %q init -q && git -C %q config user.email t@t && git -C %q config user.name t && git -C %q add .gitignore && git -C %q commit -q -m init"):format(proj, proj, proj, proj, proj)))
+    assert(os.execute(("git -C %q worktree add -q -b wt1 %q"):format(proj, wt)))
+    util.write_file(wt .. "/wt-only.txt", "from wt\n")
+    eq(files_api.read("project", pid, wt, "wt-only.txt").text, "from wt\n")
+    refuses(400, "worktree", files_api.tree, "project", pid, outside, "")
+
+    -- Bot scope and soul/memory size limit
+    local bw = files_api.write("bot", bid, nil, "soul.md", "Be concise.")
+    eq(bw.ok, true); eq(bw.path, "soul.md")
+    eq(files_api.read("bot", bid, nil, "soul.md").text, "Be concise.")
+    refuses(400, "up to", files_api.write, "bot", bid, nil, "soul.md", ("s"):rep(bots.max_text + 1))
+    refuses(400, "up to", files_api.write, "bot", bid, nil, "memory.md", ("m"):rep(bots.max_text + 1))
+    eq(files_api.write("bot", bid, nil, "docs/big-note.md", ("d"):rep(bots.max_text + 100)).ok, true)
+    local bt = files_api.tree("bot", bid)
+    assert(#bt.entries >= 2)
+    refuses(400, "invalid scope", files_api.tree, "workspace", 1)
+    refuses(404, "not found", files_api.tree, "project", 99999)
+    refuses(404, "not found", files_api.tree, "bot", 99999)
+
+    -- Entry cap at 500
+    assert(core.mkdir(proj .. "/many"))
+    for i = 1, 510 do util.write_file(("%s/many/f%03d.txt"):format(proj, i), "x") end
+    local many = files_api.tree("project", pid, nil, "many")
+    eq(#many.entries, 500)
+    eq(many.entries[1].name, "f001.txt")
+    eq(many.entries[500].name, "f500.txt")
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 print(count .. " tests ok")

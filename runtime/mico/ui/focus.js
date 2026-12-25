@@ -3,6 +3,8 @@ import { html, useState, useEffect } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Chat } from "./chat.js";
 import { BotPanel } from "./bot.js";
+import { ExplorerPanel } from "./explorer.js";
+import { FilesIcon } from "./filetree.js";
 import { TaskPanel } from "./task.js";
 import {
   BotAvatar, BranchIcon, FolderIcon, Icon, SlidersIcon,
@@ -96,11 +98,40 @@ export function FocusView({
   activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, ask, reload,
 }) {
   const [selected, setSelected] = useState(null);
+  const [explorer, setExplorer] = useState(null);
   const [again, setAgain] = useState(null);
   const projects = workspace.projects.map(pid => home.projects.find(p => p.id === pid)).filter(Boolean);
 
+  const selectPanel = val => {
+    setSelected(prev => {
+      const next = typeof val === "function" ? val(prev) : val;
+      if (next) setExplorer(null);
+      return next;
+    });
+  };
+
+  const explorerForChat = chat => {
+    if (!chat || !chat.board) return null;
+    const [kind, ownerStr] = chat.board.split(":");
+    const ownerId = +ownerStr;
+    if (kind === "bot") {
+      const b = workspace.bots.find(x => x.id === ownerId);
+      return { scope: "bot", id: ownerId, cwd: null, title: b ? b.name : "Bot" };
+    }
+    const p = projects.find(x => x.id === ownerId) || home.projects.find(x => x.id === ownerId);
+    const wt = p && chat.cwd ? (p.worktrees || []).find(w => w.path === chat.cwd) : null;
+    const projTitle = p ? nameOf(p.path) : "Project";
+    return {
+      scope: "project",
+      id: ownerId,
+      cwd: chat.cwd || null,
+      title: wt ? `${projTitle} (${wtLabel(wt)})` : projTitle,
+    };
+  };
+
   useEffect(() => {
     setSelected(null);
+    setExplorer(null);
     setAgain(null);
   }, [workspace.id]);
 
@@ -115,13 +146,22 @@ export function FocusView({
       }
       return null;
     });
-  }, [activeChat?.key]);
+    setExplorer(cur => {
+      if (!cur) return null;
+      const next = explorerForChat(activeChat);
+      if (!next) return null;
+      if (cur.scope === next.scope && cur.id === next.id && (cur.cwd || null) === (next.cwd || null)) {
+        return cur.title === next.title ? cur : { ...cur, title: next.title };
+      }
+      return next;
+    });
+  }, [activeChat?.key, activeChat?.cwd]);
 
   useEffect(() => {
     if (!request) return;
     onDone();
     if (request.details) {
-      setSelected(request.board);
+      selectPanel(request.board);
       return;
     }
     if (!request.chat && !request.create && request.board) {
@@ -156,15 +196,15 @@ export function FocusView({
       setSelected(s => s === "task:" + taskId ? null : s);
       return true;
     },
-    again: (taskId, what) => { setSelected("task:" + taskId); setAgain(what && { id: taskId, what }); },
-    started: taskId => { setAgain(null); setSelected("task:" + taskId); },
+    again: (taskId, what) => { selectPanel("task:" + taskId); setAgain(what && { id: taskId, what }); },
+    started: taskId => { setAgain(null); selectPanel("task:" + taskId); },
   };
 
   let body;
   if (!activeChat) {
     body = html`<div class="focus">
       <${EmptyState} workspace=${workspace} projects=${projects} onNewChat=${onNewChat}
-        onBotSettings=${board => setSelected(board)} />
+        onBotSettings=${board => selectPanel(board)} />
     </div>`;
   } else {
     const [kind, ownerStr] = activeChat.board.split(":");
@@ -189,9 +229,15 @@ export function FocusView({
         <span class="focus-sep" aria-hidden="true">/</span>
         <h2 class="focus-title" title=${activeChat.title || "new conversation"}>${activeChat.title || "new conversation"}</h2>
         <div class="focus-actions">
+          <${Icon} cls="head-btn" active=${!!explorer} label="Browse files"
+            onClick=${() => {
+              if (explorer) { setExplorer(null); return; }
+              const target = explorerForChat(activeChat);
+              if (target) { setSelected(null); setExplorer(target); }
+            }}><${FilesIcon} /></${Icon}>
           ${isBot && botObj && html`<${Icon} cls="head-btn" active=${selected === activeChat.board}
             label="Bot settings & soul"
-            onClick=${() => setSelected(s => s === activeChat.board ? null : activeChat.board)}><${SlidersIcon} /></${Icon}>`}
+            onClick=${() => selectPanel(s => s === activeChat.board ? null : activeChat.board)}><${SlidersIcon} /></${Icon}>`}
           <${Icon} cls="head-btn" label="New conversation"
             onClick=${() => onNewChat(activeChat.board, activeChat.cwd)}><${PlusIcon} /></${Icon}>
         </div>
@@ -206,7 +252,7 @@ export function FocusView({
             class=${"focus-task-pill" + (isSel ? " active" : "")}
             style=${{ "--state": t.quiet ? "var(--other)" : color(t.status) }}
             title=${tip}
-            onClick=${() => setSelected(s => s === "task:" + t.id ? null : "task:" + t.id)}>
+            onClick=${() => selectPanel(s => s === "task:" + t.id ? null : "task:" + t.id)}>
             <span class=${"focus-task-dot" + (t.status === "running" ? " live" : "")}></span>
             <span class="focus-task-id">#${t.id}</span>
             <span class=${agentClass(t.agent)}>${t.agent}</span>
@@ -221,7 +267,7 @@ export function FocusView({
           catalog=${catalog} refreshModels=${refreshModels}
           onCreated=${newId => onCreated(activeChat.key, newId)}
           onTitle=${onTitle}
-          onTask=${taskId => setSelected("task:" + taskId)} />
+          onTask=${taskId => selectPanel("task:" + taskId)} />
       </div>
     </div>`;
   }
@@ -230,6 +276,8 @@ export function FocusView({
   const task = selected && tasks.find(t => "task:" + t.id === selected);
 
   return html`${body}
+    ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd}
+      title=${explorer.title} onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home}
       catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act}

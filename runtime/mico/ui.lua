@@ -1,5 +1,6 @@
 -- `mico ui`: the web page, on the loopback interface. Routes and access checks.
 local core = require("mico.core")
+local files_api = require("mico.files_api")
 local store = require("mico.store")
 local util = require("mico.util")
 local webchat = require("mico.webchat")
@@ -15,7 +16,7 @@ local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", js
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
   ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/filetree.js"] = "filetree.js", ["/explorer.js"] = "explorer.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -109,6 +110,20 @@ local function task(id)
   return json(t)
 end
 
+local function url_decode(s)
+  return (s:gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+local function parse_query(qs)
+  local q = {}
+  if not qs or qs == "" then return q end
+  for part in qs:gmatch("[^&]+") do
+    local k, v = part:match("^([^=]+)=?(.*)$")
+    if k then q[url_decode(k)] = url_decode(v) end
+  end
+  return q
+end
+
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
@@ -144,6 +159,16 @@ local GET = {
     end
     return webchat.usage(window, refresh)
   end },
+  { "^/api/fs/tree$", function() return files_api.tree() end },
+  { "^/api/fs/tree%?(.*)$", function(_, qs)
+    local q = parse_query(qs)
+    return files_api.tree(q.scope, q.id, q.cwd, q.path)
+  end },
+  { "^/api/fs/read$", function() return files_api.read() end },
+  { "^/api/fs/read%?(.*)$", function(_, qs)
+    local q = parse_query(qs)
+    return files_api.read(q.scope, q.id, q.cwd, q.path)
+  end },
 }
 local new_code -- set by M.start
 local POST = {
@@ -175,6 +200,9 @@ local POST = {
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/compact$", function(b, id) return webchat.compact(tonumber(id), b.focus) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option) end },
+  { "^/api/fs/write$", function(b)
+    return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)
+  end },
 }
 
 local function route(routes, path, body)

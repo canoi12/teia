@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The chat of `mico ui` against a fake provider and a fake agent. Usage: webchat.py <mico>"""
-import http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 MICO = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -1001,6 +1001,54 @@ try:
         lay_after = req("/api/workspaces/1/layout")[1]
         check(plan_key not in lay_after["plans"], "removed bot plan hidden from layout")
         check(soul_key not in lay_after["docs"] and mem_key not in lay_after["docs"], "removed bot docs hidden from layout")
+
+    @test
+    def fs_explorer_api():
+        q = urllib.parse.quote
+        # Auth checks: 403 without token
+        check(req("/api/fs/tree?scope=project&id=1", headers={"X-Mico-Token": None})[0] == 403, "tree requires token")
+        check(req("/api/fs/read?scope=project&id=1&path=a.txt", headers={"X-Mico-Token": None})[0] == 403, "read requires token")
+        check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "x.txt", "text": "x"}, {"X-Mico-Token": None})[0] == 403, "write requires token")
+
+        # Project scope: tree, write (with spaces/slashes), read
+        st, tr = req("/api/fs/tree?scope=project&id=1")
+        check(st == 200 and tr["path"] == "" and any(e["name"] == "a.txt" and e["type"] == "file" for e in tr["entries"]), tr)
+        st, wr = req("/api/fs/write", {"scope": "project", "id": 1, "path": "sub dir/hello world.txt", "text": "hello fs\n"})
+        check(st == 200 and wr == {"ok": True, "path": "sub dir/hello world.txt", "size": 9}, wr)
+        st, sub = req("/api/fs/tree?scope=project&id=1&path=" + q("sub dir"))
+        check(st == 200 and [e["path"] for e in sub["entries"]] == ["sub dir/hello world.txt"], sub)
+        st, rd = req("/api/fs/read?scope=project&id=1&path=" + q("sub dir/hello world.txt"))
+        check(st == 200 and rd == {"path": "sub dir/hello world.txt", "text": "hello fs\n", "size": 9}, rd)
+
+        # Worktree scope via cwd
+        repo_proj = next(p for p in req("/api/home")[1]["projects"] if p["path"] == P + "/repo")
+        wt_path = P + "/repo-wt"
+        st, wr_wt = req("/api/fs/write", {"scope": "project", "id": repo_proj["id"], "cwd": wt_path, "path": "wt-note.txt", "text": "in worktree\n"})
+        check(st == 200 and wr_wt["ok"] is True, wr_wt)
+        st, rd_wt = req("/api/fs/read?scope=project&id=%d&cwd=%s&path=wt-note.txt" % (repo_proj["id"], q(wt_path, safe="")))
+        check(st == 200 and rd_wt["text"] == "in worktree\n", rd_wt)
+        check(req("/api/fs/tree?scope=project&id=%d&cwd=%s" % (repo_proj["id"], q("/tmp", safe="")))[0] == 400, "reject non-worktree cwd")
+
+        # Bot scope
+        bid = req("/api/workspaces/1/bots", {"name": "FsBot"})[1]["id"]
+        st, bwr = req("/api/fs/write", {"scope": "bot", "id": bid, "path": "soul.md", "text": "Explore safely."})
+        check(st == 200 and bwr["ok"] is True, bwr)
+        st, brd = req("/api/fs/read?scope=bot&id=%d&path=soul.md" % bid)
+        check(st == 200 and brd["text"] == "Explore safely.", brd)
+        check(req("/api/fs/write", {"scope": "bot", "id": bid, "path": "soul.md", "text": "x" * 16001})[0] == 400, "bot soul max_text")
+        st, btr = req("/api/fs/tree?scope=bot&id=%d" % bid)
+        check(st == 200 and any(e["name"] == "soul.md" for e in btr["entries"]), btr)
+        req("/api/bots/%d/remove" % bid, {})
+
+        # Security: traversal, absolute path, symlink escape, invalid scope
+        for bad in ("../etc/passwd", "sub dir/../../etc/passwd", "/etc/passwd", "a\x00b"):
+            check(req("/api/fs/tree?scope=project&id=1&path=" + q(bad, safe=""))[0] in (400, 403), bad)
+            check(req("/api/fs/read?scope=project&id=1&path=" + q(bad, safe=""))[0] in (400, 403), bad)
+            check(req("/api/fs/write", {"scope": "project", "id": 1, "path": bad, "text": "x"})[0] in (400, 403), bad)
+        os.symlink(T.name + "/conf/config.lua", P + "/ext-sym.txt")
+        check(req("/api/fs/read?scope=project&id=1&path=ext-sym.txt")[0] == 403, "symlink escape read refused")
+        check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "ext-sym.txt", "text": "x"})[0] == 403, "symlink write refused")
+        check(req("/api/fs/tree?scope=bogus&id=1")[0] == 400, "invalid scope")
 
     @test
     def ctrl_c_stops_the_workers():
