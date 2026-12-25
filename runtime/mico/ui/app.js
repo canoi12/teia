@@ -85,6 +85,8 @@ const isNew = key => key.startsWith("new:");
 function useLayout(workspace, onProblem) {
   const [saved, setSaved] = useState(null);
   const [chats, setChats] = useState({}); // window key -> { board, title }
+  const [plans, setPlans] = useState({}); // plan key -> { board, bot, slug, title, chatId }
+  const [docs, setDocs] = useState({}); // doc key -> { board, bot, what }
   const now = useRef({}), dirty = useRef(new Set());
   const path = `/api/workspaces/${workspace}/layout`;
   useEffect(() => {
@@ -95,6 +97,20 @@ function useLayout(workspace, onProblem) {
       now.current = { ...r.items, ...kept.items };
       setChats({ ...Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id,
         { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title, cwd: c.cwd }])), ...kept.chats });
+      setPlans(prev => {
+        const next = {};
+        for (const [k, p] of Object.entries(r.plans || {})) {
+          next[k] = { ...(prev[k] || {}), board: "bot:" + p.bot, bot: p.bot, slug: p.slug, title: p.title };
+        }
+        return next;
+      });
+      setDocs(() => {
+        const next = {};
+        for (const [k, d] of Object.entries(r.docs || {})) {
+          next[k] = { board: "bot:" + d.bot, bot: d.bot, what: d.what };
+        }
+        return next;
+      });
       setSaved(now.current);
     }, e => { if (!stopped) { onProblem(e.message); timer = setTimeout(load, 2000); } });
     load();
@@ -121,7 +137,7 @@ function useLayout(workspace, onProblem) {
     setSaved(next);
     if (store) save();
   };
-  return { saved, now, chats, setChats, change, save };
+  return { saved, now, chats, setChats, plans, setPlans, docs, setDocs, change, save };
 }
 
 function storedCamera(key) {
@@ -138,15 +154,16 @@ let windows = 0;
 // The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, focusKey?, action? }.
 function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, ask, reload, onProblem }) {
   const id = workspace.id, cameraKey = "camera " + id;
-  const { saved, now: current, chats, setChats, change, save } = useLayout(id, onProblem);
+  const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
   const [selected, setSelected] = useState(null);
   const [again, setAgain] = useState(null); // what the panel of a task is asking about
   const [order, setOrder] = useState({});
   const [all, setAll] = useState({}); // windows that show every task
+  const [planPopoverBot, setPlanPopoverBot] = useState(null);
   const view = useRef(), top = useRef(0), target = useRef(null), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
   const projects = home.projects.filter(p => workspace.projects.includes(p.id));
-  const { nodes, links } = saved ? layout({ bots: workspace.bots, projects, tasks, chats, saved, all }) : { nodes: [], links: [] };
+  const { nodes, links } = saved ? layout({ bots: workspace.bots, projects, tasks, chats, plans, docs, saved, all }) : { nodes: [], links: [] };
 
   const show = (b, most) => {
     const r = view.current.getBoundingClientRect();
@@ -227,6 +244,58 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         onFocusChat(id, null);
       }
     },
+    openPlan: (botId, slug, title, chatId) => {
+      const key = `plan:${botId}-${slug}`;
+      const board = "bot:" + botId;
+      setPlans(prev => ({
+        ...prev,
+        [key]: {
+          ...(prev[key] || {}),
+          board,
+          bot: botId,
+          slug,
+          title: title || (prev[key] && prev[key].title) || slug,
+          chatId: chatId ?? (prev[key] && prev[key].chatId),
+        },
+      }));
+      const existing = current.current[key] || {};
+      change({
+        [key]: { open: true, min: false, at: existing.open && existing.at ? existing.at : Date.now() },
+        ...(current.current[board] || {}).min && { [board]: { min: false } },
+      });
+      raise(key);
+      goTo(key);
+    },
+    createPlan: async (botId, goal, opts = {}) => {
+      const body = { goal };
+      if (opts.engine) body.engine = opts.engine;
+      if (opts.model) body.model = opts.model;
+      const r = await api(`/api/bots/${botId}/plans`, body);
+      act.openPlan(botId, r.slug, r.title, r.chat_id);
+      await reload();
+      return r;
+    },
+    closePlan: key => {
+      change({ [key]: { open: false } });
+    },
+    openDoc: (botId, what) => {
+      const key = `doc:${botId}-${what}`;
+      const board = "bot:" + botId;
+      setDocs(prev => ({
+        ...prev,
+        [key]: { board, bot: botId, what },
+      }));
+      const existing = current.current[key] || {};
+      change({
+        [key]: { open: true, min: false, at: existing.open && existing.at ? existing.at : Date.now() },
+        ...(current.current[board] || {}).min && { [board]: { min: false } },
+      });
+      raise(key);
+      goTo(key);
+    },
+    closeDoc: key => {
+      change({ [key]: { open: false } });
+    },
     showTask: taskId => { setSelected("task:" + taskId); if (nodes.some(n => n.key === "task:" + taskId)) goTo("task:" + taskId); },
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
@@ -250,6 +319,12 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     if (request.focusKey && nodes.some(n => n.key === request.focusKey)) {
       raise(request.focusKey);
       goTo(request.focusKey);
+    } else if (request.newPlan) {
+      raise(request.board);
+      goTo(request.board);
+      setPlanPopoverBot(+request.board.split(":")[1]);
+    } else if (request.plan) {
+      act.openPlan(request.plan.bot, request.plan.slug, request.plan.title, request.plan.chatId);
     } else if (request.create) act.newChat(request.board, request.cwd);
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
     else goTo(request.board);
@@ -269,6 +344,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
 
   return html`<div class="stage">
       <${Canvas} view=${view} nodes=${nodes} links=${links} now=${now} selected=${selected} order=${order} chats=${chats}
+        plans=${plans} docs=${docs} planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
         workspace=${id} active=${home.active} defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
         camera=${camera} setCamera=${setCamera} act=${act} />
       ${saved && !workspace.projects.length && !workspace.bots.length && html`<p class="welcome">Add a project to this workspace to start, and a bot to work on it.</p>`}
@@ -411,6 +487,12 @@ function App() {
       localStorage.setItem("workspace", id);
       setChosen(id);
       if (mode === "chat" && what) {
+        if (what.plan || what.newPlan) {
+          localStorage.setItem("mico view", "canvas");
+          setMode("canvas");
+          setRequest({ ...what, workspace: id });
+          return;
+        }
         if (what.chat) {
           setFocusChat(id, { key: "chat:" + what.chat, id: what.chat, board: what.board, title: what.title || "", cwd: what.cwd });
           setRequest(what.details ? { ...what, workspace: id } : null);
@@ -495,6 +577,8 @@ function App() {
       onNewChat=${(board, cwd) => workspace && act.go(workspace.id, { board, create: true, cwd })}
       onSelectBoard=${(board, extra) => workspace && act.go(workspace.id, { board, ...extra })}
       onSelectWorkspace=${wsId => act.go(wsId)}
+      onOpenPlan=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, plan: { bot: botId, slug, title } })}
+      onNewPlan=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlan: true })}
       onOpenUsage=${() => setShowUsage(true)}
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;

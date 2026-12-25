@@ -27,7 +27,9 @@ function toolKind(item) {
   if (k === "execute" || k === "cmd" || k === "bash") return "cmd";
   if (k === "read" || k === "search" || k === "fetch") return "read";
   const n = (item.name || "").toLowerCase();
-  if (/^(edit|write|patch|multiedit|notebookedit|update_memory|write_own_file|delete_own_file|save_tool)/.test(n) || /\b(edit|write|delete|create)\b/.test(n)) return "edit";
+  if (n === "edit_file" || n === "write_file") return "edit";
+  if (n === "run_command") return "cmd";
+  if (/^(edit|write|patch|multiedit|notebookedit|update_memory|write_own_file|delete_own_file|save_plan|save_tool)/.test(n) || /\b(edit|write|delete|create)\b/.test(n)) return "edit";
   if (/^(bash|sh|exec|run|cmd|execute|delegate)/.test(n) || /\b(bash|command|exec|run)\b/.test(n)) return "cmd";
   if (/^(read|list|grep|glob|find|search|fetch|view)/.test(n) || /\b(read|list|grep|search|fetch)\b/.test(n)) return "read";
   return "tool";

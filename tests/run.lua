@@ -1430,4 +1430,360 @@ test("bots: roots, files.resolve, prompt and acp_context include linked worktree
   if not ok then error(err, 0) end
 end)
 
+test("bots: plan storage helpers, symlinks, and prompt isolation", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local util = require("mico.util")
+
+  eq(bots.slugify("  Hello, World!! 2026 "), "hello-world-2026")
+  eq(bots.slugify("___---"), "plan")
+  eq(bots.slugify(""), "plan")
+  eq(#bots.slugify(string.rep("ab ", 30)), 50)
+  assert(not bots.slugify(string.rep("a-", 30)):match("%-$"))
+
+  eq(bots.plan_title("#   My Release Plan  \n\n## Goal\nShip it\n", "fallback-slug"), "My Release Plan")
+  eq(bots.plan_title("## Not H1\nBody text", "my-release-plan"), "my release plan")
+  eq(bots.plan_title("# " .. string.rep("x", 150), "fallback"), string.rep("x", 120) .. "...")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-plans-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/outside"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "PlanBot")
+    local bot = store.bot(bid)
+    local bdir = assert(core.realpath(bots.dir(bot)))
+
+    local missing = bots.read_plan(bot, "not-yet")
+    eq(missing.slug, "not-yet")
+    eq(missing.path, "docs/plans/not-yet.md")
+    eq(missing.title, "not yet")
+    eq(missing.text, "")
+    eq(missing.exists, false)
+
+    throws("invalid plan slug", bots.read_plan, bot, "../escape")
+    throws("invalid plan slug", bots.save_plan, bot, "bad/slug", "x")
+    throws("up to", bots.save_plan, bot, "too-big", string.rep("x", 64001))
+
+    local s1 = bots.unique_plan_slug(bot, "Auth Refactor")
+    eq(s1, "auth-refactor")
+    local saved1 = bots.save_plan(bot, s1, "# Auth Refactor\n\n## Goal\nSECRET_PLAN_BODY\n")
+    eq(saved1.slug, "auth-refactor")
+    eq(saved1.path, "docs/plans/auth-refactor.md")
+    eq(saved1.title, "Auth Refactor")
+
+    local s2 = bots.unique_plan_slug(bot, "Auth Refactor")
+    eq(s2, "auth-refactor-2")
+    bots.save_plan(bot, s2, "# Second Auth\n\n## Steps\n1. Step one\n")
+
+    local r1 = bots.read_plan(bot, "auth-refactor")
+    eq(r1.exists, true)
+    eq(r1.title, "Auth Refactor")
+    assert(r1.text:find("SECRET_PLAN_BODY", 1, true))
+
+    -- Hidden and symlinked plans are ignored by bots.plans and refused by read/save/remove.
+    util.write_file(bdir .. "/docs/plans/.hidden.md", "# Hidden\n")
+    util.write_file(tmp .. "/outside/leak.md", "# Leak\nSECRET_OUTSIDE\n")
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.md", bdir .. "/docs/plans/sym-plan.md")))
+
+    local list = bots.plans(bot)
+    eq(#list, 2)
+    eq(list[1].slug, "auth-refactor")
+    eq(list[2].slug, "auth-refactor-2")
+    assert(type(list[1].size) == "number" and list[1].size > 0)
+    assert(type(list[1].mtime) == "number")
+
+    throws("is a link", bots.read_plan, bot, "sym-plan")
+    throws("is a link", bots.save_plan, bot, "sym-plan", "# Overwrite")
+    throws("is a link", bots.remove_plan, bot, "sym-plan")
+    assert(util.read_file(tmp .. "/outside/leak.md", 1024):find("SECRET_OUTSIDE", 1, true))
+
+    -- Security invariant: plans never leak into bots.prompt or bots.acp_context.
+    local prompt = bots.prompt(bot)
+    eq(prompt:find("auth-refactor", 1, true), nil)
+    eq(prompt:find("Auth Refactor", 1, true), nil)
+    eq(prompt:find("SECRET_PLAN_BODY", 1, true), nil)
+
+    local acp_ctx = bots.acp_context(bot)
+    eq(acp_ctx:find("auth-refactor", 1, true), nil)
+    eq(acp_ctx:find("Auth Refactor", 1, true), nil)
+    eq(acp_ctx:find("SECRET_PLAN_BODY", 1, true), nil)
+
+    eq(bots.remove_plan(bot, "auth-refactor-2"), true)
+    eq(#bots.plans(bot), 1)
+    throws("no such file", bots.remove_plan, bot, "auth-refactor-2")
+
+    -- Symlinked docs/plans directory is refused.
+    local bid2 = bots.create(ws, "LinkPlanBot")
+    local bot2 = store.bot(bid2)
+    assert(core.mkdir(bots.dir(bot2) .. "/docs"))
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/plans")))
+    throws("is a link", bots.save_plan, bot2, "bad", "# Bad")
+    throws("is a link", bots.read_plan, bot2, "leak")
+    eq(core.stat(tmp .. "/outside/bad.md"), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("bots: save_plan tool registration, execution, and prompt isolation", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local tools = require("mico.tools")
+  local util = require("mico.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-save-plan-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local function has_tool(specs, name)
+    for _, s in ipairs(specs) do
+      if s["function"] and s["function"].name == name then return true end
+    end
+    return false
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "ToolPlanBot")
+    local bot = store.bot(bid)
+
+    eq(has_tool(tools.specs({}), "save_plan"), false)
+    eq(has_tool(tools.specs({ bot = bot }), "save_plan"), true)
+
+    local non_bot_res, non_bot_ok = tools.call("save_plan",
+      '{"slug":"oauth-login","content":"# OAuth Login\\n"}', {})
+    eq(non_bot_ok, false)
+    assert(non_bot_res:find("unknown tool", 1, true))
+
+    local empty_res, empty_ok = tools.call("save_plan",
+      '{"slug":"   ","content":"# Empty\\n"}', { bot = bot })
+    eq(empty_ok, false)
+    assert(empty_res:find("invalid plan slug", 1, true))
+
+    local big_res, big_ok = tools.call("save_plan",
+      core.json_encode({ slug = "too-big", content = string.rep("x", 64001) }), { bot = bot })
+    eq(big_ok, false)
+    assert(big_res:find("up to", 1, true))
+
+    local res, call_ok = tools.call("save_plan",
+      '{"slug":"OAuth Login!","content":"# OAuth Login\\n\\n## Goal\\nSECRET_TOOL_PLAN\\n"}', { bot = bot })
+    eq(call_ok, true)
+    eq(res, "saved plan @me/docs/plans/oauth-login.md")
+
+    local saved = bots.read_plan(bot, "oauth-login")
+    eq(saved.exists, true)
+    eq(saved.title, "OAuth Login")
+    assert(saved.text:find("SECRET_TOOL_PLAN", 1, true))
+
+    local prompt = bots.prompt(bot)
+    assert(prompt:find("save_plan", 1, true))
+    eq(prompt:find("oauth-login", 1, true), nil)
+    eq(prompt:find("OAuth Login", 1, true), nil)
+    eq(prompt:find("SECRET_TOOL_PLAN", 1, true), nil)
+
+    local acp_ctx = bots.acp_context(bot)
+    eq(acp_ctx:find("oauth-login", 1, true), nil)
+    eq(acp_ctx:find("OAuth Login", 1, true), nil)
+    eq(acp_ctx:find("SECRET_TOOL_PLAN", 1, true), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("diff: unified, context, and truncation", function()
+  local diff = require("mico.diff")
+  eq(diff.unified("a\nb\n", "a\nb\n", "f.txt"), "")
+
+  local old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+  local new = "1\n2\n3\n4_edit\n5\n6\n7\n8\n9\n10\n"
+  local d = diff.unified(old, new, "f.txt")
+  assert(d:find("--- a/f.txt\n+++ b/f.txt\n@@ -1,7 +1,7 @@\n 1\n 2\n 3\n-4\n+4_edit\n 5\n 6\n 7", 1, true), d)
+
+  local big_old, big_new = {}, {}
+  for i = 1, 500 do
+    big_old[i] = "old line " .. i
+    big_new[i] = "new line " .. i
+  end
+  local trunc = diff.unified(table.concat(big_old, "\n"), table.concat(big_new, "\n"), "big.txt", { max_bytes = 300 })
+  assert(#trunc <= 300, "expected <= 300 bytes, got " .. #trunc)
+  assert(trunc:sub(-16) == "\n... (truncated)", trunc)
+end)
+
+test("tools_code: edit_file, write_file, run_command", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local tools = require("mico.tools")
+  local util = require("mico.util")
+  require("mico.tools_code")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-code-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(proj))
+  assert(core.mkdir(outside))
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "CodeBot")
+    local bot = store.bot(bid)
+    local bdir = assert(core.realpath(bots.dir(bot)))
+    util.write_file(bdir .. "/note.md", "hello\n")
+    util.write_file(outside .. "/ext.txt", "outside\n")
+
+    local allow, last_q, last_kind = true, nil, nil
+    local ctx = {
+      cwd = proj,
+      turn = Turn.new(),
+      approve = function(q, kind) last_q, last_kind = q, kind; return allow end,
+    }
+    local bot_ctx = {
+      bot = bot,
+      home = bots.dir(bot),
+      roots = function() return { { name = "proj", path = proj } } end,
+      turn = Turn.new(),
+      approve = function(q, kind) last_q, last_kind = q, kind; return true end,
+    }
+
+    -- write_file: create nested file, denial, overwrite diff, symlinks, bot @me/ and outside refusals
+    local res, call_ok = tools.call("write_file", core.json_encode({ path = "sub/a.txt", content = "one\ntwo\n" }), ctx)
+    eq(call_ok, true)
+    eq(last_kind, "edit")
+    assert(last_q:find("Create ", 1, true) and last_q:find("one\ntwo", 1, true), last_q)
+    eq(util.read_file(proj .. "/sub/a.txt", 1024), "one\ntwo\n")
+
+    allow = false
+    res, call_ok = tools.call("write_file", core.json_encode({ path = "sub/b.txt", content = "nope\n" }), ctx)
+    eq(call_ok, false)
+    assert(res:find("did not authorize", 1, true), res)
+    eq(core.stat(proj .. "/sub/b.txt"), nil)
+
+    allow = true
+    res, call_ok = tools.call("write_file", core.json_encode({ path = "sub/a.txt", content = "one\nTWO\n" }), ctx)
+    eq(call_ok, true)
+    assert(last_q:find("Overwrite ", 1, true) and last_q:find("-two\n+TWO", 1, true), last_q)
+    eq(util.read_file(proj .. "/sub/a.txt", 1024), "one\nTWO\n")
+
+    assert(os.execute(("ln -s %q %q"):format(proj .. "/sub/a.txt", proj .. "/sym.txt")))
+    assert(os.execute(("ln -s %q %q"):format(proj .. "/missing.txt", proj .. "/dangling.txt")))
+    assert(os.execute(("ln -s %q %q"):format(proj .. "/sub", proj .. "/symdir")))
+    for _, bad in ipairs({ "sym.txt", "dangling.txt", "symdir/c.txt" }) do
+      res, call_ok = tools.call("write_file", core.json_encode({ path = bad, content = "x" }), ctx)
+      eq(call_ok, false)
+      assert(res:find("symlink", 1, true), bad .. ": " .. res)
+    end
+
+    res, call_ok = tools.call("write_file", core.json_encode({ path = "@me/note.md", content = "x" }), bot_ctx)
+    eq(call_ok, false); assert(res:find("write_own_file", 1, true), res)
+    res, call_ok = tools.call("write_file", core.json_encode({ path = outside .. "/ext.txt", content = "x" }), bot_ctx)
+    eq(call_ok, false); assert(res:find("not in a project", 1, true), res)
+    allow = false
+    res, call_ok = tools.call("write_file", core.json_encode({ path = outside .. "/new.txt", content = "x" }), ctx)
+    eq(call_ok, false); assert(res:find("did not authorize", 1, true), res)
+
+    -- edit_file: unique, denial, missing, ambiguous, replace_all (literal %), concurrent edit, @me/, outside
+    allow = true
+    util.write_file(proj .. "/edit.txt", "alpha %1\nbeta\nalpha %1\n")
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "edit.txt", old_text = "beta", new_text = "BETA" }), ctx)
+    eq(call_ok, true)
+    eq(last_kind, "edit")
+    assert(last_q:find("-beta\n+BETA", 1, true), last_q)
+    assert(res:find("edited edit.txt (1 replacement)", 1, true), res)
+    eq(util.read_file(proj .. "/edit.txt", 1024), "alpha %1\nBETA\nalpha %1\n")
+
+    allow = false
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "edit.txt", old_text = "BETA", new_text = "NOPE" }), ctx)
+    eq(call_ok, false); assert(res:find("did not authorize", 1, true), res)
+    eq(util.read_file(proj .. "/edit.txt", 1024), "alpha %1\nBETA\nalpha %1\n")
+
+    allow = true
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "edit.txt", old_text = "missing", new_text = "x" }), ctx)
+    eq(call_ok, false); assert(res:find("not found", 1, true), res)
+
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "edit.txt", old_text = "alpha %1", new_text = "gamma %2" }), ctx)
+    eq(call_ok, false); assert(res:find("2 times", 1, true), res)
+
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "edit.txt", old_text = "alpha %1", new_text = "gamma %2", replace_all = true }), ctx)
+    eq(call_ok, true)
+    assert(res:find("2 replacements", 1, true), res)
+    eq(util.read_file(proj .. "/edit.txt", 1024), "gamma %2\nBETA\ngamma %2\n")
+
+    local race_ctx = {
+      cwd = proj,
+      turn = Turn.new(),
+      approve = function() util.write_file(proj .. "/edit.txt", "concurrent\n"); return true end,
+    }
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "edit.txt", old_text = "BETA", new_text = "X" }), race_ctx)
+    eq(call_ok, false); assert(res:find("changed while waiting", 1, true), res)
+    eq(util.read_file(proj .. "/edit.txt", 1024), "concurrent\n")
+
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = "@me/note.md", old_text = "hello", new_text = "hi" }), bot_ctx)
+    eq(call_ok, false); assert(res:find("write_own_file", 1, true), res)
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = outside .. "/ext.txt", old_text = "outside", new_text = "x" }), bot_ctx)
+    eq(call_ok, false); assert(res:find("not in a project", 1, true), res)
+    allow = false
+    res, call_ok = tools.call("edit_file", core.json_encode({ path = outside .. "/ext.txt", old_text = "outside", new_text = "x" }), ctx)
+    eq(call_ok, false); assert(res:find("did not authorize", 1, true), res)
+
+    -- run_command: success, non-zero exit, denial, @me/ and outside refusals
+    allow = true
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "echo hello" }), ctx)
+    eq(call_ok, true)
+    eq(last_kind, "cmd")
+    assert(res:find("exit 0\nhello", 1, true), res)
+
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "echo oops >&2; exit 3" }), ctx)
+    eq(call_ok, true)
+    assert(res:find("exit 3", 1, true) and res:find("oops", 1, true), res)
+
+    allow = false
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "touch denied.txt" }), ctx)
+    eq(call_ok, false); assert(res:find("did not authorize", 1, true), res)
+    eq(core.stat(proj .. "/denied.txt"), nil)
+
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "pwd", cwd = "@me" }), bot_ctx)
+    eq(call_ok, false); assert(res:find("own directory", 1, true), res)
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "pwd", cwd = outside }), bot_ctx)
+    eq(call_ok, false); assert(res:find("not in a project", 1, true), res)
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "pwd", cwd = outside }), ctx)
+    eq(call_ok, false); assert(res:find("did not authorize", 1, true), res)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 print(count .. " tests ok")

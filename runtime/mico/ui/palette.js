@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import {
-  BotAvatar, BranchIcon, ChatPlusIcon, Dot, FolderIcon, SlidersIcon,
+  BotAvatar, BranchIcon, ChatPlusIcon, Dot, FolderIcon, PlanIcon, SlidersIcon,
   nameOf, shortModel, wtLabel,
 } from "./canvas.js";
 
@@ -46,11 +46,11 @@ function matchScore(item, terms) {
   return total;
 }
 
-const GROUP_ORDER = ["Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
+const GROUP_ORDER = ["Plans", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
 
 export function Palette({
   open, onClose, home, workspace, mode,
-  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenUsage, onCanvasAction,
+  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenUsage, onCanvasAction,
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -138,6 +138,16 @@ export function Palette({
 
   if (workspace) {
     for (const b of workspace.bots) {
+      for (const p of b.plans || []) {
+        items.push({
+          id: `plan:${b.id}:${p.slug}`,
+          group: "Plans",
+          title: `Open plan: ${p.title || p.slug}`,
+          subtitle: `${b.name} · ${p.path}`,
+          icon: html`<${PlanIcon} />`,
+          run: () => onOpenPlan(b.id, p.slug, p.title),
+        });
+      }
       items.push({
         id: "bot-chat:" + b.id,
         group: "Bots",
@@ -145,6 +155,14 @@ export function Palette({
         subtitle: b.model ? shortModel(b.model) : "bot",
         icon: html`<${BotAvatar} name=${b.name} id=${b.id} />`,
         run: () => onNewChat("bot:" + b.id),
+      });
+      items.push({
+        id: "bot-plan:" + b.id,
+        group: "Bots",
+        title: `New plan with ${b.name}`,
+        subtitle: "Draft a Markdown plan on the canvas",
+        icon: html`<${PlanIcon} />`,
+        run: () => onNewPlan(b.id),
       });
       items.push({
         id: "bot-settings:" + b.id,

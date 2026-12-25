@@ -27,7 +27,7 @@ local function system_prompt(self)
       or "You are mico, an orchestrator agent. Answer in the user's language, directly.",
     "",
     "You read files and search text yourself; do that for simple questions and to understand the project.",
-    "You do not edit files or run commands: for that, and for long investigations, use delegate.",
+    "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval; for larger work and long investigations, use delegate.",
     "When delegating, write a complete prompt with paths and the expected result; the agent cannot see this conversation.",
     "Put independent tasks in the same call so they run in parallel. Never let two agents edit the same files.",
     "When orchestration needs logic (sequential steps, loops, retries, many files), write a script with run_lua.",

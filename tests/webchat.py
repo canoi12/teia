@@ -908,6 +908,101 @@ try:
         check(wl["chats"][str(wc)]["cwd"] == wt_path and wl["chats"][str(wc)]["project"] == repo_proj["id"], wl["chats"])
 
     @test
+    def bot_plans():
+        bid = req("/api/workspaces/1/bots", {"name": "Planner"})[1]["id"]
+        check(req("/api/bots/%d/plans" % bid)[1] == {"plans": []}, "initially empty")
+        check(req("/api/bots/%d/plans" % bid, {})[0] == 400, "requires goal or content")
+
+        # 1. Direct content plan creation.
+        st, created = req("/api/bots/%d/plans" % bid, {
+            "title": "API Cleanup",
+            "content": "# API Cleanup\n\n## Goal\nTidy endpoints.\n\n## Steps\n- Step 1\n",
+        })
+        check(st == 200 and created["slug"] == "api-cleanup" and created["title"] == "API Cleanup", created)
+
+        # Duplicate title produces a unique slug.
+        st2, created2 = req("/api/bots/%d/plans" % bid, {
+            "title": "API Cleanup",
+            "content": "# API Cleanup v2\n\n## Goal\nSecond pass.\n",
+        })
+        check(st2 == 200 and created2["slug"] == "api-cleanup-2", created2)
+
+        # 2. List & read plans (both existing and not-yet-created).
+        listed = req("/api/bots/%d/plans" % bid)[1]["plans"]
+        check([p["slug"] for p in listed] == ["api-cleanup", "api-cleanup-2"], listed)
+        got = req("/api/bots/%d/plans/api-cleanup" % bid)[1]
+        check(got["exists"] is True and got["title"] == "API Cleanup" and "Tidy endpoints." in got["text"], got)
+        pending = req("/api/bots/%d/plans/not-written-yet" % bid)[1]
+        check(pending["exists"] is False and pending["slug"] == "not-written-yet" and pending["text"] == "", pending)
+
+        # 3. Update plan content.
+        check(req("/api/bots/%d/plans/api-cleanup" % bid, {"text": 123})[0] == 400, "text must be string")
+        st_u, upd = req("/api/bots/%d/plans/api-cleanup" % bid, {
+            "text": "# Updated Plan\n\n## Goal\nUpdated goal.\n",
+        })
+        check(st_u == 200 and upd["title"] == "Updated Plan", upd)
+        check(req("/api/bots/%d/plans/api-cleanup" % bid)[1]["title"] == "Updated Plan", "title updated")
+
+        # 4. Home and layout integration.
+        home_bots = req("/api/home")[1]["workspaces"][0]["bots"]
+        pbot = next(b for b in home_bots if b["id"] == bid)
+        check(any(p["slug"] == "api-cleanup" and p["title"] == "Updated Plan" for p in pbot["plans"]), pbot)
+        check(pbot["has_soul"] is False and pbot["has_memory"] is False, pbot)
+
+        b_info = req("/api/bots/%d" % bid)[1]
+        check(req("/api/bots/%d" % bid, {
+            "soul": "Be thorough.",
+            "memory": "- prefers small diffs",
+            "was": {"soul": b_info["soul"], "memory": b_info["memory"]},
+        })[0] == 200, "set soul and memory")
+        pbot2 = next(b for b in req("/api/home")[1]["workspaces"][0]["bots"] if b["id"] == bid)
+        check(pbot2["has_soul"] is True and pbot2["has_memory"] is True, pbot2)
+
+        plan_key = "plan:%d-api-cleanup" % bid
+        soul_key = "doc:%d-soul" % bid
+        mem_key = "doc:%d-memory" % bid
+        check(req("/api/workspaces/1/layout", {"items": {"doc:%d-other" % bid: {"open": True}}})[0] == 400, "reject invalid doc key")
+        check(req("/api/workspaces/1/layout", {"items": {
+            plan_key: {"open": True, "x": 12, "y": 34, "w": 460, "h": 520},
+            soul_key: {"open": True, "x": 20, "y": 40, "w": 460, "h": 480},
+            mem_key: {"open": True},
+        }})[0] == 200, "save plan and doc layout")
+        lay = req("/api/workspaces/1/layout")[1]
+        check(lay["items"].get(plan_key) == {"open": True, "x": 12, "y": 34, "w": 460, "h": 520}, lay["items"])
+        check(lay["plans"].get(plan_key) == {"bot": bid, "slug": "api-cleanup", "title": "Updated Plan"}, lay["plans"])
+        check(lay["docs"].get(soul_key) == {"bot": bid, "what": "soul"}, lay["docs"])
+        check(lay["docs"].get(mem_key) == {"bot": bid, "what": "memory"}, lay["docs"])
+
+        # 5. Goal-based AI plan drafting & surgical plan revision.
+        st_g, g_res = req("/api/bots/%d/plans" % bid, {"goal": "Add health check endpoint"})
+        check(st_g == 200 and g_res["slug"] == "add-health-check-endpoint" and g_res["chat_id"], g_res)
+        gv = finish(g_res["chat_id"])
+        check(gv["bot"] == bid and "@me/docs/plans/add-health-check-endpoint.md" in gv["items"][0]["text"]
+              and "save_plan" in gv["items"][0]["text"], gv["items"])
+
+        check(req("/api/bots/%d/plans/api-cleanup/revise" % bid, {"instruction": ""})[0] == 400, "revise requires instruction")
+        check(req("/api/bots/%d/plans/not-written-yet/revise" % bid, {"instruction": "Add detail"})[0] == 404, "revise missing plan returns 404")
+        st_r, r_res = req("/api/bots/%d/plans/api-cleanup/revise" % bid, {
+            "instruction": "Add rollback steps",
+            "section": "Goal",
+            "selection": "Updated goal.",
+        })
+        check(st_r == 200 and r_res["slug"] == "api-cleanup" and r_res["chat_id"], r_res)
+        rv = finish(r_res["chat_id"])
+        rev_prompt = rv["items"][0]["text"]
+        check(rv["bot"] == bid and "Add rollback steps" in rev_prompt and "Target section heading: Goal" in rev_prompt
+              and "Updated goal." in rev_prompt and "save_plan" in rev_prompt, rv["items"])
+
+        # 6. Remove plan.
+        check(req("/api/bots/%d/plans/api-cleanup/remove" % bid, {})[0] == 200, "remove plan")
+        check(req("/api/bots/%d/plans/api-cleanup" % bid)[1]["exists"] is False, "removed plan no longer exists")
+        check(req("/api/bots/%d/plans/api-cleanup/remove" % bid, {})[0] == 404, "removing missing plan returns 404")
+        req("/api/bots/%d/remove" % bid, {})
+        lay_after = req("/api/workspaces/1/layout")[1]
+        check(plan_key not in lay_after["plans"], "removed bot plan hidden from layout")
+        check(soul_key not in lay_after["docs"] and mem_key not in lay_after["docs"], "removed bot docs hidden from layout")
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

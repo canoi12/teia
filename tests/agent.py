@@ -117,7 +117,7 @@ def simple_answer():
     check(rc == 0 and out == "echo: hi world\n", out)
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
-    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
+    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "edit_file", "write_file", "run_command", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
 @test
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)

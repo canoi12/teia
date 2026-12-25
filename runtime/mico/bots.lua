@@ -87,6 +87,121 @@ local function save(bot, path, text)
   util.write_file(home .. "/" .. path, text)
 end
 
+local function check_plan_slug(slug)
+  if type(slug) ~= "string" or #slug < 1 or #slug > 60 or not slug:match("^[%w_-]+$") then
+    error("invalid plan slug", 0)
+  end
+end
+
+local function is_link(dir, name)
+  for _, e in ipairs(core.scandir(dir) or {}) do
+    if e.name == name then return e.type == "link" end
+  end
+  return false
+end
+
+local function check_plan_links(bot, slug)
+  local base = M.dir(bot)
+  if is_link(base, "docs") then error("docs is a link", 0) end
+  if is_link(base .. "/docs", "plans") then error("docs/plans is a link", 0) end
+  if slug and is_link(base .. "/docs/plans", slug .. ".md") then
+    error("docs/plans/" .. slug .. ".md is a link", 0)
+  end
+  local home = core.realpath(base)
+  if not home then return end
+  local rel = "docs/plans/" .. (slug or "")
+  for _, sub in ipairs(slug and { "docs", "docs/plans", rel .. ".md" } or { "docs", "docs/plans" }) do
+    local full = base .. "/" .. sub
+    if core.stat(full) and core.realpath(full) ~= home .. "/" .. sub then
+      error(sub .. " is a link", 0)
+    end
+  end
+end
+
+function M.slugify(text)
+  local s = tostring(text or ""):lower():gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):sub(1, 50):gsub("%-+$", "")
+  return s ~= "" and s or "plan"
+end
+
+function M.plan_title(text, fallback_slug)
+  local h = ("\n" .. tostring(text or "")):match("\n[ \t]*#[ \t]+([^\r\n]+)")
+  if h then
+    h = util.oneline(h, 120):match("^%s*(.-)%s*$")
+    if h ~= "" then return h end
+  end
+  local fb = tostring(fallback_slug or "plan"):gsub("-", " "):match("^%s*(.-)%s*$")
+  return fb ~= "" and fb or "plan"
+end
+
+function M.plans(bot)
+  local out = {}
+  for _, f in ipairs(M.files(bot)) do
+    local slug = f.path:match("^docs/plans/([%w_-]+)%.md$")
+    if slug and #slug <= 60 then
+      local full = M.dir(bot) .. "/" .. f.path
+      local st = core.stat(full)
+      local text = util.utf8(util.read_file(full, MAX_FILE) or "")
+      out[#out + 1] = {
+        slug = slug,
+        path = f.path,
+        title = M.plan_title(text, slug),
+        size = (st and st.size) or f.size or 0,
+        mtime = (st and st.mtime) or 0,
+      }
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.mtime ~= b.mtime then return a.mtime > b.mtime end
+    return a.slug < b.slug
+  end)
+  return out
+end
+
+function M.unique_plan_slug(bot, text)
+  local base = M.slugify(text)
+  local dir = M.dir(bot) .. "/docs/plans"
+  local existing = {}
+  for _, e in ipairs(core.scandir(dir) or {}) do existing[e.name] = true end
+  local slug, n = base, 1
+  while existing[slug .. ".md"] or core.stat(dir .. "/" .. slug .. ".md") do
+    n = n + 1
+    slug = base .. "-" .. n
+  end
+  return slug
+end
+
+function M.read_plan(bot, slug)
+  check_plan_slug(slug)
+  check_plan_links(bot, slug)
+  local rel = "docs/plans/" .. slug .. ".md"
+  local full = M.dir(bot) .. "/" .. rel
+  if not core.stat(full) then
+    return { slug = slug, path = rel, title = M.plan_title("", slug), text = "", exists = false }
+  end
+  local text = util.utf8(util.read_file(full, MAX_FILE) or error("cannot use " .. rel .. " (not a file, or too large)", 0))
+  return { slug = slug, path = rel, title = M.plan_title(text, slug), text = text, exists = true }
+end
+
+function M.save_plan(bot, slug, text)
+  check_plan_slug(slug)
+  if type(text) ~= "string" then error("plan content must be text", 0) end
+  local utf8_text = util.utf8(text)
+  if #utf8_text > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
+  assert(core.mkdir(M.dir(bot)))
+  check_plan_links(bot, slug)
+  local rel = "docs/plans/" .. slug .. ".md"
+  save(bot, rel, utf8_text)
+  return { slug = slug, path = rel, title = M.plan_title(utf8_text, slug) }
+end
+
+function M.remove_plan(bot, slug)
+  check_plan_slug(slug)
+  check_plan_links(bot, slug)
+  local full = M.file(bot, "docs/plans/" .. slug .. ".md")
+  assert(os.remove(full))
+  return true
+end
+
 -- Name and description of each skill: skills/<name>.md or skills/<name>/SKILL.md.
 local function skills(bot, prefix)
   prefix = prefix or "@me/"
@@ -203,7 +318,7 @@ function M.prompt(bot)
     soul:match("%S") and (util.cut(soul, M.max_text)) or "(empty)",
     "",
     "Your own directory is @me/ in the file tools. Read there when it helps; you do not need to ask:",
-    "- @me/docs/: documents you keep (decisions, plans, reports). Write them with write_own_file when the user asks for one or the work will need it later.",
+    "- @me/docs/: documents you keep (decisions, plans, reports). Write them with write_own_file when the user asks for one or the work will need it later. Use save_plan for structured plans you want shown on the canvas.",
     "- @me/history/: old notes moved out of your memory. Search it when the user refers to something you do not remember.",
     "- @me/skills/: instructions for kinds of work, approved by the user. Read the one that fits before you start:",
     #known > 0 and table.concat(known, "\n") or "  (no skills yet)",
@@ -356,6 +471,28 @@ tools.register({
     end
     save(ctx.bot, path, new)
     return "saved @me/" .. path
+  end,
+})
+
+tools.register({
+  name = "save_plan", bot = true,
+  description = "Creates or updates a structured Markdown plan in @me/docs/plans/<slug>.md so it can be viewed and edited as a floating plan on the canvas. Use # Title and clear ## section headings.",
+  parameters = {
+    slug = { type = "string", description = "Short kebab-case name, e.g. \"oauth-login\"" },
+    content = { type = "string", description = "Full Markdown content of the plan" },
+  },
+  required = { "slug", "content" },
+  run = function(a, ctx)
+    if not ctx.bot then error("save_plan is only available to bots", 0) end
+    if type(a.slug) ~= "string" or not a.slug:match("[a-zA-Z0-9]") then
+      error("invalid plan slug: provide a non-empty kebab-case name", 0)
+    end
+    local slug = M.slugify(a.slug)
+    if slug == "" then error("invalid plan slug", 0) end
+    local text = util.utf8(a.content)
+    if #text > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
+    M.save_plan(ctx.bot, slug, text)
+    return "saved plan @me/docs/plans/" .. slug .. ".md"
   end,
 })
 

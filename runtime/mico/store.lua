@@ -238,7 +238,7 @@ function M.unplace_project(project, workspace)
 end
 
 -- A bot lives in one workspace. dir names the directory with its soul and memory; see bots.lua.
-function M.bots() return conn():query("SELECT id, workspace_id, name, model FROM bots ORDER BY id") end
+function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model FROM bots ORDER BY id") end
 function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model FROM bots WHERE id = ?", id)[1] end
 function M.bot_dir_used(dir) return conn():query("SELECT 1 FROM bots WHERE dir = ?", dir)[1] ~= nil end
 function M.create_bot(workspace, name, dir)

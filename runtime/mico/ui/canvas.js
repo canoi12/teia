@@ -1,7 +1,10 @@
 // The canvas: pans, zooms, and moves or resizes what is on it. What things mean is up to app.js.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Chat } from "./chat.js";
-import { CHAT, HEAD, isBoard } from "./layout.js";
+import { CHAT, DOC, HEAD, PLAN, isBoard } from "./layout.js";
+import { BotDocWindow, MemoryIcon, PlanIcon, PlanWindow, SoulIcon } from "./plan.js";
+import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
+export { PlanIcon };
 
 const STATES = ["succeeded", "running", "queued", "failed"];
 export const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
@@ -135,10 +138,82 @@ function WorktreeCard({ node, z, act }) {
   </div>`;
 }
 
-function BotHead({ node, z, activity, selected, act }) {
+function ArtifactCard({ node, z, act }) {
+  const icon = node.artKind === "soul"
+    ? html`<${SoulIcon} />`
+    : node.artKind === "memory"
+      ? html`<${MemoryIcon} />`
+      : html`<${PlanIcon} />`;
+  const sub = node.artKind === "soul"
+    ? (node.filled ? "Bot identity" : "Empty")
+    : node.artKind === "memory"
+      ? (node.filled ? "Persistent notes" : "Empty")
+      : `docs/plans/${node.slug}.md`;
+  const open = () => {
+    if (node.artKind === "plan") act.openPlan(node.botId, node.slug, node.label);
+    else act.openDoc(node.botId, node.artKind);
+  };
+  return html`<button type="button"
+      class=${"node artifact-card art-" + node.artKind + (node.isOpen ? " open" : "")}
+      style=${box(node, z)} title=${node.label} onClick=${open}>
+    <span class="artifact-icon">${icon}</span>
+    <span class="artifact-meta">
+      <span class="artifact-label">${node.label}</span>
+      <span class="artifact-sub">${sub}</span>
+    </span>
+    ${(node.filled || node.isOpen) && html`<span class=${"artifact-dot" + (node.isOpen ? " open" : " filled")} aria-hidden="true" />`}
+  </button>`;
+}
+
+function BotHead({ node, z, activity, selected, planning, onPlanToggle, defaults, catalog, refreshModels, act }) {
   const count = node.projectsCount || 0;
   const sub = `${node.model ? shortModel(node.model) : "bot"} · ${count} project${count === 1 ? "" : "s"}`;
-  return html`<div class=${"head bot-head" + (selected ? " selected" : "") + (node.min ? " min" : "")} data-key=${node.key} style=${{ ...box(node, z), height: HEAD + "px" }}>
+  const [goal, setGoal] = useState("");
+  const [planAgent, setPlanAgent] = useState("");
+  const [planModel, setPlanModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const popRef = useRef();
+  const inputRef = useRef();
+  const toggleRef = useRef();
+  const agentModels = useAgentModels(planAgent);
+  const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
+
+  useEffect(() => {
+    if (!planning) return;
+    setProblem("");
+    requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
+    const onDown = e => {
+      if (popRef.current && popRef.current.contains(e.target)) return;
+      if (toggleRef.current && toggleRef.current.contains(e.target)) return;
+      onPlanToggle(false);
+    };
+    addEventListener("pointerdown", onDown, true);
+    return () => removeEventListener("pointerdown", onDown, true);
+  }, [planning]);
+
+  const submit = async e => {
+    if (e) e.preventDefault();
+    const text = goal.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      const opts = {};
+      if (planAgent) opts.engine = planAgent;
+      if (planModel) opts.model = planModel;
+      await act.createPlan(node.id, text, opts);
+      setGoal("");
+      onPlanToggle(false);
+    } catch (err) {
+      setProblem(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return html`<div class=${"head bot-head" + (selected ? " selected" : "") + (node.min ? " min" : "")} data-key=${node.key}
+      style=${{ ...box(node, planning ? Math.max(z, 900) : z), height: HEAD + "px" }}>
     <${BotAvatar} name=${node.name} id=${node.id} />
     <div class="head-meta">
       <div class="head-title"><${Dot} activity=${node.min && activity} /><b title=${node.name}>${node.name}</b></div>
@@ -146,9 +221,44 @@ function BotHead({ node, z, activity, selected, act }) {
     </div>
     <div class="head-actions">
       <${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>
+      <span ref=${toggleRef}><${Icon} cls="head-btn" active=${planning} label="Create a plan"
+        onClick=${() => { if (!planning) act.raise(node.key); onPlanToggle(!planning); }}><${PlanIcon} /></${Icon}></span>
       <${Icon} cls="head-btn" active=${selected} label="Bot settings & soul" onClick=${() => act.select(node.key)}><${SlidersIcon} /></${Icon}>
       <${Icon} cls="head-btn" label=${node.min ? "Expand the bot" : "Minimize the bot"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
     </div>
+    ${planning && html`<form class="plan-popover" ref=${popRef} onSubmit=${submit}
+        onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onPlanToggle(false); } }}>
+      <div class="plan-popover-head">
+        <strong>Create plan</strong>
+        <small>${node.name}</small>
+      </div>
+      <textarea ref=${inputRef} rows="3" placeholder="What do you want to plan?" value=${goal}
+        onInput=${e => { setProblem(""); setGoal(e.currentTarget.value); }}
+        onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} />
+      <div class="plan-popover-controls">
+        <${AgentSelect} value=${planAgent} agents=${acpAgents} directAcp=${true} down=${true}
+          onSelect=${a => { setPlanAgent(a); setPlanModel(""); setProblem(""); }} />
+        ${!planAgent
+          ? html`<${ModelPicker} key="mico" value=${planModel}
+              placeholder=${node.model || (defaults && defaults.model) || "provider/model"}
+              models=${catalog && catalog.models} loading=${catalog && catalog.loading}
+              onRefresh=${refreshModels} down=${true} label="mico model" defaultLabel="Use default"
+              onSelect=${m => { setPlanModel(m); setProblem(""); }} />`
+          : html`<${ModelPicker} key=${planAgent} value=${planModel}
+              placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
+              models=${agentModels.entry && agentModels.entry.models}
+              providers=${agentModels.entry && agentModels.entry.providers}
+              loading=${agentModels.loading} error=${agentModels.error}
+              listable=${agentModels.entry ? agentModels.entry.listable : true}
+              onRefresh=${agentModels.refresh} down=${true} label=${planAgent + " model"} defaultLabel="Agent default"
+              onSelect=${m => { setPlanModel(m); setProblem(""); }} />`}
+      </div>
+      ${problem && html`<div class="plan-popover-err">${problem}</div>`}
+      <div class="plan-popover-foot">
+        <button type="button" onClick=${() => onPlanToggle(false)}>Cancel</button>
+        <button type="submit" class="plan-create-btn" disabled=${busy || !goal.trim()}>${busy ? "Starting..." : "Create"}</button>
+      </div>
+    </form>`}
     <div class="port" data-port=${node.key} title="Drag to a project to connect it"></div>
   </div>`;
 }
@@ -207,10 +317,10 @@ function Card({ node, z, now, selected, act }) {
 }
 
 // Lines meet boards at the title, worktrees at center, and chats near the top bar.
-const exit = n => ({ x: n.x + n.w, y: n.y + (isBoard(n) ? HEAD / 2 : n.kind === "wt" ? n.h / 2 : Math.min(n.h / 2, 60)) });
+const exit = n => ({ x: n.x + n.w, y: n.y + (isBoard(n) ? HEAD / 2 : n.kind === "wt" || n.kind === "artifact" ? n.h / 2 : Math.min(n.h / 2, 60)) });
 function curve({ a, b }) {
   const { x: x1, y: y1 } = exit(a), x2 = b.x;
-  const y2 = b.y + (isBoard(b) ? HEAD / 2 : b.kind === "chat" ? Math.min(b.h / 2, 34) : b.h / 2);
+  const y2 = b.y + (isBoard(b) ? HEAD / 2 : b.kind === "chat" || b.kind === "plan" || b.kind === "doc" ? Math.min(b.h / 2, 34) : b.h / 2);
   const mid = (x1 + x2) / 2;
   return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
 }
@@ -221,14 +331,14 @@ export function zoomAt(c, factor, px, py) {
   return { x: px - (px - c.x) * z / c.z, y: py - (py - c.y) * z / c.z, z };
 }
 
-export function Canvas({ view, nodes, links, now, selected, order, chats, workspace, active, defaults, catalog, refreshModels, camera, setCamera, act }) {
+export function Canvas({ view, nodes, links, now, selected, order, chats, plans = {}, docs = {}, planPopoverBot, setPlanPopoverBot, workspace, active, defaults, catalog, refreshModels, camera, setCamera, act }) {
   const latest = useRef();
   const [wire, setWire] = useState(null); // a connection being dragged: { from, x, y, over }
   latest.current = { nodes, camera, act };
   useEffect(() => {
     // Not a passive listener: the wheel zooms the canvas instead of scrolling the page. Text scrolls.
     const wheel = e => {
-      if (!e.ctrlKey && e.target.closest(".log, textarea, .popover")) return;
+      if (!e.ctrlKey && e.target.closest(".log, textarea, .popover, .plan-body, .plan-popover, .selection-pill, .revise-pill")) return;
       e.preventDefault();
       const r = view.current.getBoundingClientRect();
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
@@ -260,7 +370,7 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
   };
 
   const down = e => {
-    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a")) return;
+    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .selection-pill, .revise-pill")) return;
     const port = e.target.closest("[data-port]");
     if (port) return connect(e, port.dataset.port);
     const grip = e.target.closest("[data-resize]"), handle = e.target.closest("[data-key]");
@@ -276,8 +386,9 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
       if (!moved && node && !grip) latest.current.act.pin(node);
       moved = true;
       const { act, camera: c } = latest.current;
-      const size = v => Math.min(CHAT.max, v);
-      if (grip) act.change({ [key]: { w: size(Math.max(CHAT.minW, node.w + dx / c.z)), h: size(Math.max(CHAT.minH, node.h + dy / c.z)) } }, false);
+      const limits = node && node.kind === "plan" ? PLAN : node && node.kind === "doc" ? DOC : CHAT;
+      const size = v => Math.min(limits.max, v);
+      if (grip) act.change({ [key]: { w: size(Math.max(limits.minW, node.w + dx / c.z)), h: size(Math.max(limits.minH, node.h + dy / c.z)) } }, false);
       else if (node) act.change({ [key]: { x: node.rx + dx / c.z, y: node.ry + dy / c.z } }, false);
       else setCamera({ ...camera, x: camera.x + dx, y: camera.y + dy });
     };
@@ -319,13 +430,24 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
             activity=${summary(active.filter(a => !a.bot && a.project === n.id))} />`
         : n.kind === "bot"
         ? html`<${BotHead} key=${n.key} node=${n} z=${z(n.key)} act=${act} selected=${n.key === selected}
+            planning=${planPopoverBot === n.id} onPlanToggle=${on => setPlanPopoverBot && setPlanPopoverBot(on ? n.id : null)}
+            defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
             activity=${summary(active.filter(a => a.bot === n.id))} />`
+        : n.kind === "artifact"
+        ? html`<${ArtifactCard} key=${n.key} node=${n} z=${z(n.key)} act=${act} />`
         : n.kind === "wt"
         ? html`<${WorktreeCard} key=${n.key} node=${n} z=${z(n.key)} act=${act} />`
         : n.kind === "chat"
         ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} focused=${topOrder > 0 && order[n.key] === topOrder} workspace=${workspace} chat=${chats[n.key]}
             defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act}
             activity=${(active.find(a => "chat:" + a.chat === n.key) || {}).activity} />`
+        : n.kind === "plan"
+        ? html`<${PlanWindow} key=${n.key} node=${n} z=${z(n.key)} focused=${topOrder > 0 && order[n.key] === topOrder}
+            plan=${plans[n.key]} botModel=${(nodes.find(b => b.key === n.board) || {}).model}
+            defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`
+        : n.kind === "doc"
+        ? html`<${BotDocWindow} key=${n.key} node=${n} z=${z(n.key)} focused=${topOrder > 0 && order[n.key] === topOrder}
+            doc=${docs[n.key]} act=${act} />`
         : html`<${Card} key=${n.key} node=${n} z=${z(n.key)} now=${now} selected=${n.key === selected} act=${act} />`)}
     </div>
   </div>`;

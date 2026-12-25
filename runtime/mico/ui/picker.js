@@ -102,7 +102,7 @@ export function useAgentModels(agent) {
   return { entry: null, loading: true, error: "", refresh };
 }
 
-export function AgentSelect({ value, agents, directAcp, locked, onSelect }) {
+export function AgentSelect({ value, agents, directAcp, locked, down, onSelect }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
 
@@ -137,7 +137,7 @@ export function AgentSelect({ value, agents, directAcp, locked, onSelect }) {
       ${isAcp && html`<span class="acp-tag">ACP</span>`}
       <${ChevronIcon} />
     </button>
-    ${open && html`<div class="popover popover-narrow" role="dialog" aria-label="Choose agent">
+    ${open && html`<div class=${"popover popover-narrow" + (down ? " down" : "")} role="dialog" aria-label="Choose agent">
       <div class="popover-list">
         <button type="button" class=${"popover-item agent-item" + (!value ? " active" : "")}
           title="mico — Orchestrator (auto-delegates)" onClick=${() => choose("")}>

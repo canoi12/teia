@@ -95,6 +95,13 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
     ${projects.map(p => html`<label key=${p.id} class="check" title=${p.path}><input type="checkbox" checked=${bot.projects.includes(p.id)}
       onChange=${e => act.connect(bot.id, p.id, e.currentTarget.checked)} />${nameOf(p.path)}</label>`)}
     ${!projects.length && html`<p>This workspace has no projects yet.</p>`}
+    <h3>plans</h3>
+    ${(was.plans || bot.plans || []).map(p => html`<div key=${p.slug} class="bot-plan-row">
+      <button type="button" class="link bot-plan-open" title=${p.path}
+        onClick=${() => act.openPlan(bot.id, p.slug, p.title)}>${p.title || p.slug}</button>
+      <button type="button" class="bot-plan-btn" onClick=${() => act.openPlan(bot.id, p.slug, p.title)}>Open on canvas</button>
+    </div>`)}
+    ${!(was.plans || bot.plans || []).length && html`<p>No plans yet. Use Create a plan on the bot header.</p>`}
     <h3>files</h3><pre>${was.dir}</pre>
     ${was.files.map(f => html`<${File} key=${f.path} path=${path} file=${f} />`)}
     ${!was.files.length && html`<p>Documents, skills and old notes of the bot show up here.</p>`}

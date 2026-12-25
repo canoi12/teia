@@ -1,0 +1,233 @@
+-- Coding tools: direct file edits, writes, and shell commands with approval.
+local core = require("mico.core")
+local diff = require("mico.diff")
+local exec = require("mico.exec")
+local files = require("mico.files")
+local tools = require("mico.tools")
+local util = require("mico.util")
+
+local MAX_FILE, MAX_OUT = 1024 * 1024, 24000
+local OWN_MSG = "use write_own_file, save_plan or update_memory for your own directory"
+
+local function join(dir, name) return dir == "/" and ("/" .. name) or (dir .. "/" .. name) end
+
+local function is_link(dir, name)
+  for _, e in ipairs(core.scandir(dir) or {}) do
+    if e.name == name then return e.type == "link" end
+  end
+  return false
+end
+
+local function check_no_symlinks(cur, ctx)
+  local roots = {}
+  if ctx.roots then
+    for _, r in ipairs(ctx.roots()) do
+      local rr = core.realpath(r.path)
+      if rr then roots[rr] = true end
+    end
+    local hr = ctx.home and core.realpath(ctx.home)
+    if hr then roots[hr] = true end
+  else
+    local cr = core.realpath(ctx.cwd)
+    if cr then roots[cr] = true end
+  end
+  local p = cur
+  while p and p ~= "/" do
+    local pr = core.realpath(p)
+    if pr and roots[pr] then break end
+    local pd, pn = p:match("^(.*)/([^/]+)$")
+    if not pn or pd == "" then break end
+    if pn ~= "." and pn ~= ".." then
+      local pdr = core.realpath(pd)
+      if pdr and is_link(pdr, pn) then error("cannot write through a symlink", 0) end
+    end
+    p = pd
+  end
+end
+
+local function resolve_write_target(path, ctx)
+  if path == "" or path:sub(-1) == "/" then error("invalid file path", 0) end
+  local abs = files.absolute(path, ctx):gsub("//+", "/")
+  local dir, name = abs:match("^(.*)/([^/]+)$")
+  if not name or name == "" or name == "." or name == ".." then error("invalid file path", 0) end
+  if dir == "" then dir = "/" end
+
+  local cur, missing = dir, {}
+  while not core.stat(cur) do
+    local p, seg = cur:match("^(.*)/([^/]+)$")
+    if not seg or seg == "" or seg == "." or seg == ".." then error("invalid file path", 0) end
+    missing[#missing + 1] = seg
+    cur = (p and p ~= "") and p or "/"
+  end
+  local cst = core.stat(cur)
+  if not cst or cst.type ~= "dir" then error(cur .. " is not a directory", 0) end
+
+  check_no_symlinks(cur, ctx)
+  local base_real = files.resolve(cur, ctx, "Write")
+  if #missing == 0 and is_link(base_real, name) then error("cannot write through a symlink", 0) end
+
+  local full = base_real
+  for i = #missing, 1, -1 do full = join(full, missing[i]) end
+  full = join(full, name)
+
+  if #missing == 0 and core.stat(abs) then
+    local real = files.resolve(path, ctx, "Write")
+    if real ~= full then error("cannot write through a symlink", 0) end
+  end
+  if files.own(base_real, ctx) or files.own(full, ctx) then error(OWN_MSG, 0) end
+  return full, missing
+end
+
+local function replace_literal(text, old, new, all, path)
+  local parts, pos, n = {}, 1, 0
+  while true do
+    local s, e = text:find(old, pos, true)
+    if not s then break end
+    n = n + 1
+    parts[#parts + 1] = text:sub(pos, s - 1)
+    parts[#parts + 1] = new
+    pos = e + 1
+  end
+  if n == 0 then error("old_text not found in " .. path, 0) end
+  if n > 1 and not all then
+    error(("old_text appears %d times; provide more surrounding context or set replace_all = true"):format(n), 0)
+  end
+  parts[#parts + 1] = text:sub(pos)
+  return table.concat(parts), n
+end
+
+local function cap_text(s, limit)
+  s = util.utf8(s or "")
+  local c, cut = util.cut(s, limit)
+  return cut and (c .. "\n... (truncated)") or c
+end
+
+tools.register({
+  name = "edit_file",
+  description = "Replaces exact literal text in an existing file. Asks approval with a diff preview.",
+  parameters = {
+    path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
+    old_text = { type = "string", description = "Exact literal text to find and replace" },
+    new_text = { type = "string", description = "Replacement text" },
+    replace_all = { type = "boolean", description = "Replace every occurrence instead of requiring a unique match" },
+  },
+  required = { "path", "old_text", "new_text" },
+  run = function(a, ctx)
+    if a.old_text == "" then error("old_text cannot be empty", 0) end
+    if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
+    local full = files.resolve(a.path, ctx, "Edit")
+    if files.own(full, ctx) then error(OWN_MSG, 0) end
+
+    local st, err = core.stat(full)
+    if not st then error(err, 0) end
+    if st.type ~= "file" then error(a.path .. " is not a regular file", 0) end
+    if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
+    local old_content = util.read_file(full, MAX_FILE)
+    if not old_content then error("cannot read " .. a.path, 0) end
+
+    local new_content, n = replace_literal(old_content, a.old_text, a.new_text, a.replace_all, a.path)
+    if #new_content > MAX_FILE then error(("edited file too large (%d bytes, max %d)"):format(#new_content, MAX_FILE), 0) end
+
+    local preview = diff.unified(old_content, new_content, a.path, { max_bytes = 3500 })
+    if not ctx.approve("Edit " .. full .. "?\n" .. preview, "edit") then
+      error("the user did not authorize the edit", 0)
+    end
+    if ctx.turn.cancelled then error("cancelled", 0) end
+    if util.read_file(full, MAX_FILE) ~= old_content then
+      error(a.path .. " changed while waiting for approval", 0)
+    end
+    util.write_file(full, new_content)
+    return ("edited %s (%d replacement%s)\n%s"):format(a.path, n, n == 1 and "" or "s", preview)
+  end,
+})
+
+tools.register({
+  name = "write_file",
+  description = "Creates or overwrites a file. Asks approval with a preview or diff.",
+  parameters = {
+    path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
+    content = { type = "string", description = "Full file content to write" },
+  },
+  required = { "path", "content" },
+  run = function(a, ctx)
+    if #a.content > MAX_FILE then error(("content too large (%d bytes, max %d)"):format(#a.content, MAX_FILE), 0) end
+    local full, missing = resolve_write_target(a.path, ctx)
+
+    local st = core.stat(full)
+    local exists, old_content, preview = st ~= nil, nil, nil
+    if exists then
+      if st.type ~= "file" then error(a.path .. " is not a regular file", 0) end
+      if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
+      old_content = util.read_file(full, MAX_FILE)
+      if not old_content then error("cannot read " .. a.path, 0) end
+      preview = diff.unified(old_content, a.content, a.path, { max_bytes = 3500 })
+      if preview == "" then preview = "(no changes)" end
+    else
+      preview = cap_text(a.content, 2000)
+    end
+
+    if not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, "edit") then
+      error("the user did not authorize the write", 0)
+    end
+    if ctx.turn.cancelled then error("cancelled", 0) end
+
+    if exists then
+      if util.read_file(full, MAX_FILE) ~= old_content then
+        error(a.path .. " changed while waiting for approval", 0)
+      end
+    elseif core.stat(full) then
+      error(a.path .. " was created while waiting for approval", 0)
+    end
+
+    local parent, name = full:match("^(.*)/([^/]+)$")
+    if #missing > 0 and parent and parent ~= "" then assert(core.mkdir(parent)) end
+    if parent and is_link(parent, name) then error("cannot write through a symlink", 0) end
+    util.write_file(full, a.content)
+    return ("%s %s (%d bytes)"):format(exists and "overwrote" or "created", a.path, #a.content)
+  end,
+})
+
+tools.register({
+  name = "run_command",
+  description = "Runs a shell command in the project directory after user approval.",
+  parameters = {
+    command = { type = "string", description = "Shell command to execute" },
+    cwd = { type = "string", description = "Working directory (default: project root)" },
+    timeout = { type = "number", description = "Timeout in seconds (default 60, max 300)" },
+  },
+  required = { "command" },
+  run = function(a, ctx)
+    if not a.command:match("%S") then error("command cannot be empty", 0) end
+    local timeout = a.timeout or 60
+    if timeout ~= timeout or timeout <= 0 then error("timeout must be positive", 0) end
+    if timeout > 300 then timeout = 300 end
+
+    local dir = files.resolve(a.cwd or ".", ctx, "Run command in")
+    if files.own(dir, ctx) then error("commands cannot run in your own directory", 0) end
+    local st = core.stat(dir)
+    if not st or st.type ~= "dir" then error((a.cwd or ".") .. " is not a directory", 0) end
+
+    if not ctx.approve(("Run command in %s?\n%s"):format(dir, a.command), "cmd") then
+      error("the user did not authorize the command", 0)
+    end
+    if ctx.turn.cancelled then error("cancelled", 0) end
+
+    local argv = os.getenv("OS") == "Windows_NT" and { "cmd.exe", "/C", a.command } or { "/bin/sh", "-c", a.command }
+    local r = exec(argv, { cwd = dir, timeout = timeout, max_output = 256 * 1024, turn = ctx.turn })
+    if ctx.turn.cancelled then error("cancelled", 0) end
+    if r.error then error(r.error, 0) end
+
+    local head = r.reason and ("stopped: " .. r.reason)
+      or (r.signal and r.signal ~= 0) and ("signal " .. r.signal)
+      or ("exit " .. (r.code or 0))
+    local out, err = r.stdout or "", r.stderr or ""
+    if out ~= "" and err ~= "" then
+      return head .. "\n" .. cap_text(out, MAX_OUT / 2) .. "\n[stderr]\n" .. cap_text(err, MAX_OUT / 2)
+    elseif out ~= "" then
+      return head .. "\n" .. cap_text(out, MAX_OUT)
+    elseif err ~= "" then
+      return head .. "\n[stderr]\n" .. cap_text(err, MAX_OUT)
+    end
+    return head .. "\n(no output)"
+  end,
+})
