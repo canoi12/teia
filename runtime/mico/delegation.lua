@@ -8,7 +8,7 @@ local worker = require("mico.worker")
 local M = {}
 
 local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string",
-  continue_task = "number", timeout = "number", idle_timeout = "number" }
+  continue_task = "number", timeout = "number", idle_timeout = "number", acp = "boolean" }
 
 -- An earlier task, by id. A bot only knows its own.
 function M.task(id, ctx)

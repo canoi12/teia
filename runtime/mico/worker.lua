@@ -44,8 +44,15 @@ local META = { name = true, enabled = true }
 local function build_profile(name, conf)
   assert(type(name) == "string" and name ~= "", "invalid agent name")
   local profile = { defaults = {} }
+  if type(conf.defaults) == "table" then
+    for dk, dv in pairs(conf.defaults) do profile.defaults[dk] = dv end
+  end
   for k, v in pairs(conf) do
-    if PROFILE[k] then profile[k] = v elseif not META[k] then profile.defaults[k] = v end
+    if PROFILE[k] then
+      profile[k] = v
+    elseif not META[k] and not (k == "defaults" and type(v) == "table") then
+      profile.defaults[k] = v
+    end
   end
   if type(profile.command) ~= "function" then
     error(('agent %s: define command(opts) or, for example, base = "claude"'):format(name), 0)
@@ -261,11 +268,238 @@ local function launch(w)
   w.proc = proc
 end
 
+local READ_ONLY_KINDS = { read = true, search = true, fetch = true, think = true }
+
+local function map_acp_kind(kind)
+  if kind == "edit" or kind == "delete" or kind == "move" then return "edit" end
+  if kind == "execute" or kind == "cmd" then return "cmd" end
+  if kind == "read" or kind == "search" or kind == "fetch" or kind == "think" then return "read" end
+  return "tool"
+end
+
+local function map_acp_status(status)
+  if status == "completed" then return "done" end
+  if status == "failed" or status == "error" then return "error" end
+  return "running"
+end
+
+local function acp_tool_detail(input, title)
+  if type(input) == "table" then
+    for _, k in ipairs({ "file_path", "path", "filePath", "command", "cmd", "pattern", "query" }) do
+      if type(input[k]) == "string" and input[k] ~= "" then return input[k] end
+    end
+  elseif type(input) == "string" and input ~= "" then
+    return input
+  end
+  if type(title) == "string" and title ~= "" then return title end
+  return nil
+end
+
+local function acp_tool_output(output, content)
+  if output ~= nil and output ~= core.null then return output end
+  if type(content) == "table" and #content > 0 then
+    local parts = {}
+    for _, block in ipairs(content) do
+      if type(block) == "table" then
+        if block.type == "content" and type(block.content) == "table" and type(block.content.text) == "string" then
+          parts[#parts + 1] = block.content.text
+        elseif block.type == "text" and type(block.text) == "string" then
+          parts[#parts + 1] = block.text
+        elseif block.type == "diff" and type(block.path) == "string" then
+          parts[#parts + 1] = "diff: " .. block.path
+        end
+      end
+    end
+    return #parts > 0 and table.concat(parts, "\n") or content
+  end
+  if type(content) == "string" and content ~= "" then return content end
+  return nil
+end
+
+local function extract_session_model(res)
+  if type(res) ~= "table" then return nil end
+  if type(res.models) == "table" and type(res.models.currentModelId) == "string" and res.models.currentModelId ~= "" then
+    return res.models.currentModelId
+  end
+  if type(res.model) == "string" and res.model ~= "" then return res.model end
+  if type(res.modelId) == "string" and res.modelId ~= "" then return res.modelId end
+  return nil
+end
+
+local function launch_acp(w)
+  -- Lazy require: acp.lua requires mico.worker at load time.
+  local acp = require("mico.acp")
+  local Turn = require("mico.turn")
+  local opts = w.opts
+  local result, chunks = {}, {}
+  w.started = core.hrtime()
+  w.heard = w.started
+  w.turn = Turn.new()
+
+  local finished, stop_reason = false, nil
+  if opts.timeout then
+    core.timer(opts.timeout * 1000, function()
+      if finished or w.result or w.turn.cancelled then return end
+      stop_reason = "timeout"
+      w.turn:cancel()
+    end)
+  end
+  if opts.idle_timeout then
+    local idle_ms = opts.idle_timeout * 1000
+    local function arm_idle()
+      if finished or w.result or w.turn.cancelled then return end
+      local elapsed = core.hrtime() - w.heard
+      if elapsed >= idle_ms then
+        stop_reason = "idle_timeout"
+        w.turn:cancel()
+        return
+      end
+      core.timer(math.max(1, idle_ms - elapsed), arm_idle)
+    end
+    core.timer(idle_ms, arm_idle)
+  end
+
+  local function emit_acp(ev)
+    local stored = {
+      id = ev.id ~= nil and clean_str(tostring(ev.id)) or nil,
+      kind = ev.kind,
+      title = clean_str(ev.title),
+      detail = clean_str(ev.detail),
+      input = clean_body(ev.input),
+      output = clean_body(ev.output),
+      append = ev.append or nil,
+      status = ev.status,
+    }
+    record_activity(w, stored)
+    local line = core.json_encode({ acp_activity = stored })
+    if line then
+      store.event(w.id, "stdout", line)
+      if opts.on_line then
+        local ok_l, err_l = pcall(opts.on_line, line)
+        if not ok_l then io.stderr:write("mico: on_line: ", tostring(err_l), "\n") end
+      end
+    end
+  end
+
+  local function run_acp()
+    local client, err = acp.acquire(w.agent, opts.cwd)
+    if not client then return nil, err or "failed to acquire ACP client" end
+    if w.turn.cancelled then return nil, "cancelled" end
+
+    local sid, session_res
+    if opts.session and client.capabilities and client.capabilities.loadSession then
+      local lres = client:load_session(opts.session, opts.cwd)
+      if lres then
+        sid = opts.session
+        session_res = type(lres) == "table" and lres or {}
+      end
+    end
+    if not sid then
+      local new_sid, new_res = client:new_session(opts.cwd)
+      if not new_sid then return nil, new_res end
+      sid, session_res = new_sid, new_res
+    end
+    result.session_id = sid
+
+    local session_model = extract_session_model(session_res)
+    local model_applied = false
+    if opts.model then
+      if w.turn.cancelled then return nil, "cancelled" end
+      local ok_m, merr = client:set_model(sid, opts.model)
+      if ok_m then
+        model_applied = true
+      elseif merr and not merr:lower():find("method not found", 1, true) then
+        return nil, merr
+      end
+    end
+    if not model_applied and session_model and session_model ~= w.seen_model then
+      w.seen_model = session_model
+      result.model = session_model
+      store.set_task_model(w.id, session_model)
+    end
+
+    if w.turn.cancelled then return nil, "cancelled" end
+    return client:prompt(sid, opts.prompt, {
+      turn = w.turn,
+      on_text = function(s)
+        w.heard = core.hrtime()
+        chunks[#chunks + 1] = s
+        emit_acp({ id = "acp-response", kind = "text", title = "response", detail = s, input = s, append = true, status = "done" })
+      end,
+      on_thought = function()
+        w.heard = core.hrtime()
+      end,
+      on_tool = function(ev)
+        w.heard = core.hrtime()
+        emit_acp({
+          id = ev.id,
+          kind = map_acp_kind(ev.kind),
+          title = ev.title,
+          detail = acp_tool_detail(ev.input, ev.title),
+          input = ev.input,
+          output = acp_tool_output(ev.output, ev.content),
+          status = map_acp_status(ev.status),
+        })
+      end,
+      on_permission = function(params)
+        w.heard = core.hrtime()
+        if opts.mode == "edit" then return true end
+        local tc = type(params) == "table" and type(params.toolCall) == "table" and params.toolCall or nil
+        local kind = (tc and tc.kind) or (type(params) == "table" and params.kind) or nil
+        return READ_ONLY_KINDS[kind] == true
+      end,
+    })
+  end
+
+  future.go(function()
+    local res, err = run_acp()
+    finished = true
+    running = running - 1
+    if res then
+      result.text = res.text or table.concat(chunks)
+      if type(res.usage) == "table" then
+        local u = res.usage
+        local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
+        local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
+        if tin or tout then
+          result.usage = { input = tin or 0, output = tout or 0 }
+        end
+      end
+    elseif #chunks > 0 then
+      result.text = table.concat(chunks)
+    end
+    if stop_reason then
+      result.status = stop_reason
+      result.error = "stopped by mico: " .. stop_reason
+    elseif w.turn.cancelled or err == "cancelled" or (res and res.stop_reason == "cancelled") then
+      result.status = "cancelled"
+      result.error = w.why or "cancelled"
+    elseif not res then
+      result.status = "failed"
+      result.error = tostring(err or "ACP prompt failed")
+    else
+      result.status = "succeeded"
+    end
+    finish(w, result)
+    pump()
+  end):on_done(function(f)
+    finished = true
+    if not f.value[1] then
+      running = running - 1
+      if not w.result then
+        finish(w, { status = "failed", error = tostring(f.value[2]) })
+      end
+      pump()
+    end
+  end)
+end
+
 local function start(w)
   running = running + 1
   w.status = "running"
   store.start_task(w.id)
-  if w.opts.mode ~= "edit" then return launch(w) end
+  local run = w.opts.acp and launch_acp or launch
+  if w.opts.mode ~= "edit" then return run(w) end
   future.go(function()
     local before = changes.snapshot(w.opts.cwd)
     if w.result then -- cancelled meanwhile
@@ -273,7 +507,7 @@ local function start(w)
       running = running - 1
     else
       w.before = before
-      launch(w)
+      run(w)
     end
     pump()
   end):on_done(function(f)
@@ -304,6 +538,16 @@ function M.validate(agent, opts)
   if o.timeout == nil then o.timeout = 1800 end -- `false` disables it
   if o.idle_timeout == nil then o.idle_timeout = 600 end
   if o.quiet == nil then o.quiet = M.QUIET end -- only a warning
+  if o.acp ~= nil and type(o.acp) ~= "boolean" then error("acp must be a boolean", 0) end
+  if o.acp == true then
+    if type(profile.acp) ~= "table" or type(profile.acp[1]) ~= "string" or profile.acp[1] == "" then
+      error("agent " .. agent .. " does not support ACP", 0)
+    end
+    if o.max_cost_usd then
+      error(agent .. " over ACP has no cost limit (max_cost_usd)", 0)
+    end
+    return o, profile, nil
+  end
   return o, profile, profile.command(o)
 end
 
@@ -328,13 +572,20 @@ end
 
 function M.replay_activity(agent_name, lines)
   local profile = profiles[agent_name]
-  if not profile or not profile.on_line then return nil end
   local fake = { activity = {}, activity_by_id = {} }
   local r = {}
   local function emit(ev) record_activity(fake, ev) end
+  local has_acp = false
   for _, line in ipairs(lines or {}) do
-    pcall(profile.on_line, line, r, emit)
+    local ev = type(line) == "string" and line:sub(1, 1) == "{" and core.json_decode(line)
+    if type(ev) == "table" and type(ev.acp_activity) == "table" then
+      has_acp = true
+      record_activity(fake, ev.acp_activity)
+    elseif profile and profile.on_line then
+      pcall(profile.on_line, line, r, emit)
+    end
   end
+  if not has_acp and (not profile or not profile.on_line) then return nil end
   return fake.activity
 end
 
@@ -370,7 +621,7 @@ end
 
 -- Seconds since the last output, or nil if it is not running.
 function Worker:silence()
-  return self.proc and not self.result and (core.hrtime() - self.heard) / 1000 or nil
+  return (self.proc or self.turn) and not self.result and (core.hrtime() - self.heard) / 1000 or nil
 end
 
 -- why: what the result says, if not that mico stopped it.
@@ -378,6 +629,10 @@ function Worker:cancel(why)
   if self.result then return false end
   self.why = why
   if self.proc then return self.proc:kill() end
+  if self.turn then
+    self.turn:cancel()
+    return true
+  end
   finish(self, { status = "cancelled", error = why or "cancelled before starting" })
   return true
 end
@@ -385,7 +640,9 @@ end
 -- When mico exits, tasks that never started need a final state too.
 function M.cancel_queued()
   for _, w in pairs(M.live) do
-    if not w.proc and not w.result then finish(w, { status = "cancelled", error = "mico exited before it started" }) end
+    if not w.proc and not w.turn and not w.result then
+      finish(w, { status = "cancelled", error = "mico exited before it started" })
+    end
   end
   queue = {}
 end

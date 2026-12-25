@@ -5,12 +5,33 @@ import { Dot, Icon, nameOf, summary } from "./canvas.js";
 
 const LIST_MS = 4000;
 
-// A button that turns into a form with one field. submit throws to keep the form open.
-function Ask({ label, field, placeholder, value, action, options, submit, act, onClose }) {
-  const [open, setOpen] = useState(!label), input = useRef();
-  useEffect(() => { if (open) input.current.select(); }, [open]);
-  if (!open) return html`<button onClick=${() => setOpen(true)}>${label}</button>`;
-  const close = () => { act.problem(""); if (label) setOpen(false); if (onClose) onClose(); };
+const PlusIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+const ChevronIcon = ({ open }) => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  ${open
+    ? html`<path d="M4.5 6.25L8 9.75l3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`
+    : html`<path d="M6.25 4.5L9.75 8l-3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`}
+</svg>`;
+
+const MoreIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <circle cx="3.5" cy="8" r="1.15" fill="currentColor" />
+  <circle cx="8" cy="8" r="1.15" fill="currentColor" />
+  <circle cx="12.5" cy="8" r="1.15" fill="currentColor" />
+</svg>`;
+
+// Inline form with one field. submit throws to keep the form open.
+function Ask({ open = true, field, placeholder, value, action, options, submit, act, onClose }) {
+  const input = useRef();
+  useEffect(() => {
+    if (open && input.current) {
+      input.current.focus();
+      input.current.select();
+    }
+  }, [open]);
+  if (!open) return null;
+  const close = () => { act.problem(""); if (onClose) onClose(); };
   const send = async e => {
     e.preventDefault();
     try {
@@ -48,10 +69,14 @@ function Board({ workspace, board, path, name, title, active, version, isOpen, a
   const go = what => act.go(workspace, { board, ...what });
   return html`<section>
     <div class="row">
-      <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} sign=${expanded ? "▾" : "▸"} onClick=${fold} />
+      <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} onClick=${fold}>
+        <${ChevronIcon} open=${expanded} />
+      </${Icon}>
       <button class="name" title=${title} onClick=${() => go({})}>
         ${!expanded && html`<${Dot} activity=${summary(active)} />`}${name}</button>
-      <${Icon} label="New conversation" sign="+" onClick=${() => go({ create: true })} />
+      <${Icon} label="New conversation" onClick=${() => go({ create: true })}>
+        <${PlusIcon} />
+      </${Icon}>
     </div>
     ${expanded && chats.map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
       onClick=${() => go({ chat: c.id, title: c.title })}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
@@ -61,6 +86,14 @@ function Board({ workspace, board, path, name, title, active, version, isOpen, a
 
 function Workspace({ workspace, home, current, isOpen, act }) {
   const [editing, setEditing] = useState(false);
+  const [addingBot, setAddingBot] = useState(false);
+  const [addingProject, setAddingProject] = useState(false);
+  useEffect(() => {
+    if (!current) {
+      setAddingBot(false);
+      setAddingProject(false);
+    }
+  }, [current]);
   const { id, name } = workspace, active = home.active.filter(a => a.workspace === id);
   const remove = async () => {
     try {
@@ -77,7 +110,9 @@ function Workspace({ workspace, home, current, isOpen, act }) {
     <div class="row">
       <button class="name" aria-current=${current ? "true" : undefined} title=${name} onClick=${() => act.go(id)}>
         <${Dot} activity=${summary(active)} />${name}</button>
-      <${Icon} label=${"Rename or remove " + name} sign="…" onClick=${() => setEditing(!editing)} />
+      <${Icon} label=${"Rename or remove " + name} active=${editing} onClick=${() => setEditing(!editing)}>
+        <${MoreIcon} />
+      </${Icon}>
     </div>
     ${editing && html`<div class="edit">
       <${Ask} field="Workspace name" value=${name} action="Rename" act=${act} onClose=${() => setEditing(false)}
@@ -86,44 +121,66 @@ function Workspace({ workspace, home, current, isOpen, act }) {
         <small>Conversations, tasks and files are kept.</small>`}
     </div>`}
     ${current && html`
-      <h3>bots</h3>
-      ${workspace.bots.map(b => {
-        const mine = active.filter(a => a.bot === b.id);
-        return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
-          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
-      })}
-      <${Ask} label="new bot" field="Bot name" placeholder="name" action="Create" act=${act}
+      <div class="side-subhead">
+        <h3>bots</h3>
+        <${Icon} label="New bot" active=${addingBot}
+          onClick=${() => { if (addingBot) act.problem(""); setAddingBot(v => !v); }}>
+          <${PlusIcon} />
+        </${Icon}>
+      </div>
+      <${Ask} open=${addingBot} field="Bot name" placeholder="name" action="Create" act=${act}
+        onClose=${() => setAddingBot(false)}
         submit=${async v => {
           const r = await api(`/api/workspaces/${id}/bots`, { name: v });
           await act.reload();
           act.go(id, { board: "bot:" + r.id, details: true });
         }} />
-      <h3>projects</h3>
-      ${projects.map(p => {
-        const mine = active.filter(a => !a.bot && a.project === p.id);
-        return html`<${Board} key=${"project:" + p.id} workspace=${id} board=${"project:" + p.id} path=${`/api/workspaces/${id}/projects/${p.id}/chats`}
-          name=${nameOf(p.path)} title=${p.path} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
+      ${workspace.bots.map(b => {
+        const mine = active.filter(a => a.bot === b.id);
+        return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
+          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
       })}
-      <${Ask} label="add project" field="Project directory" placeholder="/full/path/of/the/project" action="Add" act=${act}
+      <div class="side-subhead">
+        <h3>projects</h3>
+        <${Icon} label="Add project" active=${addingProject}
+          onClick=${() => { if (addingProject) act.problem(""); setAddingProject(v => !v); }}>
+          <${PlusIcon} />
+        </${Icon}>
+      </div>
+      <${Ask} open=${addingProject} field="Project directory" placeholder="/full/path/of/the/project" action="Add" act=${act}
+        onClose=${() => setAddingProject(false)}
         options=${home.projects.filter(p => !workspace.projects.includes(p.id)).map(p => p.path)}
         submit=${async v => {
           const r = await api("/api/projects", { path: v, workspace: id });
           await act.reload();
           act.go(id, { board: "project:" + r.id });
-        }} />`}
+        }} />
+      ${projects.map(p => {
+        const mine = active.filter(a => !a.bot && a.project === p.id);
+        return html`<${Board} key=${"project:" + p.id} workspace=${id} board=${"project:" + p.id} path=${`/api/workspaces/${id}/projects/${p.id}/chats`}
+          name=${nameOf(p.path)} title=${p.path} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
+      })}`}
   </div>`;
 }
 
 export function Sidebar({ home, current, isOpen, act }) {
+  const [addingWorkspace, setAddingWorkspace] = useState(false);
   return html`<nav class="side" aria-label="Workspaces">
-    <h2>workspaces</h2>
-    ${home.workspaces.map(w => html`<${Workspace} key=${w.id} workspace=${w} home=${home} current=${w.id === current}
-      isOpen=${isOpen} act=${act} />`)}
-    <${Ask} label="new workspace" field="Workspace name" placeholder="name" action="Create" act=${act}
+    <div class="side-head">
+      <h2>workspaces</h2>
+      <${Icon} label="New workspace" active=${addingWorkspace}
+        onClick=${() => { if (addingWorkspace) act.problem(""); setAddingWorkspace(v => !v); }}>
+        <${PlusIcon} />
+      </${Icon}>
+    </div>
+    <${Ask} open=${addingWorkspace} field="Workspace name" placeholder="name" action="Create" act=${act}
+      onClose=${() => setAddingWorkspace(false)}
       submit=${async v => {
         const r = await api("/api/workspaces", { name: v });
         await act.reload();
         act.go(r.id);
       }} />
+    ${home.workspaces.map(w => html`<${Workspace} key=${w.id} workspace=${w} home=${home} current=${w.id === current}
+      isOpen=${isOpen} act=${act} />`)}
   </nav>`;
 }

@@ -32,7 +32,8 @@ return failed == 0 and 0 or 1
 
 - `mico.spawn(agent, opts) -> w` starts or queues a worker and returns at once. `opts`: `prompt`
   (required), `cwd`, `mode` (`"read"` by default, or `"edit"`), `model`, `session`, `timeout` and
-  `idle_timeout` in seconds, `max_cost_usd` (claude only; the others refuse it).
+  `idle_timeout` in seconds, `max_cost_usd` (claude only; the others refuse it), `acp` (`true` to
+  run over ACP instead of CLI JSONL for agents that support it).
 - `w:wait([seconds]) -> r`, or `nil, "timeout"` while the worker goes on; `w:cancel()`.
 - `mico.wait_all(ws, { timeout = s }) -> results, all_done`, in the order of the list.
 - `mico.wait_any(ws, { timeout = s }) -> r, w`, or `nil, "timeout"`.

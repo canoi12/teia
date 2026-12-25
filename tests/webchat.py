@@ -99,6 +99,7 @@ while True:
                 "toolCall": {"toolCallId": "tc1", "title": "bash", "rawInput": {"command": "ls"}},
                 "options": [
                     {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "allow_always", "name": "Allow always", "kind": "allow_always"},
                     {"optionId": "reject_once", "name": "Reject once", "kind": "reject_once"},
                 ],
             }})
@@ -107,6 +108,10 @@ while True:
             pending.pop(srv_id, None)
             perm_note = " [perm:" + str(outcome.get("optionId")) + "]"
         if "SLOW" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking..."}},
+            }})
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": sid,
                 "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial "}},
@@ -759,10 +764,25 @@ try:
         v_perm = until(id, lambda x: x.get("approval"), "acp approval")
         a = v_perm["approval"]
         check("Allow opencode to run bash?" in a["question"] and "ls" in a["question"], a)
+        check(a.get("options") == [
+            {"id": "allow_once", "label": "Allow once", "kind": "allow_once"},
+            {"id": "allow_always", "label": "Allow always", "kind": "allow_always"},
+            {"id": "reject_once", "label": "Reject once", "kind": "reject_once"},
+        ], a)
         check(v_perm.get("live_tools") and v_perm["live_tools"][0]["name"] == "read_file", v_perm)
+        check(v_perm["live_tools"][0].get("kind") == "read" and isinstance(v_perm["live_tools"][0].get("started_at"), int), v_perm)
         check(req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": True})[0] == 200, "approve acp")
         v = finish(id)
         check(v["ext_session_id"] == sid and "[perm:allow_once]" in v["items"][-1]["text"], v)
+
+        send("PERM exact", id)
+        v_perm2 = until(id, lambda x: x.get("approval"), "acp approval exact")
+        a2 = v_perm2["approval"]
+        check(req("/api/chats/%d/approve" % id, {"approval": a2["id"], "option": "bogus"})[0] == 400, "invalid acp option")
+        check(req("/api/chats/%d/approve" % id, {"approval": a2["id"], "option": 123})[0] == 400, "non-string acp option")
+        check(req("/api/chats/%d/approve" % id, {"approval": a2["id"], "option": "allow_always"})[0] == 200, "approve acp option")
+        v_opt = finish(id)
+        check("[perm:allow_always]" in v_opt["items"][-1]["text"], v_opt)
 
         send("switch model", id, model="clinepass/glm-test")
         v = finish(id)
@@ -770,19 +790,84 @@ try:
         check(v["items"][-1]["text"] == "acp(acp-s1,clinepass/glm-test): switch model", v["items"])
 
         send("SLOW", id)
-        until(id, lambda x: x.get("live"), "acp live")
+        v_live = until(id, lambda x: x.get("live") and x.get("live_thought"), "acp live and thought")
+        check(v_live["live_thought"] == "thinking...", v_live)
         req("/api/chats/%d/cancel" % id, {})
         v = finish(id)
         check(v["error"] == "interrupted" and "interrupted by the user" in v["items"][-1]["text"], v)
+        check(v.get("live_thought") is None, v)
 
         check(req("/api/chats/%d/compact" % id, {})[0] == 400, "compact disallowed for acp")
         check(req("/api/chats/%d" % id, {"text": "x", "engine": "agy"})[0] == 400, "cannot change engine")
         native_id = send("native"); finish(native_id)
         check(req("/api/chats/%d" % native_id, {"text": "x", "engine": "opencode"})[0] == 400, "cannot switch native chat to acp")
         b_acp = req("/api/workspaces/1/bots", {"name": "AcpBot"})[1]["id"]
-        check(req("/api/bots/%d/chats" % b_acp, {"text": "x", "engine": "opencode"})[0] == 400, "bots cannot use acp")
+        check(req("/api/bots/%d/projects" % b_acp, {"project": 1, "connected": True})[0] == 200, "link acp bot")
+        b_info = req("/api/bots/%d" % b_acp)[1]
+        check(req("/api/bots/%d" % b_acp, {
+            "soul": "Be terse and precise.",
+            "memory": "- likes lua",
+            "was": {"soul": b_info["soul"], "memory": b_info["memory"]},
+        })[0] == 200, "set bot soul/memory")
+        b_dir = b_info["dir"]
+        os.makedirs(b_dir + "/docs", exist_ok=True)
+        os.makedirs(b_dir + "/history", exist_ok=True)
+        put(b_dir + "/docs/secret-note.md", "top-secret-doc-body")
+        put(b_dir + "/history/old-note.md", "archived-secret-history")
+
+        s_acp, r_acp = req("/api/bots/%d/chats" % b_acp, {
+            "text": "hello bot acp", "engine": "opencode", "model": "anthropic/claude-test",
+        })
+        check(s_acp == 200, r_acp)
+        b_cid = r_acp["id"]
+        vb = finish(b_cid)
+        bsid = vb.get("ext_session_id")
+        check(vb["bot"] == b_acp and vb["engine"] == "opencode" and bsid, vb)
+        b_chats = req("/api/bots/%d/chats" % b_acp)[1]["chats"]
+        check(any(c["id"] == b_cid and c.get("engine") == "opencode" for c in b_chats), b_chats)
+
+        b_files = [f["path"] for f in req("/api/bots/%d" % b_acp)[1]["files"]]
+        check("skills/bot-memory/SKILL.md" in b_files and "skills/bot-soul/SKILL.md" in b_files, b_files)
+
+        check(vb["items"][0]["role"] == "user" and vb["items"][0]["text"] == "hello bot acp", vb["items"])
+        reply1 = vb["items"][-1]["text"]
+        check("AcpBot" in reply1 and "Be terse and precise." in reply1 and "- likes lua" in reply1 and P in reply1, reply1)
+        check("skills/bot-memory/SKILL.md" in reply1 and "skills/bot-soul/SKILL.md" in reply1, reply1)
+        check("secret-note.md" not in reply1 and "top-secret-doc-body" not in reply1, reply1)
+        check("old-note.md" not in reply1 and "archived-secret-history" not in reply1, reply1)
+
+        send("follow up bot", b_cid)
+        vb2 = finish(b_cid)
+        check(vb2["ext_session_id"] == bsid, vb2)
+        check(vb2["items"][-1]["text"] == "acp(%s,anthropic/claude-test): follow up bot" % bsid, vb2["items"])
+
         req("/api/bots/%d/remove" % b_acp, {})
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "nope"})[0] == 400, "unsupported acp engine")
+
+    @test
+    def delegate_acp_worker():
+        id = send(tool("delegate", tasks=[{
+            "agent": "opencode",
+            "prompt": "inspect via acp",
+            "model": "clinepass/glm-test",
+            "acp": True,
+        }]))
+        v = finish(id)
+        tool_item = [i for i in v["items"] if i["role"] == "tool"][-1]
+        check("clinepass/glm-test" in tool_item["result"] and "inspect via acp" in tool_item["result"], v)
+        t = req("/api/state")[1]["tasks"][-1]
+        check(t["chat_id"] == id and t["agent"] == "opencode" and t["model"] == "clinepass/glm-test", t)
+        check(t.get("session_id"), t)
+        td = req("/api/tasks/%d" % t["id"])[1]
+        check(td["status"] == "succeeded" and td["model"] == "clinepass/glm-test" and td["session_id"] == t["session_id"], td)
+        act = td.get("activity") or []
+        check(len(act) >= 2, act)
+        tool_ev = next((e for e in act if e.get("title") == "read_file"), None)
+        check(tool_ev and tool_ev.get("kind") == "read" and tool_ev.get("detail") == "a.txt"
+              and tool_ev.get("status") == "done" and "a.txt" in (tool_ev.get("input") or "")
+              and "file content" in (tool_ev.get("output") or ""), act)
+        resp_ev = next((e for e in act if e.get("kind") == "text"), None)
+        check(resp_ev and "inspect via acp" in (resp_ev.get("input") or ""), act)
 
     @test
     def ctrl_c_stops_the_workers():

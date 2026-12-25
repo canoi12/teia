@@ -162,7 +162,8 @@ mico events 12            # the agent's raw output
 | `mico.json.encode/decode` | JSON |
 
 `opts`: `prompt`, `cwd`, `mode`, `model`, `session` (continues a session), `timeout` (1800 s),
-`idle_timeout` (600 s without output), `max_cost_usd` (claude only), `on_line`,
+`idle_timeout` (600 s without output), `max_cost_usd` (claude only), `acp` (`true` to run over ACP
+instead of CLI JSONL for agents that support it, e.g. `agy`, `opencode`, `hermes`), `on_line`,
 `quiet` (60 s without output give a warning in conversations and on the page; `false` turns it off).
 
 Result: `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,

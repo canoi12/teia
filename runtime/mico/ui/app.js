@@ -9,6 +9,31 @@ import { UsagePanel } from "./usage.js";
 import { Sidebar } from "./sidebar.js";
 import { layout, pinNeighbours, bounds } from "./layout.js";
 
+const UsageIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M2.5 13h11M4.5 10.5V7.5M8 10.5V3.5M11.5 10.5V5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+const MinusIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+</svg>`;
+
+const PlusIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+</svg>`;
+
+const FitViewIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2M10.5 2.5h2a1 1 0 0 1 1 1v2M13.5 10.5v2a1 1 0 0 1-1 1h-2M5.5 13.5h-2a1 1 0 0 1-1-1v-2"
+    stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="5.5" y="5.5" width="5" height="5" rx="0.75" stroke="currentColor" stroke-width="1.35" />
+</svg>`;
+
+const GridIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
+  <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
+  <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
+  <rect x="9" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
+</svg>`;
+
 // Asks again for as long as the page is open.
 function usePoll(path, ms, initial) {
   const [data, setData] = useState(initial);
@@ -200,12 +225,12 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       ${saved && !workspace.projects.length && !workspace.bots.length && html`<p class="welcome">Add a project to this workspace to start, and a bot to work on it.</p>`}
       <div class="tools">
         <span class="group">
-          <button aria-label="Zoom out" onClick=${() => zoom(1 / 1.25)}>–</button>
-          <button title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>
-          <button aria-label="Zoom in" onClick=${() => zoom(1.25)}>+</button>
+          <button type="button" class="tool-icon" aria-label="Zoom out" title="Zoom out" onClick=${() => zoom(1 / 1.25)}><${MinusIcon} /></button>
+          <button type="button" title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>
+          <button type="button" class="tool-icon" aria-label="Zoom in" title="Zoom in" onClick=${() => zoom(1.25)}><${PlusIcon} /></button>
         </span>
-        <button onClick=${() => show(bounds(nodes), 1)}>see everything</button>
-        <button title="Forget the positions and arrange everything again" onClick=${tidy}>tidy up</button>
+        <button type="button" class="tool-icon" aria-label="See everything" title="See everything" onClick=${() => show(bounds(nodes), 1)}><${FitViewIcon} /></button>
+        <button type="button" class="tool-icon" aria-label="Tidy up" title="Tidy up — forget positions and arrange everything again" onClick=${tidy}><${GridIcon} /></button>
       </div>
     </div>
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
@@ -275,7 +300,8 @@ function App() {
       ${home.active.filter(a => a.activity === "waiting").map(a => html`<button key=${a.chat} class="waiting" title=${a.title}
         onClick=${() => act.go(a.workspace, { board: a.bot ? "bot:" + a.bot : "project:" + a.project, chat: a.chat, title: a.title })}>${label(a)} needs your answer</button>`)}
       ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
-      <button class=${showUsage ? "usage-btn active" : "usage-btn"} onClick=${() => setShowUsage(v => !v)}>Usage</button>
+      <button type="button" class=${showUsage ? "usage-btn active" : "usage-btn"}
+        aria-label="Usage & Quotas" title="Usage & Quotas" onClick=${() => setShowUsage(v => !v)}><${UsageIcon} /></button>
     </header>
     <main>
       ${workspace && html`

@@ -52,6 +52,7 @@ tools.register({
           cwd = { type = "string", description = "Working directory (default: the project's)" },
           model = { type = "string", description = "Only if the user asks for a specific model; use list_models to check exact IDs" },
           continue_task = { type = "integer", description = "Continues the session of an earlier task, by id" },
+          acp = { type = "boolean", description = "Run the task over ACP instead of CLI JSONL (for agents that support ACP)" },
         },
       },
     },

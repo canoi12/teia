@@ -87,17 +87,65 @@ local function save(bot, path, text)
 end
 
 -- Name and description of each skill: skills/<name>.md or skills/<name>/SKILL.md.
-local function skills(bot)
+local function skills(bot, prefix)
+  prefix = prefix or "@me/"
   local out = {}
   for _, f in ipairs(M.files(bot)) do
     if f.path:match("^skills/[^/]+%.md$") or f.path:match("^skills/[^/]+/SKILL%.md$") then
       local text = util.utf8(util.read_file(M.dir(bot) .. "/" .. f.path, MAX_FILE) or "")
       local about = text:match("\ndescription:%s*([^\n]+)") or text:match("%S[^\n]*") or ""
-      out[#out + 1] = ("- @me/%s: %s"):format(util.oneline(f.path, 100), util.oneline(about:gsub("^#+%s*", ""), 200))
+      out[#out + 1] = ("- %s%s: %s"):format(prefix, util.oneline(f.path, 100), util.oneline(about:gsub("^#+%s*", ""), 200))
       if #out == 50 then break end
     end
   end
   return out
+end
+
+local DEFAULT_SKILLS = {
+  ["skills/bot-memory/SKILL.md"] = [[---
+name: bot-memory
+description: Maintain memory.md and archive older notes to history/YYYY-MM.md when requested.
+---
+
+# Bot Memory
+
+`memory.md` in the bot's directory holds concise persistent notes across conversations (one bullet `- ...` per note).
+
+## Rules
+
+1. **Only edit on explicit request**: Only modify `memory.md` or archive entries when the user explicitly asks you to remember, forget, or archive something.
+2. **Always confirm first**: Before editing `memory.md` or writing to `history/`, ask the user for confirmation showing the exact lines to add, remove, or move.
+3. **Keep it concise and under 16 KB**: Keep `memory.md` within 16,000 bytes. When it grows long, suggest archiving outdated notes.
+4. **Archiving**: When archiving, append older entries to `history/YYYY-MM.md` (under a `## Archived on YYYY-MM-DD` heading) first, then remove them from `memory.md`.
+5. **Never write through symlinks**: Verify that `memory.md`, `history/`, and target files are regular files or directories inside the bot's own directory, never symlinks.
+]],
+  ["skills/bot-soul/SKILL.md"] = [[---
+name: bot-soul
+description: Follow soul.md across conversations and update it only with explicit user confirmation.
+---
+
+# Bot Soul
+
+`soul.md` in the bot's directory defines the bot's identity, tone, principles, and working style.
+
+## Rules
+
+1. **Follow it consistently**: Apply the instructions in `soul.md` throughout every conversation.
+2. **Only edit on explicit request**: Only modify `soul.md` when the user explicitly asks to change the bot's identity, tone, or instructions.
+3. **Always confirm first**: Before writing `soul.md`, ask the user for confirmation showing the exact proposed text, and keep it within 16,000 bytes.
+4. **Never write through symlinks**: Only write if `soul.md` is a regular or new file inside the bot's own directory, never through a symlink.
+]],
+}
+
+local DEFAULT_SKILL_ORDER = { "skills/bot-memory/SKILL.md", "skills/bot-soul/SKILL.md" }
+
+function M.ensure_default_skills(bot)
+  assert(core.mkdir(M.dir(bot)))
+  for _, path in ipairs(DEFAULT_SKILL_ORDER) do
+    if not core.stat(M.dir(bot) .. "/" .. path) then
+      save(bot, path, DEFAULT_SKILLS[path])
+    end
+  end
 end
 
 -- What the bot reaches: { { name, path } }. Asked again on every use, so cutting a line takes effect at once.
@@ -141,6 +189,44 @@ function M.prompt(bot)
     "Your memory, kept between conversations. Change it with update_memory, only when the user asks you to remember or forget something."
       .. (long and " It is getting long: suggest to the user moving notes that are no longer current to the history." or ""),
     memory:match("%S") and memory .. (cut and "\n[cut: the file is too long]" or "") or "(empty)",
+  }, "\n")
+end
+
+-- Portable context block injected into the first turn of a direct ACP bot session.
+function M.acp_context(bot)
+  local home = core.realpath(M.dir(bot)) or M.dir(bot)
+  local projects = {}
+  for i, r in ipairs(M.roots(bot)) do
+    projects[i] = ("- %s: %s"):format(r.name, core.realpath(r.path) or r.path)
+  end
+  local soul, memory = M.read(bot, "soul"), M.read(bot, "memory")
+  local soul_text, soul_cut = util.cut(soul, M.max_text)
+  local long = #memory > LONG_MEMORY
+  local mem_cut
+  memory, mem_cut = util.cut(memory, M.max_text)
+  local known = skills(bot, home .. "/")
+  return table.concat({
+    "You are acting as the bot \"" .. bot.name .. "\".",
+    "",
+    "Connected project directories (the only project directories you should read or edit in):",
+    #projects > 0 and table.concat(projects, "\n") or "(none connected yet)",
+    "",
+    "Bot directory: " .. home,
+    "- " .. home .. "/soul.md: bot identity, tone, principles, and working style",
+    "- " .. home .. "/memory.md: persistent notes kept across conversations",
+    "- " .. home .. "/skills/: reusable instructions and skills",
+    "- " .. home .. "/docs/: documents you write when needed",
+    "- " .. home .. "/history/: archived memory notes (YYYY-MM.md)",
+    "",
+    "Soul (" .. home .. "/soul.md):",
+    soul_text:match("%S") and soul_text .. (soul_cut and "\n[cut: the file is too long]" or "") or "(empty)",
+    "",
+    "Memory (" .. home .. "/memory.md):"
+      .. (long and " (getting long; suggest archiving older entries to history/YYYY-MM.md)" or ""),
+    memory:match("%S") and memory .. (mem_cut and "\n[cut: the file is too long]" or "") or "(empty)",
+    "",
+    "Available skills (read the relevant skill before acting, especially bot-memory before editing memory.md and bot-soul before editing soul.md; always ask the user for confirmation showing the exact change before writing to memory.md, soul.md, or skills/):",
+    #known > 0 and table.concat(known, "\n") or "(no skills yet)",
   }, "\n")
 end
 

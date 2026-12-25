@@ -306,12 +306,13 @@ function M.view(id, rev)
   if t then
     if t.acp then
       out.live = t.busy and util.utf8(table.concat(t.text)) or nil
+      out.live_thought = t.busy and t.thought and #t.thought > 0 and util.utf8(util.cut(table.concat(t.thought), MAX_TEXT)) or nil
       out.live_tools = core.json_array(t.live_tools or {})
     else
       out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
     end
     out.log, out.error, out.lost = core.json_array(t.log), t.error, t.lost
-    if t.approval then out.approval = { id = t.approval.id, question = t.approval.question } end
+    if t.approval then out.approval = { id = t.approval.id, question = t.approval.question, options = t.approval.options } end
   end
   return out
 end
@@ -334,7 +335,7 @@ local function make_ui(t)
   -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
   last:resolve(true)
-  function ui.approve(question)
+  function ui.approve(question, options)
     local mine, before = future.new(), last
     last = mine
     before:wait_done()
@@ -342,14 +343,15 @@ local function make_ui(t)
     if not t.turn.cancelled then
       approvals = approvals + 1
       local f = future.new()
-      t.approval = { id = approvals, question = util.utf8(util.printable(question)), future = f }
+      local opts = type(options) == "table" and #options > 0 and options or nil
+      t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, future = f }
       local off = t.turn:on_cancel(function() f:resolve(false) end)
       f:wait_done()
       off()
       answer, t.approval = f.value, nil
     end
     mine:resolve(true)
-    return answer == true
+    return answer
   end
   return ui
 end
@@ -403,21 +405,25 @@ local function acp_permission_question(engine, params)
   return q
 end
 
-local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
+local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref)
   if not acp.supported(engine) then
     refuse(400, "agent " .. engine .. " does not support direct ACP chat")
+  end
+  if b then
+    local ok_s, serr = pcall(bots.ensure_default_skills, b)
+    if not ok_s then refuse(409, tostring(serr)) end
   end
   local prof = worker.profile(engine)
   local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
   run = run or store.begin_run("ui")
   if not id then
-    id = store.create_chat(cwd, chosen_model, workspace_id, nil, engine)
+    id = store.create_chat(cwd, chosen_model, workspace_id, b and b.id or nil, engine)
   else
     if joins then store.set_chat_workspace(id, workspace_id) end
     if ref and ref ~= c.model then store.set_chat_model(id, ref) end
   end
   local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
-  local t = { turn = Turn.new(), acp = true, cwd = cwd, busy = true, text = {}, log = {},
+  local t = { turn = Turn.new(), acp = true, cwd = cwd, busy = true, text = {}, thought = {}, log = {},
     live_tools = {}, live_tools_by_id = {}, at = 0 }
   turns[id] = t
   local ui = make_ui(t)
@@ -425,6 +431,7 @@ local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
     local client, err = acp.acquire(engine, cwd)
     if not client then return nil, err end
     local sid = c and c.ext_session_id
+    local fresh_session = false
     client.loaded_sessions = client.loaded_sessions or {}
     client.session_models = client.session_models or {}
     if sid and not client.loaded_sessions[sid] then
@@ -445,6 +452,7 @@ local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
       if not sid then return nil, nerr end
       client.loaded_sessions[sid] = true
       store.set_chat_ext_session(id, sid)
+      fresh_session = true
     end
     if chosen_model and client.session_models[sid] ~= chosen_model then
       local ok_m, merr = client:set_model(sid, chosen_model)
@@ -454,24 +462,32 @@ local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
         ui.notify("! model: " .. tostring(merr))
       end
     end
-    local res, perr = client:prompt(sid, text, {
+    local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
+    local res, perr = client:prompt(sid, prompt_text, {
       turn = t.turn,
       on_text = function(s) t.text[#t.text + 1] = util.printable(s) end,
+      on_thought = function(s) t.thought[#t.thought + 1] = util.printable(s) end,
       on_tool = function(ev)
+        local now = core.now()
         local tl = ev.id and t.live_tools_by_id[ev.id]
         if not tl then
           tl = {
             id = ev.id,
+            kind = type(ev.kind) == "string" and ev.kind or nil,
             name = util.utf8(ev.title or ev.kind or "tool"),
             args = acp_tool_args(ev.input),
             status = ev.status,
+            started_at = now,
+            at = now,
           }
           t.live_tools[#t.live_tools + 1] = tl
           if ev.id then t.live_tools_by_id[ev.id] = tl end
         else
+          if type(ev.kind) == "string" then tl.kind = ev.kind end
           if ev.title or ev.kind then tl.name = util.utf8(ev.title or ev.kind) end
           if ev.input ~= nil and ev.input ~= core.null then tl.args = acp_tool_args(ev.input) end
           if ev.status ~= nil then tl.status = ev.status end
+          tl.at = now
         end
         local res_str = acp_tool_result(ev.output, ev.content, ev.status)
         if res_str ~= nil and (res_str ~= "" or tl.result == nil) then
@@ -479,7 +495,19 @@ local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
         end
       end,
       on_permission = function(params)
-        return ui.approve(acp_permission_question(engine, params))
+        local perm_options = {}
+        if type(params.options) == "table" then
+          for _, o in ipairs(params.options) do
+            if type(o) == "table" and type(o.optionId) == "string" and o.optionId ~= "" then
+              perm_options[#perm_options + 1] = {
+                id = util.utf8(o.optionId),
+                label = util.utf8(util.oneline(o.name or o.kind or o.optionId, 60)),
+                kind = type(o.kind) == "string" and o.kind or nil,
+              }
+            end
+          end
+        end
+        return ui.approve(acp_permission_question(engine, params), #perm_options > 0 and perm_options or nil)
       end,
     })
     if not res then return nil, perr end
@@ -538,7 +566,7 @@ local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
         store.set_chat_usage(id, tin, tout, tcached)
       end
     end
-    t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text = false, nil, nil, nil, nil
+    t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil
   end)
   return { id = id }
 end
@@ -559,7 +587,6 @@ function M.send(id, place, text, ref, opts)
   local c = id and chat(id)
   local b = place.bot and bot(place.bot)
   if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
-  if b and req_engine then refuse(400, "bots always run on mico to keep soul, memory and project isolation") end
   if c and req_engine and req_engine ~= c.engine then
     refuse(400, "cannot change the engine of an existing conversation")
   end
@@ -567,10 +594,20 @@ function M.send(id, place, text, ref, opts)
   local workspace_id = b and b.workspace or place.workspace
   local joins = c and not b and not c.workspace and workspace_id ~= nil
   if joins then placed(type(workspace_id) == "number" and workspace_id or -1, c.project) end
-  local cwd = c and c.cwd or b and bots.dir(b) or placed(workspace_id, place.project).path
+  local cwd = c and c.cwd
+  if not cwd then
+    if b then
+      local roots = engine and bots.roots(b)
+      local first = roots and roots[1] and roots[1].path
+      local st = first and core.stat(first)
+      cwd = (st and st.type == "dir") and first or bots.dir(b)
+    else
+      cwd = placed(workspace_id, place.project).path
+    end
+  end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
-  if engine then return send_acp(id, c, engine, cwd, workspace_id, joins, text, ref) end
+  if engine then return send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref) end
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
@@ -643,12 +680,26 @@ function M.compact(id, focus)
   return { id = id }
 end
 
-function M.approve(id, approval, allow)
+function M.approve(id, approval, allow, option_id)
   chat(id)
   local a = turns[id] and turns[id].approval
   if not a or a.id ~= approval then refuse(409, "this question is no longer open") end
-  if type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
-  a.future:resolve(allow)
+  if option_id == core.null then option_id = nil end
+  if option_id ~= nil then
+    if type(option_id) ~= "string" then refuse(400, "option must be a string") end
+    if allow ~= nil and type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
+    local valid = false
+    if type(a.options) == "table" then
+      for _, o in ipairs(a.options) do
+        if o.id == option_id then valid = true; break end
+      end
+    end
+    if not valid then refuse(400, "invalid approval option") end
+    a.future:resolve(option_id)
+  else
+    if type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
+    a.future:resolve(allow)
+  end
   return { ok = true }
 end
 

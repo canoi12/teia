@@ -13,11 +13,39 @@ const withTasks = (line, onTask) => line.split(/(#\d+)/).map(part =>
 function summary({ name, args }) {
   try {
     const a = JSON.parse(args);
-    if (name === "delegate") return a.tasks.map(t => t.agent || "#" + t.continue_task).join(", ");
-    return a.path || a.query || a.name || (a.id && "#" + a.id) || "";
+    if (name === "delegate" && Array.isArray(a.tasks)) return a.tasks.map(t => t.agent || "#" + t.continue_task).join(", ");
+    const v = a.path || a.file_path || a.command || a.cmd || a.query || a.name || (a.id && "#" + a.id) || "";
+    return String(v).replace(/\s+/g, " ");
   } catch {
     return "";
   }
+}
+
+function toolKind(item) {
+  const k = (item.kind || "").toLowerCase();
+  if (k === "edit" || k === "delete" || k === "move") return "edit";
+  if (k === "execute" || k === "cmd" || k === "bash") return "cmd";
+  if (k === "read" || k === "search" || k === "fetch") return "read";
+  const n = (item.name || "").toLowerCase();
+  if (/^(edit|write|patch|multiedit|notebookedit|update_memory|write_own_file|delete_own_file|save_tool)/.test(n) || /\b(edit|write|delete|create)\b/.test(n)) return "edit";
+  if (/^(bash|sh|exec|run|cmd|execute|delegate)/.test(n) || /\b(bash|command|exec|run)\b/.test(n)) return "cmd";
+  if (/^(read|list|grep|glob|find|search|fetch|view)/.test(n) || /\b(read|list|grep|search|fetch)\b/.test(n)) return "read";
+  return "tool";
+}
+
+function formatJson(s) {
+  if (typeof s !== "string") return s == null ? "" : String(s);
+  const t = s.trimStart();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    try { return JSON.stringify(JSON.parse(t), null, 2); } catch {}
+  }
+  return s;
+}
+
+function formatDur(item) {
+  if (!item.started_at || !item.at || item.at <= item.started_at) return null;
+  const ms = item.at - item.started_at;
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
 function Item({ item, busy }) {
@@ -26,10 +54,31 @@ function Item({ item, busy }) {
   if (item.role === "summary") {
     return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
   }
-  const failed = (item.result || "").startsWith("error: ");
+  const failed = (item.result || "").startsWith("error: ") || item.status === "failed" || item.status === "error";
+  const running = busy && item.result === undefined;
+  const kind = toolKind(item);
+  const detail = summary(item);
+  const dur = formatDur(item);
+  const inputText = item.args && item.args !== "{}" ? formatJson(item.args) : "";
+  const hasOutput = item.result !== undefined && item.result !== "";
   return html`<details class=${"tool" + (failed ? " bad" : "")}>
-    <summary><b>${item.name}</b> ${summary(item)} ${item.result === undefined ? (busy ? "..." : "interrupted") : failed ? "failed" : ""}</summary>
-    <pre>${item.args}</pre>${item.result !== undefined && html`<pre>${item.result}</pre>`}
+    <summary>
+      <span class=${"kind-badge kind-" + kind}>${kind}</span>
+      <b>${item.name}</b>
+      <span class="tool-detail" title=${detail}>${detail}</span>
+      ${dur && html`<span class="tool-dur">${dur}</span>`}
+      <span class="tool-state">
+        ${running ? html`<i class="dot" title="running" />`
+          : item.result === undefined ? html`<span class="tool-status aborted">interrupted</span>`
+          : failed ? html`<span class="tool-status error" title="failed">!</span>`
+          : html`<span class="tool-status done" title="done">✓</span>`}
+      </span>
+    </summary>
+    <div class="tool-body">
+      ${inputText && html`<div class="tool-section"><div class="tool-label">Input</div><pre class="tool-pre">${inputText}</pre></div>`}
+      ${hasOutput && html`<div class="tool-section"><div class="tool-label">${failed ? "Error" : "Output"}</div><pre class="tool-pre">${formatJson(item.result)}</pre></div>`}
+      ${!inputText && !hasOutput && html`<p class="hint">No additional details recorded.</p>`}
+    </div>
   </details>`;
 }
 
@@ -79,7 +128,7 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === delegateAgent);
-  const acpEngine = chat.engine || (!id && !isBot && selectedAgentObj && selectedAgentObj.acp ? delegateAgent : "");
+  const acpEngine = chat.engine || (!id && selectedAgentObj && selectedAgentObj.acp ? delegateAgent : "");
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   const setDraft = text => { drafts.set(key, text); setText(text); };
 
@@ -159,7 +208,8 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
     }
     setSending(false);
   };
-  const answer = allow => act(`/api/chats/${id}/approve`, { approval: chat.approval.id, allow });
+  const answer = (allow, option) => act(`/api/chats/${id}/approve`,
+    option !== undefined ? { approval: chat.approval.id, allow, option } : { approval: chat.approval.id, allow });
   const current = chat.model || defaults.model;
   const effectiveModel = model || (chat.model && chat.model !== defaults.model ? chat.model : "");
   // Progress of the current turn goes with its tool calls, before the answer that follows them.
@@ -176,14 +226,24 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
       ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
       ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
       ${chat.busy && (chat.live_tools || []).map((tl, i) => html`<${Item} key=${"lt" + (tl.id || i)}
-        item=${{ role: "tool", name: tl.name, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
+        item=${{ role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
+      ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
       ${chat.live && html`<${Markdown} text=${chat.live} />`}
       ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
         <pre>${chat.approval.question}</pre>
-        <button class="allow" onClick=${() => answer(true)}>Allow</button>
-        <button onClick=${() => answer(false)}>Deny</button>
+        <div class="approval-actions">
+          ${Array.isArray(chat.approval.options) && chat.approval.options.length > 0
+            ? chat.approval.options.map(opt => {
+                const kind = opt.kind || "";
+                const cls = kind.startsWith("allow") ? "allow" : kind.startsWith("reject") ? "danger-outline" : "";
+                return html`<button key=${opt.id} class=${cls}
+                  onClick=${() => answer(!kind.startsWith("reject"), opt.id)}>${opt.label}</button>`;
+              })
+            : html`<button class="allow" onClick=${() => answer(true)}>Allow</button>
+              <button onClick=${() => answer(false)}>Deny</button>`}
+        </div>
       </div>`}
-      ${chat.busy && !chat.approval && !chat.live && html`<div class="step pulse">working...</div>`}
+      ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
       ${chat.error && html`<div class="problem">${chat.error}</div>`}
     </div>
     ${(problem || (!current && defaults.problem)) && html`<div class="problem notice">${problem || defaults.problem}</div>`}
@@ -194,7 +254,7 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
       <div class="composer-bar">
         <div class="composer-left">
           <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
-            directAcp=${!id && !isBot} locked=${!!chat.engine}
+            directAcp=${!id} locked=${!!chat.engine}
             onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); }} />
           ${!pickerAgent
             ? html`<${ModelPicker} key="mico" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}

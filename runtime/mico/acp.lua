@@ -49,9 +49,14 @@ local function find_option(options, pred)
   end
 end
 
-local function choose_permission_outcome(options, allow)
+local function choose_permission_outcome(options, decision)
   options = type(options) == "table" and options or {}
-  if allow then
+  if type(decision) == "string" and decision ~= "" then
+    if find_option(options, function(o) return o.optionId == decision end) then
+      return { outcome = "selected", optionId = decision }
+    end
+  end
+  if decision then
     local chosen = find_option(options, function(o) return o.kind == "allow_once" end)
       or find_option(options, function(o) return o.kind == "allow_always" end)
       or find_option(options, function(o)
@@ -75,17 +80,17 @@ local function handle_request(client, msg)
     if msg.method == "session/request_permission" then
       local params = type(msg.params) == "table" and msg.params or {}
       local h = find_handler(client, params.sessionId)
-      local allow = false
+      local decision = false
       if h and h.on_permission then
         local ok, res = pcall(h.on_permission, params)
         if ok then
-          allow = not not res
+          decision = res
         else
           io.stderr:write("mico: acp on_permission: ", tostring(res), "\n")
         end
       end
       if client.dead then return end
-      local outcome = choose_permission_outcome(params.options, allow)
+      local outcome = choose_permission_outcome(params.options, decision)
       write_msg(client, { jsonrpc = "2.0", id = msg.id, result = { outcome = outcome } })
     else
       write_msg(client, {

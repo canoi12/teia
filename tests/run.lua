@@ -844,6 +844,7 @@ while True:
                 "options": [
                     {"optionId": "opt-reject", "name": "Reject", "kind": "reject_once"},
                     {"optionId": "opt-allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "allow_always", "name": "Allow always", "kind": "allow_always"},
                 ],
             }})
             # Keep emitting while the client is deciding on permission.
@@ -931,6 +932,12 @@ while True:
   assert(deny_res, deny_err)
   eq(deny_res.text, "opt-reject:-32601:m-2:code")
 
+  local exact_res, exact_err = client:prompt(sid, "perm", {
+    on_permission = function() return "allow_always" end,
+  })
+  assert(exact_res, exact_err)
+  eq(exact_res.text, "allow_always:-32601:m-2:code")
+
   -- 4. session/cancel via Turn:cancel().
   local turn = Turn.new()
   local c_texts = {}
@@ -968,6 +975,284 @@ while True:
   assert(c1 == c2, "acquire should reuse warm pooled client")
   acp.close_all()
   eq(c1.dead, true)
+end)
+
+test("worker: acp transport, activity replay, cancel, permissions, validation", function()
+  local acp = require("mico.acp")
+  local delegation = require("mico.delegation")
+  local worker = require("mico.worker")
+
+  local worker_py = [[
+import json, sys, time
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def read_msg():
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            continue
+        return json.loads(line)
+
+next_sid = 0
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": True},
+        }})
+    elif method == "session/new":
+        next_sid += 1
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "sessionId": "acp-w%d" % next_sid,
+            "models": {"currentModelId": "server-default"},
+        }})
+    elif method == "session/load":
+        if params.get("sessionId") == "bad-sess":
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "not found"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": params.get("sessionId")}})
+    elif method == "session/set_model":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"modelId": params.get("modelId")}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        text = params.get("prompt", [{}])[0].get("text", "")
+        if text == "work":
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc1", "title": "read_file", "kind": "read", "status": "in_progress", "rawInput": {"path": "a.lua"}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc1", "status": "completed", "rawOutput": {"ok": True}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello "}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "acp"}}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5}}})
+        elif text == "perm":
+            outcomes = []
+            for kind, title in [("edit", "write_file"), ("read", "read_file")]:
+                rid = "p-" + kind
+                send({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": "tc-" + kind, "title": title, "kind": kind},
+                    "options": [
+                        {"optionId": "opt-reject", "name": "Reject", "kind": "reject_once"},
+                        {"optionId": "opt-allow", "name": "Allow", "kind": "allow_once"},
+                    ],
+                }})
+                resp = read_msg()
+                outcomes.append(kind + "=" + resp["result"]["outcome"]["optionId"])
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ",".join(outcomes)}}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif text == "cancel-me":
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}
+            }})
+            while True:
+                n = read_msg()
+                if n is None or n.get("method") == "session/cancel":
+                    break
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
+]]
+
+  local argv = { "python3", "-u", "-c", worker_py }
+  worker.configure("fake-worker-acp", {
+    bin = "python3",
+    acp = argv,
+    command = function() error("CLI command should not be called when acp = true") end,
+  })
+  worker.configure("default-worker-acp", {
+    bin = "python3",
+    acp = argv,
+    defaults = { acp = true },
+    command = function() error("CLI command should not be called when defaults.acp = true") end,
+  })
+
+  -- 1. Validation checks.
+  throws("does not support ACP", worker.validate, "sh", { prompt = "hi", acp = true })
+  throws("no cost limit", worker.validate, "fake-worker-acp", { prompt = "hi", acp = true, max_cost_usd = 1 })
+  local vo, _, vcmd = worker.validate("fake-worker-acp", { prompt = "work", acp = true })
+  eq(vo.acp, true)
+  eq(vcmd, nil)
+  local dp = delegation.plan({ agent = "fake-worker-acp", prompt = "work", acp = true }, { cwd = core.cwd() })
+  eq(dp.acp, true)
+
+  -- 2. Spawn with acp = true: text, session_id, model, usage, activity, replay_activity.
+  local w = worker.spawn("fake-worker-acp", { prompt = "work", acp = true })
+  local r = w:wait()
+  eq(r.ok, true)
+  eq(r.status, "succeeded")
+  eq(r.text, "hello acp")
+  eq(r.session_id, "acp-w1")
+  eq(r.model, "server-default")
+  eq(r.usage.input, 12)
+  eq(r.usage.output, 5)
+  local trow = store.query("SELECT model, session_id, tokens_in, tokens_out FROM tasks WHERE id = ?", w.id)[1]
+  eq(trow.model, "server-default")
+  eq(trow.session_id, "acp-w1")
+  eq(trow.tokens_in, 12)
+  eq(trow.tokens_out, 5)
+
+  local live_act = worker.activity(w.id)
+  eq(#live_act, 2)
+  eq(live_act[1].kind, "read")
+  eq(live_act[1].title, "read_file")
+  eq(live_act[1].detail, "a.lua")
+  eq(live_act[1].status, "done")
+  assert(live_act[1].input and live_act[1].input:find("a.lua", 1, true))
+  assert(live_act[1].output and live_act[1].output:find("ok", 1, true))
+  eq(live_act[2].kind, "text")
+  eq(live_act[2].title, "response")
+  eq(live_act[2].input, "hello acp")
+
+  local ev_rows = store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stdout' ORDER BY id", w.id)
+  local lines = {}
+  for i = 1, #ev_rows do lines[i] = ev_rows[i].line end
+  local replayed = worker.replay_activity("fake-worker-acp", lines)
+  eq(#replayed, 2)
+  eq(replayed[1].kind, live_act[1].kind)
+  eq(replayed[1].title, live_act[1].title)
+  eq(replayed[1].detail, live_act[1].detail)
+  eq(replayed[1].input, live_act[1].input)
+  eq(replayed[1].output, live_act[1].output)
+  eq(replayed[1].status, live_act[1].status)
+  eq(replayed[2].input, "hello acp")
+
+  -- 3. defaults = { acp = true } + session load fallback.
+  local wd = worker.spawn("default-worker-acp", { prompt = "work", session = "bad-sess" })
+  local rd = wd:wait()
+  eq(rd.ok, true)
+  eq(rd.text, "hello acp")
+  assert(rd.session_id and rd.session_id ~= "bad-sess")
+
+  -- 4. Permissions: read mode denies edit and allows read; edit mode allows edit.
+  local wr = worker.spawn("fake-worker-acp", { prompt = "perm", mode = "read", acp = true }):wait()
+  eq(wr.ok, true)
+  eq(wr.text, "edit=opt-reject,read=opt-allow")
+  local we = worker.spawn("fake-worker-acp", { prompt = "perm", mode = "edit", acp = true }):wait()
+  eq(we.ok, true)
+  eq(we.text, "edit=opt-allow,read=opt-allow")
+
+  -- 5. Cancellation and silence.
+  local wc = worker.spawn("fake-worker-acp", { prompt = "cancel-me", acp = true })
+  while not (worker.activity(wc.id) and #worker.activity(wc.id) > 0) do mico.sleep(0.01) end
+  assert(wc:silence() ~= nil)
+  eq(wc:cancel("stop now"), true)
+  local rc = wc:wait()
+  eq(rc.ok, false)
+  eq(rc.status, "cancelled")
+  eq(rc.error, "stop now")
+
+  acp.close_all()
+end)
+
+test("bots: ensure_default_skills and acp_context", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local util = require("mico.util")
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-bots-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(proj))
+  local real_proj = assert(core.realpath(proj))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "HelperBot")
+    local bot = store.bot(bid)
+    local bdir = assert(core.realpath(bots.dir(bot)))
+
+    -- Empty projects before linking.
+    local ctx0 = bots.acp_context(bot)
+    assert(ctx0:find('HelperBot', 1, true))
+    assert(ctx0:find('(none connected yet)', 1, true))
+
+    -- Default skills are created and user edits are preserved.
+    bots.ensure_default_skills(bot)
+    local mem_skill = util.read_file(bdir .. "/skills/bot-memory/SKILL.md", 64000)
+    local soul_skill = util.read_file(bdir .. "/skills/bot-soul/SKILL.md", 64000)
+    assert(mem_skill and mem_skill:find("name: bot-memory", 1, true))
+    assert(soul_skill and soul_skill:find("name: bot-soul", 1, true))
+
+    util.write_file(bdir .. "/skills/bot-memory/SKILL.md", "---\nname: bot-memory\ndescription: Custom memory rule.\n---\ncustom\n")
+    bots.ensure_default_skills(bot)
+    local after = util.read_file(bdir .. "/skills/bot-memory/SKILL.md", 64000)
+    eq(after:find("Custom memory rule.", 1, true) ~= nil, true)
+
+    -- Link project, write soul/memory and docs/history files, check acp_context.
+    local pid = store.add_project(real_proj)
+    store.place_project(pid, ws)
+    store.link_bot(bid, pid, true)
+    bots.write(bot, "soul", "Concise engineer.")
+    bots.write(bot, "memory", "- prefers luajit")
+    assert(core.mkdir(bdir .. "/docs"))
+    assert(core.mkdir(bdir .. "/history"))
+    util.write_file(bdir .. "/docs/private-doc.md", "SECRET_DOC_CONTENT")
+    util.write_file(bdir .. "/history/2025-01.md", "SECRET_HISTORY_CONTENT")
+
+    local ctx = bots.acp_context(bot)
+    assert(ctx:find("HelperBot", 1, true))
+    assert(ctx:find(real_proj, 1, true))
+    assert(ctx:find(bdir, 1, true))
+    assert(ctx:find("Concise engineer.", 1, true))
+    assert(ctx:find("- prefers luajit", 1, true))
+    assert(ctx:find(bdir .. "/skills/bot-memory/SKILL.md", 1, true))
+    assert(ctx:find("Custom memory rule.", 1, true))
+    assert(ctx:find(bdir .. "/skills/bot-soul/SKILL.md", 1, true))
+    eq(ctx:find("private-doc.md", 1, true), nil)
+    eq(ctx:find("SECRET_DOC_CONTENT", 1, true), nil)
+    eq(ctx:find("2025-01.md", 1, true), nil)
+    eq(ctx:find("SECRET_HISTORY_CONTENT", 1, true), nil)
+
+    -- Symlink protection: refuse writing default skills through a symlinked skills dir.
+    local bid2 = bots.create(ws, "LinkBot")
+    local bot2 = store.bot(bid2)
+    local outside = tmp .. "/outside"
+    assert(core.mkdir(outside))
+    assert(os.execute(("ln -s %q %q"):format(outside, bots.dir(bot2) .. "/skills")))
+    throws("is a link", bots.ensure_default_skills, bot2)
+    eq(core.stat(outside .. "/bot-memory"), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
 end)
 
 print(count .. " tests ok")
