@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 13
+local VERSION = 14
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS bots (
 CREATE TABLE IF NOT EXISTS bot_projects (
   bot_id INTEGER NOT NULL REFERENCES bots(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   PRIMARY KEY (bot_id, project_id));
+CREATE TABLE IF NOT EXISTS blocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+  parent_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT,
+  meta TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS blocks_workspace ON blocks(workspace_id);
 ]]
 
 local function upgrade(h)
@@ -239,6 +250,7 @@ function M.rename_workspace(id, name) conn():query("UPDATE workspaces SET name =
 function M.remove_workspace(id)
   transaction(function()
     db:query("UPDATE chats SET workspace_id = NULL WHERE workspace_id = ?", id)
+    db:query("DELETE FROM blocks WHERE workspace_id = ?", id)
     db:query("DELETE FROM canvas WHERE workspace_id = ?", id)
     db:query("DELETE FROM workspace_projects WHERE workspace_id = ?", id)
     db:query("DELETE FROM workspaces WHERE id = ?", id)
@@ -294,6 +306,44 @@ end
 
 -- Where things are on the canvas of a workspace. items: key -> JSON text, or false to forget it.
 function M.layout(workspace) return conn():query("SELECT key, json FROM canvas WHERE workspace_id = ?", workspace) end
+
+function M.blocks(workspace_id)
+  return conn():query(
+    "SELECT id, workspace_id, parent_key, kind, title, body, meta, created_at, updated_at FROM blocks WHERE workspace_id = ? ORDER BY id",
+    workspace_id
+  )
+end
+
+function M.block(id)
+  return conn():query(
+    "SELECT id, workspace_id, parent_key, kind, title, body, meta, created_at, updated_at FROM blocks WHERE id = ?",
+    id
+  )[1]
+end
+
+function M.create_block(workspace_id, parent_key, kind, title, body, meta_json)
+  local now = core.now()
+  conn():query(
+    "INSERT INTO blocks (workspace_id, parent_key, kind, title, body, meta, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    workspace_id, parent_key, kind, title, body, meta_json, now, now
+  )
+  return db:last_id()
+end
+
+function M.update_block(id, kind, title, body, meta_json)
+  conn():query(
+    "UPDATE blocks SET kind = ?, title = ?, body = ?, meta = ?, updated_at = ? WHERE id = ?",
+    kind, title, body, meta_json, core.now(), id
+  )
+end
+
+function M.delete_block(id)
+  conn():query("DELETE FROM blocks WHERE id = ? OR parent_key = 'block:' || ?", id, id)
+end
+
+function M.delete_blocks_by_parent(workspace_id, parent_key)
+  conn():query("DELETE FROM blocks WHERE workspace_id = ? AND parent_key = ?", workspace_id, parent_key)
+end
 function M.save_layout(workspace, items)
   transaction(function()
     for key, json in pairs(items) do

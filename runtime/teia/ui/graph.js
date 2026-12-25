@@ -26,9 +26,9 @@ function pickTasks(list) {
 }
 
 export function buildGraph({
-  workspaceId, bots = [], projects = [], tasks = [], chats = {},
+  workspaceId, bots = [], projects = [], tasks = [], chats = {}, blocks = [],
   active = [], planRuns = [], saved = {},
-  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {},
+  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
   hiddenArtifacts = {},
 }) {
   const nodes = [], edges = [], nodeMap = new Map();
@@ -322,6 +322,21 @@ export function buildGraph({
   for (const [parentKey, list] of scriptTasks.entries()) {
     if (nodeMap.has(parentKey)) emitTasks(parentKey, list);
   }
+  for (const bl of blocks) {
+    if (!bl || !bl.id) continue;
+    if (bl.parent_key && hiddenArtifacts[bl.parent_key]) continue;
+    const bk = "block:" + bl.id;
+    if (nodeMap.has(bk)) continue;
+    const bExpanded = !!expandedBlocks[bk];
+    const hasParent = !!(bl.parent_key && nodeMap.has(bl.parent_key));
+    pushNode({
+      key: bk, kind: "block", block: bl, parent: hasParent ? bl.parent_key : null,
+      expanded: bExpanded, r: bExpanded ? 170 : 44, mass: bExpanded ? 2.1 : 0.95,
+    });
+    if (hasParent) {
+      edges.push({ a: bl.parent_key, b: bk, rest: bExpanded ? 260 : 190, strength: 0.07, cls: "block-link", active: false });
+    }
+  }
   return { nodes, edges };
 }
 
@@ -448,6 +463,36 @@ const CollapseIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" 
   <path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
 </svg>`;
 
+function BlockKindIcon({ kind }) {
+  if (kind === "checklist") {
+    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 4.5l1.3 1.3L6.8 3.3M8.5 4.5H13M3 9.5l1.3 1.3 2.5-2.5M8.5 9.5H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>`;
+  }
+  if (kind === "link") {
+    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M6.5 9.5l3-3M5.3 10.7a2.4 2.4 0 0 1 0-3.4l1.4-1.4a2.4 2.4 0 0 1 3.4 3.4l-.6.6M10.7 5.3a2.4 2.4 0 0 1 0 3.4l-1.4 1.4a2.4 2.4 0 0 1-3.4-3.4l.6-.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+    </svg>`;
+  }
+  if (kind === "media") {
+    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" stroke-width="1.35" />
+      <circle cx="5.6" cy="6.2" r="1.1" fill="currentColor" />
+      <path d="M3.2 11.4l2.8-2.8 2.1 2 2.1-2.2 2.6 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>`;
+  }
+  if (kind === "card") {
+    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" stroke-width="1.35" />
+      <path d="M2.2 6.5h11.6" stroke="currentColor" stroke-width="1.2" />
+    </svg>`;
+  }
+  return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M4 2.5h5.8L12.5 5.2V13.5H4z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+    <path d="M6 8h4.5M6 10.5h3.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+  </svg>`;
+}
+
 function InlineWidgetCard({ node, approvalMode, act }) {
   const [htmlContent, setHtmlContent] = useState("");
   const [title, setTitle] = useState(node.title || node.slug);
@@ -531,7 +576,8 @@ function InlineWidgetCard({ node, approvalMode, act }) {
             onAsk=${handleAsk}
             onAction=${handleAction}
             onProblem=${setProblem}
-            onToast=${showToast} />`}
+            onToast=${showToast}
+            act=${act} />`}
     </div>
   </div>`;
 }
@@ -644,6 +690,9 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
             </button>
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createWidget(node.id); }}>
               <${WidgetIcon} /><span>+ Widget</span>
+            </button>
+            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createBlock({ parent_key: node.key, kind: "note", title: "New note", body: "" }); }}>
+              <${BlockKindIcon} kind="note" /><span>+ Block</span>
             </button>
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.openBotFiles(node.id, node.name); }}>
               <${FilesIcon} /><span>Files</span>
@@ -841,6 +890,81 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
       </div>
     </div>`;
   }
+  if (node.kind === "block") {
+    const bl = node.block || {};
+    const meta = (bl.meta && typeof bl.meta === "object") ? bl.meta : {};
+    const accentColor = typeof meta.color === "string" && /^#[0-9a-f]{6}$/i.test(meta.color) ? meta.color : null;
+    const kind = bl.kind || "note";
+    const items = kind === "checklist" && Array.isArray(meta.items) ? meta.items : null;
+    const doneCount = items ? items.filter(it => it && typeof it === "object" && it.done).length : 0;
+    const safeUrl = typeof meta.url === "string" && /^https?:\/\//i.test(meta.url) ? meta.url : null;
+    const pillText = meta.tag || meta.source || null;
+    const blockStyle = accentColor ? { ...style, "--block-accent": accentColor } : style;
+
+    if (expanded) {
+      const toggleItem = idx => {
+        const nextItems = items.map((it, i) => i === idx
+          ? (typeof it === "object" && it ? { ...it, done: !it.done } : { text: String(it || ""), done: true })
+          : it);
+        act.updateBlock(bl.id, { meta: { ...meta, items: nextItems } });
+      };
+      return html`<div class=${"g-node g-block expanded" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
+          data-gnode=${node.key}
+          style=${{ ...blockStyle, zIndex: 20 + zOrder }}
+          onPointerDownCapture=${e => { if (!e.target.closest(".g-block-inline-actions")) act.raise(node.key); }}>
+        <div class="g-block-inline jelly-expand">
+          <div class="g-block-inline-bar">
+            <span class="g-block-inline-icon"><${BlockKindIcon} kind=${kind} /></span>
+            <span class="g-block-inline-title" title=${bl.title || "Untitled"}>${bl.title || "Untitled"}</span>
+            <div class="g-block-inline-actions">
+              <${ConfirmDelete} cls="icon head-btn" label="Delete block" resetKey=${bl.id}
+                onConfirm=${() => act.removeBlock(bl.id)} />
+              <button type="button" class="icon head-btn" title="Collapse" aria-label="Collapse"
+                onClick=${e => { e.stopPropagation(); act.collapseBlock(node.key); }}><${CollapseIcon} /></button>
+            </div>
+          </div>
+          <div class="g-block-inline-body" onPointerDown=${e => e.stopPropagation()} onWheel=${e => e.stopPropagation()}>
+            ${(meta.tag || meta.source) && html`<div class="g-block-tags">
+              ${meta.tag && html`<span class="g-block-tag">${String(meta.tag)}</span>`}
+              ${meta.source && html`<span class="g-block-tag muted">${String(meta.source)}</span>`}
+            </div>`}
+            ${safeUrl && html`<a class="g-block-link" href=${safeUrl} target="_blank" rel="noopener noreferrer">${safeUrl}</a>`}
+            ${items && html`<div class="g-block-checklist">
+              ${items.map((it, idx) => {
+                const checked = Boolean(it && typeof it === "object" && it.done);
+                const label = typeof it === "string" ? it : ((it && (it.text || it.label)) || "");
+                return html`<label key=${idx} class=${"g-block-check" + (checked ? " done" : "")}>
+                  <input type="checkbox" checked=${checked} onChange=${() => toggleItem(idx)} />
+                  <span>${label}</span>
+                </label>`;
+              })}
+            </div>`}
+            ${bl.body && html`<div class="g-block-text">${bl.body}</div>`}
+            <div class="g-block-inline-foot">
+              <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.startChatFromBlock(bl); }}>
+                <${ChatPlusIcon} /><span>New chat from block</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    return html`<div class=${"g-node g-block" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
+        data-gnode=${node.key} style=${blockStyle} title=${bl.title || "Block"}>
+      <div class="g-body g-block-card">
+        <div class="g-block-head">
+          <span class="g-block-icon"><${BlockKindIcon} kind=${kind} /></span>
+          <span class="g-block-kind">${kind}</span>
+          ${pillText && html`<span class="g-block-tag">${String(pillText)}</span>`}
+        </div>
+        <div class="g-block-title">${bl.title || "Untitled"}</div>
+        ${items
+          ? html`<div class="g-block-preview">${doneCount}/${items.length} done</div>`
+          : (bl.body ? html`<div class="g-block-preview">${bl.body}</div>` : null)}
+      </div>
+    </div>`;
+  }
   if (node.kind === "widget") {
     if (expanded) {
       return html`<div class=${"g-node g-widget expanded" + (selected ? " selected" : "")}
@@ -907,8 +1031,8 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
 }
 
 export function GraphCanvas({
-  view, graphRef, workspaceId, bots, projects, tasks, chats, active, planRuns = [], saved, now, selected,
-  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {},
+  view, graphRef, workspaceId, bots, projects, tasks, chats, blocks = [], active, planRuns = [], saved, now, selected,
+  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
   hiddenArtifacts = {}, approvalMode = "ask",
   again = null, onChat, order = {},
   planPopoverBot, setPlanPopoverBot, spread = 1,
@@ -928,8 +1052,8 @@ export function GraphCanvas({
   const latest = useRef();
 
   const { nodes: gNodes, edges: gEdges } = buildGraph({
-    workspaceId, bots, projects, tasks, chats, active, planRuns, saved,
-    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, hiddenArtifacts,
+    workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved,
+    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts,
   });
   const stateRef = useRef({ nodes: gNodes, edges: gEdges });
   stateRef.current = { nodes: gNodes, edges: gEdges };
@@ -1000,11 +1124,11 @@ export function GraphCanvas({
     };
   }
 
-  latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets };
+  latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks };
 
   useEffect(() => {
     const wheel = e => {
-      if (!e.ctrlKey && e.target.closest(".popover, .plan-popover, .g-chat-inline-body, .g-chat-inline textarea, .g-chat-inline button, .g-chat-inline .log, .g-chat-inline .popover, .g-task-inline-body, .g-task-inline textarea, .g-task-inline button, .g-bot-inline-body, .g-bot-inline button, .g-widget-inline-body, .g-widget-inline button")) return;
+      if (!e.ctrlKey && e.target.closest(".popover, .plan-popover, .g-chat-inline-body, .g-chat-inline textarea, .g-chat-inline button, .g-chat-inline .log, .g-chat-inline .popover, .g-task-inline-body, .g-task-inline textarea, .g-task-inline button, .g-bot-inline-body, .g-bot-inline button, .g-widget-inline-body, .g-widget-inline button, .g-block-inline-body, .g-block-inline button, .g-block-inline a, .g-block-inline input")) return;
       e.preventDefault();
       const r = view.current.getBoundingClientRect();
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
@@ -1046,12 +1170,13 @@ export function GraphCanvas({
   };
 
   const down = e => {
-    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-proj-inline-body, .g-widget-inline-body")) return;
+    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-proj-inline-body, .g-widget-inline-body, .g-block-inline-body")) return;
     if (e.target.closest(".g-chat-inline") && !e.target.closest(".g-chat-inline-bar")) return;
     if (e.target.closest(".g-task-inline") && !e.target.closest(".g-task-inline-bar")) return;
     if (e.target.closest(".g-bot-inline") && !e.target.closest(".g-bot-inline-bar") && !e.target.closest("[data-port]")) return;
     if (e.target.closest(".g-proj-inline") && !e.target.closest(".g-proj-inline-bar")) return;
     if (e.target.closest(".g-widget-inline") && !e.target.closest(".g-widget-inline-bar")) return;
+    if (e.target.closest(".g-block-inline") && !e.target.closest(".g-block-inline-bar")) return;
     const port = e.target.closest("[data-port]");
     if (port) return startWire(e, port.dataset.port);
     const el = e.target.closest("[data-gnode]");
@@ -1134,6 +1259,10 @@ export function GraphCanvas({
         setActionKey(null);
         setPlanPopoverBot && setPlanPopoverBot(null);
         if (!latest.current.expandedWidgets[key]) latest.current.act.expandWidget(key);
+      } else if (node.kind === "block") {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        if (!latest.current.expandedBlocks[key]) latest.current.act.expandBlock(key);
       }
     };
 
@@ -1178,6 +1307,7 @@ export function GraphCanvas({
           : n.kind === "bot" ? expandedBots[n.key]
           : n.kind === "project" ? expandedProjects[n.key]
           : n.kind === "widget" ? expandedWidgets[n.key]
+          : n.kind === "block" ? expandedBlocks[n.key]
           : false;
         return p ? html`<${GraphNode} key=${n.key + (exp ? ":inline" : ":bubble")} node=${n} pos=${p} now=${now}
           selected=${n.key === selected} actionActive=${n.key === actionKey} wireOver=${wire && wire.over === n.key}

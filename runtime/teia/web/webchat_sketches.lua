@@ -1,4 +1,5 @@
 -- Bot sketch CRUD and "Ask bot" prompt builder for `teia ui`.
+local bot_assets = require("teia.web.bot_assets")
 local bots = require("teia.bots")
 local core = require("teia.core")
 local util = require("teia.util")
@@ -65,11 +66,11 @@ return function(deps)
   end
 
   function S.list_sketches(bot_id)
-    return { sketches = core.json_array(bots.sketches(bot(bot_id))) }
+    return { sketches = core.json_array(bot_assets.sketches(bot(bot_id))) }
   end
 
   function S.get_sketch(bot_id, slug)
-    return sketch_call(bots.read_sketch, bot(bot_id), slug)
+    return sketch_call(bot_assets.read_sketch, bot(bot_id), slug)
   end
 
   function S.create_sketch(bot_id, b)
@@ -81,7 +82,7 @@ return function(deps)
     local title = (b.title and b.title:match("%S"))
       and util.oneline(b.title, 120):match("^%s*(.-)%s*$") or "Untitled sketch"
     local slug = (b.slug and b.slug ~= "") and bots.slugify(b.slug, "sketch")
-      or bots.unique_sketch_slug(bot_row, title)
+      or bot_assets.unique_sketch_slug(bot_row, title)
     local payload = b.data and {
       version = 1,
       title = b.data.title or title,
@@ -91,8 +92,8 @@ return function(deps)
       title = title,
       elements = core.json_array(),
     }
-    local saved = sketch_call(bots.save_sketch, bot_row, slug, payload)
-    local full = sketch_call(bots.read_sketch, bot_row, saved.slug)
+    local saved = sketch_call(bot_assets.save_sketch, bot_row, slug, payload)
+    local full = sketch_call(bot_assets.read_sketch, bot_row, saved.slug)
     return { slug = saved.slug, path = saved.path, title = saved.title, data = full.data }
   end
 
@@ -101,7 +102,7 @@ return function(deps)
     body = type(body) == "table" and body or {}
     local data = type(body.data) == "table" and body.data or (body.elements ~= nil and body or nil)
     if type(data) ~= "table" then refuse(400, "sketch data must be an object") end
-    return sketch_call(bots.save_sketch, bot_row, slug, data)
+    return sketch_call(bot_assets.save_sketch, bot_row, slug, data)
   end
 
   function S.ask_sketch(bot_id, slug, b)
@@ -112,7 +113,7 @@ return function(deps)
     end
     if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
     if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
-    local sk = sketch_call(bots.read_sketch, bot_row, slug)
+    local sk = sketch_call(bot_assets.read_sketch, bot_row, slug)
     if not sk.exists then refuse(404, "sketch not found") end
 
     local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
@@ -148,7 +149,7 @@ return function(deps)
   end
 
   function S.remove_sketch(bot_id, slug)
-    sketch_call(bots.remove_sketch, bot(bot_id), slug)
+    sketch_call(bot_assets.remove_sketch, bot(bot_id), slug)
     return { ok = true }
   end
 

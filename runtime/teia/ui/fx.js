@@ -16,6 +16,7 @@ function nodeShape(n) {
   if (n.kind === "task") return n.expanded ? { hw: 200, hh: 220 } : { hw: 86, hh: 28 };
   if (n.kind === "widget") return n.expanded ? { hw: 220, hh: 180 } : { hw: 80, hh: 20 };
   if (n.kind === "sketch") return { hw: 80, hh: 20 };
+  if (n.kind === "block") return n.expanded ? { hw: 155, hh: 120 } : { hw: 92, hh: 36 };
   if (n.kind === "planrun") return { hw: 94, hh: 36 };
   return { circle: true, r: n.r || 36 };
 }
@@ -70,7 +71,7 @@ function isNodeActive(n) {
 function isEdgeActive(e, nodeByKey) {
   if (typeof e.active === "boolean") return e.active;
   const cls = e.cls || "";
-  if (cls.includes("widget-link") || cls.includes("sketch-link")) return false;
+  if (cls.includes("widget-link") || cls.includes("sketch-link") || cls.includes("block-link")) return false;
   if (cls.includes("plan-flow") || cls.includes("plan-target")) return cls.includes("active");
   const nb = nodeByKey.get(e.b);
   if (cls.includes("chat-link") || cls.includes("wt-link")) return !!(nb && nb.kind === "chat" && nb.activity === "busy");

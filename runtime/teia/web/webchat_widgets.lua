@@ -1,4 +1,6 @@
 -- Bot widget CRUD, "Ask bot" action prompt builder, and deterministic command runs for `teia ui`.
+local blocks_mod = require("teia.web.blocks")
+local bot_assets = require("teia.web.bot_assets")
 local bots = require("teia.bots")
 local core = require("teia.core")
 local exec = require("teia.exec")
@@ -127,11 +129,11 @@ function M.new(deps)
   end
 
   function W.list_widgets(bot_id)
-    return { widgets = core.json_array(bots.widgets(bot(bot_id))) }
+    return { widgets = core.json_array(bot_assets.widgets(bot(bot_id))) }
   end
 
   function W.get_widget(bot_id, slug)
-    return widget_call(bots.read_widget, bot(bot_id), slug)
+    return widget_call(bot_assets.read_widget, bot(bot_id), slug)
   end
 
   function W.create_widget(bot_id, b)
@@ -143,17 +145,17 @@ function M.new(deps)
     local title = (b.title and b.title:match("%S"))
       and util.oneline(b.title, 117):match("^%s*(.-)%s*$") or "Untitled widget"
     local slug = (b.slug and b.slug ~= "") and bots.slugify(b.slug, "widget")
-      or bots.unique_widget_slug(bot_row, title)
+      or bot_assets.unique_widget_slug(bot_row, title)
     local html = (b.html and b.html ~= "") and b.html or starter_html(title)
-    local saved = widget_call(bots.save_widget, bot_row, slug, html)
-    local full = widget_call(bots.read_widget, bot_row, saved.slug)
+    local saved = widget_call(bot_assets.save_widget, bot_row, slug, html)
+    local full = widget_call(bot_assets.read_widget, bot_row, saved.slug)
     return { slug = saved.slug, path = saved.path, title = saved.title, html = full.html }
   end
 
   function W.update_widget(bot_id, slug, html)
     local bot_row = bot(bot_id)
     if type(html) ~= "string" then refuse(400, "widget html must be a string") end
-    return widget_call(bots.save_widget, bot_row, slug, html)
+    return widget_call(bot_assets.save_widget, bot_row, slug, html)
   end
 
   function W.ask_widget(bot_id, slug, b)
@@ -167,7 +169,7 @@ function M.new(deps)
     if b.action ~= nil and (type(b.action) ~= "table" or type(b.action.name) ~= "string" or not b.action.name:match("%S")) then
       refuse(400, "action must be an object with a non-empty name")
     end
-    local w = widget_call(bots.read_widget, bot_row, slug)
+    local w = widget_call(bot_assets.read_widget, bot_row, slug)
     if not w.exists then refuse(404, "widget not found") end
 
     local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
@@ -192,7 +194,7 @@ function M.new(deps)
     parts[#parts + 1] = "User instruction:"
     parts[#parts + 1] = b.instruction
     parts[#parts + 1] = ""
-    parts[#parts + 1] = ("If you update the widget, save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.tasks()` -> bot tasks array (no approval), `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, me_path, real_path)
+    parts[#parts + 1] = ("If you update the widget, save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.tasks()` -> bot tasks array (no approval), `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`, `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`, `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, me_path, real_path)
 
     local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico" and b.engine ~= "aranha"
     local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
@@ -206,13 +208,13 @@ function M.new(deps)
   end
 
   function W.remove_widget(bot_id, slug)
-    widget_call(bots.remove_widget, bot(bot_id), slug)
+    widget_call(bot_assets.remove_widget, bot(bot_id), slug)
     return { ok = true }
   end
 
   local function existing_widget(bot_id, slug)
     local bot_row = bot(bot_id)
-    local w = widget_call(bots.read_widget, bot_row, slug)
+    local w = widget_call(bot_assets.read_widget, bot_row, slug)
     if not w.exists then refuse(404, "widget not found") end
     return bot_row
   end
@@ -294,10 +296,50 @@ function M.new(deps)
     return { tasks = core.json_array(rows) }
   end
 
+  local function widget_block_owned(parent_key, id)
+    local bid = tonumber(id)
+    if not bid then refuse(400, "block id is required") end
+    local blk = store.block(bid) or refuse(404, "block not found")
+    if blk.parent_key ~= parent_key then refuse(403, "block does not belong to this widget") end
+    return bid
+  end
+
+  function W.widget_blocks(bot_id, slug, b)
+    b = type(b) == "table" and b or {}
+    local bot_row = existing_widget(bot_id, slug)
+    local parent_key = "widget:" .. bot_id .. ":" .. slug
+    local workspace_id = bot_row.workspace
+    local action = b.action
+    if action == "list" then
+      local out = {}
+      for _, blk in ipairs(blocks_mod.list(workspace_id).blocks) do
+        if blk.parent_key == parent_key then out[#out + 1] = blk end
+      end
+      return { blocks = core.json_array(out) }
+    elseif action == "create" then
+      return blocks_mod.create(workspace_id, {
+        parent_key = parent_key,
+        kind = b.kind,
+        title = b.title,
+        body = b.body,
+        meta = b.meta,
+      })
+    elseif action == "update" then
+      local bid = widget_block_owned(parent_key, b.id)
+      return blocks_mod.update(bid, b)
+    elseif action == "remove" then
+      local bid = widget_block_owned(parent_key, b.id)
+      return blocks_mod.remove(bid)
+    elseif action == "clear" then
+      return blocks_mod.clear_parent(workspace_id, parent_key)
+    end
+    refuse(400, "invalid action")
+  end
+
   function W.run_widget_cmd(bot_id, slug, b)
     b = type(b) == "table" and b or {}
     local bot_row = bot(bot_id)
-    local w = widget_call(bots.read_widget, bot_row, slug)
+    local w = widget_call(bot_assets.read_widget, bot_row, slug)
     if not w.exists then refuse(404, "widget not found") end
 
     if type(b.cmd) ~= "string" or not b.cmd:match("%S") or #b.cmd > 4000 or b.cmd:find("\0", 1, true) then

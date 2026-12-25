@@ -85,7 +85,7 @@ function wrapWidgetHtml(rawHtml, initialState, projects) {
   const safeState = safeJson(initialState ?? null);
   const safeProjects = safeJson(Array.isArray(projects) ? projects : []);
   const meta = `<meta http-equiv="Content-Security-Policy" content="${INNER_CSP}" />`;
-  const bridge = `<script>(function(){var S=${safeState};var P=${safeProjects};var pending={};var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}window.addEventListener("message",function(e){var m=e.data;if(!m||typeof m!=="object"||(m.type!=="teia:reply"&&m.type!=="teia:run:result"))return;var cb=pending[m.id];if(!cb)return;delete pending[m.id];cb(m.result)});function req(type,payload,onErr){return new Promise(function(resolve){var id="r"+(++seq)+"_"+Date.now();pending[id]=resolve;try{var m={type:type,id:id};if(payload){for(var k in payload)m[k]=payload[k]}window.parent.postMessage(m,"*")}catch(e){delete pending[id];resolve(onErr?onErr(e):{error:String(e)})}})}window.teia={ask:function(t){try{window.parent.postMessage({type:"teia:ask",text:String(t==null?"":t)},"*")}catch(e){}},action:function(n,p){try{window.parent.postMessage({type:"teia:action",name:String(n==null?"":n),payload:cl(p)},"*")}catch(e){}},getState:function(){return cl(S)},saveState:function(d){S=cl(d);try{window.parent.postMessage({type:"teia:saveState",state:S},"*")}catch(e){}return cl(S)},projects:function(){return cl(P)||[]},run:function(cmd,opts){return req("teia:run",{cmd:String(cmd==null?"":cmd),opts:cl(opts)},function(e){return{ok:false,exit_code:-1,stdout:"",stderr:"",error:String(e)}})},fs:{tree:function(path,opts){if(path&&typeof path==="object"){opts=path;path=""}return req("teia:fs:tree",{path:path==null?"":String(path),opts:cl(opts)})},read:function(path,opts){return req("teia:fs:read",{path:path==null?"":String(path),opts:cl(opts)})},write:function(path,text,opts){return req("teia:fs:write",{path:path==null?"":String(path),text:text==null?"":String(text),opts:cl(opts)},function(e){return{ok:false,error:String(e)}})}},tasks:function(){return req("teia:tasks",{})}}})();<\/script>`;
+  const bridge = `<script>(function(){var S=${safeState};var P=${safeProjects};var pending={};var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}window.addEventListener("message",function(e){var m=e.data;if(!m||typeof m!=="object"||(m.type!=="teia:reply"&&m.type!=="teia:run:result"))return;var cb=pending[m.id];if(!cb)return;delete pending[m.id];cb(m.result)});function req(type,payload,onErr){return new Promise(function(resolve){var id="r"+(++seq)+"_"+Date.now();pending[id]=resolve;try{var m={type:type,id:id};if(payload){for(var k in payload)m[k]=payload[k]}window.parent.postMessage(m,"*")}catch(e){delete pending[id];resolve(onErr?onErr(e):{error:String(e)})}})}window.teia={ask:function(t){try{window.parent.postMessage({type:"teia:ask",text:String(t==null?"":t)},"*")}catch(e){}},action:function(n,p){try{window.parent.postMessage({type:"teia:action",name:String(n==null?"":n),payload:cl(p)},"*")}catch(e){}},getState:function(){return cl(S)},saveState:function(d){S=cl(d);try{window.parent.postMessage({type:"teia:saveState",state:S},"*")}catch(e){}return cl(S)},projects:function(){return cl(P)||[]},run:function(cmd,opts){return req("teia:run",{cmd:String(cmd==null?"":cmd),opts:cl(opts)},function(e){return{ok:false,exit_code:-1,stdout:"",stderr:"",error:String(e)}})},fs:{tree:function(path,opts){if(path&&typeof path==="object"){opts=path;path=""}return req("teia:fs:tree",{path:path==null?"":String(path),opts:cl(opts)})},read:function(path,opts){return req("teia:fs:read",{path:path==null?"":String(path),opts:cl(opts)})},write:function(path,text,opts){return req("teia:fs:write",{path:path==null?"":String(path),text:text==null?"":String(text),opts:cl(opts)},function(e){return{ok:false,error:String(e)}})}},tasks:function(){return req("teia:tasks",{})},blocks:{list:function(){return req("blocks",{action:"list"})},create:function(opts){var p={action:"create"},c=cl(opts);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},update:function(id,patch){var p={action:"update",id:id},c=cl(patch);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},remove:function(id){return req("blocks",{action:"remove",id:id})},clear:function(){return req("blocks",{action:"clear"})}}}})();<\/script>`;
   const inject = meta + bridge;
   const src = String(rawHtml || "");
   if (/<head\b[^>]*>/i.test(src)) return src.replace(/<head\b[^>]*>/i, m => m + inject);
@@ -113,7 +113,7 @@ function resolveFrameProject(p, opts) {
 export function WidgetFrame({
   botId, slug, htmlContent, title, reloadSeq = 0,
   projects = [], defaultProject = "", approvalMode = "ask",
-  onAsk, onAction, onProblem, onToast,
+  onAsk, onAction, onProblem, onToast, act,
 }) {
   const [frameUrl, setFrameUrl] = useState("");
   const [confirmQueue, setConfirmQueue] = useState([]);
@@ -123,8 +123,8 @@ export function WidgetFrame({
   const timersRef = useRef(new Set());
   const mountedRef = useRef(true);
   const genRef = useRef(0);
-  const propsRef = useRef({ projects, defaultProject, approvalMode, onAsk, onAction, onProblem, onToast });
-  propsRef.current = { projects, defaultProject, approvalMode, onAsk, onAction, onProblem, onToast };
+  const propsRef = useRef({ projects, defaultProject, approvalMode, onAsk, onAction, onProblem, onToast, act });
+  propsRef.current = { projects, defaultProject, approvalMode, onAsk, onAction, onProblem, onToast, act };
 
   const projectsKey = JSON.stringify(projects || []);
 
@@ -286,6 +286,29 @@ export function WidgetFrame({
       const id = typeof msg.id === "string" ? msg.id : "";
       if (!id) return;
       const opts = msg.opts && typeof msg.opts === "object" ? msg.opts : {};
+
+      if (msg.type === "blocks" || msg.method === "blocks") {
+        const params = msg.params && typeof msg.params === "object" ? msg.params : { ...msg };
+        delete params.type;
+        delete params.method;
+        delete params.id;
+        const action = params.action;
+        const gen = genRef.current;
+        api(`/api/bots/${botId}/widgets/${slug}/blocks`, params).then(
+          res => {
+            if (!mountedRef.current || genRef.current !== gen) return;
+            if ((action === "create" || action === "update" || action === "remove" || action === "clear") && p.act && p.act.reloadBlocks) {
+              p.act.reloadBlocks();
+            }
+            reply(id, res);
+          },
+          err => {
+            if (!mountedRef.current || genRef.current !== gen) return;
+            reply(id, { ok: false, error: err.message || "Blocks request failed" });
+          }
+        );
+        return;
+      }
 
       if (msg.type === "teia:tasks") {
         const gen = genRef.current;
@@ -786,7 +809,8 @@ export function WidgetWindow({
                 onAsk=${text => dispatchFromWidget(text, null)}
                 onAction=${(instruction, action) => dispatchFromWidget(instruction, action)}
                 onProblem=${setProblem}
-                onToast=${showToast} />`
+                onToast=${showToast}
+                act=${act} />`
             : html`<div class="widget-code-wrap">
                 <textarea ref=${codeRef} class="widget-code-editor" spellcheck="false" value=${draft}
                   onInput=${e => { setProblem(""); setDraft(e.currentTarget.value); }} />

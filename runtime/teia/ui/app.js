@@ -99,8 +99,17 @@ function useLayout(workspace, onProblem) {
   const [chats, setChats] = useState({}); // window key -> { board, title }
   const [plans, setPlans] = useState({}); // plan key -> { board, bot, slug, title, chatId }
   const [docs, setDocs] = useState({}); // doc key -> { board, bot, what }
+  const [blocks, setBlocks] = useState([]);
   const now = useRef({}), dirty = useRef(new Set());
   const path = `/api/workspaces/${workspace}/layout`;
+  const reloadBlocks = () => api(`/api/workspaces/${workspace}/blocks`).then(
+    r => {
+      const list = Array.isArray(r.blocks) ? r.blocks : [];
+      setBlocks(list);
+      return list;
+    },
+    e => { onProblem(e.message); return []; }
+  );
   useEffect(() => {
     let timer, stopped = false;
     const load = () => api(path).then(r => {
@@ -123,6 +132,7 @@ function useLayout(workspace, onProblem) {
         }
         return next;
       });
+      setBlocks(Array.isArray(r.blocks) ? r.blocks : []);
       setSaved(now.current);
     }, e => { if (!stopped) { onProblem(e.message); timer = setTimeout(load, 2000); } });
     load();
@@ -149,7 +159,7 @@ function useLayout(workspace, onProblem) {
     setSaved(next);
     if (store) save();
   };
-  return { saved, now, chats, setChats, plans, setPlans, docs, setDocs, change, save };
+  return { saved, now, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save };
 }
 
 function storedCamera(key) {
@@ -171,7 +181,7 @@ let windows = 0;
 // The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, focusKey?, action? }.
 function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onChatRemoved, ask, reload, onProblem }) {
   const id = workspace.id, cameraKey = "camera " + id;
-  const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, change, save } = useLayout(id, onProblem);
+  const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
   const [spread, setSpread] = useState(storedSpread);
   const [selected, setSelected] = useState(null);
@@ -190,6 +200,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const [expandedBots, setExpandedBots] = useState({});
   const [expandedProjects, setExpandedProjects] = useState({});
   const [expandedWidgets, setExpandedWidgets] = useState({});
+  const [expandedBlocks, setExpandedBlocks] = useState({});
   const hiddenKey = "teia.hidden." + id;
   const [hiddenArtifacts, setHiddenArtifacts] = useState(() => {
     try { return JSON.parse(localStorage.getItem(hiddenKey) || "{}") || {}; } catch { return {}; }
@@ -290,6 +301,16 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     delete next[key];
     return next;
   });
+  const expandBlock = key => {
+    setExpandedBlocks(prev => prev[key] ? prev : { ...prev, [key]: true });
+    raise(key);
+  };
+  const collapseBlock = key => setExpandedBlocks(prev => {
+    if (!prev[key]) return prev;
+    const next = { ...prev };
+    delete next[key];
+    return next;
+  });
   const focusChatNode = key => { pendingFocusRef.current = key; };
   useEffect(() => {
     const key = pendingFocusRef.current;
@@ -342,6 +363,51 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     collapseProject,
     expandWidget,
     collapseWidget,
+    expandBlock,
+    collapseBlock,
+    reloadBlocks,
+    createBlock: async payload => {
+      const r = await api(`/api/workspaces/${id}/blocks`, payload || {});
+      const created = (r && r.block) ? r.block : (r && r.id ? r : null);
+      if (created) {
+        setBlocks(prev => [...prev.filter(b => b.id !== created.id), created]);
+        return created;
+      }
+      await reloadBlocks();
+      return r;
+    },
+    updateBlock: async (blockId, patch) => {
+      const r = await api(`/api/blocks/${blockId}`, patch || {});
+      const updated = (r && r.block) ? r.block : (r && r.id ? r : null);
+      if (updated) {
+        setBlocks(prev => prev.map(b => b.id === blockId ? updated : b));
+        return updated;
+      }
+      await reloadBlocks();
+      return r;
+    },
+    removeBlock: async blockId => {
+      await api(`/api/blocks/${blockId}/remove`, {});
+      setBlocks(prev => prev.filter(b => b.id !== blockId));
+      collapseBlock("block:" + blockId);
+      return true;
+    },
+    startChatFromBlock: block => {
+      const pk = block && typeof block.parent_key === "string" ? block.parent_key : "";
+      let board = null;
+      if (pk.startsWith("bot:")) {
+        const bid = +pk.slice(4);
+        if (workspace.bots.some(b => b.id === bid)) board = pk;
+      } else if (pk.startsWith("widget:") || pk.startsWith("sketch:")) {
+        const bid = +pk.split(":")[1];
+        if (workspace.bots.some(b => b.id === bid)) board = "bot:" + bid;
+      }
+      if (!board) {
+        if (workspace.bots.length) board = "bot:" + workspace.bots[0].id;
+        else if (projects.length) board = "project:" + projects[0].id;
+      }
+      if (board) act.newChat(board);
+    },
     toggleArtifactHidden,
     setArtifactHidden,
     registerArtifactChat: (chatId, info) => {
@@ -684,10 +750,10 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
 
   return html`<div class="stage">
       <${GraphCanvas} view=${view} graphRef=${graphRef} workspaceId=${id}
-        bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats}
+        bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats} blocks=${blocks}
         active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
         expandedChats=${expandedChats} expandedTasks=${expandedTasks} expandedBots=${expandedBots}
-        expandedProjects=${expandedProjects} expandedWidgets=${expandedWidgets} hiddenArtifacts=${hiddenArtifacts}
+        expandedProjects=${expandedProjects} expandedWidgets=${expandedWidgets} expandedBlocks=${expandedBlocks} hiddenArtifacts=${hiddenArtifacts}
         approvalMode=${home.approval_mode || "ask"}
         again=${again} onChat=${openTaskChat} order=${order}
         planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}

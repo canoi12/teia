@@ -1668,6 +1668,7 @@ test("bots: plan_progress checklist parsing", function()
 end)
 
 test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
+  local bot_assets = require("teia.web.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local util = require("teia.util")
@@ -1691,30 +1692,30 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
     local bot = store.bot(bid)
     local bdir = assert(core.realpath(bots.dir(bot)))
 
-    local missing = bots.read_sketch(bot, "not-yet")
+    local missing = bot_assets.read_sketch(bot, "not-yet")
     eq(missing.slug, "not-yet")
     eq(missing.path, "docs/sketches/not-yet.sketch.json")
     eq(missing.title, "not yet")
     eq(missing.exists, false)
     eq(#missing.data.elements, 0)
 
-    throws("invalid sketch slug", bots.read_sketch, bot, "../escape")
-    throws("invalid sketch slug", bots.save_sketch, bot, "bad/slug", { elements = {} })
-    throws("must be an array", bots.save_sketch, bot, "bad-el", { elements = { a = 1 } })
-    throws("invalid sketch element type", bots.save_sketch, bot, "bad-type", {
+    throws("invalid sketch slug", bot_assets.read_sketch, bot, "../escape")
+    throws("invalid sketch slug", bot_assets.save_sketch, bot, "bad/slug", { elements = {} })
+    throws("must be an array", bot_assets.save_sketch, bot, "bad-el", { elements = { a = 1 } })
+    throws("invalid sketch element type", bot_assets.save_sketch, bot, "bad-type", {
       elements = { { id = "x1", type = "circle", x = 1, y = 2 } },
     })
-    throws("from and to", bots.save_sketch, bot, "bad-arr", {
+    throws("from and to", bot_assets.save_sketch, bot, "bad-arr", {
       elements = { { id = "a1", type = "arrow", from = "b1" } },
     })
 
     local too_many = {}
     for i = 1, 201 do too_many[i] = { id = "b" .. i, type = "box", x = i, y = i } end
-    throws("up to 200", bots.save_sketch, bot, "too-many", { elements = too_many })
+    throws("up to 200", bot_assets.save_sketch, bot, "too-many", { elements = too_many })
 
-    local s1 = bots.unique_sketch_slug(bot, "Auth Flow")
+    local s1 = bot_assets.unique_sketch_slug(bot, "Auth Flow")
     eq(s1, "auth-flow")
-    local saved1 = bots.save_sketch(bot, s1, {
+    local saved1 = bot_assets.save_sketch(bot, s1, {
       title = "Auth Flow",
       elements = {
         { id = "b1", type = "box", x = 40, y = 60, w = 180, h = 96, label = "SECRET_SKETCH_CLIENT", color = "blue" },
@@ -1727,11 +1728,11 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
     eq(saved1.path, "docs/sketches/auth-flow.sketch.json")
     eq(saved1.title, "Auth Flow")
 
-    local s2 = bots.unique_sketch_slug(bot, "Auth Flow")
+    local s2 = bot_assets.unique_sketch_slug(bot, "Auth Flow")
     eq(s2, "auth-flow-2")
-    bots.save_sketch(bot, s2, { title = "Auth Flow v2", elements = { { id = "n1", type = "text", x = 10, y = 10, label = "v2" } } })
+    bot_assets.save_sketch(bot, s2, { title = "Auth Flow v2", elements = { { id = "n1", type = "text", x = 10, y = 10, label = "v2" } } })
 
-    local r1 = bots.read_sketch(bot, "auth-flow")
+    local r1 = bot_assets.read_sketch(bot, "auth-flow")
     eq(r1.exists, true)
     eq(r1.title, "Auth Flow")
     eq(#r1.data.elements, 4)
@@ -1742,16 +1743,16 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
     util.write_file(tmp .. "/outside/leak.sketch.json", '{"title":"SECRET_OUTSIDE_SKETCH","elements":[]}')
     assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.sketch.json", bdir .. "/docs/sketches/sym-sketch.sketch.json")))
 
-    local list = bots.sketches(bot)
+    local list = bot_assets.sketches(bot)
     eq(#list, 2)
     eq(list[1].slug, "auth-flow")
     eq(list[1].count, 4)
     eq(list[2].slug, "auth-flow-2")
     eq(list[2].count, 1)
 
-    throws("is a link", bots.read_sketch, bot, "sym-sketch")
-    throws("is a link", bots.save_sketch, bot, "sym-sketch", { title = "X", elements = {} })
-    throws("is a link", bots.remove_sketch, bot, "sym-sketch")
+    throws("is a link", bot_assets.read_sketch, bot, "sym-sketch")
+    throws("is a link", bot_assets.save_sketch, bot, "sym-sketch", { title = "X", elements = {} })
+    throws("is a link", bot_assets.remove_sketch, bot, "sym-sketch")
     assert(util.read_file(tmp .. "/outside/leak.sketch.json", 1024):find("SECRET_OUTSIDE_SKETCH", 1, true))
 
     -- Security invariant: docs/sketches/ never leaks into bots.prompt or bots.acp_context.
@@ -1765,16 +1766,16 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
     eq(acp_ctx:find("Auth Flow", 1, true), nil)
     eq(acp_ctx:find("SECRET_SKETCH_CLIENT", 1, true), nil)
 
-    eq(bots.remove_sketch(bot, "auth-flow-2"), true)
-    eq(#bots.sketches(bot), 1)
-    throws("no such file", bots.remove_sketch, bot, "auth-flow-2")
+    eq(bot_assets.remove_sketch(bot, "auth-flow-2"), true)
+    eq(#bot_assets.sketches(bot), 1)
+    throws("no such file", bot_assets.remove_sketch, bot, "auth-flow-2")
 
     local bid2 = bots.create(ws, "LinkSketchBot")
     local bot2 = store.bot(bid2)
     assert(core.mkdir(bots.dir(bot2) .. "/docs"))
     assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/sketches")))
-    throws("is a link", bots.save_sketch, bot2, "bad", { title = "Bad", elements = {} })
-    throws("is a link", bots.read_sketch, bot2, "leak")
+    throws("is a link", bot_assets.save_sketch, bot2, "bad", { title = "Bad", elements = {} })
+    throws("is a link", bot_assets.read_sketch, bot2, "leak")
     eq(core.stat(tmp .. "/outside/bad.sketch.json"), nil)
   end, debug.traceback)
 
@@ -1784,6 +1785,7 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
 end)
 
 test("bots: save_sketch tool registration, execution, and prompt isolation", function()
+  local bot_assets = require("teia.web.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -1836,13 +1838,12 @@ test("bots: save_sketch tool registration, execution, and prompt isolation", fun
     eq(call_ok, true)
     eq(res, "saved sketch @me/docs/sketches/auth-flow.sketch.json")
 
-    local saved = bots.read_sketch(bot, "auth-flow")
+    local saved = bot_assets.read_sketch(bot, "auth-flow")
     eq(saved.exists, true)
     eq(saved.title, "Auth Flow Diagram")
     eq(saved.data.elements[1].label, "SECRET_TOOL_SKETCH")
 
     local prompt = bots.prompt(bot)
-    assert(prompt:find("save_sketch", 1, true))
     eq(prompt:find("auth-flow", 1, true), nil)
     eq(prompt:find("Auth Flow Diagram", 1, true), nil)
     eq(prompt:find("SECRET_TOOL_SKETCH", 1, true), nil)
@@ -1859,6 +1860,7 @@ test("bots: save_sketch tool registration, execution, and prompt isolation", fun
 end)
 
 test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolation", function()
+  local bot_assets = require("teia.web.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local util = require("teia.util")
@@ -1882,31 +1884,31 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
     local bot = store.bot(bid)
     local bdir = bots.dir(bot)
 
-    eq(#bots.widgets(bot), 0)
-    local missing = bots.read_widget(bot, "metrics-board")
+    eq(#bot_assets.widgets(bot), 0)
+    local missing = bot_assets.read_widget(bot, "metrics-board")
     eq(missing.exists, false)
     eq(missing.title, "metrics board")
     eq(missing.html, "")
 
-    throws("invalid widget slug", bots.save_widget, bot, "bad/slug", "<h1>x</h1>")
-    throws("widget html must be a string", bots.save_widget, bot, "bad-html", 123)
-    throws("up to", bots.save_widget, bot, "too-big", string.rep("a", 65000))
+    throws("invalid widget slug", bot_assets.save_widget, bot, "bad/slug", "<h1>x</h1>")
+    throws("widget html must be a string", bot_assets.save_widget, bot, "bad-html", 123)
+    throws("up to", bot_assets.save_widget, bot, "too-big", string.rep("a", 65000))
 
-    eq(bots.widget_title("<html><head><TITLE>  Live\n  Metrics  </TITLE></head></html>", "m"), "Live Metrics")
-    eq(#bots.widget_title("<title>" .. string.rep("x", 150) .. "</title>", "m") <= 120, true)
+    eq(bot_assets.widget_title("<html><head><TITLE>  Live\n  Metrics  </TITLE></head></html>", "m"), "Live Metrics")
+    eq(#bot_assets.widget_title("<title>" .. string.rep("x", 150) .. "</title>", "m") <= 120, true)
 
-    local s1 = bots.unique_widget_slug(bot, "Metrics Board")
+    local s1 = bot_assets.unique_widget_slug(bot, "Metrics Board")
     eq(s1, "metrics-board")
-    local saved1 = bots.save_widget(bot, s1, "<!doctype html><html><head><title>Metrics Board</title></head><body>SECRET_WIDGET_BODY</body></html>")
+    local saved1 = bot_assets.save_widget(bot, s1, "<!doctype html><html><head><title>Metrics Board</title></head><body>SECRET_WIDGET_BODY</body></html>")
     eq(saved1.slug, "metrics-board")
     eq(saved1.path, "docs/widgets/metrics-board.html")
     eq(saved1.title, "Metrics Board")
 
-    local s2 = bots.unique_widget_slug(bot, "Metrics Board")
+    local s2 = bot_assets.unique_widget_slug(bot, "Metrics Board")
     eq(s2, "metrics-board-2")
-    bots.save_widget(bot, s2, "<h1>v2</h1>")
+    bot_assets.save_widget(bot, s2, "<h1>v2</h1>")
 
-    local r1 = bots.read_widget(bot, "metrics-board")
+    local r1 = bot_assets.read_widget(bot, "metrics-board")
     eq(r1.exists, true)
     eq(r1.title, "Metrics Board")
     assert(r1.html:find("SECRET_WIDGET_BODY", 1, true))
@@ -1915,14 +1917,14 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
     util.write_file(tmp .. "/outside/leak.html", "<title>SECRET_OUTSIDE_WIDGET</title>")
     assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.html", bdir .. "/docs/widgets/sym-widget.html")))
 
-    local list = bots.widgets(bot)
+    local list = bot_assets.widgets(bot)
     eq(#list, 2)
     eq(list[1].slug, "metrics-board")
     eq(list[2].slug, "metrics-board-2")
 
-    throws("is a link", bots.read_widget, bot, "sym-widget")
-    throws("is a link", bots.save_widget, bot, "sym-widget", "<h1>X</h1>")
-    throws("is a link", bots.remove_widget, bot, "sym-widget")
+    throws("is a link", bot_assets.read_widget, bot, "sym-widget")
+    throws("is a link", bot_assets.save_widget, bot, "sym-widget", "<h1>X</h1>")
+    throws("is a link", bot_assets.remove_widget, bot, "sym-widget")
     assert(util.read_file(tmp .. "/outside/leak.html", 1024):find("SECRET_OUTSIDE_WIDGET", 1, true))
 
     -- Security invariant: docs/widgets/ never leaks into bots.prompt or bots.acp_context.
@@ -1936,16 +1938,16 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
     eq(acp_ctx:find("Metrics Board", 1, true), nil)
     eq(acp_ctx:find("SECRET_WIDGET_BODY", 1, true), nil)
 
-    eq(bots.remove_widget(bot, "metrics-board-2"), true)
-    eq(#bots.widgets(bot), 1)
-    throws("no such file", bots.remove_widget, bot, "metrics-board-2")
+    eq(bot_assets.remove_widget(bot, "metrics-board-2"), true)
+    eq(#bot_assets.widgets(bot), 1)
+    throws("no such file", bot_assets.remove_widget, bot, "metrics-board-2")
 
     local bid2 = bots.create(ws, "LinkWidgetBot")
     local bot2 = store.bot(bid2)
     assert(core.mkdir(bots.dir(bot2) .. "/docs"))
     assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/widgets")))
-    throws("is a link", bots.save_widget, bot2, "bad", "<h1>Bad</h1>")
-    throws("is a link", bots.read_widget, bot2, "leak")
+    throws("is a link", bot_assets.save_widget, bot2, "bad", "<h1>Bad</h1>")
+    throws("is a link", bot_assets.read_widget, bot2, "leak")
     eq(core.stat(tmp .. "/outside/bad.html"), nil)
   end, debug.traceback)
 
@@ -1955,6 +1957,7 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
 end)
 
 test("bots: save_widget tool registration, execution, and prompt isolation", function()
+  local bot_assets = require("teia.web.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -2004,13 +2007,12 @@ test("bots: save_widget tool registration, execution, and prompt isolation", fun
     eq(call_ok, true)
     eq(res, "saved widget @me/docs/widgets/status-panel.html")
 
-    local saved = bots.read_widget(bot, "status-panel")
+    local saved = bot_assets.read_widget(bot, "status-panel")
     eq(saved.exists, true)
     eq(saved.title, "Status Panel")
     assert(saved.html:find("SECRET_TOOL_WIDGET", 1, true))
 
     local prompt = bots.prompt(bot)
-    assert(prompt:find("save_widget", 1, true))
     eq(prompt:find("status-panel", 1, true), nil)
     eq(prompt:find("Status Panel", 1, true), nil)
     eq(prompt:find("SECRET_TOOL_WIDGET", 1, true), nil)

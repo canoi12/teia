@@ -940,6 +940,7 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .world > svg path.task-link { stroke:#404856; stroke-width:1.75; opacity:.78; }
 .world > svg path.widget-link, .g-edge.widget-link, .edge.widget-link { stroke:#2f6b64; stroke-width:1.9; stroke-dasharray:5 4; opacity:.82; }
 .world > svg path.sketch-link, .g-edge.sketch-link, .edge.sketch-link { stroke:#5a4b8a; stroke-width:1.9; stroke-dasharray:5 4; opacity:.82; }
+.world > svg path.block-link, .g-edge.block-link, .edge.block-link { stroke:#485b7a; stroke-width:1.65; stroke-dasharray:4 4; opacity:.74; }
 @keyframes flow-dash {
   to { stroke-dashoffset:-28; }
 }
@@ -1157,6 +1158,53 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .g-widget-inline-actions .head-btn { width:26px; height:26px; border-radius:7px; }
 .g-widget-inline-body { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:#0f1218; }
 .g-widget-inline-body .notice.problem { font-size:12px; border-top:0; border-bottom:1px solid rgba(255, 255, 255, 0.08); background:#1c1317; }
+.g-node.g-block { cursor:pointer; }
+.g-block-card { width:184px; padding:9px 11px; border-radius:12px; text-align:left;
+  border:1px solid rgba(110, 145, 200, 0.28);
+  background:linear-gradient(160deg, rgba(22, 27, 37, 0.92), rgba(15, 18, 25, 0.94));
+  display:flex; flex-direction:column; gap:4px; }
+.g-node.g-block.accented .g-block-card { border-left:3px solid var(--block-accent); }
+.g-node.g-block:hover .g-block-card { border-color:rgba(120, 175, 245, 0.58); }
+.g-node.g-block.selected .g-block-card { border-color:rgba(90, 169, 255, 0.72);
+  box-shadow:0 0 0 3px rgba(90, 169, 255, 0.2), 0 8px 20px rgba(0, 0, 0, 0.48); }
+.g-block-head { display:flex; align-items:center; gap:5px; min-width:0; }
+.g-block-icon { display:inline-flex; align-items:center; justify-content:center; color:#7db8ff; flex:none; }
+.g-block-kind { font-size:10px; text-transform:uppercase; letter-spacing:.05em; color:var(--dim); flex:none; }
+.g-block-title { font-size:12.5px; font-weight:600; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.g-block-preview { font-size:11.5px; line-height:1.35; color:var(--dim); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
+.g-block-tag { font-size:10px; padding:1px 6px; border-radius:999px; background:rgba(125, 184, 255, 0.14); color:#9cc9ff;
+  border:1px solid rgba(125, 184, 255, 0.24); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:96px; }
+.g-block-tag.muted { background:rgba(255, 255, 255, 0.06); color:var(--dim); border-color:rgba(255, 255, 255, 0.1); }
+.g-node.g-block.expanded { cursor:default; user-select:text; }
+.g-block-inline { width:310px; max-height:360px; display:flex; flex-direction:column; overflow:hidden; cursor:default; user-select:text;
+  border-radius:16px; background:color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter:blur(18px) saturate(1.2); -webkit-backdrop-filter:blur(18px) saturate(1.2);
+  border:1.5px solid rgba(110, 145, 200, 0.36);
+  box-shadow:0 22px 56px rgba(0, 0, 0, 0.64), 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition:border-color .18s var(--ease-spring), box-shadow .18s var(--ease-spring); }
+.g-node.g-block.accented .g-block-inline { border-top:3px solid var(--block-accent); }
+.g-block-inline.jelly-expand { transform-origin:center center; animation:jelly-expand-card .36s var(--ease-spring) both; }
+.g-node.g-block.expanded.selected .g-block-inline,
+.g-block-inline:focus-within { border-color:rgba(90, 169, 255, 0.65);
+  box-shadow:0 24px 60px rgba(0, 0, 0, 0.68), 0 0 0 3px rgba(90, 169, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+.g-block-inline-bar { flex:none; display:flex; align-items:center; gap:7px; padding:8px 10px 8px 12px;
+  border-bottom:1px solid rgba(255, 255, 255, 0.09); background:rgba(24, 27, 32, 0.88);
+  cursor:grab; user-select:none; min-width:0; }
+.dragging .g-block-inline-bar { cursor:grabbing; }
+.g-block-inline-icon { display:inline-flex; align-items:center; justify-content:center; color:#7db8ff; flex:none; }
+.g-block-inline-title { flex:1; min-width:0; font-size:12.5px; font-weight:600; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.g-block-inline-actions { flex:none; display:flex; align-items:center; gap:3px; margin-left:auto; }
+.g-block-inline-actions .head-btn { width:26px; height:26px; border-radius:7px; }
+.g-block-inline-body { flex:1; min-height:0; overflow-y:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; overscroll-behavior:contain; }
+.g-block-tags { display:flex; flex-wrap:wrap; gap:5px; }
+.g-block-link { font-size:12px; color:#7db8ff; text-decoration:none; word-break:break-all; }
+.g-block-link:hover { text-decoration:underline; }
+.g-block-checklist { display:flex; flex-direction:column; gap:5px; }
+.g-block-check { display:flex; align-items:flex-start; gap:7px; font-size:12.5px; line-height:1.35; color:var(--fg); cursor:pointer; }
+.g-block-check input { margin-top:2px; accent-color:#5aa9ff; cursor:pointer; flex:none; }
+.g-block-check.done span { color:var(--dim); text-decoration:line-through; }
+.g-block-text { font-size:12.5px; line-height:1.45; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+.g-block-inline-foot { padding-top:4px; border-top:1px solid rgba(255, 255, 255, 0.08); display:flex; align-items:center; gap:6px; }
 .g-bot-inline { width:300px; display:flex; flex-direction:column; cursor:default; user-select:text;
   border-radius:16px; background:color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter:blur(18px) saturate(1.2); -webkit-backdrop-filter:blur(18px) saturate(1.2);
@@ -1482,11 +1530,11 @@ button.g-bot-chip:hover { background:rgba(42, 48, 60, 0.95); border-color:rgba(2
 @media (prefers-reduced-motion: reduce) {
   .selection-pill, .revise-pill, .plan-popover, .palette, .plan-section.revising, .plan-section.revised,
   .plan-exec-badge, .g-planrun.busy .g-planrun-card, .g-edge.plan-flow.active, .g-edge.plan-target.active,
-  .graph-actions, .graph-modal, .g-chat-inline, .g-task-inline, .g-bot-inline, .g-widget-inline.jelly-expand, .g-task-inline-dot.live, .voice-btn.recording, .voice-btn.busy { animation:none; }
+  .graph-actions, .graph-modal, .g-chat-inline, .g-task-inline, .g-bot-inline, .g-widget-inline.jelly-expand, .g-block-inline.jelly-expand, .g-task-inline-dot.live, .voice-btn.recording, .voice-btn.busy { animation:none; }
   .g-bot-orb { border-color:hsla(var(--hue, 210), 65%, 52%, 0.35); }
   .plan-section, .plan-sec-actions, .plan-sec-btn, .plan-sec-run-btn, .plan-progress-bar i, .g-planrun-bar i, .selection-pill, .revise-model-toggle, .plan-revising-badge, .plan-exec-badge, .plan-exec-btn,
   .node.artifact-card, .node.wt-card, .node.task, .head-btn, .usage-btn, .cmd-btn, .mode-switch button, .send-btn, .stop-btn, .voice-btn,
-  .g-body, .g-port, .graph-act-btn, .fg-tile, .g-task-inline, .g-bot-inline, .g-widget-inline, button.g-bot-chip, .g-bot-plan-item, .g-bot-act-btn {
+  .g-body, .g-port, .graph-act-btn, .fg-tile, .g-task-inline, .g-bot-inline, .g-widget-inline, .g-block-inline, button.g-bot-chip, .g-bot-plan-item, .g-bot-act-btn {
     transition:none; transform:none;
   }
   .plan-sec-btn:active, .plan-sec-run-btn:active, .selection-pill:active, .revise-model-toggle:active, .plan-revising-badge:active, .plan-exec-badge:active, .plan-exec-btn:active,

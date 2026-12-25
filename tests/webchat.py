@@ -1829,6 +1829,111 @@ try:
         check(req("/api/tasks/%d" % tid)[0] == 200, "associated task remains intact")
 
     @test
+    def dynamic_canvas_blocks():
+        bid = req("/api/workspaces/1/bots", {"name": "Block Bot"})[1]["id"]
+        try:
+            wa = req("/api/bots/%d/widgets" % bid, {"title": "Widget A"})[1]["slug"]
+            wb = req("/api/bots/%d/widgets" % bid, {"title": "Widget B"})[1]["slug"]
+
+            # Auth checks
+            check(req("/api/workspaces/1/blocks", headers={"X-Teia-Token": None})[0] == 403, "blocks list requires token")
+            check(req("/api/workspaces/1/blocks", {"parent_key": "workspace:1", "title": "X"}, {"X-Teia-Token": None})[0] == 403,
+                  "blocks create requires token")
+
+            # Security rejections
+            for bad_url in ("javascript:alert(1)", "data:text/html,hi", "ftp://example.com"):
+                check(req("/api/workspaces/1/blocks", {
+                    "parent_key": "workspace:1", "kind": "link", "title": "Bad", "meta": {"url": bad_url}
+                })[0] == 400, "reject meta.url " + bad_url)
+            for bad_kind in ("bogus", "", 123):
+                check(req("/api/workspaces/1/blocks", {
+                    "parent_key": "workspace:1", "kind": bad_kind, "title": "Bad"
+                })[0] == 400, "reject kind")
+            for bad_pk in ("", "no_colon", "evil:1", "bot:bad/slash", "bot:" + ("a" * 90)):
+                check(req("/api/workspaces/1/blocks", {
+                    "parent_key": bad_pk, "title": "Bad"
+                })[0] == 400, "reject parent_key " + str(bad_pk))
+
+            # Workspace CRUD + layout integration
+            st1, b1 = req("/api/workspaces/1/blocks", {
+                "parent_key": "bot:%d" % bid,
+                "title": "First card",
+                "body": "Hello body",
+                "meta": {"url": "https://example.com/a", "tags": ["one"]},
+            })
+            check(st1 == 200 and b1["kind"] == "card" and b1["title"] == "First card"
+                  and b1["meta"]["url"] == "https://example.com/a", (st1, b1))
+
+            st2, b2 = req("/api/workspaces/1/blocks", {
+                "parent_key": "block:%d" % b1["id"],
+                "kind": "note",
+                "title": "Child note",
+            })
+            check(st2 == 200 and b2["kind"] == "note" and b2["parent_key"] == "block:%d" % b1["id"], (st2, b2))
+
+            listed = req("/api/workspaces/1/blocks")[1]["blocks"]
+            check({b["id"] for b in listed} >= {b1["id"], b2["id"]}, listed)
+            lay = req("/api/workspaces/1/layout")[1]
+            check("blocks" in lay and any(b["id"] == b1["id"] for b in lay["blocks"]), lay)
+
+            st_u, bu = req("/api/blocks/%d" % b1["id"], {
+                "kind": "checklist", "title": "Updated card", "body": "New body",
+                "meta": {"url": "http://localhost:8080/ok"},
+            })
+            check(st_u == 200 and bu["kind"] == "checklist" and bu["title"] == "Updated card"
+                  and bu["body"] == "New body" and bu["meta"]["url"] == "http://localhost:8080/ok", (st_u, bu))
+
+            # Removing parent block also deletes direct child blocks
+            check(req("/api/blocks/%d/remove" % b1["id"], {})[0] == 200, "remove parent block")
+            after_rm = req("/api/workspaces/1/blocks")[1]["blocks"]
+            check(all(b["id"] not in (b1["id"], b2["id"]) for b in after_rm), after_rm)
+
+            # Clear by parent_key
+            b_keep = req("/api/workspaces/1/blocks", {"parent_key": "workspace:1", "title": "Keep"})[1]
+            b_clr = req("/api/workspaces/1/blocks", {"parent_key": "bot:%d" % bid, "title": "Clear me"})[1]
+            check(req("/api/workspaces/1/blocks/clear", {"parent_key": "bot:%d" % bid})[0] == 200, "clear parent")
+            after_clr = req("/api/workspaces/1/blocks")[1]["blocks"]
+            check(any(b["id"] == b_keep["id"] for b in after_clr) and all(b["id"] != b_clr["id"] for b in after_clr), after_clr)
+            req("/api/blocks/%d/remove" % b_keep["id"], {})
+
+            # Widget blocks API + cross-widget isolation
+            wa_b1 = req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {
+                "action": "create", "kind": "note", "title": "A1", "body": "from A",
+            })[1]
+            wa_b2 = req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {
+                "action": "create", "title": "A2",
+            })[1]
+            wb_b1 = req("/api/bots/%d/widgets/%s/blocks" % (bid, wb), {
+                "action": "create", "title": "B1",
+            })[1]
+
+            la = req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {"action": "list"})[1]["blocks"]
+            check([b["id"] for b in la] == [wa_b1["id"], wa_b2["id"]], la)
+
+            check(req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {
+                "action": "update", "id": wa_b1["id"], "title": "A1-upd",
+            })[1]["title"] == "A1-upd", "widget update own block")
+
+            # Cross-widget update/remove rejected
+            check(req("/api/bots/%d/widgets/%s/blocks" % (bid, wb), {
+                "action": "update", "id": wa_b1["id"], "title": "Hijack",
+            })[0] == 403, "cross-widget update rejected")
+            check(req("/api/bots/%d/widgets/%s/blocks" % (bid, wb), {
+                "action": "remove", "id": wa_b1["id"],
+            })[0] == 403, "cross-widget remove rejected")
+
+            check(req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {
+                "action": "remove", "id": wa_b1["id"],
+            })[0] == 200, "widget remove own block")
+            check(req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {"action": "clear"})[0] == 200, "widget clear")
+            check(req("/api/bots/%d/widgets/%s/blocks" % (bid, wa), {"action": "list"})[1]["blocks"] == [], "wa cleared")
+            lb = req("/api/bots/%d/widgets/%s/blocks" % (bid, wb), {"action": "list"})[1]["blocks"]
+            check([b["id"] for b in lb] == [wb_b1["id"]], "wb untouched")
+            req("/api/bots/%d/widgets/%s/blocks" % (bid, wb), {"action": "clear"})
+        finally:
+            req("/api/bots/%d/remove" % bid, {})
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

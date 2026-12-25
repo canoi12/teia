@@ -63,7 +63,8 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["TEIA_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (13,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (14,), "version")
+        check(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone() == ("blocks",), "blocks table")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "engine", "ext_session_id"} <= cols, cols)
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}

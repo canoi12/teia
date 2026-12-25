@@ -2,6 +2,8 @@
 -- Finished messages always come from the database, so `teia chat -c` and the page see the same ones.
 local acp = require("teia.acp")
 local agent = require("teia.agent")
+local blocks_mod = require("teia.web.blocks")
+local bot_assets = require("teia.web.bot_assets")
 local bots = require("teia.bots")
 local changes = require("teia.changes")
 local config = require("teia.config")
@@ -95,6 +97,12 @@ M.widget_fs_tree = widgets.widget_fs_tree
 M.widget_fs_read = widgets.widget_fs_read
 M.widget_fs_write = widgets.widget_fs_write
 M.widget_tasks = widgets.widget_tasks
+M.widget_blocks = widgets.widget_blocks
+M.list_blocks = blocks_mod.list
+M.create_block = blocks_mod.create
+M.update_block = blocks_mod.update
+M.remove_block = blocks_mod.remove
+M.clear_blocks = blocks_mod.clear_parent
 -- A project is only used from a workspace that holds it.
 local function placed(workspace_id, project_id)
   workspace(workspace_id)
@@ -205,11 +213,11 @@ function M.home()
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, color = b.color,
       avatar = b.avatar, style = b.style,
-      avatar_url = b.avatar == "image" and bots.read_avatar(b) or nil,
+      avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
       projects = links[b.id],
       plans = core.json_array(bots.plans(b)),
-      sketches = core.json_array(bots.sketches(b)),
-      widgets = core.json_array(bots.widgets(b)),
+      sketches = core.json_array(bot_assets.sketches(b)),
+      widgets = core.json_array(bot_assets.widgets(b)),
       has_soul = has_doc(b, "soul"),
       has_memory = has_doc(b, "memory"),
     })
@@ -269,7 +277,7 @@ function M.bot(id)
   local out = {
     id = id, name = b.name, model = b.model, color = b.color,
     avatar = b.avatar, style = b.style,
-    avatar_url = b.avatar == "image" and bots.read_avatar(b) or nil,
+    avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
     projects = projects, dir = util.utf8(bots.dir(b)),
   }
   for _, what in ipairs({ "soul", "memory" }) do
@@ -280,8 +288,8 @@ function M.bot(id)
   out.files = core.json_array(bots.files(b))
   for _, f in ipairs(out.files) do f.path = util.utf8(f.path) end
   out.plans = core.json_array(bots.plans(b))
-  out.sketches = core.json_array(bots.sketches(b))
-  out.widgets = core.json_array(bots.widgets(b))
+  out.sketches = core.json_array(bot_assets.sketches(b))
+  out.widgets = core.json_array(bot_assets.widgets(b))
   return out
 end
 
@@ -326,7 +334,7 @@ function M.update_bot(id, b)
     if b.avatar_url == "" then
       avatar_clear = true
     else
-      if not bots.valid_avatar_url(b.avatar_url) then
+      if not bot_assets.valid_avatar_url(b.avatar_url) then
         refuse(400, "avatar image must be a PNG, JPEG or WebP data URL up to 128 KB")
       end
       avatar_write = b.avatar_url
@@ -346,7 +354,7 @@ function M.update_bot(id, b)
       refuse(400, "unknown avatar icon")
     end
   end
-  if avatar == "image" and not avatar_write and not bots.read_avatar(old) then
+  if avatar == "image" and not avatar_write and not bot_assets.read_avatar(old) then
     refuse(400, "upload an avatar image first")
   end
   local style = b.style == nil and old.style or b.style
@@ -370,8 +378,8 @@ function M.update_bot(id, b)
     end
   end
   for what, text in pairs(texts) do bots.write(old, what, text) end
-  if avatar_write then bots.write_avatar(old, avatar_write)
-  elseif avatar_clear then bots.remove_avatar(old) end
+  if avatar_write then bot_assets.write_avatar(old, avatar_write)
+  elseif avatar_clear then bot_assets.remove_avatar(old) end
   store.update_bot(id, name, ref, color, avatar, style)
   return M.bot(id)
 end
@@ -464,7 +472,7 @@ function M.layout(workspace_id)
       end
     end
   end
-  return { items = out, chats = chats, plans = plans, docs = docs }
+  return { items = out, chats = chats, plans = plans, docs = docs, blocks = blocks_mod.list(workspace_id).blocks }
 end
 
 function M.save_layout(workspace_id, items)
