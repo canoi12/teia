@@ -117,6 +117,26 @@ function M.which(bin)
   end
 end
 
+-- On Windows, uv_spawn does not search PATHEXT or run .cmd/.bat directly.
+function M.resolve_argv(argv)
+  if not M.is_windows or type(argv) ~= "table" or type(argv[1]) ~= "string" or argv[1] == "" then
+    return argv
+  end
+  local bin = argv[1]
+  local resolved = (not bin:find("[/\\]")) and M.which(bin) or bin
+  if resolved:lower():match("%.cmd$") or resolved:lower():match("%.bat$") then
+    local out = { "cmd.exe", "/C", (resolved:gsub("/", "\\")) }
+    for i = 2, #argv do out[#out + 1] = argv[i] end
+    return out
+  end
+  if resolved ~= bin then
+    local out = { resolved }
+    for i = 2, #argv do out[#out + 1] = argv[i] end
+    return out
+  end
+  return argv
+end
+
 function M.random_hex(n)
   local bytes = assert(core.random(n or 16))
   return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))

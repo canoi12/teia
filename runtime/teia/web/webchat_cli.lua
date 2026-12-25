@@ -172,7 +172,7 @@ function M.new(deps)
       end)
 
       local proc, perr = core.process({
-        argv = cmd.argv,
+        argv = util.resolve_argv(cmd.argv),
         stdin = cmd.stdin,
         env = cmd.env,
         cwd = cwd,

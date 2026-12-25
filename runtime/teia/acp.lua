@@ -193,7 +193,7 @@ function M.connect(argv, opts)
   end)
 
   local proc, err = core.process({
-    argv = argv,
+    argv = util.resolve_argv(argv),
     stdin = true,
     cwd = opts.cwd,
     on_stdout = on_out,

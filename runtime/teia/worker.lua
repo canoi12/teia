@@ -230,7 +230,7 @@ local function launch(w)
   w.started = core.hrtime()
   w.heard = w.started
   local proc, err = core.process({
-    argv = cmd.argv, stdin = cmd.stdin, env = cmd.env, cwd = opts.cwd,
+    argv = util.resolve_argv(cmd.argv), stdin = cmd.stdin, env = cmd.env, cwd = opts.cwd,
     timeout_ms = opts.timeout and opts.timeout * 1000,
     idle_ms = opts.idle_timeout and opts.idle_timeout * 1000,
     max_output = opts.max_output,

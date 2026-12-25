@@ -18,6 +18,13 @@ local function git(dir, env, args, timeout)
 end
 
 local function remove_tree(path)
+  if util.is_windows and coroutine.running() ~= nil and not core.stopping() then
+    -- Git marks object files read-only, which makes os.remove fail on Windows.
+    local win = path:gsub("/", "\\"):gsub("\\+$", "")
+    exec({ "cmd.exe", "/c", "attrib", "-r", "/s", "/d", win .. "\\*" }, { timeout = 10 })
+    exec({ "cmd.exe", "/c", "rmdir", "/s", "/q", win }, { timeout = 10 })
+    if not core.stat(path) then return end
+  end
   for _, e in ipairs(core.scandir(path) or {}) do
     if e.type == "dir" then remove_tree(path .. "/" .. e.name) else os.remove(path .. "/" .. e.name) end
   end
