@@ -1,7 +1,7 @@
 // The sidebar: the workspaces, and the projects and conversations of the one on screen.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { BranchIcon, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
+import { BranchIcon, ConfirmDelete, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
 
 const LIST_MS = 4000;
 
@@ -67,6 +67,16 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
   const fold = () => { localStorage.setItem("fold " + board, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;
   const go = what => act.go(workspace, { board, ...what });
+  const renderChatRow = (c, cwd) => html`<div key=${c.id} class="side-chat-row">
+    <button type="button" class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
+      onClick=${() => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) })}>
+      <${Dot} activity=${state(c.id)} />${c.title || "(no text)"}
+    </button>
+    <${ConfirmDelete} cls="side-chat-del" resetKey=${c.id}
+      onConfirm=${async () => {
+        if (await act.removeChat(c.id)) setChats(prev => prev.filter(x => x.id !== c.id));
+      }} />
+  </div>`;
   const hasWorktrees = worktrees && worktrees.length > 0;
   let groups;
   if (expanded && hasWorktrees) {
@@ -100,18 +110,16 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
         </${Icon}>
       </div>
       <div class="side-wt-chats">
-        ${groups[wi].map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
-          onClick=${() => go({ chat: c.id, title: c.title, cwd: c.cwd || wt.path })}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
+        ${groups[wi].map(c => renderChatRow(c, c.cwd || wt.path))}
         ${!groups[wi].length && html`<span class="item empty">no conversations yet</span>`}
       </div>
     </div>`)}
-    ${expanded && !hasWorktrees && chats.map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
-      onClick=${() => go({ chat: c.id, title: c.title })}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
+    ${expanded && !hasWorktrees && chats.map(c => renderChatRow(c))}
     ${expanded && !hasWorktrees && !chats.length && html`<span class="item">no conversations yet</span>`}
   </section>`;
 }
 
-function Workspace({ workspace, home, current, isOpen, act }) {
+function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
   const [editing, setEditing] = useState(false);
   const [addingBot, setAddingBot] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
@@ -165,7 +173,7 @@ function Workspace({ workspace, home, current, isOpen, act }) {
       ${workspace.bots.map(b => {
         const mine = active.filter(a => a.bot === b.id);
         return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
-          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
+          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} act=${act} />`;
       })}
       <div class="side-subhead">
         <h3>projects</h3>
@@ -185,12 +193,12 @@ function Workspace({ workspace, home, current, isOpen, act }) {
       ${projects.map(p => {
         const mine = active.filter(a => !a.bot && a.project === p.id);
         return html`<${Board} key=${"project:" + p.id} workspace=${id} board=${"project:" + p.id} path=${`/api/workspaces/${id}/projects/${p.id}/chats`}
-          name=${nameOf(p.path)} title=${p.path} worktrees=${p.worktrees} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
+          name=${nameOf(p.path)} title=${p.path} worktrees=${p.worktrees} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} act=${act} />`;
       })}`}
   </div>`;
 }
 
-export function Sidebar({ home, current, isOpen, act }) {
+export function Sidebar({ home, current, isOpen, chatListVersion = 0, act }) {
   const [addingWorkspace, setAddingWorkspace] = useState(false);
   return html`<nav class="side" aria-label="Workspaces">
     <div class="side-head">
@@ -208,6 +216,6 @@ export function Sidebar({ home, current, isOpen, act }) {
         act.go(r.id);
       }} />
     ${home.workspaces.map(w => html`<${Workspace} key=${w.id} workspace=${w} home=${home} current=${w.id === current}
-      isOpen=${isOpen} act=${act} />`)}
+      isOpen=${isOpen} chatListVersion=${chatListVersion} act=${act} />`)}
   </nav>`;
 }

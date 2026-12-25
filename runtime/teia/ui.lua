@@ -23,12 +23,12 @@ local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", js
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/fx.js"] = "fx.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
   ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js", ["/skills_panel.js"] = "skills_panel.js", ["/settings_panel.js"] = "settings_panel.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/sketch.js"] = "sketch.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/voice.js"] = "voice.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/sketch.js"] = "sketch.js", ["/widget.js"] = "widget.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/voice.js"] = "voice.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
 local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
-  .. "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  .. "frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 local M = {}
 
@@ -148,7 +148,7 @@ local TOOL_ACCESS = {
   list_models = "read",
   edit_file = "write", write_file = "write", run_command = "write", delete_task = "write",
   cancel_task = "write", manage_agents = "write", update_memory = "write", write_own_file = "write",
-  delete_own_file = "write", save_plan = "write", save_sketch = "write", save_tool = "write",
+  delete_own_file = "write", save_plan = "write", save_sketch = "write", save_widget = "write", save_tool = "write",
   delegate = "orchestrate", run_lua = "orchestrate",
 }
 local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
@@ -265,6 +265,10 @@ local GET = {
   { "^/api/bots/(%d+)/plans/([%w_-]+)$", function(_, b, slug) return webchat.get_plan(tonumber(b), slug) end },
   { "^/api/bots/(%d+)/sketches$", function(_, b) return webchat.list_sketches(tonumber(b)) end },
   { "^/api/bots/(%d+)/sketches/([%w_-]+)$", function(_, b, slug) return webchat.get_sketch(tonumber(b), slug) end },
+  { "^/api/bots/(%d+)/widgets$", function(_, b) return webchat.list_widgets(tonumber(b)) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)$", function(_, b, slug) return webchat.get_widget(tonumber(b), slug) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/tasks$", function(_, id, slug) return webchat.widget_tasks(tonumber(id), slug) end },
+  { "^/api/widget%-runs/([%w_-]+)$", function(_, id) return webchat.get_widget_run(id) end },
   { "^/api/models$", function() return webchat.models(false) end },
   { "^/api/models%?refresh=1$", function() return webchat.models(true) end },
   { "^/api/agents/([%w_-]+)/models$", function(_, name) return webchat.agent_models(name, false) end },
@@ -334,6 +338,15 @@ local POST = {
   { "^/api/bots/(%d+)/sketches/([%w_-]+)$", function(b, id, slug) return webchat.update_sketch(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/sketches/([%w_-]+)/ask$", function(b, id, slug) return webchat.ask_sketch(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/sketches/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_sketch(tonumber(id), slug) end },
+  { "^/api/bots/(%d+)/widgets$", function(b, id) return webchat.create_widget(tonumber(id), b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)$", function(b, id, slug) return webchat.update_widget(tonumber(id), slug, b.html) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/ask$", function(b, id, slug) return webchat.ask_widget(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/run$", function(b, id, slug) return webchat.run_widget_cmd(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/tree$", function(b, id, slug) return webchat.widget_fs_tree(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/read$", function(b, id, slug) return webchat.widget_fs_read(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/write$", function(b, id, slug) return webchat.widget_fs_write(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_widget(tonumber(id), slug) end },
+  { "^/api/widget%-runs/([%w_-]+)/cancel$", function(_, id) return webchat.cancel_widget_run(id) end },
   { "^/api/tasks/(%d+)/cancel$", function(_, id) return webchat.cancel_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },
@@ -341,6 +354,7 @@ local POST = {
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/compact$", function(b, id) return webchat.compact(tonumber(id), b.focus) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option) end },
+  { "^/api/chats/(%d+)/remove$", function(_, id) return webchat.remove_chat(tonumber(id)) end },
   { "^/api/fs/write$", function(b)
     return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)
   end },

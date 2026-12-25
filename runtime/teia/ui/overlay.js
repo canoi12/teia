@@ -4,12 +4,13 @@ import { Chat } from "./chat.js";
 import { FileGrid } from "./filegrid.js";
 import { FilesIcon } from "./filetree.js";
 import {
-  BotAvatar, BranchIcon, CloseIcon, FolderIcon, Icon, SlidersIcon,
+  BotAvatar, BranchIcon, CloseIcon, ConfirmDelete, FolderIcon, Icon, SlidersIcon,
   agentClass, color, nameOf, seconds, shortModel, silent, wtLabel, wtTitle,
 } from "./canvas.js";
 import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 import { BotDocWindow, PlanWindow } from "./plan.js";
 import { SketchWindow } from "./sketch.js";
+import { WidgetWindow } from "./widget.js";
 
 function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels, chats, act, onClose }) {
   const live = (chats && chats[modal.key]) || {};
@@ -57,6 +58,8 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
         ${ownerId > 0 && html`<${Icon} cls="head-btn" label="Browse files" onClick=${openFiles}><${FilesIcon} /></${Icon}>`}
         ${isBot && botObj && html`<${Icon} cls="head-btn" label="Bot settings & soul"
           onClick=${() => act.select(board)}><${SlidersIcon} /></${Icon}>`}
+        ${chatId && html`<${ConfirmDelete} cls="head-btn" resetKey=${chatId}
+          onConfirm=${() => act.removeChat(chatId)} />`}
         <${Icon} cls="head-btn danger-hover" label="Close conversation modal" onClick=${onClose}><${CloseIcon} /></${Icon}>
       </div>
     </div>
@@ -86,15 +89,17 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
 }
 
 function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUpdateModal, onClose }) {
-  const [creating, setCreating] = useState(false); // false | "plan" | "sketch"
+  const [creating, setCreating] = useState(false); // false | "plan" | "sketch" | "widget"
   const [goal, setGoal] = useState("");
   const [sketchTitle, setSketchTitle] = useState("");
+  const [widgetTitle, setWidgetTitle] = useState("");
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const inputRef = useRef();
   const sketchRef = useRef();
+  const widgetRef = useRef();
   const agentModels = useAgentModels(agent);
   const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
   const title = modal.title || (botObj && botObj.name) || "Files";
@@ -103,12 +108,14 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
     setCreating(false);
     setGoal("");
     setSketchTitle("");
+    setWidgetTitle("");
     setProblem("");
   }, [modal.scope, modal.id]);
 
   useEffect(() => {
     if (creating === "plan") requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
     if (creating === "sketch") requestAnimationFrame(() => sketchRef.current && sketchRef.current.focus({ preventScroll: true }));
+    if (creating === "widget") requestAnimationFrame(() => widgetRef.current && widgetRef.current.focus({ preventScroll: true }));
   }, [creating]);
 
   const submitPlan = async e => {
@@ -135,6 +142,19 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
     setProblem("");
     try {
       await act.createSketch(modal.id, sketchTitle.trim(), modal);
+    } catch (err) {
+      setProblem(err.message);
+      setBusy(false);
+    }
+  };
+
+  const submitWidget = async e => {
+    if (e) e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      await act.createWidget(modal.id, widgetTitle.trim(), modal);
     } catch (err) {
       setProblem(err.message);
       setBusy(false);
@@ -191,6 +211,22 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       </div>
       ${problem && html`<div class="plan-popover-err">${problem}</div>`}
     </form>`}
+    ${creating === "widget" && html`<form class="fg-create-plan" onSubmit=${submitWidget}
+        onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); } }}>
+      <div class="plan-popover-head">
+        <strong>New widget</strong>
+        <small>${title}</small>
+      </div>
+      <div class="plan-popover-controls">
+        <input ref=${widgetRef} type="text" class="fg-widget-title-input" placeholder="Untitled widget"
+          value=${widgetTitle} onInput=${e => { setProblem(""); setWidgetTitle(e.currentTarget.value); }} />
+        <div class="fg-create-actions">
+          <button type="button" onClick=${() => setCreating(false)}>Cancel</button>
+          <button type="submit" class="plan-create-btn" disabled=${busy}>${busy ? "Creating..." : "Create"}</button>
+        </div>
+      </div>
+      ${problem && html`<div class="plan-popover-err">${problem}</div>`}
+    </form>`}
     <${FileGrid} scope=${modal.scope || "bot"} id=${modal.id} cwd=${modal.cwd || null} title=${title}
       initialPath=${modal.path || ""}
       onPathChange=${p => onUpdateModal && onUpdateModal({ ...modal, path: p })}
@@ -199,6 +235,8 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       onCreatePlan=${() => { setProblem(""); setCreating(c => c === "plan" ? false : "plan"); }}
       onOpenSketch={(slug, name) => act.openSketch(modal.id, slug, name, modal)}
       onCreateSketch=${() => { setProblem(""); setCreating(c => c === "sketch" ? false : "sketch"); }}
+      onOpenWidget={(slug, name) => act.openWidget(modal.id, slug, name, modal)}
+      onCreateWidget=${() => { setProblem(""); setCreating(c => c === "widget" ? false : "widget"); }}
       onClose=${onClose} />
   </div>`;
 }
@@ -251,6 +289,23 @@ export function GraphOverlay({
         workspaceId=${workspace.id}
         botModel=${botObj && botObj.model} defaults=${home}
         catalog=${catalog} refreshModels=${refreshModels}
+        onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} act=${act} />
+    </div>`;
+  } else if (modal.kind === "widget") {
+    const botObj = workspace.bots.find(b => b.id === modal.botId);
+    const botProjects = (botObj && botObj.projects || [])
+      .map(pid => home.projects.find(p => p.id === pid))
+      .filter(Boolean)
+      .map(p => ({ id: p.id, name: nameOf(p.path), path: p.path }));
+    const approvalMode = (home && home.approval_mode) || "ask";
+    content = html`<div class="graph-modal graph-modal-widget" role="dialog" aria-modal="true"
+        aria-label=${modal.title || modal.slug || "Widget"}>
+      <${WidgetWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
+        workspaceId=${workspace.id}
+        botModel=${botObj && botObj.model} defaults=${home}
+        catalog=${catalog} refreshModels=${refreshModels}
+        projects=${botProjects} approvalMode=${approvalMode}
         onBack=${modal.back ? () => onNavigate(modal.back) : null}
         onClose=${onClose} act=${act} />
     </div>`;

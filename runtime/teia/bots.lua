@@ -405,6 +405,80 @@ function M.remove_sketch(bot, slug)
   return true
 end
 
+function M.widget_title(html, fallback_slug)
+  local s = tostring(html or "")
+  local raw = s:match("<[Tt][Ii][Tt][Ll][Ee]%f[%s>][^>]*>(.-)</[Tt][Ii][Tt][Ll][Ee]%s*>")
+  if raw then
+    local trimmed = raw:gsub("%s+", " "):match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      local t = util.oneline(trimmed, 117):match("^%s*(.-)%s*$")
+      if t ~= "" then return t end
+    end
+  end
+  local fb = tostring(fallback_slug or "widget"):gsub("[-_]", " "):match("^%s*(.-)%s*$")
+  return fb ~= "" and fb or "widget"
+end
+
+function M.widgets(bot)
+  local out = {}
+  for _, f in ipairs(M.files(bot)) do
+    local slug = f.path:match("^docs/widgets/([%w_-]+)%.html$")
+    if slug and #slug <= 60 then
+      local full = M.dir(bot) .. "/" .. f.path
+      local st = core.stat(full)
+      local raw = util.utf8(util.read_file(full, MAX_FILE) or "")
+      out[#out + 1] = {
+        slug = slug,
+        path = f.path,
+        title = M.widget_title(raw, slug),
+        size = (st and st.size) or f.size or 0,
+        mtime = (st and st.mtime) or 0,
+      }
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.mtime ~= b.mtime then return a.mtime > b.mtime end
+    return a.slug < b.slug
+  end)
+  return out
+end
+
+function M.unique_widget_slug(bot, text)
+  return unique_doc_slug(bot, "widgets", ".html", "widget", text)
+end
+
+function M.read_widget(bot, slug)
+  check_doc_slug(slug, "widget")
+  check_doc_links(bot, "widgets", ".html", slug)
+  local rel = "docs/widgets/" .. slug .. ".html"
+  local full = M.dir(bot) .. "/" .. rel
+  if not core.stat(full) then
+    return { slug = slug, path = rel, title = M.widget_title("", slug), html = "", exists = false }
+  end
+  local html = util.utf8(util.read_file(full, MAX_FILE) or error("cannot use " .. rel .. " (not a file, or too large)", 0))
+  return { slug = slug, path = rel, title = M.widget_title(html, slug), html = html, exists = true }
+end
+
+function M.save_widget(bot, slug, html)
+  check_doc_slug(slug, "widget")
+  if type(html) ~= "string" then error("widget html must be a string", 0) end
+  local utf8_html = util.utf8(html)
+  if #utf8_html > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
+  assert(core.mkdir(M.dir(bot)))
+  check_doc_links(bot, "widgets", ".html", slug)
+  local rel = "docs/widgets/" .. slug .. ".html"
+  save(bot, rel, utf8_html)
+  return { slug = slug, path = rel, title = M.widget_title(utf8_html, slug) }
+end
+
+function M.remove_widget(bot, slug)
+  check_doc_slug(slug, "widget")
+  check_doc_links(bot, "widgets", ".html", slug)
+  local full = M.file(bot, "docs/widgets/" .. slug .. ".html")
+  assert(os.remove(full))
+  return true
+end
+
 -- Name and description of each skill: skills/<name>.md or skills/<name>/SKILL.md.
 local function skills(bot, prefix)
   prefix = prefix or "@me/"
@@ -521,7 +595,7 @@ function M.prompt(bot)
     soul:match("%S") and (util.cut(soul, M.max_text)) or "(empty)",
     "",
     "Your own directory is @me/ in the file tools. Read there when it helps; you do not need to ask:",
-    "- @me/docs/: documents you keep (decisions, plans, sketches, reports). Write them with write_own_file when the user asks for one or the work will need it later. Use save_plan for structured plans and save_sketch for structured JSON sketches shown on the canvas.",
+    "- @me/docs/: documents you keep (decisions, plans, sketches, widgets, reports). Write them with write_own_file when the user asks for one or the work will need it later. Use save_plan for structured plans, save_sketch for structured JSON sketches, and save_widget for interactive HTML widgets shown on the canvas.",
     "- @me/history/: old notes moved out of your memory. Search it when the user refers to something you do not remember.",
     "- @me/skills/: instructions for kinds of work, approved by the user. Read the one that fits before you start:",
     #known > 0 and table.concat(known, "\n") or "  (no skills yet)",
@@ -736,6 +810,25 @@ tools.register({
       elements = a.elements,
     })
     return "saved sketch @me/docs/sketches/" .. slug .. ".sketch.json"
+  end,
+})
+
+tools.register({
+  name = "save_widget", bot = true,
+  description = "Creates or updates an interactive sandboxed HTML/CSS/JS widget in @me/docs/widgets/<slug>.html viewable on the canvas with a safe window.teia postMessage bridge.",
+  parameters = {
+    slug = { type = "string", description = "Short kebab-case name, e.g. \"metrics-dashboard\"" },
+    html = { type = "string", description = "Full standalone HTML/CSS/JS content of the widget" },
+  },
+  required = { "slug", "html" },
+  run = function(a, ctx)
+    if not ctx.bot then error("save_widget is only available to bots", 0) end
+    if type(a.slug) ~= "string" or not a.slug:match("[a-zA-Z0-9]") then
+      error("invalid widget slug: provide a non-empty kebab-case name", 0)
+    end
+    local slug = M.slugify(a.slug, "widget")
+    M.save_widget(ctx.bot, slug, a.html)
+    return "saved widget @me/docs/widgets/" .. slug .. ".html"
   end,
 })
 

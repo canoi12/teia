@@ -19,6 +19,7 @@ local webchat_acp = require("teia.webchat_acp")
 local webchat_cli = require("teia.webchat_cli")
 local webchat_plans = require("teia.webchat_plans")
 local webchat_sketches = require("teia.webchat_sketches")
+local webchat_widgets = require("teia.webchat_widgets")
 local worker = require("teia.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
@@ -75,6 +76,25 @@ M.create_sketch = sketches.create_sketch
 M.update_sketch = sketches.update_sketch
 M.ask_sketch = sketches.ask_sketch
 M.remove_sketch = sketches.remove_sketch
+
+local widgets = webchat_widgets.new({
+  bot = bot,
+  refuse = refuse,
+  send = function(...) return M.send(...) end,
+})
+M.list_widgets = widgets.list_widgets
+M.get_widget = widgets.get_widget
+M.create_widget = widgets.create_widget
+M.update_widget = widgets.update_widget
+M.ask_widget = widgets.ask_widget
+M.remove_widget = widgets.remove_widget
+M.run_widget_cmd = widgets.run_widget_cmd
+M.get_widget_run = widgets.get_widget_run
+M.cancel_widget_run = widgets.cancel_widget_run
+M.widget_fs_tree = widgets.widget_fs_tree
+M.widget_fs_read = widgets.widget_fs_read
+M.widget_fs_write = widgets.widget_fs_write
+M.widget_tasks = widgets.widget_tasks
 -- A project is only used from a workspace that holds it.
 local function placed(workspace_id, project_id)
   workspace(workspace_id)
@@ -180,6 +200,7 @@ function M.home()
       id = b.id, name = b.name, model = b.model, projects = links[b.id],
       plans = core.json_array(bots.plans(b)),
       sketches = core.json_array(bots.sketches(b)),
+      widgets = core.json_array(bots.widgets(b)),
       has_soul = has_doc(b, "soul"),
       has_memory = has_doc(b, "memory"),
     })
@@ -188,7 +209,8 @@ function M.home()
   local runs = plans.home_plan_runs(bot_rows)
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
-  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil }
+  local approval_mode = (prefs.get("permissions").approval_mode) or "ask"
+  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode }
 end
 
 local function name_of(name)
@@ -245,6 +267,7 @@ function M.bot(id)
   for _, f in ipairs(out.files) do f.path = util.utf8(f.path) end
   out.plans = core.json_array(bots.plans(b))
   out.sketches = core.json_array(bots.sketches(b))
+  out.widgets = core.json_array(bots.widgets(b))
   return out
 end
 
@@ -748,6 +771,14 @@ function M.remove_task(id)
   end
   store.delete_task(id)
   worker.forget(id)
+  return { ok = true }
+end
+
+function M.remove_chat(id)
+  chat(id)
+  if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  turns[id] = nil
+  store.delete_chat(id)
   return { ok = true }
 end
 

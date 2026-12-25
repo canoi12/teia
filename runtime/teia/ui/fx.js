@@ -14,6 +14,7 @@ function nodeShape(n) {
   if (n.kind === "wt") return { hw: 74, hh: 22 };
   if (n.kind === "chat") return n.r > 100 ? { hw: 210, hh: 240 } : { hw: 88, hh: 28 };
   if (n.kind === "task") return n.expanded ? { hw: 200, hh: 220 } : { hw: 86, hh: 28 };
+  if (n.kind === "widget") return n.expanded ? { hw: 220, hh: 180 } : { hw: 80, hh: 20 };
   if (n.kind === "planrun") return { hw: 94, hh: 36 };
   return { circle: true, r: n.r || 36 };
 }
@@ -251,7 +252,10 @@ export function createFxLayer(canvas, getState) {
       for (const e of activeEdges) {
         if (remaining <= 0) break;
         const a = positions.get(e.a), b = positions.get(e.b), na = nodeByKey.get(e.a), nb = nodeByKey.get(e.b), es = hashSeed(e.a + ">" + e.b);
-        const rgb = (e.cls || "").includes("plan-flow") ? "76, 195, 138" : "90, 169, 255";
+        const cls = e.cls || "";
+        const rgb = cls.includes("plan-flow") ? "76, 195, 138"
+          : cls.includes("widget-link") ? "70, 198, 178"
+          : "90, 169, 255";
         const count = Math.min(perEdge, remaining);
         for (let i = 0; i < count; i++) {
           const u = ((t * (0.42 + (es % 0.16)) + es / TAU + i / count) % 1 + 1) % 1, fade = Math.sin(u * Math.PI);

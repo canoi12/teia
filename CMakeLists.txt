@@ -35,6 +35,7 @@ set(TEIA_ASSETS
   "picker.js=teia/ui/picker.js"
   "plan.js=teia/ui/plan.js"
   "sketch.js=teia/ui/sketch.js"
+  "widget.js=teia/ui/widget.js"
   "botdoc.js=teia/ui/botdoc.js"
   "filetree.js=teia/ui/filetree.js"
   "filegrid.js=teia/ui/filegrid.js"

@@ -6,6 +6,7 @@ import {
   nameOf, shortModel, wtLabel,
 } from "./canvas.js";
 import { SketchIcon } from "./sketch.js";
+import { WidgetIcon } from "./widget.js";
 
 const SearchIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5" />
@@ -47,11 +48,11 @@ function matchScore(item, terms) {
   return total;
 }
 
-const GROUP_ORDER = ["Plans", "Sketches", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
+const GROUP_ORDER = ["Plans", "Sketches", "Widgets", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
 
 export function Palette({
   open, onClose, home, workspace, mode,
-  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onNewSketch, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
+  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onNewSketch, onOpenWidget, onNewWidget, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -159,6 +160,16 @@ export function Palette({
           run: () => onOpenSketch(b.id, s.slug, s.title),
         });
       }
+      for (const w of b.widgets || []) {
+        items.push({
+          id: `widget:${b.id}:${w.slug}`,
+          group: "Widgets",
+          title: `Open widget: ${w.title || w.slug}`,
+          subtitle: `${b.name} · ${w.path}`,
+          icon: html`<${WidgetIcon} />`,
+          run: () => onOpenWidget(b.id, w.slug, w.title),
+        });
+      }
       items.push({
         id: "bot-chat:" + b.id,
         group: "Bots",
@@ -182,6 +193,14 @@ export function Palette({
         subtitle: "Create a structured JSON canvas sketch",
         icon: html`<${SketchIcon} />`,
         run: () => onNewSketch(b.id),
+      });
+      items.push({
+        id: "bot-widget:" + b.id,
+        group: "Bots",
+        title: `New widget with ${b.name}`,
+        subtitle: "Create an interactive HTML widget on the canvas",
+        icon: html`<${WidgetIcon} />`,
+        run: () => onNewWidget(b.id),
       });
       items.push({
         id: "bot-settings:" + b.id,

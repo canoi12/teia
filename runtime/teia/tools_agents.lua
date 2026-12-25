@@ -213,22 +213,77 @@ tools.register({
 
 tools.register({
   name = "delete_task",
-  description = "Permanently deletes a finished delegated task (worker) and its recorded events. Always asks the user for approval.",
+  description = "Permanently deletes one or more finished delegated tasks (workers) and their recorded events. Always asks the user for approval once per call.",
   parameters = {
-    id = { type = "integer", description = "Task id" },
+    id = { type = "integer", description = "Single task id (backwards-compatible shorthand)" },
+    ids = {
+      type = "array",
+      items = { type = "integer" },
+      description = "Array of 1 to 50 task ids to delete in one batch",
+    },
   },
-  required = { "id" },
   run = function(a, ctx)
-    local t = delegation.task(a.id, ctx)
-    if t.status == "queued" or t.status == "running" or worker.live[t.id] then
-      error(("task #%d is still %s; cancel it first"):format(t.id, t.status), 0)
+    if a.id == nil and a.ids == nil then
+      error("provide id or ids", 0)
     end
-    if not ctx.approve(("Delete task #%d (%s, %s)?\n%s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 160))) then
-      error("the user did not authorize deleting task #" .. t.id, 0)
+    if a.id ~= nil and a.ids ~= nil then
+      error("provide either id or ids, not both", 0)
     end
-    store.delete_task(t.id)
-    worker.forget(t.id)
-    return ("deleted task #%d (%s)"):format(t.id, t.agent)
+    local raw_ids
+    if a.id ~= nil then
+      raw_ids = { a.id }
+    else
+      if #a.ids < 1 or #a.ids > 50 then
+        error("ids must contain 1 to 50 task ids", 0)
+      end
+      for k in pairs(a.ids) do
+        if type(k) ~= "number" or k < 1 or k > #a.ids or k % 1 ~= 0 then
+          error("ids must be an array of integers", 0)
+        end
+      end
+      raw_ids = a.ids
+    end
+    local seen, tasks = {}, {}
+    for _, tid in ipairs(raw_ids) do
+      if type(tid) ~= "number" or tid % 1 ~= 0 or tid ~= tid or math.abs(tid) == math.huge then
+        error("task id must be an integer", 0)
+      end
+      if not seen[tid] then
+        seen[tid] = true
+        local t = delegation.task(tid, ctx)
+        if t.status == "queued" or t.status == "running" or worker.live[t.id] then
+          error(("task #%d is still %s; cancel it first"):format(t.id, t.status), 0)
+        end
+        tasks[#tasks + 1] = t
+      end
+    end
+    local prompt
+    if #tasks == 1 then
+      local t = tasks[1]
+      prompt = ("Delete task #%d (%s, %s)?\n%s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 160))
+    else
+      local lines = { ("Delete %d tasks?"):format(#tasks) }
+      for _, t in ipairs(tasks) do
+        lines[#lines + 1] = ("- #%d (%s, %s): %s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 120))
+      end
+      prompt = table.concat(lines, "\n")
+    end
+    if not ctx.approve(prompt) then
+      if #tasks == 1 then
+        error("the user did not authorize deleting task #" .. tasks[1].id, 0)
+      end
+      error(("the user did not authorize deleting %d tasks"):format(#tasks), 0)
+    end
+    local deleted = {}
+    for _, t in ipairs(tasks) do
+      store.delete_task(t.id)
+      worker.forget(t.id)
+      deleted[#deleted + 1] = ("#%d (%s)"):format(t.id, t.agent)
+    end
+    if #tasks == 1 then
+      return ("deleted task #%d (%s)"):format(tasks[1].id, tasks[1].agent)
+    end
+    return ("deleted %d tasks: %s"):format(#tasks, table.concat(deleted, ", "))
   end,
 })
 

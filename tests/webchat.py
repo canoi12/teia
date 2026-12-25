@@ -1235,6 +1235,222 @@ try:
         req("/api/bots/%d/remove" % bid, {})
 
     @test
+    def bot_widgets():
+        bid = req("/api/workspaces/1/bots", {"name": "WidgetBot"})[1]["id"]
+        bot_dir = req("/api/bots/%d" % bid)[1]["dir"]
+
+        # 1. Create widgets (starter HTML and custom HTML).
+        st1, w1 = req("/api/bots/%d/widgets" % bid, {})
+        check(st1 == 200 and w1["slug"] == "untitled-widget" and w1["title"] == "Untitled widget"
+              and 'teia.action("ping"' in w1["html"] and "teia.ask(" in w1["html"], w1)
+        st2, w2 = req("/api/bots/%d/widgets" % bid, {
+            "title": "Latency Monitor",
+            "html": "<!doctype html><html><head><title>Latency Monitor</title></head><body><button>Refresh</button></body></html>",
+        })
+        check(st2 == 200 and w2["slug"] == "latency-monitor" and w2["title"] == "Latency Monitor", w2)
+
+        # 2. List & get widgets.
+        listed = req("/api/bots/%d/widgets" % bid)[1]["widgets"]
+        check(set(w["slug"] for w in listed) == {"untitled-widget", "latency-monitor"}, listed)
+        got = req("/api/bots/%d/widgets/latency-monitor" % bid)[1]
+        check(got["exists"] is True and got["title"] == "Latency Monitor" and "Refresh" in got["html"], got)
+        missing = req("/api/bots/%d/widgets/not-here" % bid)[1]
+        check(missing["exists"] is False and missing["html"] == "", missing)
+
+        # 3. Update widget & verify /api/home and /api/bots/<id> integration.
+        check(req("/api/bots/%d/widgets/latency-monitor" % bid, {"html": 123})[0] == 400, "update requires string html")
+        st_u, upd = req("/api/bots/%d/widgets/latency-monitor" % bid, {
+            "html": "<!doctype html><html><head><title>Updated Latency</title></head><body><p>p95=12ms</p></body></html>",
+        })
+        check(st_u == 200 and upd["title"] == "Updated Latency", upd)
+        home_bots = req("/api/home")[1]["workspaces"][0]["bots"]
+        wbot = next(b for b in home_bots if b["id"] == bid)
+        check(any(w["slug"] == "latency-monitor" and w["title"] == "Updated Latency" for w in wbot["widgets"]), wbot)
+        binfo = req("/api/bots/%d" % bid)[1]
+        check(any(w["slug"] == "latency-monitor" and w["title"] == "Updated Latency" for w in binfo["widgets"]), binfo)
+
+        # 4. Ask bot about widget (including action payload & approval_mode).
+        check(req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {"instruction": ""})[0] == 400, "ask requires instruction")
+        check(req("/api/bots/%d/widgets/missing/ask" % bid, {"instruction": "Review"})[0] == 404, "ask missing widget returns 404")
+        check(req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {"instruction": "Review", "approval_mode": "bogus"})[0] == 400,
+              "ask rejects invalid approval_mode")
+        check(req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {"instruction": "Review", "action": {"name": ""}})[0] == 400,
+              "ask rejects invalid action")
+        st_a, a_res = req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {
+            "instruction": "Handle ping action and add chart",
+            "action": {"name": "ping", "payload": {"pings": 3}},
+            "approval_mode": "edits",
+        })
+        check(st_a == 200 and a_res["slug"] == "latency-monitor" and a_res["chat_id"] and a_res["id"] == a_res["chat_id"], a_res)
+        av = finish(a_res["chat_id"])
+        ask_prompt = av["items"][0]["text"]
+        check(av["bot"] == bid
+              and "@me/docs/widgets/latency-monitor.html" in ask_prompt
+              and os.path.realpath(bot_dir) + "/docs/widgets/latency-monitor.html" in ask_prompt
+              and "p95=12ms" in ask_prompt
+              and "ping" in ask_prompt
+              and '"pings":3' in ask_prompt
+              and "Handle ping action and add chart" in ask_prompt
+              and "save_widget" in ask_prompt, av["items"])
+
+        # 5. Remove widget.
+        check(req("/api/bots/%d/widgets/latency-monitor/remove" % bid, {})[0] == 200, "remove widget")
+        check(req("/api/bots/%d/widgets/latency-monitor" % bid)[1]["exists"] is False, "removed widget no longer exists")
+        check(req("/api/bots/%d/widgets/latency-monitor/remove" % bid, {})[0] == 404, "removing missing widget returns 404")
+        req("/api/bots/%d/remove" % bid, {})
+
+    @test
+    def widget_run():
+        bid = req("/api/workspaces/1/bots", {"name": "RunWidgetBot"})[1]["id"]
+        bot_dir = req("/api/bots/%d" % bid)[1]["dir"]
+        st_w, w = req("/api/bots/%d/widgets" % bid, {"title": "Runner"})
+        check(st_w == 200, w)
+        slug = w["slug"]
+
+        def poll_run(run_id):
+            for _ in range(100):
+                st_r, r = req("/api/widget-runs/%s" % run_id)
+                check(st_r == 200, r)
+                if r["status"] == "done":
+                    return r
+                time.sleep(0.05)
+            raise AssertionError("widget run did not finish: %s" % run_id)
+
+        try:
+            # 1. Auth & validation checks.
+            check(req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "pwd"}, {"X-Teia-Token": None})[0] == 403,
+                  "run requires token")
+            check(req("/api/widget-runs/missing", headers={"X-Teia-Token": None})[0] == 403,
+                  "get widget run requires token")
+            check(req("/api/widget-runs/missing")[0] == 404, "missing widget run returns 404")
+            check(req("/api/bots/%d/widgets/missing/run" % bid, {"cmd": "pwd"})[0] == 404, "missing widget returns 404")
+            check(req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": ""})[0] == 400, "empty cmd returns 400")
+            check(req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "x" * 4001})[0] == 400, "oversized cmd returns 400")
+
+            # 2. Bot with no connected projects is refused (403).
+            st_no_proj, r_no_proj = req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "pwd", "confirmed": True})
+            check(st_no_proj == 403 and "connected projects" in r_no_proj.get("error", ""), (st_no_proj, r_no_proj))
+
+            # 3. Connect project 1 and test confinement & approval checks.
+            check(req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})[0] == 200, "link project 1")
+            check(req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "pwd", "cwd": "/etc", "confirmed": True})[0] == 403,
+                  "absolute outside cwd refused")
+            check(req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "pwd", "cwd": "../../etc", "confirmed": True})[0] == 403,
+                  "relative traversal cwd refused")
+            check(req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "pwd", "cwd": bot_dir, "confirmed": True})[0] == 403,
+                  "bot home dir refused")
+
+            # 4. Under default "ask" mode, confirmed=true is required.
+            st_unconf, r_unconf = req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "printf nope"})
+            check(st_unconf == 403 and "confirmation required" in r_unconf.get("error", ""), (st_unconf, r_unconf))
+
+            # 5. Run with confirmed=true and poll to completion.
+            st_run, run1 = req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "printf hello-widget", "confirmed": True})
+            check(st_run == 200 and run1["status"] == "running" and run1["run_id"], (st_run, run1))
+            res1 = poll_run(run1["run_id"])
+            check(res1["ok"] is True and res1["exit_code"] == 0 and res1["stdout"] == "hello-widget"
+                  and res1["cwd"] == os.path.realpath(P), res1)
+
+            # 6. Cancel a running command.
+            st_slp, run_slp = req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "sleep 5", "confirmed": True})
+            check(st_slp == 200, run_slp)
+            check(req("/api/widget-runs/%s/cancel" % run_slp["run_id"], {})[0] == 200, "cancel widget run")
+            res_slp = poll_run(run_slp["run_id"])
+            check(res_slp["ok"] is False, res_slp)
+
+            # 7. Under "commands" approval mode, confirmed is not required.
+            check(req("/api/settings", {"permissions": {"approval_mode": "commands"}})[0] == 200, "set commands mode")
+            check(req("/api/home")[1]["approval_mode"] == "commands", "home exposes approval_mode")
+            st_auto, run2 = req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "printf auto-ok"})
+            check(st_auto == 200 and run2["run_id"], (st_auto, run2))
+            res2 = poll_run(run2["run_id"])
+            check(res2["ok"] is True and res2["exit_code"] == 0 and res2["stdout"] == "auto-ok", res2)
+        finally:
+            req("/api/settings", {"permissions": {"approval_mode": "ask"}})
+            req("/api/bots/%d/remove" % bid, {})
+
+    @test
+    def widget_fs_and_tasks():
+        bid = req("/api/workspaces/1/bots", {"name": "FsWidgetBot"})[1]["id"]
+        st_w, w = req("/api/bots/%d/widgets" % bid, {"title": "FS & Tasks"})
+        check(st_w == 200, w)
+        slug = w["slug"]
+        created_files = []
+
+        try:
+            # 1. Auth & 404 checks.
+            check(req("/api/bots/%d/widgets/%s/fs/tree" % (bid, slug), {}, {"X-Teia-Token": None})[0] == 403,
+                  "fs/tree requires token")
+            check(req("/api/bots/%d/widgets/%s/fs/read" % (bid, slug), {"path": "a.txt"}, {"X-Teia-Token": None})[0] == 403,
+                  "fs/read requires token")
+            check(req("/api/bots/%d/widgets/%s/fs/write" % (bid, slug), {"path": "x.txt", "text": "x"}, {"X-Teia-Token": None})[0] == 403,
+                  "fs/write requires token")
+            check(req("/api/bots/%d/widgets/%s/tasks" % (bid, slug), headers={"X-Teia-Token": None})[0] == 403,
+                  "tasks requires token")
+            check(req("/api/bots/%d/widgets/missing/fs/tree" % bid, {})[0] == 404, "missing widget fs/tree 404")
+            check(req("/api/bots/%d/widgets/missing/fs/read" % bid, {"path": "a.txt"})[0] == 404, "missing widget fs/read 404")
+            check(req("/api/bots/%d/widgets/missing/fs/write" % bid, {"path": "x.txt", "text": "x", "confirmed": True})[0] == 404,
+                  "missing widget fs/write 404")
+            check(req("/api/bots/%d/widgets/missing/tasks" % bid)[0] == 404, "missing widget tasks 404")
+
+            # 2. Bot with no connected projects is refused (403) for fs/*.
+            for ep, payload in (
+                ("fs/tree", {}),
+                ("fs/read", {"path": "a.txt"}),
+                ("fs/write", {"path": "w.txt", "text": "hi", "confirmed": True}),
+            ):
+                st_np, r_np = req("/api/bots/%d/widgets/%s/%s" % (bid, slug, ep), payload)
+                check(st_np == 403 and "connected projects" in r_np.get("error", ""), (ep, st_np, r_np))
+
+            # 3. Connect project 1; fs/tree and fs/read succeed without approval.
+            check(req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})[0] == 200, "link project 1")
+            st_t, r_t = req("/api/bots/%d/widgets/%s/fs/tree" % (bid, slug), {})
+            check(st_t == 200 and r_t["path"] == "" and r_t["project"]["id"] == 1
+                  and any(e["name"] == "a.txt" and e["type"] == "file" for e in r_t["entries"]), (st_t, r_t))
+            st_r, r_r = req("/api/bots/%d/widgets/%s/fs/read" % (bid, slug), {"path": "a.txt"})
+            check(st_r == 200 and r_r["path"] == "a.txt" and "text" in r_r, (st_r, r_r))
+
+            # 4. Path traversal is refused (400/403).
+            for bad in ("../etc/passwd", "/etc/passwd"):
+                check(req("/api/bots/%d/widgets/%s/fs/tree" % (bid, slug), {"path": bad})[0] in (400, 403), bad)
+                check(req("/api/bots/%d/widgets/%s/fs/read" % (bid, slug), {"path": bad})[0] in (400, 403), bad)
+                check(req("/api/bots/%d/widgets/%s/fs/write" % (bid, slug), {"path": bad, "text": "x", "confirmed": True})[0] in (400, 403), bad)
+
+            # 5. fs/write approval policy: 403 without confirmed under "ask", 200 with confirmed=true, auto-allowed under "edits".
+            st_u, r_u = req("/api/bots/%d/widgets/%s/fs/write" % (bid, slug), {"path": "widget-note.txt", "text": "first\n"})
+            check(st_u == 403 and "confirmation required" in r_u.get("error", ""), (st_u, r_u))
+
+            st_c, r_c = req("/api/bots/%d/widgets/%s/fs/write" % (bid, slug), {
+                "path": "widget-note.txt", "text": "confirmed\n", "confirmed": True,
+            })
+            check(st_c == 200 and r_c == {"ok": True, "path": "widget-note.txt", "size": 10}, (st_c, r_c))
+            created_files.append(os.path.join(P, "widget-note.txt"))
+            check(req("/api/bots/%d/widgets/%s/fs/read" % (bid, slug), {"path": "widget-note.txt"})[1]["text"] == "confirmed\n",
+                  "read back confirmed write")
+
+            check(req("/api/settings", {"permissions": {"approval_mode": "edits"}})[0] == 200, "set edits mode")
+            st_e, r_e = req("/api/bots/%d/widgets/%s/fs/write" % (bid, slug), {
+                "path": "widget-note.txt", "text": "edits-auto\n",
+            })
+            check(st_e == 200 and r_e == {"ok": True, "path": "widget-note.txt", "size": 11}, (st_e, r_e))
+            check(req("/api/bots/%d/widgets/%s/fs/read" % (bid, slug), {"path": "widget-note.txt"})[1]["text"] == "edits-auto\n",
+                  "read back edits auto write")
+
+            # 6. GET /api/bots/:id/widgets/:slug/tasks returns bot tasks.
+            c_del = req("/api/bots/%d/chats" % bid, {"text": tool("delegate", tasks=[{"agent": "opencode", "prompt": "widget task check"}])})[1]["id"]
+            finish(c_del)
+            st_tk, r_tk = req("/api/bots/%d/widgets/%s/tasks" % (bid, slug))
+            check(st_tk == 200 and isinstance(r_tk.get("tasks"), list)
+                  and any("widget task check" in (t.get("prompt") or "") and t.get("chat_id") == c_del for t in r_tk["tasks"]),
+                  (st_tk, r_tk))
+        finally:
+            for fp in created_files:
+                if os.path.exists(fp):
+                    os.remove(fp)
+            req("/api/settings", {"permissions": {"approval_mode": "ask"}})
+            req("/api/bots/%d/remove" % bid, {})
+
+    @test
     def fs_explorer_api():
         q = urllib.parse.quote
         # Auth checks: 403 without token
@@ -1565,6 +1781,29 @@ try:
         va = finish(r_acp[1]["id"])
         check(va["items"][-1]["text"].endswith("[perm:allow_once]"), va["items"])
         check(not any("auto-approved" in l for l in va["log"]), va["log"])
+
+    @test
+    def remove_chat():
+        cid = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "kept task"}]))
+        finish(cid)
+        tid = next(t["id"] for t in req("/api/state")[1]["tasks"] if t["chat_id"] == cid)
+        check(req("/api/workspaces/1/layout", {"items": {"chat:%d" % cid: {"open": True, "x": 10, "y": 20}}})[0] == 200, "save chat layout")
+        check("chat:%d" % cid in req("/api/workspaces/1/layout")[1]["items"], "chat in layout before remove")
+
+        busy_id = send("slow")
+        until(busy_id, lambda v: v.get("busy"), "busy chat")
+        check(req("/api/chats/%d/remove" % cid, {}, {"X-Teia-Token": None})[0] == 403, "remove chat requires token")
+        check(req("/api/chats/999999/remove", {})[0] == 404, "unknown chat returns 404")
+        check(req("/api/chats/%d/remove" % busy_id, {})[0] == 409, "cannot remove busy chat")
+        req("/api/chats/%d/cancel" % busy_id, {})
+        finish(busy_id)
+
+        check(req("/api/chats/%d/remove" % cid, {})[0] == 200, "remove idle chat")
+        check(req("/api/chats/%d" % cid)[0] == 404, "removed chat returns 404")
+        check(all(c["id"] != cid for c in req("/api/workspaces/1/projects/1/chats")[1]["chats"]), "removed from project chats")
+        lay = req("/api/workspaces/1/layout")[1]
+        check("chat:%d" % cid not in lay["items"] and str(cid) not in lay["chats"], "removed from workspace layout")
+        check(req("/api/tasks/%d" % tid)[0] == 200, "associated task remains intact")
 
     @test
     def ctrl_c_stops_the_workers():

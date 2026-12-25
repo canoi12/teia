@@ -47,9 +47,11 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/vendor/preact.js"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/vendor/preact.js"):
         status, headers, body = get(path, auth=False)
-        check(status == 200 and body and "default-src 'none'" in headers["Content-Security-Policy"], "asset " + path)
+        csp = headers["Content-Security-Policy"]
+        check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
+        check("script-src 'self'" in csp and "unsafe-inline" not in csp and "frame-src blob:" in csp, "csp " + path)
         check(token.encode() not in body, "token in " + path)
 
     status, _, body = get("/api/state")

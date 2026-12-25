@@ -174,7 +174,7 @@ const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" f
 </svg>`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pollSignal = 0, onCreated, onTitle, onTask }) {
   const modeKey = id ? "chat:" + id : key;
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
@@ -235,7 +235,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     };
     poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [id, round]);
+  }, [id, round, pollSignal]);
 
   const turns = [];
   const turnOf = new Array(chat.items.length);
@@ -281,13 +281,16 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     setSending(true);
     pinned.current = true;
     known.current = {};
-    if (!id && sketchContext && typeof sketchContext.onBeforeAsk === "function") {
-      const ok = await sketchContext.onBeforeAsk();
+    const ctx = widgetContext || sketchContext;
+    if (!id && ctx && typeof ctx.onBeforeAsk === "function") {
+      const ok = await ctx.onBeforeAsk();
       if (ok === false) { setSending(false); return; }
     }
     let url, body;
-    if (!id && sketchContext) {
-      url = `/api/bots/${sketchContext.botId}/sketches/${sketchContext.slug}/ask`;
+    if (!id && ctx) {
+      url = widgetContext
+        ? `/api/bots/${ctx.botId}/widgets/${ctx.slug}/ask`
+        : `/api/bots/${ctx.botId}/sketches/${ctx.slug}/ask`;
       body = { instruction: draft };
       if (approvalMode) body.approval_mode = approvalMode;
       if (directEngine) {

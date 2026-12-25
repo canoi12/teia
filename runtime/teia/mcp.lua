@@ -17,7 +17,7 @@ local EOF_GRACE_MS = 2000
 
 M.GROUPS = {
   orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
-  plans = { "save_plan", "save_sketch" },
+  plans = { "save_plan", "save_sketch", "save_widget" },
   search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
   code = { "edit_file", "write_file", "run_command" },
   bot = { "update_memory", "write_own_file", "delete_own_file" },

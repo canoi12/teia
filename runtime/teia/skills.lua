@@ -29,6 +29,10 @@ description: Choose between direct tools, parallel delegate calls, and run_lua; 
 - Give workers exact file paths, symbol names, and line numbers you already verified so they do not waste tokens re-discovering the codebase.
 - Use `continue_task=<id>` when following up on an earlier worker's context instead of starting a cold session.
 - Verify important claims and diffs by reading the files or `read_task(id=..., section="diff")` before answering.
+
+## Managing Tasks & Workers
+- ALWAYS use native tools (`list_tasks`, `read_task`, `cancel_task`, `delete_task`, `manage_agents`) to inspect, cancel, or delete tasks/workers. NEVER use `run_command`, `sqlite3`, or CLI calls for task management.
+- To clean up or delete tasks: call `list_tasks` (optionally with `status`) -> if any target task is `running` or `queued`, call `cancel_task(id=...)` first -> call `delete_task(ids=[...])` in a single batch so the user only approves once.
 ]],
   ["planning/SKILL.md"] = [[---
 name: planning
@@ -115,9 +119,9 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 - **Lua runtime (`runtime/teia/`)**:
   - `boot.lua`, `config.lua`, `prefs.lua`, `store.lua`, `agent.lua`, `llm.lua`, `worker.lua`, `acp.lua`, `mcp.lua`
   - `bots.lua`, `skills.lua`, `files.lua`, `files_api.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `voice.lua`, `usage.lua`, `models.lua`
-  - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `ui.lua`
+  - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua`, `ui.lua`
   - `tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua`, `tools_user.lua`
-- **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
+- **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `widget.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
 
 ## Adding New Capabilities
 1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).
@@ -131,6 +135,81 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 - Never leak `docs/` or `history/` filenames/contents into bot system prompts, and never expose API keys.
 - Verify UI JS: `for f in runtime/teia/ui/*.js; do node --check "$f" || exit 1; done`
 - Build & test: `cmake --build build --target teia -j && ctest --test-dir build --output-on-failure -j3` (also run `build-asan` with `-DTEIA_SANITIZE=ON` if any C file changed).
+]],
+  ["widgets/SKILL.md"] = [[---
+name: widgets
+description: Create, read, and update interactive sandboxed HTML/CSS/JS widgets (@me/docs/widgets/<slug>.html) with the window.teia bridge.
+---
+
+# Interactive HTML Widgets
+
+## File Location & Saving
+- Widgets live at `@me/docs/widgets/<slug>.html` inside the bot's directory (max 64 KB).
+- As the native `Aranha` bot agent, use `save_widget(slug=..., html=...)` to create or update a widget cleanly.
+- As an external ACP/CLI agent, read and write `<bot_dir>/docs/widgets/<slug>.html` directly as standalone HTML.
+- The Widget window auto-refreshes every ~2.5s when the side-chat is open and there are no unsaved local edits, so your saved updates render live.
+
+## Sandbox Constraints
+- Widgets render inside `<iframe sandbox="allow-scripts">` from a `blob:` URL with an opaque null origin and an inner CSP:
+  `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;`
+- Put all HTML, CSS, JS, SVG, and Canvas code inline in one self-contained `.html` file.
+- External CDNs, `<script src="https://...">`, `fetch()`, `XMLHttpRequest`, `WebSocket`, and `localStorage` inside the iframe are blocked by the sandbox.
+- Prefer a crisp dark theme (`#0f1218` background, `#e6e8eb` text, responsive layout) and include a descriptive `<title>...</title>` tag.
+
+## `window.teia` Bridge API
+The host injects `window.teia` (also accessible as `teia`) before your scripts run:
+- `teia.projects()`: returns connected projects as `[{ id, name, path }]`.
+- `teia.fs.tree(path?, opts?)`: lists a directory in a connected project with **0 LLM tokens** and no approval prompt; returns `Promise<{ path, entries, truncated, project, error? }>` where each entry is `{ name, path, type: "dir"|"file", size? }`. Optional `opts`: `{ project }`.
+- `teia.fs.read(path, opts?)`: reads a UTF-8 file (up to 256 KB) in a connected project with **0 LLM tokens** and no approval prompt; returns `Promise<{ path, text?, size?, truncated?, binary?, error? }>`. Optional `opts`: `{ project }`.
+- `teia.fs.write(path, text, opts?)`: writes a UTF-8 file (up to 256 KB) in a connected project; returns `Promise<{ ok, path?, size?, error? }>`. Optional `opts`: `{ project }`. Under `"ask"` approval mode, shows an inline host confirmation bar; auto-allowed under `"edits"`, `"commands"`, and `"full"`.
+- `teia.tasks()`: returns up to 30 recent delegated tasks belonging to this bot (`Promise<tasks[] | { error }>`) with **0 LLM tokens** and no approval prompt; each task includes `{ id, agent, model?, mode?, status, cwd?, changes?, created_at, started_at?, ended_at?, prompt, chat_id }`.
+- `teia.run(cmd, opts)`: runs shell command `cmd` (max 4000 chars) in a connected project with **0 LLM tokens** and returns `Promise<{ ok, exit_code, stdout, stderr, cwd, duration_ms, error? }>`. Optional `opts`: `{ cwd, project, timeout }` (`timeout` 1..120s, default 30s). Respects global approval settings (`ask`/`edits` show an inline host confirmation bar; `commands`/`full` run immediately).
+- `teia.ask(prompt)`: opens the docked side-chat and sends `prompt` as an instruction to the bot.
+- `teia.action(name, payload)`: triggers a named action (`name`, optional JSON-serializable `payload`) into the docked side-chat with a toast badge.
+- `teia.getState()`: returns the persisted JSON state object (or `null`) stored by the host for this widget.
+- `teia.saveState(obj)`: persists JSON state (capped at 32 KB) in the host across widget reloads and live updates.
+
+## Example: Project File Viewer
+```html
+<div id="tree"></div>
+<pre id="viewer">Select a file...</pre>
+<script>
+  const treeEl = document.getElementById("tree");
+  const viewer = document.getElementById("viewer");
+  async function loadDir(dir = "") {
+    const res = await teia.fs.tree(dir);
+    if (res.error) { viewer.textContent = res.error; return; }
+    treeEl.replaceChildren(...res.entries.map(e => {
+      const b = document.createElement("button");
+      b.textContent = (e.type === "dir" ? "[dir] " : "") + e.name;
+      b.onclick = async () => {
+        if (e.type === "dir") return loadDir(e.path);
+        const f = await teia.fs.read(e.path);
+        viewer.textContent = f.error || (f.binary ? "(binary file)" : f.text || "");
+      };
+      return b;
+    }));
+  }
+  loadDir();
+</script>
+```
+
+## Example: Project Control Panel
+```html
+<button id="test-btn">Run Tests</button>
+<button id="git-btn">Git Status</button>
+<pre id="out"></pre>
+<script>
+  const out = document.getElementById("out");
+  async function execCmd(cmd) {
+    out.textContent = "$ " + cmd + "\nRunning...";
+    const res = await teia.run(cmd);
+    out.textContent = res.ok ? (res.stdout || "(ok)") : (res.error || res.stderr || "exit " + res.exit_code);
+  }
+  document.getElementById("test-btn").onclick = () => execCmd("npm test");
+  document.getElementById("git-btn").onclick = () => execCmd("git status -sb");
+</script>
+```
 ]],
 }
 

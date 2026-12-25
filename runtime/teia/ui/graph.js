@@ -1,16 +1,18 @@
 // Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { api } from "./api.js";
 import { createSim } from "./physics.js";
 import { createFxLayer, edgeEndpoints } from "./fx.js";
 import { Chat } from "./chat.js";
 import { TaskPanel } from "./task.js";
 import { FilesIcon } from "./filetree.js";
 import {
-  BotAvatar, BranchIcon, ChatPlusIcon, CloseIcon, Dot, FolderIcon, SlidersIcon,
+  BotAvatar, BranchIcon, ChatPlusIcon, CloseIcon, ConfirmDelete, Dot, FolderIcon, SlidersIcon,
   agentClass, botHue, color, nameOf, seconds, shortModel, silent, summary, wtLabel, wtTitle, zoomAt,
 } from "./canvas.js";
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { SketchIcon } from "./sketch.js";
+import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
 import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
 const MAX_TASKS_PER_OWNER = 10;
@@ -26,7 +28,7 @@ function pickTasks(list) {
 export function buildGraph({
   workspaceId, bots = [], projects = [], tasks = [], chats = {},
   active = [], planRuns = [], saved = {},
-  expandedChats = {}, expandedTasks = {}, expandedBots = {},
+  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedWidgets = {},
 }) {
   const nodes = [], edges = [], nodeMap = new Map();
   const pushNode = n => { nodes.push(n); nodeMap.set(n.key, n); };
@@ -45,13 +47,14 @@ export function buildGraph({
     const linkedProjects = (b.projects || [])
       .map(pid => projById.get(pid))
       .filter(Boolean)
-      .map(p => ({ id: p.id, name: nameOf(p.path) }));
+      .map(p => ({ id: p.id, name: nameOf(p.path), path: p.path }));
     pushNode({
       key: botKey, kind: "bot", id: b.id, name: b.name, model: b.model,
       projects: b.projects || [], projectsCount: (b.projects || []).length,
       linkedProjects,
       plans: b.plans || [],
       sketches: b.sketches || [],
+      widgets: b.widgets || [],
       has_soul: !!b.has_soul,
       has_memory: !!b.has_memory,
       expanded: isExpanded,
@@ -61,6 +64,18 @@ export function buildGraph({
       anchor: true,
       activity: summary(active.filter(a => a.bot === b.id)),
     });
+    for (const w of b.widgets || []) {
+      if (!w || !w.slug) continue;
+      const wk = "widget:" + b.id + ":" + w.slug;
+      if (nodeMap.has(wk)) continue;
+      const wExpanded = !!expandedWidgets[wk];
+      pushNode({
+        key: wk, kind: "widget", botId: b.id, slug: w.slug, title: w.title || w.slug,
+        parent: botKey, linkedProjects, expanded: wExpanded,
+        r: wExpanded ? 230 : 36, mass: wExpanded ? 2.3 : 0.95,
+      });
+      edges.push({ a: botKey, b: wk, rest: wExpanded ? 310 : 185, strength: 0.075, cls: "widget-link" });
+    }
   }
 
   for (const p of projList) {
@@ -313,13 +328,102 @@ const CollapseIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" 
   <path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
 </svg>`;
 
-function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, act }) {
+function InlineWidgetCard({ node, approvalMode, act }) {
+  const [htmlContent, setHtmlContent] = useState("");
+  const [title, setTitle] = useState(node.title || node.slug);
+  const [loading, setLoading] = useState(true);
+  const [problem, setProblem] = useState("");
+  const [toast, setToast] = useState("");
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const toastTimerRef = useRef(0);
+
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
+
+  const showToast = msg => {
+    clearTimeout(toastTimerRef.current);
+    setToast(msg);
+    toastTimerRef.current = setTimeout(() => setToast(""), 3200);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setProblem("");
+    api(`/api/bots/${node.botId}/widgets/${node.slug}`).then(
+      r => {
+        if (cancelled) return;
+        setHtmlContent(typeof r.html === "string" ? r.html : "");
+        setTitle(r.title || node.title || node.slug);
+        setLoading(false);
+      },
+      err => {
+        if (cancelled) return;
+        setProblem(err.message);
+        setLoading(false);
+      }
+    );
+    return () => { cancelled = true; };
+  }, [node.botId, node.slug, reloadSeq]);
+
+  const sendWidgetAsk = async (instruction, action, toastMsg) => {
+    setProblem("");
+    try {
+      const body = { instruction };
+      if (action) body.action = action;
+      await api(`/api/bots/${node.botId}/widgets/${node.slug}/ask`, body);
+      if (toastMsg) showToast(toastMsg);
+      if (act && act.reload) act.reload();
+    } catch (err) {
+      setProblem(err.message);
+    }
+  };
+
+  const handleAsk = text => sendWidgetAsk(text, null, "Sent to bot");
+  const handleAction = (instruction, action) =>
+    sendWidgetAsk(instruction, action, action && action.name ? "Triggered: " + action.name : "Sent to bot");
+
+  return html`<div class="g-widget-inline jelly-expand">
+    <div class="g-widget-inline-bar">
+      <span class="g-widget-inline-icon"><${WidgetIcon} /></span>
+      <span class="g-widget-inline-title" title=${title}>${title}</span>
+      ${toast && html`<span class="widget-toast" role="status">${toast}</span>`}
+      <div class="g-widget-inline-actions">
+        <button type="button" class="icon head-btn" title="Reload widget" aria-label="Reload widget"
+          onClick=${e => { e.stopPropagation(); setReloadSeq(n => n + 1); }}><${ReloadIcon} /></button>
+        <button type="button" class="icon head-btn" title="Open full widget editor" aria-label="Open full widget editor"
+          onClick=${e => { e.stopPropagation(); act.openWidget(node.botId, node.slug, title); }}><${ExpandModalIcon} /></button>
+        <button type="button" class="icon head-btn" title="Collapse" aria-label="Collapse"
+          onClick=${e => { e.stopPropagation(); act.collapseWidget(node.key); }}><${CollapseIcon} /></button>
+      </div>
+    </div>
+    <div class="g-widget-inline-body" onPointerDown=${e => e.stopPropagation()} onWheel=${e => e.stopPropagation()}>
+      ${problem && html`<div class="notice problem">${problem}</div>`}
+      ${loading
+        ? html`<div class="widget-empty">Loading widget...</div>`
+        : html`<${WidgetFrame}
+            botId=${node.botId}
+            slug=${node.slug}
+            htmlContent=${htmlContent}
+            title=${title}
+            reloadSeq=${reloadSeq}
+            projects=${node.linkedProjects}
+            approvalMode=${approvalMode}
+            onAsk=${handleAsk}
+            onAction=${handleAction}
+            onProblem=${setProblem}
+            onToast=${showToast} />`}
+    </div>
+  </div>`;
+}
+
+function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, act }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
     if (expanded) {
       const recentPlans = (node.plans || []).slice(0, 3);
       const recentSketches = (node.sketches || []).slice(0, 3);
+      const recentWidgets = (node.widgets || []).slice(0, 3);
       const linked = node.linkedProjects || [];
       const planning = planPopoverBot === node.id;
       return html`<div class=${"g-node g-bot-inline" + (node.activity ? " " + node.activity : "") + (selected ? " selected" : "")}
@@ -370,6 +474,14 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
               <${SketchIcon} /><span>${sk.title || sk.slug}</span>
             </button>`)}
           </div>`}
+          ${recentWidgets.length > 0 && html`<div class="g-bot-plans">
+            <div class="g-bot-plans-label">Recent widgets</div>
+            ${recentWidgets.map(wg => html`<button key=${wg.slug} type="button" class="g-bot-plan-item g-bot-widget-item"
+              title=${wg.title || wg.slug}
+              onClick=${e => { e.stopPropagation(); act.openWidget(node.id, wg.slug, wg.title); }}>
+              <${WidgetIcon} /><span>${wg.title || wg.slug}</span>
+            </button>`)}
+          </div>`}
           <div class="g-bot-actions">
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.newChat(node.key); }}>
               <${ChatPlusIcon} /><span>+ Chat</span>
@@ -380,6 +492,9 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
             </button>
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createSketch(node.id); }}>
               <${SketchIcon} /><span>+ Sketch</span>
+            </button>
+            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createWidget(node.id); }}>
+              <${WidgetIcon} /><span>+ Widget</span>
             </button>
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.openBotFiles(node.id, node.name); }}>
               <${FilesIcon} /><span>Files</span>
@@ -493,6 +608,8 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
           <span class="g-chat-inline-sep" aria-hidden="true">/</span>
           <span class="g-chat-inline-title" title=${title}>${title}</span>
           <div class="g-chat-inline-actions">
+            ${node.chatId && html`<${ConfirmDelete} cls="head-btn" resetKey=${node.chatId}
+              onConfirm=${() => act.removeChat(node.chatId)} />`}
             <button type="button" class="icon head-btn" title="Open in full modal" aria-label="Open in full modal"
               onClick=${e => { e.stopPropagation(); act.expandToModal(node); }}><${ExpandModalIcon} /></button>
             <button type="button" class="icon head-btn" title="Collapse to bubble" aria-label="Collapse to bubble"
@@ -514,6 +631,23 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
         <${Dot} activity=${node.activity} />
         <span class="g-chat-title">${node.title || "new conversation"}</span>
         ${node.tasksCount > 0 && html`<span class="g-badge">${node.tasksCount}</span>`}
+      </div>
+    </div>`;
+  }
+  if (node.kind === "widget") {
+    if (expanded) {
+      return html`<div class=${"g-node g-widget expanded" + (selected ? " selected" : "")}
+          data-gnode=${node.key}
+          style=${{ ...style, zIndex: 20 + zOrder }}
+          onPointerDownCapture=${e => { if (!e.target.closest(".g-widget-inline-actions")) act.raise(node.key); }}>
+        <${InlineWidgetCard} node=${node} approvalMode=${approvalMode} act=${act} />
+      </div>`;
+    }
+    return html`<div class=${"g-node g-widget" + (selected ? " selected" : "")}
+        data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
+      <div class="g-body g-pill g-widget-pill">
+        <span class="g-widget-icon"><${WidgetIcon} /></span>
+        <span class="g-pill-label">${node.title || node.slug}</span>
       </div>
     </div>`;
   }
@@ -563,7 +697,8 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
 
 export function GraphCanvas({
   view, graphRef, workspaceId, bots, projects, tasks, chats, active, planRuns = [], saved, now, selected,
-  expandedChats = {}, expandedTasks = {}, expandedBots = {}, again = null, onChat, order = {},
+  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedWidgets = {}, approvalMode = "ask",
+  again = null, onChat, order = {},
   planPopoverBot, setPlanPopoverBot, spread = 1,
   defaults, catalog, refreshModels, camera, setCamera, act,
 }) {
@@ -582,7 +717,7 @@ export function GraphCanvas({
 
   const { nodes: gNodes, edges: gEdges } = buildGraph({
     workspaceId, bots, projects, tasks, chats, active, planRuns, saved,
-    expandedChats, expandedTasks, expandedBots,
+    expandedChats, expandedTasks, expandedBots, expandedWidgets,
   });
   const stateRef = useRef({ nodes: gNodes, edges: gEdges });
   stateRef.current = { nodes: gNodes, edges: gEdges };
@@ -653,11 +788,11 @@ export function GraphCanvas({
     };
   }
 
-  latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots };
+  latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots, expandedWidgets };
 
   useEffect(() => {
     const wheel = e => {
-      if (!e.ctrlKey && e.target.closest(".popover, .plan-popover, .g-chat-inline-body, .g-chat-inline textarea, .g-chat-inline button, .g-chat-inline .log, .g-chat-inline .popover, .g-task-inline-body, .g-task-inline textarea, .g-task-inline button, .g-bot-inline-body, .g-bot-inline button")) return;
+      if (!e.ctrlKey && e.target.closest(".popover, .plan-popover, .g-chat-inline-body, .g-chat-inline textarea, .g-chat-inline button, .g-chat-inline .log, .g-chat-inline .popover, .g-task-inline-body, .g-task-inline textarea, .g-task-inline button, .g-bot-inline-body, .g-bot-inline button, .g-widget-inline-body, .g-widget-inline button")) return;
       e.preventDefault();
       const r = view.current.getBoundingClientRect();
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
@@ -699,10 +834,11 @@ export function GraphCanvas({
   };
 
   const down = e => {
-    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body")) return;
+    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-widget-inline-body")) return;
     if (e.target.closest(".g-chat-inline") && !e.target.closest(".g-chat-inline-bar")) return;
     if (e.target.closest(".g-task-inline") && !e.target.closest(".g-task-inline-bar")) return;
     if (e.target.closest(".g-bot-inline") && !e.target.closest(".g-bot-inline-bar") && !e.target.closest("[data-port]")) return;
+    if (e.target.closest(".g-widget-inline") && !e.target.closest(".g-widget-inline-bar")) return;
     const port = e.target.closest("[data-port]");
     if (port) return startWire(e, port.dataset.port);
     const el = e.target.closest("[data-gnode]");
@@ -773,6 +909,10 @@ export function GraphCanvas({
         setActionKey(null);
         setPlanPopoverBot && setPlanPopoverBot(null);
         if (!latest.current.expandedTasks[key]) latest.current.act.expandTask(key);
+      } else if (node.kind === "widget") {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        if (!latest.current.expandedWidgets[key]) latest.current.act.expandWidget(key);
       }
     };
 
@@ -815,6 +955,7 @@ export function GraphCanvas({
         const exp = n.kind === "chat" ? expandedChats[n.key]
           : n.kind === "task" ? expandedTasks[n.key]
           : n.kind === "bot" ? expandedBots[n.key]
+          : n.kind === "widget" ? expandedWidgets[n.key]
           : false;
         return p ? html`<${GraphNode} key=${n.key + (exp ? ":inline" : ":bubble")} node=${n} pos=${p} now=${now}
           selected=${n.key === selected} actionActive=${n.key === actionKey} wireOver=${wire && wire.over === n.key}
@@ -822,7 +963,8 @@ export function GraphCanvas({
           workspaceId=${workspaceId} bots=${bots} projects=${projects}
           again=${again} onChat=${onChat}
           planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
-          defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act} />` : null;
+          defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
+          approvalMode=${approvalMode} act=${act} />` : null;
       })}
     </div>
     ${activeNode && activePos && !planBot && !(activeNode.kind === "bot" && expandedBots[activeNode.key]) && html`<${ActionPill} node=${activeNode} pos=${activePos} camera=${camera} viewEl=${view.current}

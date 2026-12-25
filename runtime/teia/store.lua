@@ -393,4 +393,13 @@ function M.delete_task(id)
   end)
 end
 
+function M.delete_chat(id)
+  transaction(function()
+    db:query("UPDATE tasks SET chat_id = NULL WHERE chat_id = ?", id)
+    db:query("DELETE FROM messages WHERE chat_id = ?", id)
+    db:query("DELETE FROM canvas WHERE key = ?", "chat:" .. id)
+    db:query("DELETE FROM chats WHERE id = ?", id)
+  end)
+end
+
 return M

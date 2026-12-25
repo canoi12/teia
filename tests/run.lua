@@ -1858,6 +1858,174 @@ test("bots: save_sketch tool registration, execution, and prompt isolation", fun
   if not ok then error(err, 0) end
 end)
 
+test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolation", function()
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local util = require("teia.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-widgets-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/outside"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "WidgetBot")
+    local bot = store.bot(bid)
+    local bdir = bots.dir(bot)
+
+    eq(#bots.widgets(bot), 0)
+    local missing = bots.read_widget(bot, "metrics-board")
+    eq(missing.exists, false)
+    eq(missing.title, "metrics board")
+    eq(missing.html, "")
+
+    throws("invalid widget slug", bots.save_widget, bot, "bad/slug", "<h1>x</h1>")
+    throws("widget html must be a string", bots.save_widget, bot, "bad-html", 123)
+    throws("up to", bots.save_widget, bot, "too-big", string.rep("a", 65000))
+
+    eq(bots.widget_title("<html><head><TITLE>  Live\n  Metrics  </TITLE></head></html>", "m"), "Live Metrics")
+    eq(#bots.widget_title("<title>" .. string.rep("x", 150) .. "</title>", "m") <= 120, true)
+
+    local s1 = bots.unique_widget_slug(bot, "Metrics Board")
+    eq(s1, "metrics-board")
+    local saved1 = bots.save_widget(bot, s1, "<!doctype html><html><head><title>Metrics Board</title></head><body>SECRET_WIDGET_BODY</body></html>")
+    eq(saved1.slug, "metrics-board")
+    eq(saved1.path, "docs/widgets/metrics-board.html")
+    eq(saved1.title, "Metrics Board")
+
+    local s2 = bots.unique_widget_slug(bot, "Metrics Board")
+    eq(s2, "metrics-board-2")
+    bots.save_widget(bot, s2, "<h1>v2</h1>")
+
+    local r1 = bots.read_widget(bot, "metrics-board")
+    eq(r1.exists, true)
+    eq(r1.title, "Metrics Board")
+    assert(r1.html:find("SECRET_WIDGET_BODY", 1, true))
+
+    util.write_file(bdir .. "/docs/widgets/.hidden.html", "<title>Hidden</title>")
+    util.write_file(tmp .. "/outside/leak.html", "<title>SECRET_OUTSIDE_WIDGET</title>")
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.html", bdir .. "/docs/widgets/sym-widget.html")))
+
+    local list = bots.widgets(bot)
+    eq(#list, 2)
+    eq(list[1].slug, "metrics-board")
+    eq(list[2].slug, "metrics-board-2")
+
+    throws("is a link", bots.read_widget, bot, "sym-widget")
+    throws("is a link", bots.save_widget, bot, "sym-widget", "<h1>X</h1>")
+    throws("is a link", bots.remove_widget, bot, "sym-widget")
+    assert(util.read_file(tmp .. "/outside/leak.html", 1024):find("SECRET_OUTSIDE_WIDGET", 1, true))
+
+    -- Security invariant: docs/widgets/ never leaks into bots.prompt or bots.acp_context.
+    local prompt = bots.prompt(bot)
+    eq(prompt:find("metrics-board", 1, true), nil)
+    eq(prompt:find("Metrics Board", 1, true), nil)
+    eq(prompt:find("SECRET_WIDGET_BODY", 1, true), nil)
+
+    local acp_ctx = bots.acp_context(bot)
+    eq(acp_ctx:find("metrics-board", 1, true), nil)
+    eq(acp_ctx:find("Metrics Board", 1, true), nil)
+    eq(acp_ctx:find("SECRET_WIDGET_BODY", 1, true), nil)
+
+    eq(bots.remove_widget(bot, "metrics-board-2"), true)
+    eq(#bots.widgets(bot), 1)
+    throws("no such file", bots.remove_widget, bot, "metrics-board-2")
+
+    local bid2 = bots.create(ws, "LinkWidgetBot")
+    local bot2 = store.bot(bid2)
+    assert(core.mkdir(bots.dir(bot2) .. "/docs"))
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/widgets")))
+    throws("is a link", bots.save_widget, bot2, "bad", "<h1>Bad</h1>")
+    throws("is a link", bots.read_widget, bot2, "leak")
+    eq(core.stat(tmp .. "/outside/bad.html"), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("bots: save_widget tool registration, execution, and prompt isolation", function()
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-save-widget-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local function has_tool(specs, name)
+    for _, s in ipairs(specs) do
+      if s["function"] and s["function"].name == name then return true end
+    end
+    return false
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "ToolWidgetBot")
+    local bot = store.bot(bid)
+
+    eq(has_tool(tools.specs({}), "save_widget"), false)
+    eq(has_tool(tools.specs({ bot = bot }), "save_widget"), true)
+
+    local non_bot_res, non_bot_ok = tools.call("save_widget",
+      '{"slug":"status-panel","html":"<h1>Hi</h1>"}', {})
+    eq(non_bot_ok, false)
+    assert(non_bot_res:find("unknown tool", 1, true))
+
+    local empty_res, empty_ok = tools.call("save_widget",
+      '{"slug":"   ","html":"<h1>Hi</h1>"}', { bot = bot })
+    eq(empty_ok, false)
+    assert(empty_res:find("invalid widget slug", 1, true))
+
+    local res, call_ok = tools.call("save_widget", core.json_encode({
+      slug = "Status Panel!",
+      html = "<!doctype html><html><head><title>Status Panel</title></head><body>SECRET_TOOL_WIDGET</body></html>",
+    }), { bot = bot })
+    eq(call_ok, true)
+    eq(res, "saved widget @me/docs/widgets/status-panel.html")
+
+    local saved = bots.read_widget(bot, "status-panel")
+    eq(saved.exists, true)
+    eq(saved.title, "Status Panel")
+    assert(saved.html:find("SECRET_TOOL_WIDGET", 1, true))
+
+    local prompt = bots.prompt(bot)
+    assert(prompt:find("save_widget", 1, true))
+    eq(prompt:find("status-panel", 1, true), nil)
+    eq(prompt:find("Status Panel", 1, true), nil)
+    eq(prompt:find("SECRET_TOOL_WIDGET", 1, true), nil)
+
+    local acp_ctx = bots.acp_context(bot)
+    eq(acp_ctx:find("status-panel", 1, true), nil)
+    eq(acp_ctx:find("Status Panel", 1, true), nil)
+    eq(acp_ctx:find("SECRET_TOOL_WIDGET", 1, true), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("diff: unified, context, and truncation", function()
   local diff = require("teia.diff")
   eq(diff.unified("a\nb\n", "a\nb\n", "f.txt"), "")
@@ -2202,27 +2370,33 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
 
     -- 1. Built-in defaults when skills dir does not exist yet
     local list0 = skills.list()
-    eq(#list0, 4)
+    eq(#list0, 5)
     eq(list0[1].path, "orchestration/SKILL.md"); eq(list0[1].name, "orchestration"); eq(list0[1].builtin, true); eq(list0[1].realpath, nil)
     eq(list0[2].path, "planning/SKILL.md"); eq(list0[2].name, "planning"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
     eq(list0[3].path, "sketches/SKILL.md"); eq(list0[3].name, "sketches"); eq(list0[3].builtin, true); eq(list0[3].realpath, nil)
     eq(list0[4].path, "teia-self/SKILL.md"); eq(list0[4].name, "teia-self"); eq(list0[4].builtin, true); eq(list0[4].realpath, nil)
+    eq(list0[5].path, "widgets/SKILL.md"); eq(list0[5].name, "widgets"); eq(list0[5].builtin, true); eq(list0[5].realpath, nil)
 
     local pb0 = skills.prompt_block()
     assert(pb0:find("- @skills/orchestration/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/planning/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/sketches/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/teia-self/SKILL.md:", 1, true), pb0)
+    assert(pb0:find("- @skills/widgets/SKILL.md:", 1, true), pb0)
     eq(pb0:find("## 1. Goal & Scope", 1, true), nil)
 
     local plan_txt = skills.read("@skills/planning/SKILL.md")
     assert(plan_txt:find("name: planning", 1, true) and plan_txt:find("save_plan", 1, true) and plan_txt:find("## 1. Goal & Scope", 1, true))
     local orch_txt = skills.read("orchestration/SKILL.md")
     assert(orch_txt:find("name: orchestration", 1, true) and orch_txt:find("list_models", 1, true) and orch_txt:find("continue_task", 1, true))
+    assert(orch_txt:find("## Managing Tasks & Workers", 1, true) and orch_txt:find("delete_task(ids=[...])", 1, true))
     local sketch_txt = skills.read("@skills/sketches/SKILL.md")
     assert(sketch_txt:find("save_sketch", 1, true) and sketch_txt:find("arrow", 1, true))
     local self_txt = skills.read("@skills/teia-self/SKILL.md")
     assert(self_txt:find("TEIA_ASSETS", 1, true) and self_txt:find("save_tool", 1, true))
+    local widget_txt = skills.read("@skills/widgets/SKILL.md")
+    assert(widget_txt:find("save_widget", 1, true) and widget_txt:find("window.teia", 1, true) and widget_txt:find("saveState", 1, true))
+    assert(widget_txt:find("teia.fs.tree", 1, true) and widget_txt:find("teia.fs.read", 1, true) and widget_txt:find("teia.fs.write", 1, true) and widget_txt:find("teia.tasks()", 1, true))
 
     -- 2. read_file integration (numbered lines, offset/limit) and read-only enforcement
     local ctx = { cwd = proj, turn = Turn.new(), approve = function() return true end }
@@ -2244,12 +2418,13 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     util.write_file(conf .. "/skills/.hidden.md", "# Secret\n")
 
     local list1 = skills.list()
-    eq(#list1, 5)
+    eq(#list1, 6)
     eq(list1[1].path, "custom.md"); eq(list1[1].name, "custom"); eq(list1[1].description, "Custom Workflow"); eq(list1[1].builtin, false)
     eq(list1[2].path, "orchestration/SKILL.md"); eq(list1[2].description, "Custom team orchestration."); eq(list1[2].builtin, false)
     eq(list1[3].path, "planning/SKILL.md"); eq(list1[3].builtin, true)
     eq(list1[4].path, "sketches/SKILL.md"); eq(list1[4].builtin, true)
     eq(list1[5].path, "teia-self/SKILL.md"); eq(list1[5].builtin, true)
+    eq(list1[6].path, "widgets/SKILL.md"); eq(list1[6].builtin, true)
     assert(skills.read("@skills/orchestration/SKILL.md"):find("# Custom Orch", 1, true))
     assert(skills.read("@skills/custom.md"):find("Use tests.", 1, true))
 
@@ -3300,7 +3475,7 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
     mcp.handle_message(srv_bot, { jsonrpc = "2.0", id = 1, method = "tools/list" })
     local bot_names = {}
     for _, t in ipairs(bot_sent[1].result.tools) do bot_names[t.name] = true end
-    assert(bot_names.save_plan and bot_names.save_sketch and bot_names.user_demo_tool)
+    assert(bot_names.save_plan and bot_names.save_sketch and bot_names.save_widget and bot_names.user_demo_tool)
     eq(bot_names.update_memory, nil)
     tools.unregister("user_demo_tool")
 
@@ -3319,6 +3494,80 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
   config.general = orig_general
   rm(tmp)
   if not ok then error(err, 0) end
+end)
+
+test("tools_agents: batch delete_task validation, deduplication, and single approval", function()
+  local tools = require("teia.tools")
+  local store = require("teia.store")
+  local Turn = require("teia.turn")
+  local t1 = store.create_task({ agent = "opencode", mode = "read", cwd = core.cwd(), prompt = "batch one" })
+  local t2 = store.create_task({ agent = "codex", mode = "edit", cwd = core.cwd(), prompt = "batch two" })
+  local t_live = store.create_task({ agent = "opencode", mode = "read", cwd = core.cwd(), prompt = "still queued" })
+  store.end_task(t1, { status = "succeeded", text = "ok1" })
+  store.end_task(t2, { status = "failed", error = "boom" })
+
+  local approvals = {}
+  local ctx = {
+    turn = Turn.new(),
+    approve = function(msg)
+      approvals[#approvals + 1] = msg
+      return true
+    end,
+  }
+
+  -- Missing / conflicting / empty / oversized ids fail before approval
+  local res0, ok0 = tools.call("delete_task", "{}", ctx)
+  eq(ok0, false); assert(res0:find("provide id or ids", 1, true), res0)
+  local res_both, ok_both = tools.call("delete_task", core.json_encode({ id = t1, ids = { t2 } }), ctx)
+  eq(ok_both, false); assert(res_both:find("not both", 1, true), res_both)
+  local res_empty, ok_empty = tools.call("delete_task", core.json_encode({ ids = {} }), ctx)
+  eq(ok_empty, false); assert(res_empty:find("1 to 50", 1, true), res_empty)
+  local many = {}
+  for i = 1, 51 do many[i] = i end
+  local res_many, ok_many = tools.call("delete_task", core.json_encode({ ids = many }), ctx)
+  eq(ok_many, false); assert(res_many:find("1 to 50", 1, true), res_many)
+
+  -- Any queued/running task in the batch fails BEFORE approval
+  local res_live, ok_live = tools.call("delete_task", core.json_encode({ ids = { t1, t_live } }), ctx)
+  eq(ok_live, false); assert(res_live:find("cancel it first", 1, true), res_live)
+  eq(#approvals, 0)
+
+  -- Missing task in batch fails BEFORE approval
+  local res_miss, ok_miss = tools.call("delete_task", core.json_encode({ ids = { t1, 999999 } }), ctx)
+  eq(ok_miss, false); assert(res_miss:find("not found", 1, true), res_miss)
+  eq(#approvals, 0)
+
+  -- Deny leaves all tasks intact
+  local deny_ctx = {
+    turn = Turn.new(),
+    approve = function(msg)
+      approvals[#approvals + 1] = msg
+      return false
+    end,
+  }
+  local res_deny, ok_deny = tools.call("delete_task", core.json_encode({ ids = { t1, t2, t1 } }), deny_ctx)
+  eq(ok_deny, false); assert(res_deny:find("did not authorize deleting 2 tasks", 1, true), res_deny)
+  eq(#approvals, 1)
+  assert(approvals[1]:find("#" .. t1 .. " (opencode, succeeded): batch one", 1, true), approvals[1])
+  assert(approvals[1]:find("#" .. t2 .. " (codex, failed): batch two", 1, true), approvals[1])
+  assert(store.query("SELECT id FROM tasks WHERE id = ?", t1)[1] ~= nil)
+  assert(store.query("SELECT id FROM tasks WHERE id = ?", t2)[1] ~= nil)
+
+  -- Approve deletes deduplicated batch in one prompt
+  approvals = {}
+  local res_ok, ok_ok = tools.call("delete_task", core.json_encode({ ids = { t1, t2, t1 } }), ctx)
+  eq(ok_ok, true)
+  eq(#approvals, 1)
+  assert(res_ok:find("deleted 2 tasks:", 1, true), res_ok)
+  eq(#store.query("SELECT id FROM tasks WHERE id IN (?, ?)", t1, t2), 0)
+
+  -- Cleanup queued task
+  store.end_task(t_live, { status = "cancelled" })
+  local res_one, ok_one = tools.call("delete_task", core.json_encode({ ids = { t_live, t_live } }), ctx)
+  eq(ok_one, true)
+  assert(res_one:find("deleted task #" .. t_live, 1, true), res_one)
+  eq(#approvals, 2)
+  assert(approvals[2]:find("Delete task #" .. t_live .. " (opencode, cancelled)?", 1, true), approvals[2])
 end)
 
 print(count .. " tests ok")

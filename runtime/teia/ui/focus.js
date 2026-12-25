@@ -7,7 +7,7 @@ import { ExplorerPanel } from "./explorer.js";
 import { FilesIcon } from "./filetree.js";
 import { TaskPanel } from "./task.js";
 import {
-  BotAvatar, BranchIcon, FolderIcon, Icon, SlidersIcon,
+  BotAvatar, BranchIcon, ConfirmDelete, FolderIcon, Icon, SlidersIcon,
   agentClass, color, nameOf, seconds, shortModel, silent, wtLabel, wtTitle,
 } from "./canvas.js";
 
@@ -95,7 +95,7 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
 
 export function FocusView({
   workspace, home, tasks, now, catalog, refreshModels,
-  activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, ask, reload,
+  activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, onRemoveChat, ask, reload,
 }) {
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
@@ -238,6 +238,8 @@ export function FocusView({
           ${isBot && botObj && html`<${Icon} cls="head-btn" active=${selected === activeChat.board}
             label="Bot settings & soul"
             onClick=${() => selectPanel(s => s === activeChat.board ? null : activeChat.board)}><${SlidersIcon} /></${Icon}>`}
+          ${activeChat.id && html`<${ConfirmDelete} cls="head-btn" resetKey=${activeChat.id}
+            onConfirm=${() => onRemoveChat(activeChat.id)} />`}
           <${Icon} cls="head-btn" label="New conversation"
             onClick=${() => onNewChat(activeChat.board, activeChat.cwd)}><${PlusIcon} /></${Icon}>
         </div>

@@ -68,6 +68,70 @@ export const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 
   <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
 </svg>`;
 
+export const TrashIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.7 8.5h4.6l.7-8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+export function ConfirmDelete({ cls = "", label = "Delete conversation", resetKey, onConfirm }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const btnRef = useRef();
+  const mounted = useRef(true);
+
+  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    setConfirming(false);
+    setBusy(false);
+  }, [resetKey]);
+
+  useEffect(() => {
+    if (!confirming) return;
+    const onDown = e => {
+      if (btnRef.current && !btnRef.current.contains(e.target)) setConfirming(false);
+    };
+    const onKey = e => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setConfirming(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [confirming]);
+
+  const onClick = async e => {
+    e.stopPropagation();
+    if (busy) return;
+    if (!confirming) {
+      setConfirming(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onConfirm();
+    } finally {
+      if (mounted.current) {
+        setBusy(false);
+        setConfirming(false);
+      }
+    }
+  };
+
+  return html`<button ref=${btnRef} type="button"
+    class=${(confirming ? "confirm-del-btn danger" : "icon danger-hover") + (cls ? " " + cls : "")}
+    title=${confirming ? "Click again to permanently delete" : label}
+    aria-label=${confirming ? "Confirm " + label.toLowerCase() : label}
+    disabled=${busy}
+    onClick=${onClick}
+    onBlur=${() => { if (confirming && !busy) setConfirming(false); }}>
+    ${confirming ? (busy ? "..." : "Delete?") : html`<${TrashIcon} />`}
+  </button>`;
+}
+
 const StopIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
 </svg>`;
