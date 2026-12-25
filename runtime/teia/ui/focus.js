@@ -40,7 +40,7 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
             const sub = `${b.model ? shortModel(b.model) : "default model"} · ${b.projects.length} project${b.projects.length === 1 ? "" : "s"}`;
             return html`<div key=${b.id} class="focus-card">
               <div class="focus-card-head">
-                <${BotAvatar} name=${b.name} id=${b.id} />
+                <${BotAvatar} name=${b.name} id=${b.id} color=${b.color} avatar=${b.avatar} avatarUrl=${b.avatar_url} />
                 <div class="focus-card-meta">
                   <b title=${b.name}>${b.name}</b>
                   <small title=${sub}>${sub}</small>
@@ -221,7 +221,7 @@ export function FocusView({
     body = html`<div class="focus">
       <div class="focus-head">
         ${isBot
-          ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} />
+          ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} color=${botObj?.color} avatar=${botObj?.avatar} avatarUrl=${botObj?.avatar_url} />
               <span class="focus-owner">${botObj ? botObj.name : "Bot"}</span>`
           : html`<div class="proj-badge"><${FolderIcon} /></div>
               <span class="focus-owner">${projObj ? nameOf(projObj.path) : "Project"}</span>

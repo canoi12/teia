@@ -2202,7 +2202,7 @@ end)
 test("files_api: tree, read, write, scopes and confinement", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
-  local files_api = require("teia.files_api")
+  local files_api = require("teia.web.files_api")
   local util = require("teia.util")
 
   local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-fapi-" .. util.random_hex()
@@ -3016,7 +3016,7 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
 end)
 
 test("voice: base64_decode and pick_model priority", function()
-  local voice = require("teia.voice")
+  local voice = require("teia.web.voice")
   local util = require("teia.util")
 
   eq(voice.base64_decode(""), "")
@@ -3072,7 +3072,7 @@ end)
 test("prefs: load, save, validation, expansion and voice.list_models", function()
   local config = require("teia.config")
   local prefs = require("teia.prefs")
-  local voice = require("teia.voice")
+  local voice = require("teia.web.voice")
   local util = require("teia.util")
 
   local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-prefs-" .. util.random_hex()
@@ -3258,7 +3258,7 @@ test("agent.Session:run step limit asks before continuing", function()
 end)
 
 test("webchat_cli.supported validates profile fields and binary", function()
-  local webchat_cli = require("teia.webchat_cli")
+  local webchat_cli = require("teia.web.webchat_cli")
   local worker = require("teia.worker")
   worker.configure("cli-ok", {
     bin = "sh",

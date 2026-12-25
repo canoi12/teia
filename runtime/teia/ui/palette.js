@@ -175,7 +175,7 @@ export function Palette({
         group: "Bots",
         title: `New chat with ${b.name}`,
         subtitle: b.model ? shortModel(b.model) : "bot",
-        icon: html`<${BotAvatar} name=${b.name} id=${b.id} />`,
+        icon: html`<${BotAvatar} name=${b.name} id=${b.id} color=${b.color} avatar=${b.avatar} avatarUrl=${b.avatar_url} />`,
         run: () => onNewChat("bot:" + b.id),
       });
       items.push({

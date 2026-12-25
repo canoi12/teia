@@ -523,9 +523,32 @@ try:
         v = req("/api/bots/%d" % a)[1]
         check(v["soul"] == "" and v["memory"] == "" and v["dir"] == conf + "/bots/ana-silva", v)
         def save(**kw): return req("/api/bots/%d" % a, kw)
-        check(save(soul="You are terse.", was={"soul": ""}, model="fake/m2")[0] == 200, "save")
+        check(save(soul="You are terse.", was={"soul": ""}, model="fake/m2", color="#FF55AA")[0] == 200, "save")
+        check(req("/api/bots/%d" % a)[1].get("color") == "#ff55aa", "color normalized")
+        home_bots = [x for w in req("/api/home")[1]["workspaces"] for x in w["bots"] if x["id"] == a]
+        check(home_bots and home_bots[0].get("color") == "#ff55aa", home_bots)
+        check(save(color="")[0] == 200 and req("/api/bots/%d" % a)[1].get("color") is None, "color reset")
+        check(save(color="#2dd4bf")[0] == 200 and req("/api/bots/%d" % a)[1].get("color") == "#2dd4bf", "color set")
+        png = "data:image/png;base64,iVBORw0KGgo="
+        check(save(avatar="image")[0] == 400, "image needs upload first")
+        check(save(avatar="letter")[0] == 200 and req("/api/bots/%d" % a)[1].get("avatar") == "letter", "avatar letter")
+        check(save(avatar="image", avatar_url=png)[0] == 200, "avatar image upload")
+        bv = req("/api/bots/%d" % a)[1]
+        check(bv.get("avatar") == "image" and bv.get("avatar_url") == png, bv)
+        check(not any(f["path"] == "avatar.data" for f in bv["files"]), "avatar hidden from bot files")
+        home_bots = [x for w in req("/api/home")[1]["workspaces"] for x in w["bots"] if x["id"] == a]
+        check(home_bots and home_bots[0].get("avatar") == "image" and home_bots[0].get("avatar_url") == png, home_bots)
+        check(save(avatar="spider", avatar_url="")[0] == 200 and req("/api/bots/%d" % a)[1].get("avatar_url") is None, "avatar reset")
+        check(save(style="spider")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "spider", "style spider")
+        check(save(style="orb")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "orb", "style orb")
+        check(save(style="web")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "web", "style web")
         check(save(soul="lost", was={"soul": ""})[0] == 409 and save(soul="x")[0] == 409, "stale")
-        for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "}): check(save(**bad)[0] == 400, bad)
+        for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "},
+                    {"color": 3}, {"color": "red"}, {"color": "#fff"}, {"color": "#zzzzzz"},
+                    {"avatar": 3}, {"avatar": "emoji"},
+                    {"avatar_url": "data:image/svg+xml;base64,PHN2Zz4="},
+                    {"avatar_url": "javascript:alert(1)"},
+                    {"style": 3}, {"style": "cube"}): check(save(**bad)[0] == 400, bad)
         c, q = call(a, "update_memory", add="likes tea\n\x1b# fake")
         check(q["question"] == "Change the memory of Ana Silva?\nRemember: likes tea # fake", q)
         check("did not authorize" in answer(c, q, False) and req("/api/bots/%d" % a)[1]["memory"] == "", "denied")

@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 10
+local VERSION = 13
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS canvas (
   PRIMARY KEY (workspace_id, key));
 CREATE TABLE IF NOT EXISTS bots (
   id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, created_at INTEGER NOT NULL);
+  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_projects (
   bot_id INTEGER NOT NULL REFERENCES bots(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   PRIMARY KEY (bot_id, project_id));
@@ -87,6 +87,27 @@ local function upgrade(h)
     end
     if version > 0 and version < 10 then
       h:exec("ALTER TABLE chats ADD COLUMN engine TEXT; ALTER TABLE chats ADD COLUMN ext_session_id TEXT")
+    end
+    if version > 0 and version < 11 then
+      local has_color = false
+      for _, col in ipairs(h:query("PRAGMA table_info(bots)")) do
+        if col.name == "color" then has_color = true; break end
+      end
+      if not has_color then h:exec("ALTER TABLE bots ADD COLUMN color TEXT") end
+    end
+    if version > 0 and version < 12 then
+      local has_avatar = false
+      for _, col in ipairs(h:query("PRAGMA table_info(bots)")) do
+        if col.name == "avatar" then has_avatar = true; break end
+      end
+      if not has_avatar then h:exec("ALTER TABLE bots ADD COLUMN avatar TEXT") end
+    end
+    if version > 0 and version < 13 then
+      local has_style = false
+      for _, col in ipairs(h:query("PRAGMA table_info(bots)")) do
+        if col.name == "style" then has_style = true; break end
+      end
+      if not has_style then h:exec("ALTER TABLE bots ADD COLUMN style TEXT") end
     end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
@@ -245,14 +266,16 @@ function M.unplace_project(project, workspace)
 end
 
 -- A bot lives in one workspace. dir names the directory with its soul and memory; see bots.lua.
-function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model FROM bots ORDER BY id") end
-function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model FROM bots WHERE id = ?", id)[1] end
+function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style FROM bots ORDER BY id") end
+function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style FROM bots WHERE id = ?", id)[1] end
 function M.bot_dir_used(dir) return conn():query("SELECT 1 FROM bots WHERE dir = ?", dir)[1] ~= nil end
 function M.create_bot(workspace, name, dir)
   conn():query("INSERT INTO bots (workspace_id, name, dir, created_at) VALUES (?, ?, ?, ?)", workspace, name, dir, core.now())
   return db:last_id()
 end
-function M.update_bot(id, name, model) conn():query("UPDATE bots SET name = ?, model = ? WHERE id = ?", name, model, id) end
+function M.update_bot(id, name, model, color, avatar, style)
+  conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ? WHERE id = ?", name, model, color, avatar, style, id)
+end
 -- Its conversations keep the id, which is never used again, so nothing else can continue them.
 function M.remove_bot(id)
   transaction(function()

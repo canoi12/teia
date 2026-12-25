@@ -14,6 +14,7 @@ local util = require("teia.util")
 
 local M = {}
 M.max_text = 16000 -- both go in every request to the model
+M.max_avatar = 128 * 1024
 local MAX_FILE, MAX_NOTE = 64000, 1000
 local MAX_FILES, LONG_MEMORY, MAX_SKETCH_ELEMENTS = 500, 6000, 200
 local SKETCH_TYPES = { box = true, text = true, arrow = true }
@@ -32,6 +33,36 @@ function M.write(bot, what, text)
   assert(core.mkdir(M.dir(bot)))
   local path = M.dir(bot) .. "/" .. what .. ".md"
   util.write_file(core.realpath(path) or path, text)
+end
+
+function M.valid_avatar_url(url)
+  if type(url) ~= "string" or #url > M.max_avatar then return false end
+  local mime, b64 = url:match("^data:image/([a-z]+);base64,([A-Za-z0-9+/=]+)$")
+  return (mime == "png" or mime == "jpeg" or mime == "webp") and b64 ~= nil
+end
+
+function M.read_avatar(bot)
+  local path = M.dir(bot) .. "/avatar.data"
+  if not core.stat(path) then return nil end
+  local data = util.read_file(path, M.max_avatar)
+  return M.valid_avatar_url(data) and data or nil
+end
+
+function M.write_avatar(bot, data_url)
+  if not M.valid_avatar_url(data_url) then
+    error("avatar image must be a PNG, JPEG or WebP data URL up to 128 KB", 0)
+  end
+  assert(core.mkdir(M.dir(bot)))
+  local base = M.dir(bot)
+  for _, e in ipairs(core.scandir(base) or {}) do
+    if e.name == "avatar.data" and e.type == "link" then error("avatar.data is a link", 0) end
+  end
+  util.write_file(base .. "/avatar.data", data_url)
+end
+
+function M.remove_avatar(bot)
+  local path = M.dir(bot) .. "/avatar.data"
+  if core.stat(path) then os.remove(path) end
 end
 
 function M.create(workspace, name)
@@ -57,7 +88,7 @@ function M.files(bot)
       if #out >= MAX_FILES then return end
       if e.name:sub(1, 1) == "." then -- not for the bot
       elseif e.type == "dir" and depth < 5 then go(path .. "/", depth + 1)
-      elseif e.type == "file" and path ~= "soul.md" and path ~= "memory.md" then
+      elseif e.type == "file" and path ~= "soul.md" and path ~= "memory.md" and path ~= "avatar.data" then
         local st = core.stat(M.dir(bot) .. "/" .. path)
         out[#out + 1] = { path = path, size = st and st.size or 0 }
       end

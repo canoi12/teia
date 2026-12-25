@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { CloseIcon } from "./botdoc.js";
+import { ConfirmDelete } from "./canvas.js";
 import { Chat } from "./chat.js";
 
 const MAX_STATE_BYTES = 32 * 1024;
@@ -661,6 +662,9 @@ export function WidgetWindow({
           open: true,
           tabs: prev.tabs.map(t => t.tabId === tabId ? { ...t, chatId: r.chat_id } : t),
         }));
+        if (r && r.chat_id && act && act.registerArtifactChat) {
+          act.registerArtifactChat(r.chat_id, { botId, kind: "widget", slug, title: title || slug });
+        }
         if (act && act.reload) act.reload();
         return true;
       } catch (err) {
@@ -757,6 +761,8 @@ export function WidgetWindow({
           onClick=${() => setChatState(prev => ({ ...prev, open: !prev.open }))}>
           <${ChatIcon} /><span>Chat</span>
         </button>
+        ${act && act.removeWidget && html`<${ConfirmDelete} cls="head-btn" label="Delete widget" resetKey=${slug}
+          onConfirm=${() => act.removeWidget(botId, slug)} />`}
         ${onClose && html`<button type="button" class="icon head-btn danger-hover" aria-label="Close" title="Close"
           onClick=${onClose}><${CloseIcon} /></button>`}
       </div>
@@ -821,6 +827,7 @@ export function WidgetWindow({
                 ...prev,
                 tabs: prev.tabs.map(t => t.tabId === tid ? { ...t, chatId: newId } : t),
               }));
+              if (act && act.registerArtifactChat) act.registerArtifactChat(newId, { botId, kind: "widget", slug, title: title || slug });
               if (act && act.reload) act.reload();
             }}
             onTitle=${(cid, t) => {

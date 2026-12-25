@@ -1,6 +1,7 @@
 // Floating Plan window on the canvas, backed by @me/docs/plans/<slug>.md.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { ConfirmDelete } from "./canvas.js";
 import {
   BotDocWindow,
   CloseIcon,
@@ -516,6 +517,8 @@ export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, p
           onClick=${() => act.change({ [nodeKey]: { min: !isMin } })}>
           <${MinimizeIcon} min=${isMin} />
         </button>`}
+        ${act && act.removePlan && botId && slug && html`<${ConfirmDelete} cls="head-btn" label="Delete plan" resetKey=${slug}
+          onConfirm=${() => act.removePlan(botId, slug)} />`}
         <button type="button" class="icon head-btn danger-hover"
           title="Close the window; the plan file is kept" aria-label="Close the window; the plan file is kept"
           onClick=${() => modal ? (onClose && onClose()) : act.closePlan(nodeKey)}>

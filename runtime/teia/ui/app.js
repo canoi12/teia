@@ -108,7 +108,7 @@ function useLayout(workspace, onProblem) {
       const kept = fresh[workspace] || { items: {}, chats: {} };
       now.current = { ...r.items, ...kept.items };
       setChats({ ...Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id,
-        { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title, cwd: c.cwd }])), ...kept.chats });
+        { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title, cwd: c.cwd, artifact: c.artifact || null }])), ...kept.chats });
       setPlans(prev => {
         const next = {};
         for (const [k, p] of Object.entries(r.plans || {})) {
@@ -188,7 +188,24 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const [expandedChats, setExpandedChats] = useState({});
   const [expandedTasks, setExpandedTasks] = useState({});
   const [expandedBots, setExpandedBots] = useState({});
+  const [expandedProjects, setExpandedProjects] = useState({});
   const [expandedWidgets, setExpandedWidgets] = useState({});
+  const hiddenKey = "teia.hidden." + id;
+  const [hiddenArtifacts, setHiddenArtifacts] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(hiddenKey) || "{}") || {}; } catch { return {}; }
+  });
+  const setArtifactHidden = (key, hide) => setHiddenArtifacts(prev => {
+    const next = { ...prev };
+    if (hide) next[key] = true; else delete next[key];
+    try { localStorage.setItem(hiddenKey, JSON.stringify(next)); } catch {}
+    return next;
+  });
+  const toggleArtifactHidden = key => setHiddenArtifacts(prev => {
+    const next = { ...prev };
+    if (next[key]) delete next[key]; else next[key] = true;
+    try { localStorage.setItem(hiddenKey, JSON.stringify(next)); } catch {}
+    return next;
+  });
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
   const [modal, setModal] = useState(null);
   const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
@@ -253,6 +270,16 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     delete next[key];
     return next;
   });
+  const expandProject = key => {
+    setExpandedProjects(prev => prev[key] ? prev : { ...prev, [key]: true });
+    raise(key);
+  };
+  const collapseProject = key => setExpandedProjects(prev => {
+    if (!prev[key]) return prev;
+    const next = { ...prev };
+    delete next[key];
+    return next;
+  });
   const expandWidget = key => {
     setExpandedWidgets(prev => prev[key] ? prev : { ...prev, [key]: true });
     raise(key);
@@ -311,8 +338,51 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     },
     expandBot,
     collapseBot,
+    expandProject,
+    collapseProject,
     expandWidget,
     collapseWidget,
+    toggleArtifactHidden,
+    setArtifactHidden,
+    registerArtifactChat: (chatId, info) => {
+      if (!chatId || !info) return;
+      const key = "chat:" + chatId;
+      const artKey = `${info.kind}:${info.botId}:${info.slug}`;
+      setChats(prev => ({
+        ...prev,
+        [key]: {
+          board: "bot:" + info.botId,
+          title: (info.title || info.slug) + " · chat",
+          artifact: { kind: info.kind, slug: info.slug, title: info.title || info.slug },
+        },
+      }));
+      setArtifactHidden(artKey, false);
+    },
+    removePlan: async (botId, slug) => {
+      const ok = await ask(`/api/bots/${botId}/plans/${slug}/remove`, {});
+      if (!ok) return false;
+      const pKey = `plan:${botId}-${slug}`;
+      setPlans(p => { const n = { ...p }; delete n[pKey]; return n; });
+      change({ [pKey]: null });
+      setModal(m => (m && m.kind === "plan" && m.botId === botId && m.slug === slug) ? null : m);
+      return true;
+    },
+    removeSketch: async (botId, slug) => {
+      const ok = await ask(`/api/bots/${botId}/sketches/${slug}/remove`, {});
+      if (!ok) return false;
+      setArtifactHidden(`sketch:${botId}:${slug}`, false);
+      setModal(m => (m && m.kind === "sketch" && m.botId === botId && m.slug === slug) ? null : m);
+      return true;
+    },
+    removeWidget: async (botId, slug) => {
+      const ok = await ask(`/api/bots/${botId}/widgets/${slug}/remove`, {});
+      if (!ok) return false;
+      const wKey = `widget:${botId}:${slug}`;
+      collapseWidget(wKey);
+      setArtifactHidden(wKey, false);
+      setModal(m => (m && m.kind === "widget" && m.botId === botId && m.slug === slug) ? null : m);
+      return true;
+    },
     expandToModal: node => {
       collapseChat(node.key);
       raise(node.key);
@@ -617,7 +687,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats}
         active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
         expandedChats=${expandedChats} expandedTasks=${expandedTasks} expandedBots=${expandedBots}
-        expandedWidgets=${expandedWidgets} approvalMode=${home.approval_mode || "ask"}
+        expandedProjects=${expandedProjects} expandedWidgets=${expandedWidgets} hiddenArtifacts=${hiddenArtifacts}
+        approvalMode=${home.approval_mode || "ask"}
         again=${again} onChat=${openTaskChat} order=${order}
         planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}
         defaults=${home} catalog=${catalog} refreshModels=${refreshModels}

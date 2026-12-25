@@ -172,7 +172,7 @@ return function(args)
   end
   if first == "open" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
     future.go(function()
-      local daemon = require("teia.daemon")
+      local daemon = require("teia.web.daemon")
       if first == "open" then return daemon.open(args[2]) end
       return daemon.command({ args[2], args[3] })
     end):on_done(function(f)
@@ -186,7 +186,7 @@ return function(args)
       setup()
       load_tools()
       require("teia.tools_user").load_all(function(s) io.stderr:write("! ", util.printable(s), "\n") end)
-      require("teia.ui").start(args[2], first == "daemon")
+      require("teia.web.ui").start(args[2], first == "daemon")
     end)
     if not ok then io.stderr:write("teia: ", tostring(err), "\n"); core.stop(1) end
     return

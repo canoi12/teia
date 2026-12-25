@@ -28,7 +28,8 @@ function pickTasks(list) {
 export function buildGraph({
   workspaceId, bots = [], projects = [], tasks = [], chats = {},
   active = [], planRuns = [], saved = {},
-  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedWidgets = {},
+  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {},
+  hiddenArtifacts = {},
 }) {
   const nodes = [], edges = [], nodeMap = new Map();
   const pushNode = n => { nodes.push(n); nodeMap.set(n.key, n); };
@@ -49,7 +50,8 @@ export function buildGraph({
       .filter(Boolean)
       .map(p => ({ id: p.id, name: nameOf(p.path), path: p.path }));
     pushNode({
-      key: botKey, kind: "bot", id: b.id, name: b.name, model: b.model,
+      key: botKey, kind: "bot", id: b.id, name: b.name, model: b.model, color: b.color || null,
+      avatar: b.avatar || null, avatar_url: b.avatar_url || null, style: b.style || null,
       projects: b.projects || [], projectsCount: (b.projects || []).length,
       linkedProjects,
       plans: b.plans || [],
@@ -58,33 +60,47 @@ export function buildGraph({
       has_soul: !!b.has_soul,
       has_memory: !!b.has_memory,
       expanded: isExpanded,
-      hue: botHue(b.id, b.name),
+      hue: botHue(b.id, b.name, b.color),
       r: isExpanded ? 155 : 58,
       mass: isExpanded ? 2.1 : 1.8,
       anchor: true,
       activity: summary(active.filter(a => a.bot === b.id)),
     });
+    const bHue = botHue(b.id, b.name, b.color);
     for (const w of b.widgets || []) {
       if (!w || !w.slug) continue;
       const wk = "widget:" + b.id + ":" + w.slug;
-      if (nodeMap.has(wk)) continue;
+      if (hiddenArtifacts[wk] || nodeMap.has(wk)) continue;
       const wExpanded = !!expandedWidgets[wk];
       pushNode({
         key: wk, kind: "widget", botId: b.id, slug: w.slug, title: w.title || w.slug,
         parent: botKey, linkedProjects, expanded: wExpanded,
         r: wExpanded ? 230 : 36, mass: wExpanded ? 2.3 : 0.95,
       });
-      edges.push({ a: botKey, b: wk, rest: wExpanded ? 310 : 185, strength: 0.075, cls: "widget-link" });
+      edges.push({ a: botKey, b: wk, rest: wExpanded ? 310 : 185, strength: 0.075, cls: "widget-link", hue: bHue, active: false });
+    }
+    for (const sk of b.sketches || []) {
+      if (!sk || !sk.slug) continue;
+      const skk = "sketch:" + b.id + ":" + sk.slug;
+      if (hiddenArtifacts[skk] || nodeMap.has(skk)) continue;
+      pushNode({
+        key: skk, kind: "sketch", botId: b.id, slug: sk.slug, title: sk.title || sk.slug,
+        parent: botKey, r: 36, mass: 0.95,
+      });
+      edges.push({ a: botKey, b: skk, rest: 185, strength: 0.075, cls: "sketch-link", hue: bHue, active: false });
     }
   }
 
   for (const p of projList) {
     const projKey = "project:" + p.id;
     const wts = p.worktrees || [];
+    const pExpanded = !!expandedProjects[projKey];
     pushNode({
       key: projKey, kind: "project", id: p.id, path: p.path,
       name: p.id === 0 ? "other tasks" : nameOf(p.path),
-      worktrees: wts, worktreesCount: wts.length, r: 46, mass: 1.8, anchor: true,
+      worktrees: wts, worktreesCount: wts.length,
+      expanded: pExpanded,
+      r: pExpanded ? 155 : 44, mass: pExpanded ? 2.1 : 1.8, anchor: true,
       activity: summary(active.filter(a => !a.bot && a.project === p.id)),
     });
     wts.forEach((wt, wi) => {
@@ -97,13 +113,19 @@ export function buildGraph({
     });
   }
 
-  for (const b of bots) {
-    const a = "bot:" + b.id;
-    for (const pid of b.projects || []) {
-      const bKey = "project:" + pid;
-      if (nodeMap.has(bKey)) edges.push({ a, b: bKey, rest: 460, strength: 0.035, cls: "access", bot: b, projectId: pid });
+  const pathIn = (cwd, root) => !!(cwd && root && (cwd === root || cwd.startsWith(root.replace(/\/+$/, "") + "/")));
+  const projectIdForCwd = cwd => {
+    if (!cwd) return null;
+    for (const p of projList) {
+      if (!p.id) continue;
+      if (pathIn(cwd, p.path)) return p.id;
+      for (const wt of p.worktrees || []) if (pathIn(cwd, wt.path)) return p.id;
     }
-  }
+    return null;
+  };
+
+  const botHueById = new Map();
+  for (const b of bots) botHueById.set(b.id, botHue(b.id, b.name, b.color));
 
   const wtFor = (projId, cwd) => {
     const proj = nodeMap.get("project:" + projId);
@@ -120,16 +142,19 @@ export function buildGraph({
     const [kind, oid] = (c.board || "").split(":");
     const id = +oid;
     if ((kind === "bot" && botIds.has(id)) || (kind === "project" && projIds.has(id))) {
-      chatEntries.set(key, { key, chatId: key.startsWith("chat:") ? +key.slice(5) : null, board: c.board, title: c.title || "", cwd: c.cwd });
+      chatEntries.set(key, { key, chatId: key.startsWith("chat:") ? +key.slice(5) : null, board: c.board, title: c.title || "", cwd: c.cwd, artifact: c.artifact || null });
     }
   }
   for (const a of active) {
     if (workspaceId && a.workspace && a.workspace !== workspaceId) continue;
     const key = "chat:" + a.chat;
-    if (chatEntries.has(key)) continue;
+    if (chatEntries.has(key)) {
+      if (a.artifact && !chatEntries.get(key).artifact) chatEntries.get(key).artifact = a.artifact;
+      continue;
+    }
     const board = a.bot ? "bot:" + a.bot : a.project ? "project:" + a.project : null;
     if (!board || !nodeMap.has(board)) continue;
-    chatEntries.set(key, { key, chatId: a.chat, board, title: a.title || "", cwd: a.cwd });
+    chatEntries.set(key, { key, chatId: a.chat, board, title: a.title || "", cwd: a.cwd, artifact: a.artifact || null });
   }
 
   const tasksByChat = new Map(), scriptTasks = new Map();
@@ -145,20 +170,72 @@ export function buildGraph({
     }
   }
 
-  const emitTasks = (parentKey, list, taskRest = 185) => {
+  const activeBotProjects = new Set();
+  const activeWorktrees = new Set();
+  for (const a of active) {
+    if (a.activity !== "busy") continue;
+    if (a.bot) {
+      const pid = a.project || projectIdForCwd(a.cwd);
+      if (pid) activeBotProjects.add(a.bot + ":" + pid);
+    } else if (a.project) {
+      const wk = wtFor(a.project, a.cwd);
+      if (wk.startsWith("wt:")) activeWorktrees.add(wk);
+    }
+  }
+  for (const t of tasks) {
+    if (t.status !== "running") continue;
+    const pid = t.project || projectIdForCwd(t.cwd);
+    if (t.chat_id) {
+      const c = chatEntries.get("chat:" + t.chat_id);
+      if (c && c.board && c.board.startsWith("bot:") && pid) {
+        activeBotProjects.add(c.board.slice(4) + ":" + pid);
+      } else if (pid) {
+        const wk = wtFor(pid, t.cwd);
+        if (wk.startsWith("wt:")) activeWorktrees.add(wk);
+      }
+    } else if (pid) {
+      const wk = wtFor(pid, t.cwd);
+      if (wk.startsWith("wt:")) activeWorktrees.add(wk);
+    }
+  }
+
+  for (const e of edges) {
+    if (e.cls === "wt-link" && e.b.startsWith("wt:")) e.active = activeWorktrees.has(e.b);
+  }
+
+  for (const b of bots) {
+    const a = "bot:" + b.id;
+    const hue = botHueById.get(b.id);
+    for (const pid of b.projects || []) {
+      const bKey = "project:" + pid;
+      const pNode = nodeMap.get(bKey);
+      if (pNode) {
+        const isAct = activeBotProjects.has(b.id + ":" + pid);
+        pNode.caught = true;
+        if (isAct) pNode.preyActive = true;
+        edges.push({
+          a, b: bKey, rest: 460, strength: 0.035, cls: "access",
+          bot: b, projectId: pid, hue, active: isAct,
+        });
+      }
+    }
+  }
+
+  const emitTasks = (parentKey, list, taskRest = 185, hue) => {
     const sessions = new Map();
     for (const t of pickTasks(list)) {
       const tk = "task:" + t.id;
       const isExpanded = !!expandedTasks[tk];
+      const running = t.status === "running";
       pushNode({
         key: tk, kind: "task", task: t, parent: parentKey,
         expanded: isExpanded,
         r: isExpanded ? 215 : 38,
         mass: isExpanded ? 2.2 : 0.95,
       });
-      edges.push({ a: parentKey, b: tk, rest: isExpanded ? 265 : taskRest, strength: 0.085, cls: "task-link" });
+      edges.push({ a: parentKey, b: tk, rest: isExpanded ? 265 : taskRest, strength: 0.085, cls: "task-link", hue, active: running });
       const sess = t.session_id && `${t.agent}\n${t.session_id}`;
-      if (sess && sessions.has(sess)) edges.push({ a: sessions.get(sess), b: tk, rest: 120, strength: 0.06, cls: "session" });
+      if (sess && sessions.has(sess)) edges.push({ a: sessions.get(sess), b: tk, rest: 120, strength: 0.06, cls: "session", hue, active: running });
       if (sess) sessions.set(sess, tk);
     }
   };
@@ -170,14 +247,15 @@ export function buildGraph({
     if (nodeMap.has(prKey)) continue;
     const rTasks = tasks.filter(t => t.chat_id === run.chat_id);
     const flowCls = "plan-flow" + (run.busy ? " active" : "");
+    const hue = botHueById.get(run.bot);
     pushNode({
       key: prKey, kind: "planrun", botId: run.bot, slug: run.slug, title: run.title,
       section: run.section || (run.progress && run.progress.current_section) || "",
       progress: run.progress || null,
       chatId: run.chat_id, busy: !!run.busy, tasks: rTasks, r: 42, mass: 1.2, parent: "bot:" + run.bot,
     });
-    edges.push({ a: "bot:" + run.bot, b: prKey, rest: 195, strength: 0.08, cls: flowCls });
-    if (run.chat_id) planRunByChat.set(run.chat_id, { key: prKey, cls: flowCls });
+    edges.push({ a: "bot:" + run.bot, b: prKey, rest: 195, strength: 0.08, cls: flowCls, hue, active: !!run.busy });
+    if (run.chat_id) planRunByChat.set(run.chat_id, { key: prKey, cls: flowCls, busy: !!run.busy });
     const targets = new Map();
     for (const t of rTasks) {
       const tk = t.project ? wtFor(t.project, t.cwd) : null;
@@ -187,28 +265,59 @@ export function buildGraph({
       targets.set(targetKey, (targets.get(targetKey) || false) || running);
     }
     for (const [targetKey, hasRunningTask] of targets.entries()) {
+      const isAct = !!(run.busy || hasRunningTask);
       edges.push({
         a: prKey, b: targetKey, rest: 260, strength: 0.02,
-        cls: "plan-target" + (run.busy || hasRunningTask ? " active" : ""),
+        cls: "plan-target" + (isAct ? " active" : ""), hue, active: isAct,
       });
     }
   }
 
+  const activeArtifacts = new Set();
   for (const c of chatEntries.values()) {
     const pr = c.chatId ? planRunByChat.get(c.chatId) : null;
     const [kind, oid] = c.board.split(":");
-    const parentKey = pr && nodeMap.has(pr.key) ? pr.key : (kind === "bot" ? c.board : wtFor(+oid, c.cwd));
+    let parentKey = pr && nodeMap.has(pr.key) ? pr.key : (kind === "bot" ? c.board : wtFor(+oid, c.cwd));
+    let displayTitle = c.title;
+    if (!pr && kind === "bot") {
+      let art = c.artifact;
+      if (!art && c.title) {
+        const wm = c.title.match(/^Widget\s+`([^`]*)`\s+\(([\w_-]+)\)/);
+        const sm = !wm && c.title.match(/^Sketch\s+`([^`]*)`\s+\(([\w_-]+)\)/);
+        if (wm) art = { kind: "widget", slug: wm[2], title: wm[1] };
+        else if (sm) art = { kind: "sketch", slug: sm[2], title: sm[1] };
+      }
+      if (art && art.slug) {
+        const artKey = `${art.kind}:${oid}:${art.slug}`;
+        if (hiddenArtifacts[artKey]) continue;
+        if (nodeMap.has(artKey)) {
+          parentKey = artKey;
+          displayTitle = (art.title || art.slug) + " · chat";
+        }
+      }
+    }
     const mine = tasksByChat.get(c.key) || [];
     const actItem = active.find(a => "chat:" + a.chat === c.key);
     const isExpanded = !!expandedChats[c.key];
+    const chatBusy = !!(actItem && actItem.activity === "busy");
+    if (chatBusy && (parentKey.startsWith("widget:") || parentKey.startsWith("sketch:"))) {
+      activeArtifacts.add(parentKey);
+    }
+    const hue = kind === "bot" ? botHueById.get(+oid) : undefined;
     pushNode({
-      key: c.key, kind: "chat", chatId: c.chatId, board: c.board, cwd: c.cwd, title: c.title,
+      key: c.key, kind: "chat", chatId: c.chatId, board: c.board, cwd: c.cwd, title: displayTitle,
       activity: actItem && actItem.activity, tasksCount: mine.length,
       r: isExpanded ? 225 : 40, mass: isExpanded ? 2.4 : 1.0, parent: parentKey,
     });
     const edgeCls = pr ? pr.cls : (parentKey.startsWith("wt:") ? "wt-link" : "chat-link");
-    edges.push({ a: parentKey, b: c.key, rest: isExpanded ? 320 : (pr ? 195 : 225), strength: 0.075, cls: edgeCls });
-    emitTasks(c.key, mine, isExpanded ? 270 : 185);
+    edges.push({
+      a: parentKey, b: c.key, rest: isExpanded ? 320 : (pr ? 195 : 225), strength: 0.075,
+      cls: edgeCls, hue, active: chatBusy || !!(pr && pr.busy),
+    });
+    emitTasks(c.key, mine, isExpanded ? 270 : 185, hue);
+  }
+  for (const e of edges) {
+    if ((e.cls === "widget-link" || e.cls === "sketch-link") && activeArtifacts.has(e.b)) e.active = true;
   }
   for (const [parentKey, list] of scriptTasks.entries()) {
     if (nodeMap.has(parentKey)) emitTasks(parentKey, list);
@@ -216,14 +325,25 @@ export function buildGraph({
   return { nodes, edges };
 }
 
-function edgeCurve(pa, na, pb, nb) {
-  const { a, b } = edgeEndpoints(pa, na, pb, nb);
+function edgeCurve(pa, na, pb, nb, cls) {
+  const { a, b } = edgeEndpoints(pa, na, pb, nb, cls);
   const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
   const bend = Math.min(22, len * 0.07);
   const mx = (a.x + b.x) / 2 - (dy / len) * bend, my = (a.y + b.y) / 2 + (dx / len) * bend;
   return { d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,
     midX: 0.25 * a.x + 0.5 * mx + 0.25 * b.x, midY: 0.25 * a.y + 0.5 * my + 0.25 * b.y };
 }
+
+const ChatBubbleIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3.5 3.5h9A1.5 1.5 0 0 1 14 5v5.2a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14v-2.3h-.7A1.5 1.5 0 0 1 2 10.2V5a1.5 1.5 0 0 1 1.5-1.5Z"
+    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
+</svg>`;
+
+const EyeToggleIcon = ({ hidden }) => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+  <circle cx="8" cy="8" r="1.8" stroke="currentColor" stroke-width="1.35" />
+  ${hidden && html`<path d="M2.5 13.5 13.5 2.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />`}
+</svg>`;
 
 function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, onClose }) {
   const [goal, setGoal] = useState("");
@@ -416,7 +536,7 @@ function InlineWidgetCard({ node, approvalMode, act }) {
   </div>`;
 }
 
-function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, act }) {
+function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
@@ -431,7 +551,7 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
           style=${{ ...style, "--hue": node.hue, zIndex: 20 + zOrder }}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-bot-inline-actions")) act.raise(node.key); }}>
         <div class="g-bot-inline-bar">
-          <${BotAvatar} name=${node.name} id=${node.id} />
+          <${BotAvatar} name=${node.name} id=${node.id} color=${node.color} avatar=${node.avatar} avatarUrl=${node.avatar_url} />
           <div class="g-bot-inline-meta">
             <b title=${node.name}>${node.name}</b>
             <small title=${node.model || "Agent default model"}>${sub}</small>
@@ -459,28 +579,57 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
               : html`<span class="g-bot-hint">Drag port to connect a project</span>`}
           </div>
           ${recentPlans.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Recent plans</div>
-            ${recentPlans.map(pl => html`<button key=${pl.slug} type="button" class="g-bot-plan-item"
-              title=${pl.title || pl.slug}
-              onClick=${e => { e.stopPropagation(); act.openPlan(node.id, pl.slug, pl.title); }}>
-              <${PlanIcon} /><span>${pl.title || pl.slug}</span>
-            </button>`)}
+            <div class="g-bot-plans-label">Plans</div>
+            ${recentPlans.map(pl => html`<div key=${pl.slug} class="g-bot-plan-row">
+              <button type="button" class="g-bot-plan-item" title=${pl.title || pl.slug}
+                onClick=${e => { e.stopPropagation(); act.openPlan(node.id, pl.slug, pl.title); }}>
+                <${PlanIcon} /><span>${pl.title || pl.slug}</span>
+              </button>
+              ${act.removePlan && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete plan" resetKey=${pl.slug}
+                onConfirm=${() => act.removePlan(node.id, pl.slug)} />`}
+            </div>`)}
           </div>`}
           ${recentSketches.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Recent sketches</div>
-            ${recentSketches.map(sk => html`<button key=${sk.slug} type="button" class="g-bot-plan-item g-bot-sketch-item"
-              title=${sk.title || sk.slug}
-              onClick=${e => { e.stopPropagation(); act.openSketch(node.id, sk.slug, sk.title); }}>
-              <${SketchIcon} /><span>${sk.title || sk.slug}</span>
-            </button>`)}
+            <div class="g-bot-plans-label">Sketches</div>
+            ${recentSketches.map(sk => {
+              const skKey = `sketch:${node.id}:${sk.slug}`;
+              const isHidden = !!(hiddenArtifacts && hiddenArtifacts[skKey]);
+              return html`<div key=${sk.slug} class="g-bot-plan-row">
+                <button type="button" class="g-bot-plan-item g-bot-sketch-item" title=${sk.title || sk.slug}
+                  onClick=${e => { e.stopPropagation(); act.openSketch(node.id, sk.slug, sk.title); }}>
+                  <${SketchIcon} /><span>${sk.title || sk.slug}</span>
+                </button>
+                <button type="button" class=${"icon g-bot-row-btn" + (isHidden ? " muted" : "")}
+                  title=${isHidden ? "Show on canvas" : "Hide from canvas"}
+                  aria-label=${isHidden ? "Show sketch on canvas" : "Hide sketch from canvas"}
+                  onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(skKey); }}>
+                  <${EyeToggleIcon} hidden=${isHidden} />
+                </button>
+                ${act.removeSketch && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete sketch" resetKey=${sk.slug}
+                  onConfirm=${() => act.removeSketch(node.id, sk.slug)} />`}
+              </div>`;
+            })}
           </div>`}
           ${recentWidgets.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Recent widgets</div>
-            ${recentWidgets.map(wg => html`<button key=${wg.slug} type="button" class="g-bot-plan-item g-bot-widget-item"
-              title=${wg.title || wg.slug}
-              onClick=${e => { e.stopPropagation(); act.openWidget(node.id, wg.slug, wg.title); }}>
-              <${WidgetIcon} /><span>${wg.title || wg.slug}</span>
-            </button>`)}
+            <div class="g-bot-plans-label">Widgets</div>
+            ${recentWidgets.map(wg => {
+              const wgKey = `widget:${node.id}:${wg.slug}`;
+              const isHidden = !!(hiddenArtifacts && hiddenArtifacts[wgKey]);
+              return html`<div key=${wg.slug} class="g-bot-plan-row">
+                <button type="button" class="g-bot-plan-item g-bot-widget-item" title=${wg.title || wg.slug}
+                  onClick=${e => { e.stopPropagation(); act.openWidget(node.id, wg.slug, wg.title); }}>
+                  <${WidgetIcon} /><span>${wg.title || wg.slug}</span>
+                </button>
+                <button type="button" class=${"icon g-bot-row-btn" + (isHidden ? " muted" : "")}
+                  title=${isHidden ? "Show on canvas" : "Hide from canvas"}
+                  aria-label=${isHidden ? "Show widget on canvas" : "Hide widget from canvas"}
+                  onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(wgKey); }}>
+                  <${EyeToggleIcon} hidden=${isHidden} />
+                </button>
+                ${act.removeWidget && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete widget" resetKey=${wg.slug}
+                  onConfirm=${() => act.removeWidget(node.id, wg.slug)} />`}
+              </div>`;
+            })}
           </div>`}
           <div class="g-bot-actions">
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.newChat(node.key); }}>
@@ -510,7 +659,7 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
     return html`<div class=${"g-node g-bot" + (node.activity ? " " + node.activity : "") + (selected || actionActive ? " selected" : "")}
         data-gnode=${node.key} style=${{ ...style, "--hue": node.hue }}>
       <div class="g-body g-bot-orb">
-        <${BotAvatar} name=${node.name} id=${node.id} />
+        <${BotAvatar} name=${node.name} id=${node.id} color=${node.color} avatar=${node.avatar} avatarUrl=${node.avatar_url} />
         <b title=${node.name}>${node.name}</b>
         <small title=${sub}>${sub}</small>
         ${node.activity && html`<${Dot} activity=${node.activity} />`}
@@ -519,14 +668,71 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
     </div>`;
   }
   if (node.kind === "project") {
-    const sub = node.id === 0 ? "scripts" : node.worktreesCount ? `${node.worktreesCount} wt` : "project";
+    if (expanded) {
+      const wts = node.worktrees || [];
+      return html`<div class=${"g-node g-proj-inline" + (node.activity ? " " + node.activity : "") + (wireOver ? " over" : "")}
+          data-gnode=${node.key}
+          style=${{ ...style, zIndex: 20 + zOrder }}
+          onPointerDownCapture=${e => { if (!e.target.closest(".g-bot-inline-actions")) act.raise(node.key); }}>
+        <div class="g-proj-inline-bar">
+          <div class="proj-badge"><${FolderIcon} /></div>
+          <div class="g-proj-inline-meta">
+            <b title=${node.name}>${node.name}</b>
+            ${node.path && html`<small title=${node.path}>${node.path}</small>`}
+          </div>
+          ${node.activity && html`<${Dot} activity=${node.activity} />`}
+          <div class="g-bot-inline-actions">
+            <button type="button" class="icon head-btn" title="Collapse project" aria-label="Collapse project"
+              onClick=${e => { e.stopPropagation(); act.collapseProject(node.key); }}><${CollapseIcon} /></button>
+          </div>
+        </div>
+        <div class="g-proj-inline-body">
+          ${wts.length > 0 && html`<div class="g-proj-wt-list">
+            <div class="g-bot-plans-label">Worktrees (${wts.length})</div>
+            ${wts.map((wt, wi) => html`<div key=${wi} class="g-proj-wt-row" title=${wtTitle(wt)}>
+              <${BranchIcon} />
+              <span class="g-pill-label">${wtLabel(wt)}</span>
+              ${wt.main && html`<span class="wt-main-tag">main</span>`}
+              <button type="button" class="g-proj-wt-chat"
+                onClick=${e => { e.stopPropagation(); act.newChat("project:" + node.id, wt.path); }}>+ Chat</button>
+            </div>`)}
+          </div>`}
+          <div class="g-bot-actions">
+            ${node.id > 0 && html`<button type="button" class="g-bot-act-btn"
+              onClick=${e => { e.stopPropagation(); act.newChat(node.key); }}>
+              <${ChatPlusIcon} /><span>+ Chat</span>
+            </button>`}
+            ${node.id > 0 && html`<button type="button" class="g-bot-act-btn"
+              onClick=${e => { e.stopPropagation(); act.openExplorer({ scope: "project", id: node.id, title: node.name }); }}>
+              <${FilesIcon} /><span>Files</span>
+            </button>`}
+            ${node.id > 0 && html`<button type="button" class="g-bot-act-btn"
+              onClick=${e => { e.stopPropagation(); act.collapseProject(node.key); act.removeProject(node.id); }}>
+              <${CloseIcon} /><span>Remove</span>
+            </button>`}
+          </div>
+        </div>
+      </div>`;
+    }
     return html`<div class=${"g-node g-project" + (node.activity ? " " + node.activity : "") + (actionActive ? " selected" : "") + (wireOver ? " over" : "")}
         data-gnode=${node.key} style=${style} title=${node.path || node.name}>
       <div class="g-body g-proj-core">
         <div class="proj-badge"><${FolderIcon} /></div>
         <b title=${node.name}>${node.name}</b>
-        <small>${sub}</small>
         ${node.activity && html`<${Dot} activity=${node.activity} />`}
+      </div>
+    </div>`;
+  }
+  if (node.kind === "sketch") {
+    return html`<div class=${"g-node g-sketch" + (actionActive ? " selected" : "")}
+        data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
+      <div class="g-body g-pill g-sketch-pill">
+        <${SketchIcon} />
+        <span class="g-pill-label">${node.title || node.slug}</span>
+        <button type="button" class="icon g-pill-hide" title="Hide from canvas" aria-label="Hide sketch from canvas"
+          onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(node.key); }}>
+          <${EyeToggleIcon} hidden=${true} />
+        </button>
       </div>
     </div>`;
   }
@@ -628,6 +834,7 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
     }
     return html`<div class=${"g-node g-chat" + (node.activity ? " " + node.activity : "")} data-gnode=${node.key} style=${style} title=${node.title || "new conversation"}>
       <div class="g-body g-chat-card">
+        <span class="g-chat-icon" aria-hidden="true"><${ChatBubbleIcon} /></span>
         <${Dot} activity=${node.activity} />
         <span class="g-chat-title">${node.title || "new conversation"}</span>
         ${node.tasksCount > 0 && html`<span class="g-badge">${node.tasksCount}</span>`}
@@ -648,6 +855,10 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
       <div class="g-body g-pill g-widget-pill">
         <span class="g-widget-icon"><${WidgetIcon} /></span>
         <span class="g-pill-label">${node.title || node.slug}</span>
+        <button type="button" class="icon g-pill-hide" title="Hide from canvas" aria-label="Hide widget from canvas"
+          onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(node.key); }}>
+          <${EyeToggleIcon} hidden=${true} />
+        </button>
       </div>
     </div>`;
   }
@@ -697,7 +908,8 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
 
 export function GraphCanvas({
   view, graphRef, workspaceId, bots, projects, tasks, chats, active, planRuns = [], saved, now, selected,
-  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedWidgets = {}, approvalMode = "ask",
+  expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {},
+  hiddenArtifacts = {}, approvalMode = "ask",
   again = null, onChat, order = {},
   planPopoverBot, setPlanPopoverBot, spread = 1,
   defaults, catalog, refreshModels, camera, setCamera, act,
@@ -717,7 +929,7 @@ export function GraphCanvas({
 
   const { nodes: gNodes, edges: gEdges } = buildGraph({
     workspaceId, bots, projects, tasks, chats, active, planRuns, saved,
-    expandedChats, expandedTasks, expandedBots, expandedWidgets,
+    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, hiddenArtifacts,
   });
   const stateRef = useRef({ nodes: gNodes, edges: gEdges });
   stateRef.current = { nodes: gNodes, edges: gEdges };
@@ -788,7 +1000,7 @@ export function GraphCanvas({
     };
   }
 
-  latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots, expandedWidgets };
+  latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets };
 
   useEffect(() => {
     const wheel = e => {
@@ -834,10 +1046,11 @@ export function GraphCanvas({
   };
 
   const down = e => {
-    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-widget-inline-body")) return;
+    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover, .g-chat-inline-body, .g-chat-inline .log, .g-task-inline-body, .g-bot-inline-body, .g-proj-inline-body, .g-widget-inline-body")) return;
     if (e.target.closest(".g-chat-inline") && !e.target.closest(".g-chat-inline-bar")) return;
     if (e.target.closest(".g-task-inline") && !e.target.closest(".g-task-inline-bar")) return;
     if (e.target.closest(".g-bot-inline") && !e.target.closest(".g-bot-inline-bar") && !e.target.closest("[data-port]")) return;
+    if (e.target.closest(".g-proj-inline") && !e.target.closest(".g-proj-inline-bar")) return;
     if (e.target.closest(".g-widget-inline") && !e.target.closest(".g-widget-inline-bar")) return;
     const port = e.target.closest("[data-port]");
     if (port) return startWire(e, port.dataset.port);
@@ -890,9 +1103,17 @@ export function GraphCanvas({
         setActionKey(null);
         setPlanPopoverBot && setPlanPopoverBot(null);
         if (!latest.current.expandedBots[key]) latest.current.act.expandBot(key);
-      } else if (node.kind === "project" || node.kind === "wt") {
+      } else if (node.kind === "project") {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        if (node.id > 0 && !latest.current.expandedProjects[key]) latest.current.act.expandProject(key);
+      } else if (node.kind === "wt") {
         setPlanPopoverBot && setPlanPopoverBot(null);
         setActionKey(cur => cur === key ? null : key);
+      } else if (node.kind === "sketch") {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        latest.current.act.openSketch(node.botId, node.slug, node.title);
       } else if (node.kind === "planrun") {
         setActionKey(null);
         setPlanPopoverBot && setPlanPopoverBot(null);
@@ -936,13 +1157,13 @@ export function GraphCanvas({
       <svg>${gEdges.map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;
-        return html`<path key=${e.a + ">" + e.b} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${edgeCurve(a, nodeByKey.get(e.a), b, nodeByKey.get(e.b)).d} />`;
+        return html`<path key=${e.a + ">" + e.b} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${edgeCurve(a, nodeByKey.get(e.a), b, nodeByKey.get(e.b), e.cls).d} />`;
       })}
-      ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${edgeCurve(sim.nodes.get(wire.from.key), wire.from, wire, null).d} />`}</svg>
+      ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${edgeCurve(sim.nodes.get(wire.from.key), wire.from, wire, null, "access").d} />`}</svg>
       ${gEdges.filter(e => e.cls === "access").map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;
-        const { midX, midY } = edgeCurve(a, nodeByKey.get(e.a), b, nodeByKey.get(e.b));
+        const { midX, midY } = edgeCurve(a, nodeByKey.get(e.a), b, nodeByKey.get(e.b), e.cls);
         const proj = gNodes.find(n => n.key === e.b);
         return html`<button type="button" key=${"cut " + e.a + e.b} class="cut"
           title=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
@@ -955,6 +1176,7 @@ export function GraphCanvas({
         const exp = n.kind === "chat" ? expandedChats[n.key]
           : n.kind === "task" ? expandedTasks[n.key]
           : n.kind === "bot" ? expandedBots[n.key]
+          : n.kind === "project" ? expandedProjects[n.key]
           : n.kind === "widget" ? expandedWidgets[n.key]
           : false;
         return p ? html`<${GraphNode} key=${n.key + (exp ? ":inline" : ":bubble")} node=${n} pos=${p} now=${now}
@@ -964,7 +1186,7 @@ export function GraphCanvas({
           again=${again} onChat=${onChat}
           planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
           defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
-          approvalMode=${approvalMode} act=${act} />` : null;
+          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} act=${act} />` : null;
       })}
     </div>
     ${activeNode && activePos && !planBot && !(activeNode.kind === "bot" && expandedBots[activeNode.key]) && html`<${ActionPill} node=${activeNode} pos=${activePos} camera=${camera} viewEl=${view.current}

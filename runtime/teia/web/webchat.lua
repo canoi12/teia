@@ -15,11 +15,11 @@ local store = require("teia.store")
 local Turn = require("teia.turn")
 local usage_mod = require("teia.usage")
 local util = require("teia.util")
-local webchat_acp = require("teia.webchat_acp")
-local webchat_cli = require("teia.webchat_cli")
-local webchat_plans = require("teia.webchat_plans")
-local webchat_sketches = require("teia.webchat_sketches")
-local webchat_widgets = require("teia.webchat_widgets")
+local webchat_acp = require("teia.web.webchat_acp")
+local webchat_cli = require("teia.web.webchat_cli")
+local webchat_plans = require("teia.web.webchat_plans")
+local webchat_sketches = require("teia.web.webchat_sketches")
+local webchat_widgets = require("teia.web.webchat_widgets")
 local worker = require("teia.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
@@ -111,6 +111,12 @@ end
 
 local function short(json) return util.oneline(text_of(json), 80) end
 local function title(id) return short(store.first_message(id)) end
+local function artifact_of_chat(id)
+  local line = text_of(store.first_message(id)):match("^[^\r\n]+") or ""
+  local kind, art_title, slug = line:match("^(Widget) `(.-)` %(([%w_-]+)%)")
+  if not kind then kind, art_title, slug = line:match("^(Sketch) `(.-)` %(([%w_-]+)%)") end
+  if kind then return { kind = kind:lower(), slug = slug, title = util.utf8(art_title) } end
+end
 
 -- "waiting" (for an approval), "busy" or nil.
 local function activity(t) return t and t.busy and (t.approval and "waiting" or "busy") or nil end
@@ -176,7 +182,7 @@ function M.home()
     local a = activity(t)
     if a then
       local c = chat(id)
-      active[#active + 1] = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, title = title(id), activity = a }
+      active[#active + 1] = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, title = title(id), activity = a, artifact = artifact_of_chat(id) }
     end
   end
   for i, p in ipairs(store.projects()) do
@@ -197,7 +203,10 @@ function M.home()
     links[b.id] = core.json_array()
     bot_rows[b.id] = b
     table.insert(by_id[b.workspace_id].bots, {
-      id = b.id, name = b.name, model = b.model, projects = links[b.id],
+      id = b.id, name = b.name, model = b.model, color = b.color,
+      avatar = b.avatar, style = b.style,
+      avatar_url = b.avatar == "image" and bots.read_avatar(b) or nil,
+      projects = links[b.id],
       plans = core.json_array(bots.plans(b)),
       sketches = core.json_array(bots.sketches(b)),
       widgets = core.json_array(bots.widgets(b)),
@@ -257,7 +266,12 @@ end
 function M.bot(id)
   local b, projects = bot(id), core.json_array()
   for i, p in ipairs(store.bot_projects(id)) do projects[i] = p.id end
-  local out = { id = id, name = b.name, model = b.model, projects = projects, dir = util.utf8(bots.dir(b)) }
+  local out = {
+    id = id, name = b.name, model = b.model, color = b.color,
+    avatar = b.avatar, style = b.style,
+    avatar_url = b.avatar == "image" and bots.read_avatar(b) or nil,
+    projects = projects, dir = util.utf8(bots.dir(b)),
+  }
   for _, what in ipairs({ "soul", "memory" }) do
     local ok, text = pcall(bots.read, b, what)
     if not ok then refuse(409, text) end
@@ -294,6 +308,56 @@ function M.update_bot(id, b)
   if type(ref) ~= "string" and ref ~= nil then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
   if ref then ref = model(ref).ref end
+  local color = b.color == nil and old.color or b.color
+  if color ~= nil then
+    if type(color) ~= "string" then refuse(400, "color must be a string") end
+    if color == "" then
+      color = nil
+    elseif color:match("^#%x%x%x%x%x%x$") then
+      color = color:lower()
+    else
+      refuse(400, "color must be a #rrggbb hex value")
+    end
+  end
+  local avatar = b.avatar == nil and old.avatar or b.avatar
+  local avatar_write, avatar_clear
+  if b.avatar_url ~= nil then
+    if type(b.avatar_url) ~= "string" then refuse(400, "avatar_url must be a string") end
+    if b.avatar_url == "" then
+      avatar_clear = true
+    else
+      if not bots.valid_avatar_url(b.avatar_url) then
+        refuse(400, "avatar image must be a PNG, JPEG or WebP data URL up to 128 KB")
+      end
+      avatar_write = b.avatar_url
+      if b.avatar == nil then avatar = "image" end
+    end
+  end
+  local AVATARS = {
+    spider = true, letter = true, image = true, bot = true, spark = true,
+    terminal = true, code = true, bolt = true, eye = true, shield = true,
+    compass = true, book = true, bug = true,
+  }
+  if avatar ~= nil then
+    if type(avatar) ~= "string" then refuse(400, "avatar must be a string") end
+    if avatar == "" then
+      avatar = nil
+    elseif not AVATARS[avatar] then
+      refuse(400, "unknown avatar icon")
+    end
+  end
+  if avatar == "image" and not avatar_write and not bots.read_avatar(old) then
+    refuse(400, "upload an avatar image first")
+  end
+  local style = b.style == nil and old.style or b.style
+  if style ~= nil then
+    if type(style) ~= "string" then refuse(400, "style must be a string") end
+    if style == "" then
+      style = nil
+    elseif style ~= "web" and style ~= "spider" and style ~= "orb" then
+      refuse(400, "style must be web, spider, or orb")
+    end
+  end
   for _, what in ipairs({ "soul", "memory" }) do
     local text = b[what]
     if text ~= nil then
@@ -306,7 +370,9 @@ function M.update_bot(id, b)
     end
   end
   for what, text in pairs(texts) do bots.write(old, what, text) end
-  store.update_bot(id, name, ref)
+  if avatar_write then bots.write_avatar(old, avatar_write)
+  elseif avatar_clear then bots.remove_avatar(old) end
+  store.update_bot(id, name, ref, color, avatar, style)
   return M.bot(id)
 end
 
@@ -360,7 +426,7 @@ function M.layout(workspace_id)
       if c then
         out[row.key] = item
         if item.open then
-          chats[id] = { project = chat_project(c), bot = c.bot, title = title(c.id), cwd = c.cwd and util.utf8(c.cwd) or nil }
+          chats[id] = { project = chat_project(c), bot = c.bot, title = title(c.id), cwd = c.cwd and util.utf8(c.cwd) or nil, artifact = artifact_of_chat(c.id) }
         end
       end
     elseif p_bot and p_slug then
@@ -382,6 +448,20 @@ function M.layout(workspace_id)
       end
     else
       out[row.key] = item
+    end
+  end
+  for _, b in ipairs(store.bots()) do
+    if b.workspace_id == workspace_id then
+      for _, c in ipairs(store.bot_chats(b.id, 30)) do
+        local sid = tostring(c.id)
+        local key = "chat:" .. sid
+        if not chats[sid] and not (out[key] and out[key].open == false) then
+          local art = artifact_of_chat(c.id)
+          if art then
+            chats[sid] = { bot = b.id, title = title(c.id), cwd = c.cwd and util.utf8(c.cwd) or nil, artifact = art }
+          end
+        end
+      end
     end
   end
   return { items = out, chats = chats, plans = plans, docs = docs }

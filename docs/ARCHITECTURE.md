@@ -1,0 +1,59 @@
+# Architecture: Core vs Web IDE
+
+teia is split into three distinct layers so the headless agent runtime and the visual web IDE can
+evolve independently without leaking responsibilities across the boundary.
+
+## Layers
+
+```
+runtime/teia/        Core agent runtime (headless: CLI, scripts, MCP, workers, tools)
+runtime/teia/web/    Web server & IDE backend (HTTP routes, daemon, canvas, voice, UI blocks)
+runtime/teia/ui/     Web frontend (Preact + htm, Living Organic Graph canvas, panels, editors)
+```
+
+### 1. Core Agent Runtime (`runtime/teia/`)
+
+Everything required to run teia as a standalone terminal agent, script runner, or MCP server:
+- Scheduler & primitives: `boot.lua`, `init.lua`, `future.lua`, `async.lua`, `config.lua`, `prefs.lua`, `util.lua`
+- Storage & git: `store.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`
+- Agent loop & providers: `agent.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`, `providers/`
+- Delegation & external agents: `worker.lua`, `acp.lua`, `delegation.lua`, `agents/`
+- Tools & isolation: `files.lua`, `tools.lua`, `tools_*.lua`, `runlua.lua`, `sandbox.lua`, `skills.lua`, `mcp.lua`
+- Bots & orchestration: `bots.lua` (identity, soul, memory, project roots, skills, and orchestration plans)
+
+**Dependency rule:** Core modules MUST NEVER `require("teia.web.*")`. Running `teia chat`,
+`teia ask`, `teia script.lua`, or `teia mcp` loads zero web server, daemon, or UI code.
+
+### 2. Web / IDE Backend (`runtime/teia/web/`)
+
+Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
+- `ui.lua` — loopback HTTP server, token/origin checks, static asset serving, route dispatch
+- `daemon.lua` — systemd user service management and `teia open`
+- `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua` — browser-facing conversation turns and workspace state
+- `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua` — interactive IDE block backends
+- `files_api.lua` — scoped file tree/read/write endpoints for the UI explorer and widgets
+- `voice.lua` — local Whisper speech-to-text endpoint
+
+### 3. Web Frontend (`runtime/teia/ui/`)
+
+Browser UI served directly from embedded assets (no build step).
+
+## Keeping Core vs IDE Clean (Roadmap)
+
+1. **Orchestration stays in Core; UI interactivity lives in `web/`**
+   - Capabilities that improve multi-agent orchestration, planning, or token efficiency (such as
+     structured plans, soul/memory, skills, and delegation) belong in Core so CLI, scripts, and MCP
+     benefit from them too.
+   - Purely visual or IDE-specific features (canvas layout, visual styling/avatars, sketches,
+     widgets, voice dictation) belong in `web/` and `ui/`.
+
+2. **Next: Decouple UI-only block storage from `bots.lua`**
+   - Move purely visual/interactive block persistence (`sketches`, `widgets`, `avatar`) out of
+     `bots.lua` into `runtime/teia/web/blocks/`, keeping `bots.lua` focused on agent orchestration.
+
+3. **Next: Dynamic Canvas Blocks (workspace / project / widget-spawnable blocks)**
+   - Introduce a generic block registry (`runtime/teia/web/blocks/` + `runtime/teia/ui/blocks/`)
+     backed by a generic `blocks` store (scoped to a workspace, project, bot, or parent block).
+   - Allow Widgets (via `window.teia.blocks.*`) and IDE-level tools to spawn custom blocks directly
+     onto the Canvas (for example, a news/research widget spawning clickable story cards on the
+     canvas that the user can curate, drag, delete, or turn into a new chat).

@@ -1,7 +1,7 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
 local config = require("teia.config")
 local core = require("teia.core")
-local files_api = require("teia.files_api")
+local files_api = require("teia.web.files_api")
 local mcp = require("teia.mcp")
 local prefs = require("teia.prefs")
 local skills = require("teia.skills")
@@ -9,8 +9,8 @@ local store = require("teia.store")
 local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
 local util = require("teia.util")
-local voice = require("teia.voice")
-local webchat = require("teia.webchat")
+local voice = require("teia.web.voice")
+local webchat = require("teia.web.webchat")
 local worker = require("teia.worker")
 
 local DEFAULT_PORT = 7878

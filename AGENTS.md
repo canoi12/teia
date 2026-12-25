@@ -12,6 +12,9 @@ binary. [README.md](README.md) covers usage. This file is for agents that change
 - **No new dependencies without the user's approval**, and nothing from the system: libraries are
   vendored in `third_party/`. Do not edit code under `third_party/`.
 - Keep it small. Prefer deleting or reusing code to adding layers. Comments explain why, not what.
+- **Core vs Web boundary**: `runtime/teia/` is the headless agent runtime; `runtime/teia/web/` is the
+  web server and IDE backend; `runtime/teia/ui/` is the frontend. Core modules must never
+  `require("teia.web.*")`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Do not commit, push or change files outside the task unless the user asked for it.
 
 ## Build and test
@@ -55,10 +58,11 @@ the real CLI and say so in your report.
 | `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
 | `src/serve.c` | Loopback-only request/response server |
-| `runtime/teia/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
-| `runtime/teia/daemon.lua` | `teia daemon install`, `teia open`; the systemd unit |
-| `runtime/teia/webchat.lua`, `webchat_acp.lua`, `webchat_plans.lua` | Workspaces, projects, and page conversations: turns, ACP direct chats, plans, approvals, layout |
-| `runtime/teia/files_api.lua`, `usage.lua`, `skills.lua`, `models.lua` | Scoped UI file explorer API, usage/quota probes, global skills, provider/agent model discovery |
+| `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
+| `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`; the systemd unit |
+| `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI direct chats, plans, sketches, widgets, approvals, layout |
+| `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
+| `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/layout.js`, `graph.js`, `physics.js`, `overlay.js` | Pure canvas layout, organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
 | `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `bot.js`, `task.js` | Canvas, sidebar, Focus mode, `Ctrl+K` palette, conversation window, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |

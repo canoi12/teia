@@ -47,7 +47,7 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
       aria-label=${title || "Conversation"}>
     <div class="graph-modal-head">
       ${isBot
-        ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} />
+        ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} color=${botObj?.color} avatar=${botObj?.avatar} avatarUrl=${botObj?.avatar_url} />
             <span class="focus-owner">${botObj ? botObj.name : "Bot"}</span>`
         : html`<div class="proj-badge"><${FolderIcon} /></div>
             <span class="focus-owner">${projObj ? nameOf(projObj.path) : "Project"}</span>
