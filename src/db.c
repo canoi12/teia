@@ -1,9 +1,9 @@
 /* Minimal SQLite: db:exec(sql) and db:query(sql, ...) -> rows. */
-#include "mico.h"
+#include "teia.h"
 #include <math.h>
 #include <sqlite3.h>
 
-#define DB_MT "mico.db"
+#define DB_MT "teia.db"
 typedef struct { sqlite3 *h; } db_ud;
 
 static sqlite3 *check(lua_State *L) {
@@ -101,7 +101,7 @@ static int l_close(lua_State *L) {
   return 0;
 }
 
-void mico_db_init(lua_State *L) {
+void teia_db_init(lua_State *L) {
   luaL_newmetatable(L, DB_MT);
   lua_pushvalue(L, -1); lua_setfield(L, -2, "__index");
   lua_pushcfunction(L, l_exec); lua_setfield(L, -2, "exec");

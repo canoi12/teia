@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""`mico ui` seen from outside: what it serves, what it refuses and how it stops."""
+"""`teia ui` seen from outside: what it serves, what it refuses and how it stops."""
 import http.client, json, os, signal, socket, subprocess, sys, tempfile, time
 
-MICO = os.path.abspath(sys.argv[1])
+TEIA = os.path.abspath(sys.argv[1])
 tmp = tempfile.TemporaryDirectory()
-env = dict(os.environ, MICO_DB=os.path.join(tmp.name, "ui.db"), MICO_CONFIG_DIR=tmp.name)
+env = dict(os.environ, TEIA_DB=os.path.join(tmp.name, "ui.db"), TEIA_CONFIG_DIR=tmp.name)
 
 SEED = r'''
-mico.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt } } end })
-mico.spawn("sh", { prompt = "printf 'ok \255\n'; # </script><img src=x>" }):wait()
+teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt } } end })
+teia.spawn("sh", { prompt = "printf 'ok \255\n'; # </script><img src=x>" }):wait()
 '''
-subprocess.run([MICO, "-e", SEED], env=env, check=True, capture_output=True)
+subprocess.run([TEIA, "-e", SEED], env=env, check=True, capture_output=True)
 
-ui = subprocess.Popen([MICO, "ui", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+ui = subprocess.Popen([TEIA, "ui", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 url = ui.stdout.readline().split()[-1]
 port, token = int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0]
 host = "127.0.0.1:%d" % port
 
 def get(path, headers=None, method="GET", auth=True):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
-    h = {"Host": host, **({"X-Mico-Token": token} if auth else {}), **(headers or {})}
+    h = {"Host": host, **({"X-Teia-Token": token} if auth else {}), **(headers or {})}
     c.putrequest(method, path, skip_host=True)
     for k, v in h.items():
         c.putheader(k, v)
@@ -62,7 +62,7 @@ try:
 
     for path in ("/api/state", "/api/tasks/1"):
         check(get(path, auth=False)[0] == 403, "no token on " + path)
-        check(get(path, {"X-Mico-Token": "0" * 32})[0] == 403, "wrong token on " + path)
+        check(get(path, {"X-Teia-Token": "0" * 32})[0] == 403, "wrong token on " + path)
     check(get("/api/state", {"Host": "evil.example:%d" % port})[0] == 403, "foreign host")
     check(get("/", {"Host": "evil.example"}, auth=False)[0] == 403, "foreign host on the page")
     check(get("/api/state", {"Origin": "http://evil.example"})[0] == 403, "foreign origin")
@@ -83,11 +83,11 @@ try:
     for s in idle:
         s.close()
 
-    busy = subprocess.run([MICO, "ui", str(port)], env=env, capture_output=True, text=True, timeout=10)
+    busy = subprocess.run([TEIA, "ui", str(port)], env=env, capture_output=True, text=True, timeout=10)
     check(busy.returncode == 1 and "cannot listen" in busy.stderr, "port in use")
 
     # A run that died while the page is up shows as interrupted.
-    victim = subprocess.Popen([MICO, "-e", SEED.split("\n")[1] + ' mico.spawn("sh", { prompt = "exec sleep 5" }):wait()'],
+    victim = subprocess.Popen([TEIA, "-e", SEED.split("\n")[1] + ' teia.spawn("sh", { prompt = "exec sleep 5" }):wait()'],
                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(50):
         if any(t["status"] == "running" for t in json.loads(get("/api/state")[2])["tasks"]):

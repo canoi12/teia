@@ -1,11 +1,11 @@
 /* Asynchronous HTTP: libcurl (multi) on top of the libuv loop. */
-#include "mico.h"
+#include "teia.h"
 #include <curl/curl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#define HTTP_MT "mico.http"
+#define HTTP_MT "teia.http"
 
 typedef struct req req;
 struct req {
@@ -28,7 +28,7 @@ static uv_timer_t timer;
 static req *reqs;
 
 static void drop(req *r) {
-  lua_State *L = mico.L;
+  lua_State *L = teia.L;
   if (r->prev) r->prev->next = r->next; else reqs = r->next;
   if (r->next) r->next->prev = r->prev;
   lua_rawgeti(L, LUA_REGISTRYINDEX, r->ref_ud);
@@ -60,8 +60,8 @@ static void deliver(void) {
     r->finished = 1;
     r->rc = m->data.result;
   }
-  lua_State *L = mico.L;
-  for (req *r = reqs; r && !mico.stopping;) {
+  lua_State *L = teia.L;
+  for (req *r = reqs; r && !teia.stopping;) {
     long status = 0;
     curl_easy_getinfo(r->e, CURLINFO_RESPONSE_CODE, &status);
     if (r->len) {
@@ -69,7 +69,7 @@ static void deliver(void) {
       lua_pushlstring(L, r->buf, r->len);
       lua_pushinteger(L, status);
       r->len = 0;
-      mico_call(L, 2);
+      teia_call(L, 2);
       r = reqs;
     } else if (r->finished) {
       curl_off_t retry = 0;
@@ -81,7 +81,7 @@ static void deliver(void) {
       else lua_pushnil(L);
       lua_pushnumber(L, (lua_Number)retry);
       drop(r);
-      mico_call(L, 3);
+      teia_call(L, 3);
       r = reqs;
     } else {
       r = r->next;
@@ -124,7 +124,7 @@ static int socket_cb(CURL *e, curl_socket_t fd, int what, void *u, void *sp) {
   if (!c) {
     if (!(c = calloc(1, sizeof *c))) return -1;
     c->fd = fd;
-    if (uv_poll_init_socket(&mico.loop, &c->poll, fd)) { free(c); return -1; }
+    if (uv_poll_init_socket(&teia.loop, &c->poll, fd)) { free(c); return -1; }
     c->poll.data = c;
     curl_multi_assign(multi, fd, c);
   }
@@ -135,7 +135,7 @@ static int socket_cb(CURL *e, curl_socket_t fd, int what, void *u, void *sp) {
 static size_t on_write(char *p, size_t s, size_t n, void *u) {
   req *r = u;
   n *= s;
-  if (r->total + n > MICO_MAX_OUTPUT) { r->too_big = 1; return 0; }
+  if (r->total + n > TEIA_MAX_OUTPUT) { r->too_big = 1; return 0; }
   if (r->len + n > r->cap) {
     size_t cap = (r->len + n) * 2;
     char *b = realloc(r->buf, cap);
@@ -176,7 +176,7 @@ static int l_http(lua_State *L) {
   if (!multi) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     multi = curl_multi_init();
-    uv_timer_init(&mico.loop, &timer);
+    uv_timer_init(&teia.loop, &timer);
     curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, socket_cb);
     curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb);
   }
@@ -215,7 +215,7 @@ static int l_http(lua_State *L) {
     curl_easy_setopt(r->e, CURLOPT_PROXY, "");
   if (lua_isstring(L, 3)) curl_easy_setopt(r->e, CURLOPT_CUSTOMREQUEST, lua_tostring(L, 3));
   curl_easy_setopt(r->e, CURLOPT_HTTPHEADER, r->headers);
-  curl_easy_setopt(r->e, CURLOPT_USERAGENT, "mico/" MICO_VERSION);
+  curl_easy_setopt(r->e, CURLOPT_USERAGENT, "teia/" TEIA_VERSION);
   curl_easy_setopt(r->e, CURLOPT_WRITEFUNCTION, on_write);
   curl_easy_setopt(r->e, CURLOPT_WRITEDATA, r);
   curl_easy_setopt(r->e, CURLOPT_PRIVATE, r);
@@ -242,7 +242,7 @@ static int l_http(lua_State *L) {
   return 1;
 }
 
-void mico_http_init(lua_State *L) {
+void teia_http_init(lua_State *L) {
   luaL_newmetatable(L, HTTP_MT);
   lua_pushvalue(L, -1); lua_setfield(L, -2, "__index");
   lua_pushcfunction(L, l_cancel); lua_setfield(L, -2, "cancel");
@@ -250,7 +250,7 @@ void mico_http_init(lua_State *L) {
   lua_pushcfunction(L, l_http); lua_setfield(L, -2, "http");
 }
 
-void mico_http_close(void) {
+void teia_http_close(void) {
   while (reqs) drop(reqs);
   if (multi) { curl_multi_cleanup(multi); curl_global_cleanup(); }
   multi = NULL;

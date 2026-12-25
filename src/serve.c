@@ -1,5 +1,5 @@
 /* A loopback-only request/response server: one request per connection. */
-#include "mico.h"
+#include "teia.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +13,7 @@ struct conn {
   char *out;
   size_t len;
   int nhandles, closing;
-  char in[MICO_MAX_REQUEST];
+  char in[TEIA_MAX_REQUEST];
 };
 
 static uv_tcp_t server;
@@ -46,17 +46,17 @@ static void alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
 /* handler(bytes so far) returns the response, or nil while the request is incomplete. */
 static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
   conn *c = s->data;
-  lua_State *L = mico.L;
+  lua_State *L = teia.L;
   if (n == 0) return;
-  if (n < 0 || mico.stopping) { drop(c); return; }
+  if (n < 0 || teia.stopping) { drop(c); return; }
   c->len += (size_t)n;
   lua_rawgeti(L, LUA_REGISTRYINDEX, handler_ref);
   lua_pushlstring(L, c->in, c->len);
   if (lua_pcall(L, 1, 1, 0)) {
-    fprintf(stderr, "mico: internal error: %s\n", lua_tostring(L, -1));
+    fprintf(stderr, "teia: internal error: %s\n", lua_tostring(L, -1));
     lua_pop(L, 1);
     drop(c);
-    mico_stop(70);
+    teia_stop(70);
     return;
   }
   size_t len;
@@ -77,8 +77,8 @@ static void on_connection(uv_stream_t *s, int status) {
   if (status < 0) return;
   conn *c = calloc(1, sizeof *c);
   if (!c) return;
-  uv_tcp_init(&mico.loop, &c->tcp);
-  uv_timer_init(&mico.loop, &c->timer);
+  uv_tcp_init(&teia.loop, &c->tcp);
+  uv_timer_init(&teia.loop, &c->timer);
   c->tcp.data = c->timer.data = c;
   c->nhandles = 2;
   c->next = conns;
@@ -86,11 +86,11 @@ static void on_connection(uv_stream_t *s, int status) {
   conns = c;
   /* Accept even when full: libuv stops listening until the pending one is taken. */
   nconns++;
-  if (uv_accept(s, (uv_stream_t *)&c->tcp) || nconns > MICO_MAX_CONNS) {
+  if (uv_accept(s, (uv_stream_t *)&c->tcp) || nconns > TEIA_MAX_CONNS) {
     drop(c);
     return;
   }
-  uv_timer_start(&c->timer, on_timeout, MICO_REQUEST_MS, 0);
+  uv_timer_start(&c->timer, on_timeout, TEIA_REQUEST_MS, 0);
   uv_read_start((uv_stream_t *)&c->tcp, alloc, on_read);
 }
 
@@ -104,7 +104,7 @@ static int l_serve(lua_State *L) {
   struct sockaddr_storage got;
   int size = sizeof got;
   uv_ip4_addr("127.0.0.1", port, &addr);
-  uv_tcp_init(&mico.loop, &server);
+  uv_tcp_init(&teia.loop, &server);
   int rc = uv_tcp_bind(&server, (const struct sockaddr *)&addr, 0);
   if (!rc) rc = uv_listen((uv_stream_t *)&server, 16, on_connection);
   if (!rc) rc = uv_tcp_getsockname(&server, (struct sockaddr *)&got, &size);
@@ -121,16 +121,16 @@ static int l_serve(lua_State *L) {
   return 1;
 }
 
-void mico_serve_close(void) {
+void teia_serve_close(void) {
   for (conn *c = conns; c; c = c->next) drop(c);
   if (serving) uv_close((uv_handle_t *)&server, NULL);
   serving = 0;
-  uv_run(&mico.loop, UV_RUN_NOWAIT);
+  uv_run(&teia.loop, UV_RUN_NOWAIT);
 }
 
-void mico_serve_init(lua_State *L) {
+void teia_serve_init(lua_State *L) {
   lua_pushcfunction(L, l_serve);
   lua_setfield(L, -2, "serve");
-  lua_pushinteger(L, MICO_MAX_REQUEST);
+  lua_pushinteger(L, TEIA_MAX_REQUEST);
   lua_setfield(L, -2, "max_request");
 }

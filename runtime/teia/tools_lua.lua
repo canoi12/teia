@@ -1,0 +1,25 @@
+local runlua = require("teia.runlua")
+local tools = require("teia.tools")
+
+tools.register({
+  name = "run_lua",
+  description = [[Runs a Lua 5.1 script in an isolated process and returns what it prints plus its return value (tables come out as JSON).
+Use it when the work needs logic: steps that depend on earlier ones, loops, retries, many files, filtering large results. For standalone tasks, delegate is enough.
+The script cannot access files, the network or commands directly; it only has Lua's pure libraries (string, table, math...) and:
+  teia.read(path) -> content; teia.list(dir) -> {{name=,type=}}; teia.find(part_of_path, dir) -> {paths}
+  teia.search(text, {path=, name=, ignore_case=}) -> {{file=, line=, text=}}
+  teia.agents() -> {{name=, description=}}
+  teia.models({agent=, provider=, query=}) -> {model_ids} (or {providers=, agents=} with no filter)
+  teia.spawn(agent, {prompt=, mode="read"|"edit", cwd=, model=, timeout=seconds}) -> w   (does not wait)
+  w:wait() -> r; w:cancel(); teia.wait_all({w1, w2}) -> {r1, r2}; teia.wait_any({w1, w2}) -> r, w
+  r has ok, status, text, error, id, cost_usd
+  teia.go(fn, ...) -> task with :wait(); teia.sleep(seconds); teia.json.encode/decode
+Failures in teia.* functions are Lua errors (use pcall); a worker's failure shows in r.ok and r.error. Workers still running when the script ends are cancelled. State does not persist between scripts.
+Example:
+  local a = teia.spawn("claude", { prompt = "List the likely causes of bug X in src/" })
+  local b = teia.spawn("codex", { prompt = "List the likely causes of bug X in src/" })
+  for _, r in ipairs(teia.wait_all({ a, b })) do print(r.agent, r.ok and r.text or r.error) end]],
+  parameters = { code = { type = "string", description = "Lua code" } },
+  required = { "code" },
+  run = function(a, ctx) return runlua.text(runlua.run(a.code, ctx)) end,
+})

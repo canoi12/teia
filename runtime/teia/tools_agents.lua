@@ -1,0 +1,400 @@
+-- Delegation to external agents.
+local config = require("teia.config")
+local core = require("teia.core")
+local delegation = require("teia.delegation")
+local models = require("teia.models")
+local store = require("teia.store")
+local tools = require("teia.tools")
+local util = require("teia.util")
+local worker = require("teia.worker")
+
+local MAX_TASKS, MAX_TEXT, MAX_READ = 8, 8000, 24000
+local STATUSES = {
+  queued = true, running = true, succeeded = true, failed = true,
+  timeout = true, idle_timeout = true, output_limit = true, cancelled = true, interrupted = true,
+}
+
+local function paginate(s, offset)
+  local rest = (s or ""):sub(offset + 1)
+  local text, was_cut = util.cut(rest, MAX_READ)
+  return text .. (was_cut and ("\n[continues at offset=%d]"):format(offset + #text) or "")
+end
+
+local function task_silence(id)
+  local w = worker.live[id]
+  local s = w and w:silence()
+  if s and w.opts.quiet and s >= w.opts.quiet then return s end
+end
+
+local function describe(r)
+  local head = ("task #%d (%s): %s in %.0fs"):format(r.id, r.agent, r.status, r.duration or 0)
+  if r.error then head = head .. "\nerror: " .. r.error end
+  if r.changes then head = head .. "\nchanges in the repository meanwhile: " .. r.changes end
+  if r.stderr and not r.ok then head = head .. "\nstderr: " .. util.cut(r.stderr, 1500) end
+  local text, was_cut = util.cut(r.text or "", MAX_TEXT)
+  if was_cut then text = text .. ("\n[cut; use read_task with id=%d and offset=%d]"):format(r.id, #text) end
+  return head .. (text ~= "" and "\n\n" .. text or "")
+end
+
+tools.register({
+  name = "delegate",
+  description = "Hands tasks to external coding agents, in parallel, and waits for all of them to finish. "
+    .. "Each agent starts knowing nothing about this conversation: the prompt must be complete.",
+  parameters = {
+    tasks = {
+      type = "array", description = "1 to " .. MAX_TASKS .. " tasks that do not depend on each other",
+      items = {
+        type = "object", required = { "prompt" },
+        properties = {
+          agent = { type = "string", description = "Agent name (not needed with continue_task)" },
+          prompt = { type = "string", description = "Complete instructions: context, files, expected result" },
+          mode = { type = "string", enum = { "read", "edit" }, description = "read (default) only investigates; edit changes files and asks the user for approval" },
+          cwd = { type = "string", description = "Working directory (default: the project's)" },
+          model = { type = "string", description = "Only if the user asks for a specific model; use list_models to check exact IDs" },
+          continue_task = { type = "integer", description = "Continues the session of an earlier task, by id" },
+          acp = { type = "boolean", description = "Run the task over ACP instead of CLI JSONL (for agents that support ACP)" },
+        },
+      },
+    },
+  },
+  required = { "tasks" },
+  run = function(a, ctx)
+    if #a.tasks < 1 or #a.tasks > MAX_TASKS then error("send 1 to " .. MAX_TASKS .. " tasks", 0) end
+    -- Validate and approve everything before starting any of them.
+    local plans = {}
+    for i, t in ipairs(a.tasks) do
+      local ok, o = pcall(delegation.plan, t, ctx)
+      if not ok then error(("task %d: %s"):format(i, tostring(o)), 0) end
+      plans[i] = o
+    end
+    for i, o in ipairs(plans) do
+      if not delegation.authorize(o, ctx) then
+        error(("the user did not authorize task %d (edit); none were started"):format(i), 0)
+      end
+    end
+    local workers, out = {}, {}
+    for i, o in ipairs(plans) do workers[i] = delegation.start(o, ctx) end
+    for i, w in ipairs(workers) do out[i] = describe(w:wait()) end
+    return table.concat(out, "\n\n---\n\n")
+  end,
+})
+
+tools.register({
+  name = "read_task",
+  description = "Reads the answer, diff, raw output events, or status of a delegated task.",
+  parameters = {
+    id = { type = "integer", description = "Task id" },
+    offset = { type = "integer", description = "First byte (default 0)" },
+    section = { type = "string", enum = { "answer", "diff", "events", "status" }, description = "What to read: answer (default), diff, events, or status" },
+  },
+  required = { "id" },
+  run = function(a, ctx)
+    local t = delegation.task(a.id, ctx)
+    local section = a.section or "answer"
+    local offset = math.max(0, math.floor(a.offset or 0))
+    if section == "answer" then
+      local head = ("task #%d (%s): %s\n%s"):format(t.id, t.agent, t.status, t.error or "")
+      if t.changes and t.changes ~= "" then head = head .. "\nchanges: " .. t.changes end
+      return head .. "\n" .. paginate(t.text, offset)
+    elseif section == "diff" then
+      return ("task #%d (%s): %s\n%s"):format(t.id, t.agent, t.changes or "no diff recorded", paginate(t.diff, offset))
+    elseif section == "events" then
+      local rows = store.query("SELECT stream, line FROM events WHERE task_id = ? ORDER BY id", t.id)
+      local lines = {}
+      for i, e in ipairs(rows) do lines[i] = e.stream .. "\t" .. e.line end
+      local raw = table.concat(lines, "\n")
+      if raw == "" and offset == 0 then return "(no events)" end
+      return paginate(raw, offset)
+    elseif section == "status" then
+      local lines = {
+        "id: " .. t.id,
+        "agent: " .. t.agent,
+      }
+      if t.model then lines[#lines + 1] = "model: " .. t.model end
+      if t.mode then lines[#lines + 1] = "mode: " .. t.mode end
+      lines[#lines + 1] = "status: " .. t.status
+      if t.cwd then lines[#lines + 1] = "cwd: " .. t.cwd end
+      if t.session_id then lines[#lines + 1] = "session_id: " .. t.session_id end
+      if t.started_at then
+        lines[#lines + 1] = ("duration: %.1fs"):format(((t.ended_at or core.now()) - t.started_at) / 1000)
+      end
+      local silent = task_silence(t.id)
+      if silent then lines[#lines + 1] = ("quiet: silent for %.0fs"):format(silent) end
+      if t.cost_usd then lines[#lines + 1] = ("cost_usd: $%.4f"):format(t.cost_usd) end
+      if t.tokens_in then lines[#lines + 1] = "tokens_in: " .. tostring(t.tokens_in) end
+      if t.tokens_out then lines[#lines + 1] = "tokens_out: " .. tostring(t.tokens_out) end
+      if t.changes then lines[#lines + 1] = "changes: " .. t.changes end
+      if t.error then lines[#lines + 1] = "error: " .. t.error end
+      local p, cut = util.cut(t.prompt or "", 2000)
+      lines[#lines + 1] = "prompt: " .. p .. (cut and "... [cut]" or "")
+      return table.concat(lines, "\n")
+    else
+      error("section must be answer, diff, events or status", 0)
+    end
+  end,
+})
+
+tools.register({
+  name = "list_tasks",
+  description = "Lists recent and active delegated tasks (workers), with status, duration, changes summary and prompt preview.",
+  parameters = {
+    limit = { type = "integer", description = "Maximum number of tasks to list (default 20, 1..50)" },
+    status = { type = "string", enum = { "queued", "running", "succeeded", "failed", "timeout", "idle_timeout", "output_limit", "cancelled", "interrupted" },
+      description = "Filter by task status" },
+    chat_only = { type = "boolean", description = "Only tasks of the current conversation" },
+  },
+  run = function(a, ctx)
+    local limit = math.max(1, math.min(50, math.floor(a.limit or 20)))
+    local where, args = {}, {}
+    if ctx.bot then
+      where[#where + 1] = "c.bot_id = ?"
+      args[#args + 1] = ctx.bot.id
+      if a.chat_only then
+        if not ctx.chat then return "(no tasks)" end
+        where[#where + 1] = "t.chat_id = ?"
+        args[#args + 1] = ctx.chat
+      end
+    elseif a.chat_only then
+      if not ctx.chat then return "(no tasks)" end
+      where[#where + 1] = "t.chat_id = ?"
+      args[#args + 1] = ctx.chat
+    elseif ctx.cwd then
+      where[#where + 1] = "(c.cwd = ? OR (t.chat_id IS NULL AND t.cwd = ?))"
+      args[#args + 1] = ctx.cwd
+      args[#args + 1] = ctx.cwd
+    end
+    if a.status and a.status ~= "" then
+      if not STATUSES[a.status] then error("invalid status: " .. tostring(a.status), 0) end
+      where[#where + 1] = "t.status = ?"
+      args[#args + 1] = a.status
+    end
+    args[#args + 1] = limit
+    local sql = "SELECT t.* FROM tasks t LEFT JOIN chats c ON c.id = t.chat_id"
+    if #where > 0 then sql = sql .. " WHERE " .. table.concat(where, " AND ") end
+    sql = sql .. " ORDER BY t.id DESC LIMIT ?"
+    local rows = store.query(sql, unpack(args))
+    if #rows == 0 then return "(no tasks)" end
+    local lines = {}
+    for i, t in ipairs(rows) do
+      local agent = t.model and (t.agent .. "[" .. t.model .. "]") or t.agent
+      local dur = t.started_at and ("%.1fs"):format(((t.ended_at or core.now()) - t.started_at) / 1000) or "-"
+      local silent = task_silence(t.id)
+      local st = t.status .. (silent and (" (silent %.0fs)"):format(silent) or "")
+      local parts = { ("#%d"):format(t.id), st, agent, t.mode or "-", dur }
+      if t.changes and t.changes ~= "" then parts[#parts + 1] = t.changes end
+      parts[#parts + 1] = util.oneline(t.prompt or "", 60)
+      lines[i] = table.concat(parts, "  ")
+    end
+    return table.concat(lines, "\n")
+  end,
+})
+
+tools.register({
+  name = "cancel_task",
+  description = "Cancels a running or queued delegated task (worker) by id.",
+  parameters = {
+    id = { type = "integer", description = "Task id" },
+    reason = { type = "string", description = "Short reason recorded on the task" },
+  },
+  required = { "id" },
+  run = function(a, ctx)
+    local t = delegation.task(a.id, ctx)
+    if t.status ~= "running" and t.status ~= "queued" then
+      error(("task #%d already finished (%s)"):format(t.id, t.status), 0)
+    end
+    local w = worker.live[t.id]
+    if not w then
+      error(("task #%d was started by another teia process and cannot be cancelled here"):format(t.id), 0)
+    end
+    w:cancel(a.reason and a.reason ~= "" and a.reason or "cancelled by orchestrator")
+    return ("cancelled task #%d (%s)"):format(t.id, t.agent)
+  end,
+})
+
+tools.register({
+  name = "delete_task",
+  description = "Permanently deletes a finished delegated task (worker) and its recorded events. Always asks the user for approval.",
+  parameters = {
+    id = { type = "integer", description = "Task id" },
+  },
+  required = { "id" },
+  run = function(a, ctx)
+    local t = delegation.task(a.id, ctx)
+    if t.status == "queued" or t.status == "running" or worker.live[t.id] then
+      error(("task #%d is still %s; cancel it first"):format(t.id, t.status), 0)
+    end
+    if not ctx.approve(("Delete task #%d (%s, %s)?\n%s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 160))) then
+      error("the user did not authorize deleting task #" .. t.id, 0)
+    end
+    store.delete_task(t.id)
+    worker.forget(t.id)
+    return ("deleted task #%d (%s)"):format(t.id, t.agent)
+  end,
+})
+
+local function check_agent_name(name)
+  if type(name) ~= "string" or name == "" or #name > 40 or not name:match("^[a-z][a-z0-9_-]*$") then
+    error("name must be lowercase letters, digits, _ or -, starting with a letter, up to 40 characters", 0)
+  end
+end
+
+local function check_positive(v, label)
+  if type(v) ~= "number" or not (v > 0) or v == math.huge then
+    error(label .. " must be a positive number", 0)
+  end
+end
+
+-- Reads only the static `base` field of existing agent files to catch cycles before writing.
+local function has_cycle(name, base, dir)
+  local seen = { [name] = true }
+  local cur = base
+  while cur do
+    if seen[cur] then return true end
+    seen[cur] = true
+    local path = dir .. "/" .. cur .. ".lua"
+    if not core.stat(path) then break end
+    local chunk = loadfile(path)
+    if not chunk then break end
+    local ok, t = pcall(chunk)
+    if not ok or type(t) ~= "table" or t.base == cur then break end
+    cur = t.base
+  end
+  return false
+end
+
+local function reload_agents()
+  worker.reload(config.reload_agents())
+  models.clear_cache()
+end
+
+tools.register({
+  name = "manage_agents",
+  description = "Lists configured agents/workers, or creates, updates, or removes declarative agent profiles in <config>/agents/<name>.lua (always requires user approval for save/remove).",
+  parameters = {
+    action = { type = "string", enum = { "list", "save", "remove" }, description = "Action: list, save, or remove" },
+    name = { type = "string", description = "Agent name (required for save/remove; lowercase letters, digits, _ or -, max 40 chars)" },
+    base = { type = "string", description = "Base agent to inherit from (e.g. pi, opencode, codex, claude); required when creating a custom agent" },
+    model = { type = "string", description = "Default model for this agent" },
+    description = { type = "string", description = "Short description (up to 500 bytes)" },
+    mode = { type = "string", enum = { "read", "edit" }, description = "Default delegation mode" },
+    timeout = { type = "number", description = "Default timeout in seconds (positive)" },
+    idle_timeout = { type = "number", description = "Default idle timeout in seconds (positive)" },
+    quiet = { type = "number", description = "Seconds before silence warning (positive)" },
+  },
+  required = { "action" },
+  run = function(a, ctx)
+    if a.action == "list" then
+      local agents = config.agents()
+      local builtins = config.builtin_agents()
+      local avail = {}
+      for _, x in ipairs(worker.available()) do avail[x.name] = true end
+      local names = {}
+      for name in pairs(agents) do names[#names + 1] = name end
+      table.sort(names)
+      if #names == 0 then return "(no agents configured)" end
+      local dir = config.dir() .. "/agents"
+      local lines = {}
+      for _, name in ipairs(names) do
+        local c = agents[name]
+        local kind = builtins[name] and (core.stat(dir .. "/" .. name .. ".lua") and "override" or "built-in") or "custom"
+        local meta = { avail[name] and "installed" or "not found", kind }
+        if c.bin then meta[#meta + 1] = "bin=" .. c.bin end
+        if c.model then meta[#meta + 1] = "model=" .. c.model end
+        if c.mode then meta[#meta + 1] = "mode=" .. c.mode end
+        if c.timeout then meta[#meta + 1] = "timeout=" .. tostring(c.timeout) .. "s" end
+        local desc = c.description and (" - " .. c.description) or ""
+        lines[#lines + 1] = ("%s (%s)%s"):format(name, table.concat(meta, ", "), desc)
+      end
+      return table.concat(lines, "\n")
+    elseif a.action == "save" then
+      check_agent_name(a.name)
+      local name = a.name
+      local builtins = config.builtin_agents()
+      local agents = config.agents()
+      local dir = config.dir() .. "/agents"
+      local path = dir .. "/" .. name .. ".lua"
+      local base = a.base ~= "" and a.base or nil
+      if not builtins[name] then
+        if not base then error("base is required for custom agents", 0) end
+        if base == name then error("base cannot be the same as name", 0) end
+        if not agents[base] then error("unknown base agent: " .. tostring(base), 0) end
+      elseif base then
+        if base == name then
+          base = nil
+        elseif not agents[base] then
+          error("unknown base agent: " .. tostring(base), 0)
+        end
+      end
+      if base and has_cycle(name, base, dir) then error("circular base agent: " .. tostring(base), 0) end
+      if a.description ~= nil then
+        if type(a.description) ~= "string" or not a.description:match("%S") or #a.description > 500 then
+          error("description must be a non-empty string up to 500 bytes", 0)
+        end
+      end
+      if a.model ~= nil then
+        if type(a.model) ~= "string" or not a.model:match("%S") or #a.model > 200 then
+          error("model must be a non-empty string up to 200 bytes", 0)
+        end
+      end
+      if a.mode ~= nil and a.mode ~= "read" and a.mode ~= "edit" then
+        error('mode must be "read" or "edit"', 0)
+      end
+      if a.timeout ~= nil then check_positive(a.timeout, "timeout") end
+      if a.idle_timeout ~= nil then check_positive(a.idle_timeout, "idle_timeout") end
+      if a.quiet ~= nil then check_positive(a.quiet, "quiet") end
+
+      local lines = { "return {" }
+      if base then lines[#lines + 1] = ("  base = %q,"):format(base) end
+      if a.model then lines[#lines + 1] = ("  model = %q,"):format(util.utf8(a.model)) end
+      if a.description then lines[#lines + 1] = ("  description = %q,"):format(util.utf8(a.description)) end
+      if a.mode then lines[#lines + 1] = ("  mode = %q,"):format(a.mode) end
+      if a.timeout then lines[#lines + 1] = ("  timeout = %s,"):format(tostring(a.timeout)) end
+      if a.idle_timeout then lines[#lines + 1] = ("  idle_timeout = %s,"):format(tostring(a.idle_timeout)) end
+      if a.quiet then lines[#lines + 1] = ("  quiet = %s,"):format(tostring(a.quiet)) end
+      lines[#lines + 1] = "}"
+      local content = table.concat(lines, "\n") .. "\n"
+
+      local exists = core.stat(path) ~= nil
+      local prev = exists and util.read_file(path, 16000) or nil
+      if not ctx.approve(("%s agent %s in %s?\n\n%s"):format(exists and "Replace" or "Create", name, path, content)) then
+        error("the user did not authorize saving agent " .. name, 0)
+      end
+      if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+      assert(core.mkdir(dir))
+      util.write_file(path, content)
+      local ok, err = pcall(reload_agents)
+      if not ok then
+        if prev then util.write_file(path, prev) else os.remove(path) end
+        pcall(reload_agents)
+        error("failed to reload agents: " .. tostring(err), 0)
+      end
+      return ("saved agent %s (%s); it is ready to use now"):format(name, path)
+    elseif a.action == "remove" then
+      check_agent_name(a.name)
+      local name = a.name
+      local builtins = config.builtin_agents()
+      local path = config.dir() .. "/agents/" .. name .. ".lua"
+      if not core.stat(path) then
+        if builtins[name] then
+          error(("cannot remove built-in agent %s (no user file at %s)"):format(name, path), 0)
+        end
+        error("agent file not found: " .. name, 0)
+      end
+      local content = util.read_file(path, 16000) or ""
+      if not ctx.approve(("Remove agent file %s?\n\n%s"):format(path, content)) then
+        error("the user did not authorize removing agent " .. name, 0)
+      end
+      if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+      assert(os.remove(path))
+      local ok, err = pcall(reload_agents)
+      if not ok then
+        util.write_file(path, content)
+        pcall(reload_agents)
+        error("cannot remove agent " .. name .. ": " .. tostring(err), 0)
+      end
+      return ("removed agent %s%s"):format(name, builtins[name] and " (restored built-in defaults)" or "")
+    else
+      error("action must be list, save or remove", 0)
+    end
+  end,
+})

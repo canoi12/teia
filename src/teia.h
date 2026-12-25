@@ -1,0 +1,50 @@
+#ifndef TEIA_H
+#define TEIA_H
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+#include <uv.h>
+
+/* Limits enforced by the core; Lua may tighten them, never loosen them. */
+#define TEIA_MAX_PROCS 64
+#define TEIA_MAX_DEPTH 3
+#define TEIA_MAX_OUTPUT (64u * 1024 * 1024)
+#define TEIA_KILL_GRACE_MS 2000
+#define TEIA_DRAIN_MS 500
+#define TEIA_MAX_CONNS 32
+#define TEIA_MAX_REQUEST (256 * 1024)
+#define TEIA_REQUEST_MS 10000
+#define TEIA_SANDBOX_CPU_S 20
+#define TEIA_SANDBOX_MEM (512ul * 1024 * 1024)
+
+typedef struct {
+  uv_loop_t loop;
+  lua_State *L;
+  int depth;         /* how many teias are above this one */
+  int stopping;      /* accepts no new processes; exits once all have finished */
+  int exit_code;
+} teia_t;
+
+extern teia_t teia;
+
+/* Calls the function on top with nargs arguments. An error in a callback is a bug: exits. */
+void teia_call(lua_State *L, int nargs);
+void teia_stop(int exit_code);
+
+int teia_process(lua_State *L);        /* core.process(opts) */
+int teia_live_procs(void);
+void teia_kill_all(int sig, const char *reason);
+void teia_process_init(lua_State *L);
+
+void teia_json_init(lua_State *L);     /* core.json_* */
+void teia_db_init(lua_State *L);       /* core.db */
+int teia_hrtime(lua_State *L);
+void teia_preload(lua_State *L, lua_CFunction open_core); /* embedded modules */
+int teia_sandbox_main(void);           /* teia --sandbox */
+
+void teia_http_init(lua_State *L);     /* core.http */
+void teia_http_close(void);
+void teia_serve_init(lua_State *L);    /* core.serve */
+void teia_serve_close(void);
+void teia_fs_init(lua_State *L);       /* core.stat, scandir, realpath, stdin... */
+#endif

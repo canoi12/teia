@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""`mico daemon`, `mico open` and database upgrades. Never touches the real systemd. Usage: daemon.py <mico>"""
+"""`teia daemon`, `teia open` and database upgrades. Never touches the real systemd. Usage: daemon.py <teia>"""
 import http.client, json, os, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time
 
-MICO = os.path.abspath(sys.argv[1])
+TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
 D = os.path.realpath(T.name)
 for d in ("bin", "proj", "home", "conf"): os.makedirs(D + "/" + d)
@@ -16,11 +16,11 @@ def calls():
     try: s = open(D + "/calls").read().splitlines(); os.unlink(D + "/calls"); return s
     except FileNotFoundError: return []
 
-env = dict(os.environ, HOME=D + "/home", PATH=D + "/bin:/usr/bin:/bin", MICO_DB=D + "/m.db", MICO_CONFIG_DIR=D + "/conf",
+env = dict(os.environ, HOME=D + "/home", PATH=D + "/bin:/usr/bin:/bin", TEIA_DB=D + "/m.db", TEIA_CONFIG_DIR=D + "/conf",
            XDG_CONFIG_HOME=D + "/100% \"odd\" $dir", http_proxy="http://127.0.0.1:9", all_proxy="http://127.0.0.1:9")
-for k in ("MICO_DEPTH", "XDG_STATE_HOME", "no_proxy", "NO_PROXY"): env.pop(k, None)
+for k in ("TEIA_DEPTH", "MICO_DEPTH", "MICO_DB", "MICO_CONFIG_DIR", "XDG_STATE_HOME", "no_proxy", "NO_PROXY"): env.pop(k, None)
 def run(*args, cwd=D + "/proj"):
-    r = subprocess.run([MICO, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
+    r = subprocess.run([TEIA, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
     return r.returncode, r.stdout, r.stderr
 def check(cond, what):
     if not cond: raise AssertionError(what)
@@ -32,9 +32,9 @@ def req(method, path, headers, body=None):
     c.request(method, path, body, headers); r = c.getresponse(); data = r.read()
     return r.status, data
 def start():
-    p = subprocess.Popen([MICO, "daemon", str(port)], cwd=D + "/home", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p = subprocess.Popen([TEIA, "daemon", str(port)], cwd=D + "/home", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     line = p.stdout.readline()
-    check("mico daemon on port %d" % port in line and "#" not in line, line or p.stderr.read())
+    check("teia daemon on port %d" % port in line and "#" not in line, line or p.stderr.read())
     return p
 def stop(p, sig=signal.SIGTERM):
     p.send_signal(sig); _, err = p.communicate(timeout=10); check(not err, err); return p.returncode
@@ -43,7 +43,7 @@ port, daemon = free_port(), None
 try:
     @test
     def upgrades_an_old_database():
-        db = sqlite3.connect(env["MICO_DB"])
+        db = sqlite3.connect(env["TEIA_DB"])
         db.executescript("""
             CREATE TABLE runs (id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER);
             CREATE TABLE tasks (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id), agent TEXT NOT NULL, model TEXT, mode TEXT, cwd TEXT,
@@ -58,11 +58,11 @@ try:
             PRAGMA user_version = 2;""")
         db.close()
         # Several at once: only one upgrades, the others wait for it.
-        ps = [subprocess.Popen([MICO, "tasks"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(6)]
+        ps = [subprocess.Popen([TEIA, "tasks"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(6)]
         for p in ps:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
-        db = sqlite3.connect(env["MICO_DB"])
+        db = sqlite3.connect(env["TEIA_DB"])
         check(db.execute("PRAGMA user_version").fetchone() == (10,), "version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "engine", "ext_session_id"} <= cols, cols)
@@ -73,8 +73,8 @@ try:
 
     @test
     def upgrades_the_single_canvas():
-        path = D + "/v4.db"; e = {**env, "MICO_DB": path}
-        subprocess.run([MICO, "tasks"], env=e, check=True, capture_output=True, timeout=20)
+        path = D + "/v4.db"; e = {**env, "TEIA_DB": path}
+        subprocess.run([TEIA, "tasks"], env=e, check=True, capture_output=True, timeout=20)
         db = sqlite3.connect(path)
         db.executescript("""
             DROP TABLE workspaces; DROP TABLE workspace_projects; DROP TABLE canvas; DROP TABLE chats;
@@ -86,7 +86,7 @@ try:
             INSERT INTO layout VALUES ('project:1', '{"x":3,"hidden":false}'), ('project:2', '{"hidden":true}'), ('chat:1', '{"open":true}');
             PRAGMA user_version = 4;""")
         db.close()
-        r = subprocess.run([MICO, "tasks"], env=e, capture_output=True, text=True, timeout=20)
+        r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
         check(db.execute("SELECT * FROM canvas ORDER BY key").fetchall() == [(1, "chat:1", '{"open":true}'), (1, "project:1", '{"x":3}'), (1, "project:2", "{}")], "canvas")
@@ -108,11 +108,11 @@ try:
         url = out.split()[0]
         check(calls() == ["xdg-open " + url], "browser")
         fragment = dict(p.split("=") for p in url.split("#")[1].split("&"))
-        stored = json.loads(sqlite3.connect(env["MICO_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])
+        stored = json.loads(sqlite3.connect(env["TEIA_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])
         check(stored["token"] not in out + err, "the token is not printed")
-        status, body = req("POST", "/api/token", {"X-Mico-Code": fragment["code"]})
+        status, body = req("POST", "/api/token", {"X-Teia-Code": fragment["code"]})
         check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
-        h = {"X-Mico-Token": stored["token"]}
+        h = {"X-Teia-Token": stored["token"]}
         ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/home", h)[1])["projects"]}
         check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)
         check("old question" in req("GET", "/api/chats/3", h)[1].decode(), "old conversation")
@@ -120,7 +120,7 @@ try:
         check(D + "/home" not in req("GET", "/api/home", h)[1].decode(), "home is not a project by accident")
         check(run("open", "nope")[0] == 1, "missing directory")
         rc, _, err = run("ui", str(port))
-        check(rc == 1 and "mico open" in err, "port taken: " + err)
+        check(rc == 1 and "teia open" in err, "port taken: " + err)
         check(stop(daemon) == 143, "exit code")
         daemon = start()
         check(req("GET", "/api/state", h)[0] == 200, "the token survives a restart")
@@ -131,18 +131,18 @@ try:
         calls()
         rc, out, err = run("daemon", "install", str(port))
         check(rc == 0 and "secrets.env" in out, err)
-        check(calls() == ["systemctl --user " + c for c in ("daemon-reload", "enable mico.service", "restart mico.service")], "systemctl")
-        path = env["XDG_CONFIG_HOME"] + "/systemd/user/mico.service"
+        check(calls() == ["systemctl --user " + c for c in ("daemon-reload", "enable teia.service", "restart teia.service")], "systemctl")
+        path = env["XDG_CONFIG_HOME"] + "/systemd/user/teia.service"
         unit = open(path).read()
-        check('ExecStart="%s" daemon %d' % (os.path.realpath(MICO), port) in unit and '100%% \\"odd\\" $dir' in unit, unit)
+        check('ExecStart="%s" daemon %d' % (os.path.realpath(TEIA), port) in unit and '100%% \\"odd\\" $dir' in unit, unit)
         check("EnvironmentFile=-%s/conf/secrets.env\n" % D in unit, unit)
         if shutil.which("systemd-analyze"):
-            shutil.copy(path, D + "/mico-check.service")
-            r = subprocess.run(["systemd-analyze", "--user", "verify", D + "/mico-check.service"], capture_output=True, text=True, timeout=20)
-            check("mico-check" not in r.stderr, r.stderr)
+            shutil.copy(path, D + "/teia-check.service")
+            r = subprocess.run(["systemd-analyze", "--user", "verify", D + "/teia-check.service"], capture_output=True, text=True, timeout=20)
+            check("teia-check" not in r.stderr, r.stderr)
         check(run("daemon", "install", "99999")[0] == 1 and run("daemon", "install", "x")[0] == 1, "port")
-        old = env["MICO_DB"]; env["MICO_DB"] = D + "/a\nExecStartPre=evil"
-        check(run("daemon", "install")[0] == 1 and open(path).read() == unit, "line break"); env["MICO_DB"] = old
+        old = env["TEIA_DB"]; env["TEIA_DB"] = D + "/a\nExecStartPre=evil"
+        check(run("daemon", "install")[0] == 1 and open(path).read() == unit, "line break"); env["TEIA_DB"] = old
         calls()
         check(run("daemon", "uninstall")[0] == 0 and not os.path.exists(path) and len(calls()) == 2, "uninstall")
         check(run("daemon", "uninstall")[0] == 1, "nothing to uninstall")

@@ -1,5 +1,5 @@
 /* Files (stat, scandir, realpath) and asynchronous reading of standard input. */
-#include "mico.h"
+#include "teia.h"
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -66,11 +66,11 @@ static void in_alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
   *b = uv_buf_init(buf, sizeof buf);
 }
 static void in_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
-  if (n == 0 || mico.stopping) return;
-  lua_rawgeti(mico.L, LUA_REGISTRYINDEX, in_ref);
-  if (n < 0) { uv_read_stop(s); lua_pushnil(mico.L); }
-  else lua_pushlstring(mico.L, b->base, (size_t)n);
-  mico_call(mico.L, 1);
+  if (n == 0 || teia.stopping) return;
+  lua_rawgeti(teia.L, LUA_REGISTRYINDEX, in_ref);
+  if (n < 0) { uv_read_stop(s); lua_pushnil(teia.L); }
+  else lua_pushlstring(teia.L, b->base, (size_t)n);
+  teia_call(teia.L, 1);
 }
 /* core.stdin(fn): fn(chunk) on every read and fn(nil) at the end. Once per process. */
 static int l_stdin(lua_State *L) {
@@ -81,8 +81,8 @@ static int l_stdin(lua_State *L) {
   uv_handle_type t = uv_guess_handle(0);
   int rc;
   /* libuv reopens the terminal, so non-blocking mode does not leak into the shell. */
-  if (t == UV_TTY) rc = uv_tty_init(&mico.loop, &in.tty, 0, 0);
-  else if (t == UV_NAMED_PIPE) rc = uv_pipe_init(&mico.loop, &in.pipe, 0) ? : uv_pipe_open(&in.pipe, 0);
+  if (t == UV_TTY) rc = uv_tty_init(&teia.loop, &in.tty, 0, 0);
+  else if (t == UV_NAMED_PIPE) rc = uv_pipe_init(&teia.loop, &in.pipe, 0) ? : uv_pipe_open(&in.pipe, 0);
   else { /* file or /dev/null: reading does not block */
     char buf[65536];
     ssize_t n;
@@ -102,7 +102,7 @@ static int l_stdin(lua_State *L) {
   return 0;
 }
 
-void mico_fs_init(lua_State *L) {
+void teia_fs_init(lua_State *L) {
   static const luaL_Reg fns[] = {{"stat", l_stat}, {"realpath", l_realpath}, {"scandir", l_scandir},
                                  {"isatty", l_isatty}, {"stdin", l_stdin}, {NULL, NULL}};
   luaL_setfuncs(L, fns, 0);

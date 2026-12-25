@@ -1,0 +1,434 @@
+// A conversation. Polls quickly while teia works, slowly when idle.
+import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { api } from "./api.js";
+import { Markdown } from "./markdown.js";
+import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose } from "./picker.js";
+import { VoiceButton } from "./voice.js";
+
+const BUSY_MS = 250, IDLE_MS = 3000;
+
+// "#12" in a progress line opens that task on the board.
+const withTasks = (line, onTask) => line.split(/(#\d+)/).map(part =>
+  /^#\d+$/.test(part) ? html`<button class="link" onClick=${() => onTask(+part.slice(1))}>${part}</button>` : part);
+
+function summary({ name, args }) {
+  try {
+    const a = JSON.parse(args);
+    if (name === "delegate" && Array.isArray(a.tasks)) return a.tasks.map(t => t.agent || "#" + t.continue_task).join(", ");
+    const v = a.path || a.file_path || a.command || a.cmd || a.query || a.name || (a.id && "#" + a.id) || "";
+    return String(v).replace(/\s+/g, " ");
+  } catch {
+    return "";
+  }
+}
+
+function toolKind(item) {
+  const k = (item.kind || "").toLowerCase();
+  if (k === "edit" || k === "delete" || k === "move") return "edit";
+  if (k === "execute" || k === "cmd" || k === "bash") return "cmd";
+  if (k === "read" || k === "search" || k === "fetch") return "read";
+  const n = (item.name || "").toLowerCase();
+  if (n === "edit_file" || n === "write_file") return "edit";
+  if (n === "run_command") return "cmd";
+  if (n === "search_knowledge" || n.startsWith("search")) return "read";
+  if (/^(edit|write|patch|multiedit|notebookedit|update_memory|write_own_file|delete_own_file|save_plan|save_tool)/.test(n) || /\b(edit|write|delete|create)\b/.test(n)) return "edit";
+  if (/^(bash|sh|exec|run|cmd|execute|delegate)/.test(n) || /\b(bash|command|exec|run)\b/.test(n)) return "cmd";
+  if (/^(read|list|grep|glob|find|search|fetch|view|outline)/.test(n) || /\b(read|list|grep|search|fetch|outline)\b/.test(n)) return "read";
+  return "tool";
+}
+
+function formatJson(s) {
+  if (typeof s !== "string") return s == null ? "" : String(s);
+  const t = s.trimStart();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    try { return JSON.stringify(JSON.parse(t), null, 2); } catch {}
+  }
+  return s;
+}
+
+function formatDur(item) {
+  if (!item.started_at || !item.at || item.at <= item.started_at) return null;
+  const ms = item.at - item.started_at;
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function turnSnippet(text) {
+  const oneLine = String(text || "").replace(/\s+/g, " ").trim();
+  if (oneLine.length <= 48) return oneLine || "Message";
+  return oneLine.slice(0, 47).trimEnd() + "…";
+}
+
+function Item({ item, busy, turnIndex }) {
+  if (item.role === "user") return html`<div class="user" data-turn=${turnIndex}>${item.text}</div>`;
+  if (item.role === "assistant") return html`<${Markdown} text=${item.text} />`;
+  if (item.role === "summary") {
+    return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
+  }
+  const failed = (item.result || "").startsWith("error: ") || item.status === "failed" || item.status === "error";
+  const running = busy && item.result === undefined;
+  const kind = toolKind(item);
+  const detail = summary(item);
+  const dur = formatDur(item);
+  const inputText = item.args && item.args !== "{}" ? formatJson(item.args) : "";
+  const hasOutput = item.result !== undefined && item.result !== "";
+  return html`<details class=${"tool" + (failed ? " bad" : "")}>
+    <summary>
+      <span class=${"kind-badge kind-" + kind}>${kind}</span>
+      <b>${item.name}</b>
+      <span class="tool-detail" title=${detail}>${detail}</span>
+      ${dur && html`<span class="tool-dur">${dur}</span>`}
+      <span class="tool-state">
+        ${running ? html`<i class="dot" title="running" />`
+          : item.result === undefined ? html`<span class="tool-status aborted">interrupted</span>`
+          : failed ? html`<span class="tool-status error" title="failed">!</span>`
+          : html`<span class="tool-status done" title="done">✓</span>`}
+      </span>
+    </summary>
+    <div class="tool-body">
+      ${inputText && html`<div class="tool-section"><div class="tool-label">Input</div><pre class="tool-pre">${inputText}</pre></div>`}
+      ${hasOutput && html`<div class="tool-section"><div class="tool-label">${failed ? "Error" : "Output"}</div><pre class="tool-pre">${formatJson(item.result)}</pre></div>`}
+      ${!inputText && !hasOutput && html`<p class="hint">No additional details recorded.</p>`}
+    </div>
+  </details>`;
+}
+
+const EMPTY = { items: [] };
+let born; // the conversation just created here, whose window replaces the one being typed in
+const drafts = new Map(); // text not sent yet, kept while a window is minimized
+const approvalModes = new Map(); // per-conversation approval mode override, keyed by chat id or window key
+
+const APPROVAL_OPTIONS = [
+  { value: "", label: "Default", title: "Default (Settings)", desc: "Use global setting" },
+  { value: "ask", label: "Ask", title: "Ask", desc: "Ask before every action" },
+  { value: "edits", label: "Auto-edit", title: "Auto-edit", desc: "Auto-approve file edits" },
+  { value: "commands", label: "Auto-cmd", title: "Auto-cmd", desc: "Auto-approve edits & commands" },
+  { value: "full", label: "Full", title: "Full", desc: "Auto-approve edits, commands & reads" },
+];
+
+const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 1.75L13 3.75V7.5C13 10.85 10.85 13.45 8 14.35C5.15 13.45 3 10.85 3 7.5V3.75L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+</svg>`;
+
+function PermissionSelect({ value, onSelect }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef();
+  usePopoverClose(open, setOpen, rootRef);
+
+  const cur = APPROVAL_OPTIONS.find(o => o.value === value) || APPROVAL_OPTIONS[0];
+  const tone = value === "edits" ? " perm-edits"
+    : (value === "commands" || value === "full") ? " perm-elevated"
+    : value === "ask" ? " perm-ask"
+    : "";
+
+  const choose = m => {
+    onSelect(m);
+    setOpen(false);
+  };
+
+  return html`<div class="picker" ref=${rootRef}>
+    <button type="button" class=${"pill perm-pill" + tone} aria-label="Approval level"
+      aria-expanded=${open} title=${"Approval level: " + cur.title} onClick=${() => setOpen(o => !o)}>
+      <${ShieldIcon} />
+      <span class="pill-text">${cur.label}</span>
+      <${ChevronIcon} />
+    </button>
+    ${open && html`<div class="popover popover-narrow" role="dialog" aria-label="Choose approval level">
+      <div class="popover-list">
+        ${APPROVAL_OPTIONS.map(o => html`<button type="button" key=${o.value || "default"}
+          class=${"popover-item agent-item" + (value === o.value ? " active" : "")}
+          title=${o.title + " — " + o.desc}
+          onClick=${() => choose(o.value)}>
+          <b>${o.title}</b>
+          <small>${o.desc}</small>
+        </button>`)}
+      </div>
+    </div>`}
+  </div>`;
+}
+
+const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
+  : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
+const usageTitle = u => {
+  const parts = [`Context: ${u.input.toLocaleString("en-US")} input`];
+  if (u.output != null) parts.push(`${u.output.toLocaleString("en-US")} output`);
+  if (u.cache_hit != null) {
+    const pct = u.input > 0 ? Math.round((u.cache_hit / u.input) * 100) : 0;
+    const miss = u.cache_miss ?? Math.max(0, u.input - u.cache_hit);
+    parts.push(`${u.cache_hit.toLocaleString("en-US")} cache hit (${pct}%)`);
+    parts.push(`${miss.toLocaleString("en-US")} cache miss`);
+  } else if (u.cache_miss != null) {
+    parts.push(`${u.cache_miss.toLocaleString("en-US")} cache miss`);
+  }
+  if (u.reasoning > 0) parts.push(`${u.reasoning.toLocaleString("en-US")} reasoning`);
+  return parts.join(" · ") + " tokens";
+};
+
+const SendIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 12.5V3.5M8 3.5L4 7.5M8 3.5L12 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+const StopIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
+</svg>`;
+const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 2v4.5M8 6.5L5.5 4M8 6.5L10.5 4M8 14V9.5M8 9.5L5.5 12M8 9.5L10.5 12M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+// The inside of a conversation window. id is null until the first message creates the conversation.
+export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
+  const modeKey = id ? "chat:" + id : key;
+  const [chat, setChat] = useState(EMPTY);
+  const [model, setModel] = useState("");
+  const [delegateAgent, setDelegateAgent] = useState("");
+  const [delegateModel, setDelegateModel] = useState("");
+  const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
+  const [draft, setText] = useState(drafts.get(key) || "");
+  const [problem, setProblem] = useState("");
+  const [round, setRound] = useState(0); // restarts polling right after an action
+  const [sending, setSending] = useState(false);
+  const [activeTurn, setActiveTurn] = useState(0);
+  const log = useRef(), pinned = useRef(true), known = useRef({});
+  const input = useRef(), delegateDirty = useRef(false);
+  const pickerAgent = chat.engine || delegateAgent;
+  const agentModels = useAgentModels(pickerAgent);
+  const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
+  const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
+  useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
+  useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
+  const setDraft = text => { drafts.set(key, text); setText(text); };
+  const chooseApproval = m => {
+    if (m) approvalModes.set(modeKey, m);
+    else approvalModes.delete(modeKey);
+    setApprovalMode(m);
+  };
+
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 160) + "px";
+  }, [draft]);
+
+  useEffect(() => {
+    if (!id) return;
+    let timer, stopped = false;
+    const poll = async () => {
+      let wait = IDLE_MS;
+      try {
+        const have = known.current.id === id ? known.current : null;
+        const next = await api(`/api/chats/${id}${have ? "?rev=" + have.rev : ""}`);
+        if (stopped) return;
+        if (next.items) onTitle(id, next.title); else next.items = have.items;
+        known.current = next;
+        setChat(next);
+        if (!delegateDirty.current) {
+          setDelegateAgent(next.engine || next.delegate_agent || "");
+          setDelegateModel((next.engine ? next.model : next.delegate_model) || "");
+        }
+        if (next.busy) wait = BUSY_MS;
+        setProblem("");
+      } catch (e) {
+        if (stopped) return;
+        setProblem(e.message);
+      }
+      timer = setTimeout(poll, wait);
+    };
+    poll();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [id, round]);
+
+  const turns = [];
+  const turnOf = new Array(chat.items.length);
+  for (let i = 0; i < chat.items.length; i++) {
+    if (chat.items[i].role === "user") {
+      turnOf[i] = turns.length;
+      turns.push(chat.items[i].text || "");
+    }
+  }
+
+  const syncActiveTurn = () => {
+    const el = log.current;
+    if (!focus || !el || turns.length < 2) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
+      setActiveTurn(turns.length - 1);
+      return;
+    }
+    const cutoff = el.scrollTop + 80;
+    let found = 0;
+    for (const node of el.querySelectorAll("[data-turn]")) {
+      if (node.offsetTop <= cutoff) found = +node.dataset.turn;
+    }
+    setActiveTurn(found);
+  };
+
+  // Follow new text only while the reader is at the end.
+  useEffect(() => { if (pinned.current) log.current.scrollTop = log.current.scrollHeight; });
+  useEffect(() => { syncActiveTurn(); }, [focus, id, turns.length, chat.rev]);
+  useEffect(() => { if (chat.lost && !drafts.get(key)) setDraft(chat.lost); }, [chat.lost, chat.busy]);
+
+  const act = async (path, body) => {
+    try {
+      const r = await api(path, body);
+      setProblem("");
+      setRound(n => n + 1);
+      return r;
+    } catch (e) {
+      setProblem(e.message);
+    }
+  };
+  const send = async () => {
+    if (!draft.trim() || chat.busy || sending) return;
+    setSending(true);
+    pinned.current = true;
+    known.current = {};
+    const body = { text: draft, workspace };
+    if (!id && cwd) body.cwd = cwd;
+    if (approvalMode) body.approval_mode = approvalMode;
+    if (directEngine) {
+      if (!id) body.engine = directEngine;
+      if (delegateModel) body.model = delegateModel;
+    } else {
+      if (model) body.model = model;
+      if (!id || delegateDirty.current) {
+        if (delegateAgent || id) {
+          body.delegate_agent = delegateAgent;
+          body.delegate_model = delegateModel;
+        }
+      }
+    }
+    const r = await act(id ? `/api/chats/${id}` : start, body);
+    if (r) {
+      setDraft("");
+      setModel("");
+      delegateDirty.current = false;
+      if (!id) {
+        if (approvalMode) approvalModes.set("chat:" + r.id, approvalMode);
+        approvalModes.delete(key);
+        born = r.id;
+        return onCreated(r.id);
+      }
+    }
+    setSending(false);
+  };
+  const appendTranscript = text => {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    setText(prev => {
+      const sep = prev && !/\s$/.test(prev) ? " " : "";
+      const next = prev + sep + clean;
+      drafts.set(key, next);
+      return next;
+    });
+    if (input.current) input.current.focus({ preventScroll: true });
+  };
+  const answer = (allow, option) => act(`/api/chats/${id}/approve`,
+    option !== undefined ? { approval: chat.approval.id, allow, option } : { approval: chat.approval.id, allow });
+  const current = chat.model || defaults.model;
+  const effectiveModel = model || (chat.model && chat.model !== defaults.model ? chat.model : "");
+  const jumpToTurn = i => {
+    const el = log.current;
+    const target = el && el.querySelector(`[data-turn="${i}"]`);
+    if (!target) return;
+    pinned.current = false;
+    setActiveTurn(i);
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  // Progress of the current turn goes with its tool calls, before the answer that follows them.
+  const cut = chat.items.findLastIndex(i => i.role !== "assistant") + 1;
+  const show = (item, i) => html`<${Item} key=${i} item=${item} busy=${chat.busy} turnIndex=${turnOf[i]} />`;
+  const showRail = focus && turns.length >= 2;
+
+  return html`<section class="chat">
+    <div class="log-wrap">
+      <div class="log" ref=${log} onScroll=${e => {
+        const el = e.currentTarget;
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        syncActiveTurn();
+      }}>
+        <div class="log-inner">
+          ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents.</p>`}
+          ${chat.items.slice(0, cut).map(show)}
+          ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
+          ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
+          ${chat.busy && (chat.live_tools || []).map((tl, i) => html`<${Item} key=${"lt" + (tl.id || i)}
+            item=${{ role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
+          ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
+          ${chat.live && html`<${Markdown} text=${chat.live} />`}
+          ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
+            <pre>${chat.approval.question}</pre>
+            <div class="approval-actions">
+              ${Array.isArray(chat.approval.options) && chat.approval.options.length > 0
+                ? chat.approval.options.map(opt => {
+                    const kind = opt.kind || "";
+                    const cls = kind.startsWith("allow") ? "allow" : kind.startsWith("reject") ? "danger-outline" : "";
+                    return html`<button key=${opt.id} class=${cls}
+                      onClick=${() => answer(!kind.startsWith("reject"), opt.id)}>${opt.label}</button>`;
+                  })
+                : html`<button class="allow" onClick=${() => answer(true)}>Allow</button>
+                  <button onClick=${() => answer(false)}>Deny</button>`}
+            </div>
+          </div>`}
+          ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
+          ${chat.error && html`<div class="problem">${chat.error}</div>`}
+        </div>
+      </div>
+      ${showRail && html`<nav class="chat-rail" aria-label="Conversation sections">
+        ${turns.map((text, i) => {
+          const tip = turnSnippet(text);
+          return html`<button key=${i} type="button"
+            class=${"chat-tick" + (i === activeTurn ? " active" : "")}
+            aria-label=${tip}
+            aria-current=${i === activeTurn ? "true" : undefined}
+            onClick=${() => jumpToTurn(i)}>
+            <span class="tick-bar" />
+            <span class="tick-tip" aria-hidden="true">${tip}</span>
+          </button>`;
+        })}
+      </nav>`}
+    </div>
+    ${(problem || (!current && defaults.problem)) && html`<div class="problem notice">${problem || defaults.problem}</div>`}
+    <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>
+      <textarea ref=${input} aria-label="Message" rows="2" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
+        onInput=${e => setDraft(e.target.value)}
+        onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
+      <div class="composer-bar">
+        <div class="composer-left">
+          <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
+            directAcp=${!id} locked=${!!chat.engine}
+            lockedTag=${selectedAgentObj && selectedAgentObj.acp ? "ACP" : "CLI"}
+            onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); }} />
+          ${!pickerAgent
+            ? html`<${ModelPicker} key="teia" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}
+                models=${catalog && catalog.models} loading=${catalog && catalog.loading}
+                onRefresh=${refreshModels} label="teia model" defaultLabel="Use default"
+                onSelect=${m => setModel(m || (chat.model && defaults.model ? defaults.model : ""))} />`
+            : html`<${ModelPicker} key=${pickerAgent} value=${delegateModel}
+                placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
+                models=${agentModels.entry && agentModels.entry.models}
+                providers=${agentModels.entry && agentModels.entry.providers}
+                loading=${agentModels.loading} error=${agentModels.error}
+                listable=${agentModels.entry ? agentModels.entry.listable : true}
+                onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
+                onSelect=${m => { delegateDirty.current = true; setDelegateModel(m); }} />`}
+          <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval} />
+        </div>
+        <div class="composer-right">
+          ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>
+            ${formatTokens(chat.usage.input)} ctx${chat.usage.cache_hit > 0
+              ? html` · <span class="ctx-cache">${Math.round((chat.usage.cache_hit / chat.usage.input) * 100)}% cache</span>`
+              : ""}
+          </span>`}
+          ${id && !chat.engine && !chat.busy && chat.items.length >= 2 && html`<button type="button" class="compact-btn"
+            title="Compact conversation context to free up the context window"
+            disabled=${sending}
+            onClick=${() => act(`/api/chats/${id}/compact`, {})}><${CompactIcon} /><span>Compact</span></button>`}
+          <${VoiceButton} disabled=${chat.busy || sending} onTranscript=${appendTranscript} onError=${setProblem} />
+          ${chat.busy
+            ? html`<button type="button" class="stop-btn" aria-label="Stop" title="Stop"
+                onClick=${() => act(`/api/chats/${id}/cancel`, {})}><${StopIcon} /></button>`
+            : html`<button type="submit" class="send-btn" aria-label="Send" title="Send"
+                disabled=${!draft.trim() || sending}><${SendIcon} /></button>`}
+        </div>
+      </div>
+    </form>
+  </section>`;
+}

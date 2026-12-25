@@ -1,9 +1,9 @@
-/* mico --sandbox: runs untrusted Lua code.
+/* teia --sandbox: runs untrusted Lua code.
  *
  * The security boundary is the process, not the Lua environment: before reading the code, the
  * child gives up everything except computing and talking over pipes 0, 1 and 2. Whoever
  * escapes Lua is still trapped here, and the core validates every request it receives. */
-#include "mico.h"
+#include "teia.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +13,7 @@
 #include <luajit.h>
 
 #if defined(__SANITIZE_ADDRESS__)
-#define MICO_ASAN 1 /* reserves terabytes of address space, so RLIMIT_AS is not an option */
+#define TEIA_ASAN 1 /* reserves terabytes of address space, so RLIMIT_AS is not an option */
 #endif
 
 #ifdef __linux__
@@ -61,7 +61,7 @@ static const char *lock_syscalls(void) {
 #ifdef __NR_time
     ALLOW(__NR_time),
 #endif
-#ifdef MICO_ASAN
+#ifdef TEIA_ASAN
     ALLOW(__NR_sigaltstack),
 #endif
     ALLOW(__NR_rt_sigreturn), ALLOW(__NR_rt_sigprocmask), ALLOW(__NR_exit), ALLOW(__NR_exit_group),
@@ -85,11 +85,11 @@ static void limit(int what, rlim_t n) {
 
 /* Returns NULL or what failed. Without isolation, nothing runs. */
 static const char *lockdown(void) {
-  limit(RLIMIT_CPU, MICO_SANDBOX_CPU_S);
+  limit(RLIMIT_CPU, TEIA_SANDBOX_CPU_S);
   limit(RLIMIT_CORE, 0);
   limit(RLIMIT_FSIZE, 0);
-#ifndef MICO_ASAN
-  limit(RLIMIT_AS, MICO_SANDBOX_MEM);
+#ifndef TEIA_ASAN
+  limit(RLIMIT_AS, TEIA_SANDBOX_MEM);
 #endif
 #if defined(__linux__) && defined(ARCH_OK)
   if (syscall(__NR_close_range, 3u, ~0u, 0u))
@@ -146,10 +146,10 @@ static int l_write_line(lua_State *L) {
 
 static int open_core(lua_State *L) {
   static const luaL_Reg fns[] = {{"lockdown", l_lockdown}, {"read_line", l_read_line},
-                                 {"write_line", l_write_line}, {"hrtime", mico_hrtime}, {NULL, NULL}};
+                                 {"write_line", l_write_line}, {"hrtime", teia_hrtime}, {NULL, NULL}};
   lua_newtable(L);
   luaL_setfuncs(L, fns, 0);
-  mico_json_init(L);
+  teia_json_init(L);
   return 1;
 }
 
@@ -162,14 +162,14 @@ static int run(lua_State *L) {
     lua_pushstring(L, l->name);
     lua_call(L, 1, 0);
   }
-  mico_preload(L, open_core);
+  teia_preload(L, open_core);
   lua_getglobal(L, "require");
-  lua_pushliteral(L, "mico.sandbox");
+  lua_pushliteral(L, "teia.sandbox");
   lua_call(L, 1, 0);
   return 0;
 }
 
-#ifdef MICO_ASAN
+#ifdef TEIA_ASAN
 /* Same memory limit as RLIMIT_AS gives the normal build. */
 static void *capped_alloc(void *ud, void *p, size_t old, size_t n) {
   static size_t used;
@@ -178,7 +178,7 @@ static void *capped_alloc(void *ud, void *p, size_t old, size_t n) {
     used -= old;
     return NULL;
   }
-  if (used - old + n > MICO_SANDBOX_MEM) return NULL;
+  if (used - old + n > TEIA_SANDBOX_MEM) return NULL;
   void *q = realloc(p, n);
   if (q) used = used - old + n;
   return q;
@@ -188,7 +188,7 @@ static void *capped_alloc(void *ud, void *p, size_t old, size_t n) {
 #define new_state() luaL_newstate()
 #endif
 
-int mico_sandbox_main(void) {
+int teia_sandbox_main(void) {
   lua_State *L = new_state();
   if (!L) return 70;
   luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF); /* no machine code generation */

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The chat of `mico ui` against a fake provider and a fake agent. Usage: webchat.py <mico>"""
+"""The chat of `teia ui` against a fake provider and a fake agent. Usage: webchat.py <teia>"""
 import base64, http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
-MICO = os.path.abspath(sys.argv[1])
+TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
 P = os.path.realpath(T.name) + "/proj"
 os.makedirs(P + "/bin"); os.makedirs(P + "/other")
@@ -257,13 +257,13 @@ if b"FAIL" in data:
     sys.exit(2)
 sys.stdout.write("  Hello from fake whisper!  \\n\\n[BLANK_AUDIO]\\n")
 """, 0o755)
-env = dict(os.environ, MICO_DB=T.name + "/m.db", MICO_CONFIG_DIR=conf, PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE,
-           MICO_WHISPER_MODEL=T.name + "/ggml-fake.bin", TMPDIR=T.name + "/vtmp")
+env = dict(os.environ, TEIA_DB=T.name + "/m.db", TEIA_CONFIG_DIR=conf, PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE,
+           TEIA_WHISPER_MODEL=T.name + "/ggml-fake.bin", TMPDIR=T.name + "/vtmp")
 for k in list(env):
-    if k in ("MICO_DEPTH", "MICO_MODEL", "MICO_BASE_URL", "MICO_WHISPER_BIN", "MICO_WHISPER_LANG") or k.endswith("_API_KEY"): del env[k]
+    if k in ("TEIA_DEPTH", "MICO_DEPTH", "TEIA_MODEL", "MICO_MODEL", "TEIA_BASE_URL", "MICO_BASE_URL", "TEIA_WHISPER_BIN", "MICO_WHISPER_BIN", "TEIA_WHISPER_LANG", "MICO_WHISPER_LANG", "MICO_DB", "MICO_CONFIG_DIR") or k.endswith("_API_KEY"): del env[k]
 
 def start(cwd=P):
-    p = subprocess.Popen([MICO, "ui", "0"], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p = subprocess.Popen([TEIA, "ui", "0"], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     url = p.stdout.readline().split()[-1]
     return p, int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0]
 ui, port, token = start()
@@ -271,7 +271,7 @@ ui, port, token = start()
 def req(path, body=None, headers=None, at=None):
     pt, tk = at or (port, token)
     c = http.client.HTTPConnection("127.0.0.1", pt, timeout=10)
-    h = {"X-Mico-Token": tk, "Content-Type": "application/json", **(headers or {})}
+    h = {"X-Teia-Token": tk, "Content-Type": "application/json", **(headers or {})}
     c.request("GET" if body is None else "POST", path, None if body is None else body if isinstance(body, (bytes, str)) else json.dumps(body),
               {k: v for k, v in h.items() if v is not None})
     r = c.getresponse(); data = r.read()
@@ -311,7 +311,7 @@ try:
         check(h["model"] == "fake/m1" and [p["path"] for p in h["projects"]] == [P], h)
         send("other model", id, model="fake/m2")
         check(finish(id)["model"] == "fake/m2" and requests[-1]["model"] == "m2", "model")
-        r = subprocess.run([MICO, "chat", "-c"], cwd=P, env=env, input="from the terminal\n", capture_output=True, text=True, timeout=10)
+        r = subprocess.run([TEIA, "chat", "-c"], cwd=P, env=env, input="from the terminal\n", capture_output=True, text=True, timeout=10)
         check("echo: from the terminal" in r.stdout and requests[-1]["model"] == "m2", r)
         check(finish(id)["items"][-1]["text"] == "echo: from the terminal", "shared with the terminal")
 
@@ -344,7 +344,7 @@ try:
             check(req("/api/chats/%d/approve" % id, body)[0] == 409, "wrong question")
         for allow in ("yes", 1, None):
             check(req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": allow})[0] == 400, "not a boolean")
-        check(req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": True}, {"X-Mico-Token": None})[0] == 403, "no token")
+        check(req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": True}, {"X-Teia-Token": None})[0] == 403, "no token")
         check(not os.path.exists(P + "/edited.txt"), "refused answers changed nothing")
         req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": False})
         check("did not authorize" in finish(id)["items"][1]["result"] and not os.path.exists(P + "/edited.txt"), "denied")
@@ -362,7 +362,7 @@ try:
     def only_the_page_can_start_work():
         n = len(requests)
         body = {"text": "evil"}
-        check(req("/api/workspaces/1/projects/1/chats", body, {"X-Mico-Token": None})[0] == 403, "no token")
+        check(req("/api/workspaces/1/projects/1/chats", body, {"X-Teia-Token": None})[0] == 403, "no token")
         check(req("/api/workspaces/1/projects/1/chats", body, {"Origin": "http://evil.example"})[0] == 403, "origin")
         check(req("/api/workspaces/1/projects/1/chats", body, {"Host": "evil.example"})[0] == 403, "host")
         check(req("/api/workspaces/1/projects/1/chats", body, {"Content-Type": "text/plain"})[0] == 415, "content type")
@@ -371,7 +371,7 @@ try:
         check(req("/api/chats/999", body)[0] == 404 and req("/api/chats/999")[0] == 404, "unknown conversation")
         check(req("/app.js", body)[0] == 405 and req("/api/state", body)[0] == 404, "post elsewhere")
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
-        head = "POST /api/workspaces/1/projects/1/chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Mico-Token: %s\r\nContent-Type: application/json\r\n" % (port, token)
+        head = "POST /api/workspaces/1/projects/1/chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Teia-Token: %s\r\nContent-Type: application/json\r\n" % (port, token)
         s.sendall((head + "Content-Length: 99999999\r\n\r\n").encode())
         check(s.recv(100).startswith(b"HTTP/1.1 413"), "too large"); s.close()
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -389,7 +389,7 @@ try:
         for bad in ("relative", P + "/nope", P + "/a.txt", "/tmp\0/x", 3, None):
             check(req("/api/projects", {"path": bad})[0] == 400, "path %r" % (bad,))
         check(req("/api/workspaces/1/projects/%d/chats" % a)[1]["chats"] == [], "conversations are per project")
-        # Tools and agents work in the project of the conversation, not where mico was started.
+        # Tools and agents work in the project of the conversation, not where teia was started.
         id = send(tool("read_file", path="../a.txt"), project=a)
         q = until(id, lambda v: v.get("approval"), "approval")["approval"]
         check("outside the project" in q["question"], q)
@@ -419,7 +419,7 @@ try:
                     {"chat:1": {"x": 1e300}}, {"chat:1": {"open": 1}}, 3, {"task:%d" % i: {} for i in range(1001)}):
             check(save({"project:1": {"min": False}, **bad} if isinstance(bad, dict) else bad) == 400, bad)
         check(req("/api/workspaces/1/layout")[1]["items"]["project:1"] == {"min": True}, "all or nothing")
-        check(req("/api/workspaces/1/layout", {"items": {}}, {"X-Mico-Token": None})[0] == 403, "token")
+        check(req("/api/workspaces/1/layout", {"items": {}}, {"X-Teia-Token": None})[0] == 403, "token")
         check(save({"chat:9999": {"open": True}}) == 200 and "chat:9999" not in req("/api/workspaces/1/layout")[1]["items"], "unknown conversation")
 
     @test
@@ -434,7 +434,7 @@ try:
         check(req("%s/%d" % (W, two), {"name": "Second"})[0] == 200 and home()[two]["name"] == "Second", "rename")
         r = req("/api/projects", {"path": P + "/shared", "workspace": two})[1]; s = r["id"]
         check(r["workspace"] == two and home()[two]["projects"] == [s] and s not in home()[1]["projects"], home())
-        check(req("/api/projects", {"path": P + "/shared"})[1]["workspace"] == two, "mico open finds where it is")
+        check(req("/api/projects", {"path": P + "/shared"})[1]["workspace"] == two, "teia open finds where it is")
         check(req("%s/1/projects/%d/chats" % (W, s), {"text": "x"})[0] == 404, "a project works only from its workspace")
         check(req("/api/projects", {"path": P + "/shared", "workspace": 1})[1]["workspace"] == 1, "in both")
         for bad in (99, "1", -1): check(req("/api/projects", {"path": P, "workspace": bad})[0] == 404, "unknown workspace")
@@ -447,7 +447,7 @@ try:
         check(set(l["items"]) == {"project:%d" % s, "chat:%d" % b} and set(l["chats"]) == {str(b)}, l)
         check("project:%d" % s not in req(W + "/1/layout")[1]["items"], "separate canvas")
         # From the terminal: seen from both until one uses it.
-        subprocess.run([MICO, "chat"], cwd=P + "/shared", env=env, input="typed\n", capture_output=True, text=True, timeout=10)
+        subprocess.run([TEIA, "chat"], cwd=P + "/shared", env=env, input="typed\n", capture_output=True, text=True, timeout=10)
         check("typed" in titles(1, s) and "typed" in titles(two, s), "terminal conversation")
         t = max(c["id"] for c in req("%s/1/projects/%d/chats" % (W, s))[1]["chats"])
         check(req("/api/chats/%d" % t, {"text": "x", "workspace": 99})[0] == 404, "unknown workspace")
@@ -461,7 +461,7 @@ try:
         check(active["workspace"] == two and active["project"] == s, active)
         check(req("%s/%d/remove" % (W, two), {})[0] == 409 and req("%s/%d/projects/%d/remove" % (W, two, s), {})[0] == 409, "busy")
         req("/api/chats/%d/cancel" % slow, {}); finish(slow)
-        check(req("%s/%d/remove" % (W, two), {}, {"X-Mico-Token": None})[0] == 403 and two in home(), "token")
+        check(req("%s/%d/remove" % (W, two), {}, {"X-Teia-Token": None})[0] == 403 and two in home(), "token")
         check(req("%s/%d/projects/%d/remove" % (W, two, s), {})[0] == 200 and home()[two]["projects"] == [], "project out")
         check("in two" in titles(1, s) and os.path.isdir(P + "/shared"), "conversations are kept")
         check(req("%s/%d/remove" % (W, two), {})[0] == 200 and list(home()) == [1], "removed")
@@ -498,7 +498,7 @@ try:
         check("I am two" in call(a, "read_file", path="two/f.txt") and "I am one" in call(a, "read_file", path=P + "/one/f.txt"), "both")
         check("start the path with the name of a project: one, two" in call(a, "read_file", path="f.txt"), "ambiguous")
         for path in (P + "/far/f.txt", "one/../far/f.txt", "one/link/f.txt", "far/f.txt", "/etc/passwd", "~/.ssh", conf + "/config.lua"):
-            for name, args in (("read_file", {"path": path}), ("run_lua", {"code": "return mico.read(%s)" % json.dumps(path)})):
+            for name, args in (("read_file", {"path": path}), ("run_lua", {"code": "return teia.read(%s)" % json.dumps(path)})):
                 r = call(a, name, **args)
                 check(isinstance(r, str) and r.startswith("error") or "error" in r and "I am" not in r, (path, r))
         r = call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": P + "/far"}])
@@ -548,7 +548,7 @@ try:
         # Its own directory: reads all of it, writes only docs and skills, and nothing of other bots.
         own = conf + "/bots/ana-silva"
         check("You are terse." in call(a, "read_file", path="@me/soul.md") and "memory.md" in call(a, "list_dir", path="@me"), "reads itself")
-        check("hates noise" in call(a, "run_lua", code="return mico.read('@me/memory.md')"), "also from scripts")
+        check("hates noise" in call(a, "run_lua", code="return teia.read('@me/memory.md')"), "also from scripts")
         for path in ("@me/../ana-silva-2", "@me/../../config.lua", own + "-2", conf + "/bots"):
             check("error" in call(a, "list_dir", path=path), path)
         check("own directory" in call(a, "delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": "@me"}]), "no agents there")
@@ -579,7 +579,7 @@ try:
         check("- old a\n- old b\n" in file("", old)[1]["text"], "history")
         for bad in ("soul.md", "memory.md", "docs/out/f.txt", "docs/l.md", "../ana-silva-2/memory.md", "docs"):
             check(file("", bad)[0] == 404 and file("/remove", bad)[0] == 404, bad)
-        check(file("", 3)[0] == 400 and req("/api/bots/%d/files" % a, {"path": old}, {"X-Mico-Token": None})[0] == 403, "abuse")
+        check(file("", 3)[0] == 400 and req("/api/bots/%d/files" % a, {"path": old}, {"X-Teia-Token": None})[0] == 403, "abuse")
         c4, q = call(a, "delete_own_file", path="@me/" + old); check("for good" in q["question"] and "still there" in answer(c4, q, False), q)
         check(file("/remove", old)[0] == 200 and not os.path.exists(own + "/" + old), "deleted from the page")
         check("error" in call(a, "delete_own_file", path="@me/soul.md"), "not the soul")
@@ -598,7 +598,7 @@ try:
         ws = req("/api/workspaces", {"name": "w"})[1]["id"]
         z = req("/api/workspaces/%d/bots" % ws, {"name": "Z"})[1]["id"]
         check(link(z, two, True) == 404, "projects of another workspace"); check(req("/api/workspaces/%d/remove" % ws, {})[0] == 409, "has bots")
-        check(req("/api/bots/%d/remove" % a, {}, {"X-Mico-Token": None})[0] == 403, "token")
+        check(req("/api/bots/%d/remove" % a, {}, {"X-Teia-Token": None})[0] == 403, "token")
         check(req("/api/bots/%d/remove" % a, {})[0] == 200 and req("/api/chats/%d" % c, {"text": "x"})[0] == 409, "a removed bot does not answer")
         check(open(conf + "/bots/ana-silva/soul.md").read() == "You are terse." and str(c) not in req("/api/workspaces/1/layout")[1]["chats"], "files are kept")
         put(conf + "/bots/ana-silva-2/memory.md", "x" * 70000)
@@ -623,7 +623,7 @@ try:
         put(P + "/repo/edited.txt", "before\n"); put(P + "/repo/.gitignore", "skip\n"); put(P + "/repo/skip", "x"); git("add", "."); git("commit", "-qm", "x")
         put(P + "/repo/new <b>.txt", "not committed\n"); put(P + "/repo/staged", "s"); git("add", "staged")
         before = (git("status", "--porcelain"), git("count-objects"))
-        temporary = lambda: [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("mico-")]
+        temporary = lambda: [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("teia-")]
         left = temporary()
         # The diff of an edit has only what changed meanwhile, and the repository is left alone.
         c = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": P + "/repo"}]))
@@ -648,7 +648,7 @@ try:
             check(act(edit["id"], "continue", bad)[0] == 400, bad)
         for what in ("repeat", "continue", "cancel", "remove"):
             body = {"prompt": "x", "mode": "read"}
-            check(act(9999, what, body)[0] == 404 and act(edit["id"], what, body, headers={"X-Mico-Token": None})[0] == 403, what)
+            check(act(9999, what, body)[0] == 404 and act(edit["id"], what, body, headers={"X-Teia-Token": None})[0] == 403, what)
         # Cancelling one task leaves the other and the conversation.
         try: os.remove(PIDFILE)
         except FileNotFoundError: pass
@@ -699,7 +699,7 @@ try:
                 if tasks[-1].get("quiet") and "may be stuck" in str(v): break
                 time.sleep(0.03)
             check(tasks[-1]["quiet"] >= 300 and "may be stuck" in str(v) and "quiet" not in tasks[-2], (tasks[-1], v))
-            check(act(tasks[-1]["id"], "cancel")[0] == 409, "belongs to another mico")
+            check(act(tasks[-1]["id"], "cancel")[0] == 409, "belongs to another teia")
             check(act(tasks[-1]["id"], "cancel", at=at)[0] == 200, "cancel")
         finally: other.send_signal(signal.SIGINT); other.wait(10)
         os.remove(PIDFILE)
@@ -719,12 +719,12 @@ try:
 
     @test
     def codes_give_the_token_once():
-        def exchange(code): return req("/api/token", b"", {"X-Mico-Token": None, "X-Mico-Code": code})
+        def exchange(code): return req("/api/token", b"", {"X-Teia-Token": None, "X-Teia-Code": code})
         code = req("/api/codes", {})[1]["code"]
-        check(req("/api/codes", {}, {"X-Mico-Token": None})[0] == 403, "asking for a code needs the token")
+        check(req("/api/codes", {}, {"X-Teia-Token": None})[0] == 403, "asking for a code needs the token")
         check(exchange("0" * 32)[0] == 403 and exchange(None)[0] == 403, "wrong code")
-        check(req("/api/state", headers={"X-Mico-Token": code})[0] == 403, "a code is not a token")
-        check(req("/api/token", b"", {"X-Mico-Token": None, "X-Mico-Code": code, "Origin": "http://evil.example"})[0] == 403, "origin")
+        check(req("/api/state", headers={"X-Teia-Token": code})[0] == 403, "a code is not a token")
+        check(req("/api/token", b"", {"X-Teia-Token": None, "X-Teia-Code": code, "Origin": "http://evil.example"})[0] == 403, "origin")
         check(exchange(code)[1] == {"token": token} and exchange(code)[0] == 403, "works once")
 
     @test
@@ -782,7 +782,7 @@ try:
         check(v["items"][-1]["text"] == "echo: after compact", v["items"])
         ms = requests[-1]["messages"]
         check([m["role"] for m in ms] == ["system", "user", "assistant", "user"], ms)
-        check(not any("mico_compacted" in m or "mico_compacted_ack" in m for m in ms), ms)
+        check(not any("teia_compacted" in m or "teia_compacted_ack" in m or "mico_compacted" in m or "mico_compacted_ack" in m for m in ms), ms)
         send("slow", id)
         until(id, lambda c: c.get("live"), "live before busy compact")
         check(req("/api/chats/%d/compact" % id, {})[0] == 409, "compact while busy")
@@ -1233,9 +1233,9 @@ try:
     def fs_explorer_api():
         q = urllib.parse.quote
         # Auth checks: 403 without token
-        check(req("/api/fs/tree?scope=project&id=1", headers={"X-Mico-Token": None})[0] == 403, "tree requires token")
-        check(req("/api/fs/read?scope=project&id=1&path=a.txt", headers={"X-Mico-Token": None})[0] == 403, "read requires token")
-        check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "x.txt", "text": "x"}, {"X-Mico-Token": None})[0] == 403, "write requires token")
+        check(req("/api/fs/tree?scope=project&id=1", headers={"X-Teia-Token": None})[0] == 403, "tree requires token")
+        check(req("/api/fs/read?scope=project&id=1&path=a.txt", headers={"X-Teia-Token": None})[0] == 403, "read requires token")
+        check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "x.txt", "text": "x"}, {"X-Teia-Token": None})[0] == 403, "write requires token")
 
         # Project scope: tree, write (with spaces/slashes), read
         st, tr = req("/api/fs/tree?scope=project&id=1")
@@ -1281,13 +1281,13 @@ try:
     def skills_and_tools_api():
         q = urllib.parse.quote
         # Auth checks: 403 without token
-        check(req("/api/skills", headers={"X-Mico-Token": None})[0] == 403, "skills requires token")
-        check(req("/api/skills/read?path=planning/SKILL.md", headers={"X-Mico-Token": None})[0] == 403, "skills read requires token")
-        check(req("/api/skills/save", {"path": "x.md", "text": "x"}, {"X-Mico-Token": None})[0] == 403, "skills save requires token")
-        check(req("/api/skills/remove", {"path": "x.md"}, {"X-Mico-Token": None})[0] == 403, "skills remove requires token")
-        check(req("/api/tools", headers={"X-Mico-Token": None})[0] == 403, "tools requires token")
-        check(req("/api/tools/read?name=x", headers={"X-Mico-Token": None})[0] == 403, "tools read requires token")
-        check(req("/api/tools/remove", {"name": "x"}, {"X-Mico-Token": None})[0] == 403, "tools remove requires token")
+        check(req("/api/skills", headers={"X-Teia-Token": None})[0] == 403, "skills requires token")
+        check(req("/api/skills/read?path=planning/SKILL.md", headers={"X-Teia-Token": None})[0] == 403, "skills read requires token")
+        check(req("/api/skills/save", {"path": "x.md", "text": "x"}, {"X-Teia-Token": None})[0] == 403, "skills save requires token")
+        check(req("/api/skills/remove", {"path": "x.md"}, {"X-Teia-Token": None})[0] == 403, "skills remove requires token")
+        check(req("/api/tools", headers={"X-Teia-Token": None})[0] == 403, "tools requires token")
+        check(req("/api/tools/read?name=x", headers={"X-Teia-Token": None})[0] == 403, "tools read requires token")
+        check(req("/api/tools/remove", {"name": "x"}, {"X-Teia-Token": None})[0] == 403, "tools remove requires token")
 
         # Skills CRUD
         st, sl = req("/api/skills")
@@ -1341,11 +1341,11 @@ try:
     @test
     def voice_api():
         # Unauthenticated requests are refused
-        check(req("/api/voice/status", headers={"X-Mico-Token": None})[0] == 403, "voice status requires token")
-        check(req("/api/voice/start", {}, {"X-Mico-Token": None})[0] == 403, "voice start requires token")
-        check(req("/api/voice/chunk", {"id": "x", "data": ""}, {"X-Mico-Token": None})[0] == 403, "voice chunk requires token")
-        check(req("/api/voice/finish", {"id": "x"}, {"X-Mico-Token": None})[0] == 403, "voice finish requires token")
-        check(req("/api/voice/jobs/abc", headers={"X-Mico-Token": None})[0] == 403, "voice job requires token")
+        check(req("/api/voice/status", headers={"X-Teia-Token": None})[0] == 403, "voice status requires token")
+        check(req("/api/voice/start", {}, {"X-Teia-Token": None})[0] == 403, "voice start requires token")
+        check(req("/api/voice/chunk", {"id": "x", "data": ""}, {"X-Teia-Token": None})[0] == 403, "voice chunk requires token")
+        check(req("/api/voice/finish", {"id": "x"}, {"X-Teia-Token": None})[0] == 403, "voice finish requires token")
+        check(req("/api/voice/jobs/abc", headers={"X-Teia-Token": None})[0] == 403, "voice job requires token")
 
         st, vst = req("/api/voice/status")
         check(st == 200 and vst["available"] is True and vst["model_name"] == "ggml-fake.bin" and vst["lang"] == "auto", vst)
@@ -1390,13 +1390,13 @@ try:
                 break
             time.sleep(0.03)
         check(err_job and err_job["status"] == "error" and "whisper-cli failed" in err_job["error"], err_job)
-        check([n for n in os.listdir(T.name + "/vtmp") if n.startswith("mico-voice-")] == [], "voice temp dirs cleaned")
+        check([n for n in os.listdir(T.name + "/vtmp") if n.startswith("teia-voice-")] == [], "voice temp dirs cleaned")
 
     @test
     def settings_api():
         # Unauthenticated requests are refused
-        check(req("/api/settings", headers={"X-Mico-Token": None})[0] == 403, "settings GET requires token")
-        check(req("/api/settings", {"voice": {}}, {"X-Mico-Token": None})[0] == 403, "settings POST requires token")
+        check(req("/api/settings", headers={"X-Teia-Token": None})[0] == 403, "settings GET requires token")
+        check(req("/api/settings", {"voice": {}}, {"X-Teia-Token": None})[0] == 403, "settings POST requires token")
 
         st, sres = req("/api/settings")
         check(st == 200 and isinstance(sres.get("voice"), dict), sres)
@@ -1427,19 +1427,19 @@ try:
         check(req("/api/settings", {"voice": {"vad": "yes"}})[0] == 400, "string vad refused")
         check(req("/api/settings", {"voice": {"api_key": "nope"}})[0] == 400, "unknown field refused")
 
-        # Test against a ui instance without MICO_WHISPER_MODEL so prefs.voice.model takes effect live
+        # Test against a ui instance without TEIA_WHISPER_MODEL so prefs.voice.model takes effect live
         sconf = T.name + "/sconf"
         smodels = T.name + "/smodels"
         os.makedirs(sconf + "/providers", exist_ok=True)
         os.makedirs(smodels, exist_ok=True)
         put(sconf + "/config.lua", 'return { model = "fake/m1" }')
-        put(sconf + "/providers/secretp.lua", 'return { base_url = "http://127.0.0.1:9/v1", api_key_env = "MICO_TEST_SECRET", model = "m-sec" }')
+        put(sconf + "/providers/secretp.lua", 'return { base_url = "http://127.0.0.1:9/v1", api_key_env = "TEIA_TEST_SECRET", model = "m-sec" }')
         put(smodels + "/ggml-base.bin", "base-model")
         put(smodels + "/ggml-small-q5_1.bin", "small-model")
         put(smodels + "/ggml-silero-v5.1.2.bin", "vad-model")
-        senv = dict(env, MICO_CONFIG_DIR=sconf, MICO_DB=T.name + "/s.db", MICO_TEST_SECRET="super-secret-value")
-        del senv["MICO_WHISPER_MODEL"]
-        sui = subprocess.Popen([MICO, "ui", "0"], cwd=P, env=senv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        senv = dict(env, TEIA_CONFIG_DIR=sconf, TEIA_DB=T.name + "/s.db", TEIA_TEST_SECRET="super-secret-value")
+        del senv["TEIA_WHISPER_MODEL"]
+        sui = subprocess.Popen([TEIA, "ui", "0"], cwd=P, env=senv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             surl = sui.stdout.readline().split()[-1]
             sat = (int(surl.split(":")[2].split("/")[0]), surl.split("#")[1].split("&")[0])
@@ -1475,7 +1475,7 @@ try:
             check(gst == 200 and gres["permissions"] == {"approval_mode": "commands"}, gres)
             check(gres.get("default_model") is None, gres)
             sec_p = [p for p in gres.get("providers", []) if p.get("name") == "secretp"]
-            check(len(sec_p) == 1 and sec_p[0].get("ready") is True and sec_p[0].get("key_env") == "MICO_TEST_SECRET", sec_p)
+            check(len(sec_p) == 1 and sec_p[0].get("ready") is True and sec_p[0].get("key_env") == "TEIA_TEST_SECRET", sec_p)
             check(all("api_key" not in p for p in gres.get("providers", [])) and "super-secret-value" not in json.dumps(gres), gres)
         finally:
             sui.terminate()

@@ -1,5 +1,5 @@
-/* mico core: event loop + mechanisms. All policy lives in runtime/ (Lua). */
-#include "mico.h"
+/* teia core: event loop + mechanisms. All policy lives in runtime/ (Lua). */
+#include "teia.h"
 #include "embed.h"
 #include <errno.h>
 #include <signal.h>
@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-mico_t mico;
+teia_t teia;
 
 static int traceback(lua_State *L) {
   if (lua_type(L, 1) != LUA_TSTRING) return 1;
@@ -17,25 +17,25 @@ static int traceback(lua_State *L) {
   return 1;
 }
 
-void mico_call(lua_State *L, int nargs) {
+void teia_call(lua_State *L, int nargs) {
   int base = lua_gettop(L) - nargs;
   lua_pushcfunction(L, traceback);
   lua_insert(L, base);
   if (lua_pcall(L, nargs, 0, base)) {
-    fprintf(stderr, "mico: internal error: %s\n", lua_tostring(L, -1));
+    fprintf(stderr, "teia: internal error: %s\n", lua_tostring(L, -1));
     lua_pop(L, 1);
-    mico_stop(70);
+    teia_stop(70);
   }
   lua_remove(L, base);
 }
 
-void mico_stop(int code) {
-  if (!mico.stopping) {
-    mico.stopping = 1;
-    mico.exit_code = code;
-    mico_kill_all(SIGTERM, "cancelled");
+void teia_stop(int code) {
+  if (!teia.stopping) {
+    teia.stopping = 1;
+    teia.exit_code = code;
+    teia_kill_all(SIGTERM, "cancelled");
   }
-  if (mico_live_procs() == 0) uv_stop(&mico.loop);
+  if (teia_live_procs() == 0) uv_stop(&teia.loop);
 }
 
 /* First signal: stop the workers gracefully. Second: SIGKILL. */
@@ -48,7 +48,7 @@ static int l_on_interrupt(lua_State *L) { /* fn() returns true if it handled Ctr
   return 0;
 }
 static int interrupt_handled(void) {
-  lua_State *L = mico.L;
+  lua_State *L = teia.L;
   if (interrupt_ref == LUA_NOREF) return 0;
   lua_rawgeti(L, LUA_REGISTRYINDEX, interrupt_ref);
   int ok = lua_pcall(L, 0, 1, 0) == 0 && lua_toboolean(L, -1);
@@ -57,26 +57,26 @@ static int interrupt_handled(void) {
 }
 
 static void on_signal(uv_signal_t *h, int sig) {
-  if (sig == SIGINT && !mico.stopping && interrupt_handled()) return;
-  if (mico.stopping) mico_kill_all(SIGKILL, "cancelled");
-  else mico_stop(128 + sig);
+  if (sig == SIGINT && !teia.stopping && interrupt_handled()) return;
+  if (teia.stopping) teia_kill_all(SIGKILL, "cancelled");
+  else teia_stop(128 + sig);
 }
 
 typedef struct { uv_timer_t t; int ref; } timer_req;
 static void on_timer_closed(uv_handle_t *h) { free(h->data); }
 static void on_timer(uv_timer_t *t) {
   timer_req *r = t->data;
-  lua_rawgeti(mico.L, LUA_REGISTRYINDEX, r->ref);
-  luaL_unref(mico.L, LUA_REGISTRYINDEX, r->ref);
+  lua_rawgeti(teia.L, LUA_REGISTRYINDEX, r->ref);
+  luaL_unref(teia.L, LUA_REGISTRYINDEX, r->ref);
   uv_close((uv_handle_t *)t, on_timer_closed);
-  if (mico.stopping) lua_pop(mico.L, 1); else mico_call(mico.L, 0);
+  if (teia.stopping) lua_pop(teia.L, 1); else teia_call(teia.L, 0);
 }
 static int l_timer(lua_State *L) { /* core.timer(ms, fn) */
   lua_Number ms = luaL_checknumber(L, 1);
   luaL_checktype(L, 2, LUA_TFUNCTION);
   timer_req *r = malloc(sizeof *r);
   if (!r) return luaL_error(L, "out of memory");
-  uv_timer_init(&mico.loop, &r->t);
+  uv_timer_init(&teia.loop, &r->t);
   r->t.data = r;
   lua_settop(L, 2);
   r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
@@ -84,15 +84,15 @@ static int l_timer(lua_State *L) { /* core.timer(ms, fn) */
   return 0;
 }
 
-static int l_stop(lua_State *L) { mico_stop((int)luaL_checkinteger(L, 1)); return 0; }
-static int l_stopping(lua_State *L) { lua_pushboolean(L, mico.stopping); return 1; }
+static int l_stop(lua_State *L) { teia_stop((int)luaL_checkinteger(L, 1)); return 0; }
+static int l_stopping(lua_State *L) { lua_pushboolean(L, teia.stopping); return 1; }
 static int l_now(lua_State *L) {
   uv_timeval64_t t;
   uv_gettimeofday(&t);
   lua_pushnumber(L, (lua_Number)t.tv_sec * 1000.0 + t.tv_usec / 1000);
   return 1;
 }
-int mico_hrtime(lua_State *L) { lua_pushnumber(L, (lua_Number)uv_hrtime() / 1e6); return 1; }
+int teia_hrtime(lua_State *L) { lua_pushnumber(L, (lua_Number)uv_hrtime() / 1e6); return 1; }
 static int l_pid(lua_State *L) { lua_pushinteger(L, uv_os_getpid()); return 1; }
 static int l_alive(lua_State *L) {
   lua_pushboolean(L, uv_kill(luaL_checkint(L, 1), 0) != UV_ESRCH);
@@ -125,12 +125,19 @@ static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
   return 1;
 }
 
-/* core.asset(name): an embedded file, or its copy under $MICO_RUNTIME. */
+static const char *runtime_dir(void) {
+  const char *dir = getenv("TEIA_RUNTIME");
+  if (dir && *dir) return dir;
+  dir = getenv("MICO_RUNTIME");
+  return (dir && *dir) ? dir : NULL;
+}
+
+/* core.asset(name): an embedded file, or its copy under $TEIA_RUNTIME (or $MICO_RUNTIME). */
 static int l_asset(lua_State *L) {
-  const char *name = luaL_checkstring(L, 1), *dir = getenv("MICO_RUNTIME");
-  for (const mico_embed *e = mico_assets; e->mod; e++) {
+  const char *name = luaL_checkstring(L, 1), *dir = runtime_dir();
+  for (const teia_embed *e = teia_assets; e->mod; e++) {
     if (strcmp(e->mod, name)) continue;
-    if (!dir || !*dir) {
+    if (!dir) {
       lua_pushlstring(L, (const char *)e->data, e->len);
       return 1;
     }
@@ -152,40 +159,40 @@ static int l_asset(lua_State *L) {
 }
 
 static const luaL_Reg core[] = {
-  {"process", mico_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
-  {"hrtime", mico_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd},
+  {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
+  {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd},
   {"mkdir", l_mkdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);
   luaL_setfuncs(L, core, 0);
-  mico_process_init(L);
-  mico_json_init(L);
-  mico_db_init(L);
-  mico_http_init(L);
-  mico_fs_init(L);
-  mico_serve_init(L);
+  teia_process_init(L);
+  teia_json_init(L);
+  teia_db_init(L);
+  teia_http_init(L);
+  teia_fs_init(L);
+  teia_serve_init(L);
   lua_newtable(L); /* embedded modules, used to discover providers and agents */
-  for (int i = 0; mico_embedded[i].mod; i++) {
-    lua_pushstring(L, mico_embedded[i].mod);
+  for (int i = 0; teia_embedded[i].mod; i++) {
+    lua_pushstring(L, teia_embedded[i].mod);
     lua_rawseti(L, -2, i + 1);
   }
   lua_setfield(L, -2, "modules");
-  lua_pushinteger(L, mico.depth); lua_setfield(L, -2, "depth");
-  lua_pushliteral(L, MICO_VERSION); lua_setfield(L, -2, "version");
+  lua_pushinteger(L, teia.depth); lua_setfield(L, -2, "depth");
+  lua_pushliteral(L, TEIA_VERSION); lua_setfield(L, -2, "version");
   return 1;
 }
 
-/* Embedded module, or its counterpart in $MICO_RUNTIME during development. */
+/* Embedded module, or its counterpart in $TEIA_RUNTIME during development. */
 static int load_embedded(lua_State *L) {
-  const mico_embed *e = lua_touserdata(L, lua_upvalueindex(1));
-  const char *dir = getenv("MICO_RUNTIME");
+  const teia_embed *e = lua_touserdata(L, lua_upvalueindex(1));
+  const char *dir = runtime_dir();
   int rc;
-  if (dir && *dir) {
+  if (dir) {
     lua_pushfstring(L, "%s/%s", dir, e->path);
     rc = luaL_loadfile(L, lua_tostring(L, -1));
   } else {
-    lua_pushfstring(L, "@mico:%s", e->path);
+    lua_pushfstring(L, "@teia:%s", e->path);
     rc = luaL_loadbuffer(L, (const char *)e->data, e->len, lua_tostring(L, -1));
   }
   if (rc) return lua_error(L);
@@ -194,12 +201,12 @@ static int load_embedded(lua_State *L) {
   return 1;
 }
 
-void mico_preload(lua_State *L, lua_CFunction open_core) {
+void teia_preload(lua_State *L, lua_CFunction open_core) {
   lua_getglobal(L, "package");
   lua_getfield(L, -1, "preload");
   lua_pushcfunction(L, open_core);
-  lua_setfield(L, -2, "mico.core");
-  for (const mico_embed *e = mico_embedded; e->mod; e++) {
+  lua_setfield(L, -2, "teia.core");
+  for (const teia_embed *e = teia_embedded; e->mod; e++) {
     lua_pushlightuserdata(L, (void *)e);
     lua_pushcclosure(L, load_embedded, 1);
     lua_setfield(L, -2, e->mod);
@@ -211,9 +218,9 @@ static int setup(lua_State *L) {
   int argc = (int)lua_tointeger(L, 1);
   char **argv = lua_touserdata(L, 2);
   luaL_openlibs(L);
-  mico_preload(L, open_core);
+  teia_preload(L, open_core);
   lua_getglobal(L, "require");
-  lua_pushliteral(L, "mico.boot");
+  lua_pushliteral(L, "teia.boot");
   lua_call(L, 1, 1);
   lua_newtable(L);
   for (int i = 1; i < argc; i++) {
@@ -227,34 +234,35 @@ static int setup(lua_State *L) {
 int main(int argc, char **argv) {
   static uv_signal_t sigs[3];
   static const int signums[] = {SIGINT, SIGTERM, SIGHUP};
-  if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return mico_sandbox_main();
+  if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return teia_sandbox_main();
   argv = uv_setup_args(argc, argv);
   signal(SIGPIPE, SIG_IGN);
-  const char *d = getenv("MICO_DEPTH");
-  mico.depth = d ? atoi(d) : 0;
-  if (mico.depth < 0) mico.depth = 0;
-  uv_loop_init(&mico.loop);
+  const char *d = getenv("TEIA_DEPTH");
+  if (!d || !*d) d = getenv("MICO_DEPTH");
+  teia.depth = d ? atoi(d) : 0;
+  if (teia.depth < 0) teia.depth = 0;
+  uv_loop_init(&teia.loop);
   for (int i = 0; i < 3; i++) {
-    uv_signal_init(&mico.loop, &sigs[i]);
+    uv_signal_init(&teia.loop, &sigs[i]);
     uv_signal_start(&sigs[i], on_signal, signums[i]);
     uv_unref((uv_handle_t *)&sigs[i]);
   }
-  lua_State *L = mico.L = luaL_newstate();
-  if (!L) return fputs("mico: out of memory\n", stderr), 70;
+  lua_State *L = teia.L = luaL_newstate();
+  if (!L) return fputs("teia: out of memory\n", stderr), 70;
 
   lua_pushcfunction(L, setup);
   lua_pushinteger(L, argc);
   lua_pushlightuserdata(L, argv);
-  mico_call(L, 2);
+  teia_call(L, 2);
   /* A uv_stop before uv_run would be consumed by one iteration; check explicitly. */
-  if (!(mico.stopping && mico_live_procs() == 0)) uv_run(&mico.loop, UV_RUN_DEFAULT);
-  if (!mico.stopping) {
-    fputs("mico: the script is waiting for something that will never happen\n", stderr);
-    mico.exit_code = 70;
+  if (!(teia.stopping && teia_live_procs() == 0)) uv_run(&teia.loop, UV_RUN_DEFAULT);
+  if (!teia.stopping) {
+    fputs("teia: the script is waiting for something that will never happen\n", stderr);
+    teia.exit_code = 70;
   }
   fflush(stdout);
-  mico_http_close();
-  mico_serve_close();
+  teia_http_close();
+  teia_serve_close();
   lua_close(L);
-  return mico.exit_code;
+  return teia.exit_code;
 }

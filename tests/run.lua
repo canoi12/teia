@@ -1,6 +1,6 @@
--- Runtime tests with fake agents (sh). Run: mico tests/run.lua
-local store = require("mico.store")
-local core = require("mico.core")
+-- Runtime tests with fake agents (sh). Run: teia tests/run.lua
+local store = require("teia.store")
+local core = require("teia.core")
 local count = 0
 local function test(name, fn)
   local t0 = core.hrtime()
@@ -16,20 +16,20 @@ local function throws(pat, fn, ...)
 end
 
 -- The prompt is the sh script itself.
-mico.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt }, stdin = o.input } end })
-local function sh(prompt, o) o = o or {}; o.prompt = prompt; return mico.spawn("sh", o) end
+teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt }, stdin = o.input } end })
+local function sh(prompt, o) o = o or {}; o.prompt = prompt; return teia.spawn("sh", o) end
 
 test("json: round trip", function()
   local s = [[{"a":[],"b":{},"c":null,"d":[1,2.5,"\u00e7"],"e":true}]]
-  local v = mico.json.decode(s)
-  eq(v.c, mico.json.null); eq(v.d[3], "ç")
-  eq(mico.json.encode(v.a), "[]"); eq(mico.json.encode(v.b), "{}"); eq(mico.json.encode(v.d), '[1,2.5,"ç"]')
-  eq((mico.json.decode("{")), nil)
+  local v = teia.json.decode(s)
+  eq(v.c, teia.json.null); eq(v.d[3], "ç")
+  eq(teia.json.encode(v.a), "[]"); eq(teia.json.encode(v.b), "{}"); eq(teia.json.encode(v.d), '[1,2.5,"ç"]')
+  eq((teia.json.decode("{")), nil)
   local cyc = {}; cyc.x = cyc
   for _, bad in ipairs({ cyc, { 1, x = 2 }, { [10] = 1 }, { f = print }, 0 / 0, "\255" }) do
-    local r, e = mico.json.encode(bad); eq(r, nil); assert(e)
+    local r, e = teia.json.encode(bad); eq(r, nil); assert(e)
   end
-  eq((mico.json.decode(("["):rep(5000) .. ("]"):rep(5000))), nil)
+  eq((teia.json.decode(("["):rep(5000) .. ("]"):rep(5000))), nil)
 end)
 
 test("worker: success, text and record", function()
@@ -41,14 +41,14 @@ test("worker: success, text and record", function()
 end)
 
 test("worker: detected model saved live and on finish", function()
-  mico.agent.register("sh_model", {
+  teia.agent.register("sh_model", {
     command = function(o) return { argv = { "sh", "-c", o.prompt } } end,
     on_line = function(line, res)
       if line:sub(1, 6) == "model:" then res.model = line:sub(7) else res.text = line end
     end,
   })
   local seen_live
-  local w = mico.spawn("sh_model", {
+  local w = teia.spawn("sh_model", {
     prompt = "echo model:detected/m1; sleep 0.1; echo ok",
     on_line = function(line)
       if line == "model:detected/m1" then
@@ -71,28 +71,28 @@ test("worker: large stdin and output without newline", function()
   eq(#sh("cat", { input = ("x"):rep(3e6) }):wait().text, 3e6)
 end)
 
-test("worker: child that ignores stdin does not crash mico", function()
+test("worker: child that ignores stdin does not crash teia", function()
   eq(sh("exec 0<&-; echo ok", { input = ("x"):rep(3e6) }):wait().text, "ok")
 end)
 
 test("wait_all runs in parallel and keeps order", function()
   local t0 = core.hrtime()
-  local r, all = mico.wait_all({ sh("sleep 0.4; echo a"), sh("sleep 0.2; echo b"), sh("echo c") })
+  local r, all = teia.wait_all({ sh("sleep 0.4; echo a"), sh("sleep 0.2; echo b"), sh("echo c") })
   eq(all, true); eq(r[1].text .. r[2].text .. r[3].text, "abc")
   assert(core.hrtime() - t0 < 700, "did not run in parallel")
 end)
 
 test("parallelism limit queues", function()
-  mico.set_parallel(1)
+  teia.set_parallel(1)
   local a, b = sh("sleep 0.2"), sh("true")
   eq(a.status, "running"); eq(b.status, "queued")
-  mico.wait_all({ a, b }); mico.set_parallel(4)
+  teia.wait_all({ a, b }); teia.set_parallel(4)
   assert(b.result.ok)
 end)
 
 test("wait_any returns the first", function()
   local slow, fast = sh("sleep 5"), sh("echo fast")
-  local r, w = mico.wait_any({ slow, fast })
+  local r, w = teia.wait_any({ slow, fast })
   eq(w, fast); eq(r.text, "fast"); slow:cancel()
   eq(slow:wait().status, "cancelled")
 end)
@@ -100,7 +100,7 @@ end)
 test("wait with timeout does not kill the worker", function()
   local w = sh("sleep 0.4; echo end")
   local r, why = w:wait(0.05); eq(r, nil); eq(why, "timeout")
-  local rs, all = mico.wait_all({ w }, { timeout = 0.05 }); eq(all, false); eq(rs[1].status, "running")
+  local rs, all = teia.wait_all({ w }, { timeout = 0.05 }); eq(all, false); eq(rs[1].status, "running")
   eq(w:wait().text, "end")
 end)
 
@@ -109,7 +109,7 @@ test("timeout stops the whole tree", function()
   local r = sh("sleep 30 & echo $! > " .. pidfile .. "; wait", { timeout = 0.2 }):wait()
   eq(r.status, "timeout")
   local pid = tonumber(io.open(pidfile):read("*a")); os.remove(pidfile)
-  mico.sleep(0.1)
+  teia.sleep(0.1)
   eq(core.alive(pid), false)
 end)
 
@@ -133,37 +133,37 @@ test("grandchild holding the pipe does not block the end", function()
 end)
 
 test("cancel before starting", function()
-  mico.set_parallel(1)
+  teia.set_parallel(1)
   local a, b = sh("sleep 0.1"), sh("echo never")
   b:cancel(); eq(b:wait().status, "cancelled"); eq(b.result.text, nil)
-  a:wait(); mico.set_parallel(4)
+  a:wait(); teia.set_parallel(4)
 end)
 
 test("usage errors are clear", function()
-  throws("unknown agent", mico.spawn, "does-not-exist", { prompt = "x" })
-  throws("prompt", mico.spawn, "sh", {})
-  throws("mode", mico.spawn, "sh", { prompt = "x", mode = "root" })
+  throws("unknown agent", teia.spawn, "does-not-exist", { prompt = "x" })
+  throws("prompt", teia.spawn, "sh", {})
+  throws("mode", teia.spawn, "sh", { prompt = "x", mode = "root" })
   assert(sh("true", { cwd = "/does/not/exist" }):wait().error:find("cwd"))
-  assert(mico.exec({ "command-that-does-not-exist" }).error:find("cannot run"))
-  throws("mico.go", coroutine.wrap(function() mico.sleep(0.01) end))
+  assert(teia.exec({ "command-that-does-not-exist" }).error:find("cannot run"))
+  throws("teia.go", coroutine.wrap(function() teia.sleep(0.01) end))
 end)
 
-test("mico.go: returns, errors and many tasks", function()
-  local a, b, c = mico.go(function(x) mico.sleep(0.01); return x, nil, 3 end, 1):wait()
+test("teia.go: returns, errors and many tasks", function()
+  local a, b, c = teia.go(function(x) teia.sleep(0.01); return x, nil, 3 end, 1):wait()
   eq(a, 1); eq(b, nil); eq(c, 3)
-  throws("boom", function() mico.go(function() error("boom") end):wait() end)
+  throws("boom", function() teia.go(function() error("boom") end):wait() end)
   local ts, sum = {}, 0
-  for i = 1, 2000 do ts[i] = mico.go(function() mico.sleep(0.001); return i end) end
+  for i = 1, 2000 do ts[i] = teia.go(function() teia.sleep(0.001); return i end) end
   for _, t in ipairs(ts) do sum = sum + t:wait() end
   eq(sum, 2001000)
 end)
 
 test("environment: depth and override", function()
-  eq(mico.exec({ "sh", "-c", "echo $MICO_DEPTH$FOO" }, { env = { FOO = "x" } }).stdout, (core.depth + 1) .. "x\n")
+  eq(teia.exec({ "sh", "-c", "echo $TEIA_DEPTH$FOO" }, { env = { FOO = "x" } }).stdout, (core.depth + 1) .. "x\n")
 end)
 
-local runlua = require("mico.runlua")
-local Turn = require("mico.turn")
+local runlua = require("teia.runlua")
+local Turn = require("teia.turn")
 local function lua(code, o)
   o = o or {}
   return runlua.run(code, { cwd = o.cwd or core.cwd(), turn = o.turn or Turn.new(), notify = function() end,
@@ -188,36 +188,36 @@ test("run_lua: output, return value and errors", function()
 end)
 test("run_lua: orchestrates workers", function()
   eq(value([[
-    local a, b = mico.spawn("sh", { prompt = "sleep 0.2; echo a" }), mico.spawn("sh", { prompt = "echo b" })
-    local r, w = mico.wait_any({ a, b })
+    local a, b = teia.spawn("sh", { prompt = "sleep 0.2; echo a" }), teia.spawn("sh", { prompt = "echo b" })
+    local r, w = teia.wait_any({ a, b })
     assert(w == b and r.text == "b" and a.status == "running")
-    local rs, all = mico.wait_all({ a, b })
+    local rs, all = teia.wait_all({ a, b })
     local n = 0
-    repeat n = n + 1; local r = mico.spawn("sh", { prompt = "test " .. n .. " = 3" }):wait() until r.ok
-    local slow = mico.spawn("sh", { prompt = "sleep 9" })
+    repeat n = n + 1; local r = teia.spawn("sh", { prompt = "test " .. n .. " = 3" }):wait() until r.ok
+    local slow = teia.spawn("sh", { prompt = "sleep 9" })
     assert(select(2, slow:wait(0.05)) == "timeout"); slow:cancel()
     return rs[1].text .. rs[2].text .. tostring(all) .. n .. slow:wait().status]]), "abtrue3cancelled")
 end)
 test("run_lua: whatever is left running is cancelled", function()
-  value('mico.spawn("sh", { prompt = "sleep 30" }); return "x"')
-  mico.sleep(0.05)
+  value('teia.spawn("sh", { prompt = "sleep 30" }); return "x"')
+  teia.sleep(0.05)
   eq(store.query("SELECT status FROM tasks ORDER BY id DESC LIMIT 1")[1].status, "cancelled")
   local turn = Turn.new()
-  local t = mico.go(function() return lua('mico.spawn("sh", { prompt = "sleep 30" }):wait()', { turn = turn }) end)
-  mico.sleep(0.2); turn:cancel()
+  local t = teia.go(function() return lua('teia.spawn("sh", { prompt = "sleep 30" }):wait()', { turn = turn }) end)
+  teia.sleep(0.2); turn:cancel()
   assert(t:wait().error:find("cancelled"))
-  mico.sleep(0.05)
+  teia.sleep(0.05)
   eq(store.query("SELECT status FROM tasks ORDER BY id DESC LIMIT 1")[1].status, "cancelled")
 end)
 test("run_lua: same permissions as the tools", function()
   local asked = 0
   local function yes() asked = asked + 1; return true end
-  assert(lua('return mico.read("/etc/hostname")').error:find("did not authorize"))
-  assert(value('return mico.read("/etc/hostname")', { approve = yes })); eq(asked, 1)
-  assert(lua('mico.spawn("sh", { prompt = "true", mode = "edit" })').error:find("did not authorize"))
-  assert(lua('mico.spawn("sh", { prompt = "true", cwd = "/" })').error:find("did not authorize"))
-  assert(lua('mico.spawn("sh", { prompt = "true", mode = "all" })').error:find("mode"))
-  assert(lua('for i = 1, 40 do mico.spawn("sh", { prompt = "true" }) end').error:find("limit of 32"))
+  assert(lua('return teia.read("/etc/hostname")').error:find("did not authorize"))
+  assert(value('return teia.read("/etc/hostname")', { approve = yes })); eq(asked, 1)
+  assert(lua('teia.spawn("sh", { prompt = "true", mode = "edit" })').error:find("did not authorize"))
+  assert(lua('teia.spawn("sh", { prompt = "true", cwd = "/" })').error:find("did not authorize"))
+  assert(lua('teia.spawn("sh", { prompt = "true", mode = "all" })').error:find("mode"))
+  assert(lua('for i = 1, 40 do teia.spawn("sh", { prompt = "true" }) end').error:find("limit of 32"))
 end)
 test("run_lua: environment has no way out", function()
   eq(value([[
@@ -230,17 +230,17 @@ test("run_lua: environment has no way out", function()
     end
     local bc = ("").dump and ("").dump(function() end)
     if bc and load(bc) then out[#out + 1] = "bytecode" end
-    if load("return mico")() ~= mico then out[#out + 1] = "load" end
+    if load("return teia")() ~= teia then out[#out + 1] = "load" end
     return table.concat(out, ",")]]), "")
 end)
 test("run_lua: memory and too many requests", function()
   assert(lua('local t = {} for i = 1, 1e4 do t[i] = ("x"):rep(1e7 + i) end').error:find("memory"))
-  assert(lua('for i = 1, 3e4 do pcall(mico.agents) end').error:find("too many requests"))
+  assert(lua('for i = 1, 3e4 do pcall(teia.agents) end').error:find("too many requests"))
 end)
 
 -- Real formats captured from each CLI.
 local function parse(agent, lines)
-  local p, r = require("mico.agents." .. agent), {}
+  local p, r = require("teia.agents." .. agent), {}
   for _, l in ipairs(lines) do p.on_line(l, r) end
   return r
 end
@@ -286,7 +286,7 @@ test("parser: pi", function()
   eq(parse("pi", { '{"type":"agent_settled","aborted":true}' }).error, "pi aborted")
 end)
 test("command: pi", function()
-  local pi = require("mico.agents.pi")
+  local pi = require("teia.agents.pi")
   local function has_pair(argv, flag, val)
     for i = 1, #argv - 1 do
       if argv[i] == flag and argv[i + 1] == val then return true end
@@ -314,7 +314,7 @@ test("command: pi", function()
 end)
 
 test("command and parser: agy", function()
-  local agy = require("mico.agents.agy")
+  local agy = require("teia.agents.agy")
   local function has_pair(argv, flag, val)
     for i = 1, #argv - 1 do
       if argv[i] == flag and argv[i + 1] == val then return true end
@@ -393,7 +393,7 @@ test("command and parser: agy", function()
 end)
 
 test("command and parser: hermes", function()
-  local hermes = require("mico.agents.hermes")
+  local hermes = require("teia.agents.hermes")
   local function has_pair(argv, flag, val)
     for i = 1, #argv - 1 do
       if argv[i] == flag and argv[i + 1] == val then return true end
@@ -448,7 +448,7 @@ test("command and parser: hermes", function()
 end)
 
 test("models: agent parsers", function()
-  local pi = require("mico.agents.pi")
+  local pi = require("teia.agents.pi")
   local pm, pe = pi.parse_models("\27[1mprovider    model                  context\27[0m\r\nclinepass   cline-pass/deepseek    1M\r\nanthropic   claude-sonnet-4        200K\r\nclinepass   cline-pass/deepseek    1M\r\n")
   eq(#pm, 2); eq(pm[1], "clinepass/cline-pass/deepseek"); eq(pm[2], "anthropic/claude-sonnet-4"); eq(pe, nil)
   local bad_pm, bad_pe = pi.parse_models("no header here")
@@ -456,13 +456,13 @@ test("models: agent parsers", function()
   local empty_pm, empty_pe = pi.parse_models("")
   eq(empty_pm, nil); eq(empty_pe, "pi listed no models")
 
-  local opencode = require("mico.agents.opencode")
+  local opencode = require("teia.agents.opencode")
   local om, oe = opencode.parse_models("\27[32manthropic/claude-test\27[0m\r\n  clinepass/glm-test  \r\nanthropic/claude-test\r\njunk line\r\n")
   eq(#om, 2); eq(om[1], "anthropic/claude-test"); eq(om[2], "clinepass/glm-test"); eq(oe, nil)
   local bad_om, bad_oe = opencode.parse_models("no slashes")
   eq(bad_om, nil); eq(bad_oe, "opencode listed no models")
 
-  local codex = require("mico.agents.codex")
+  local codex = require("teia.agents.codex")
   local cm, ce = codex.parse_models('{"models":[{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-5","visibility":"list"},{"slug":"gpt-5","visibility":"list"}]}')
   eq(#cm, 1); eq(cm[1], "gpt-5"); eq(ce, nil)
   local cm_all = codex.parse_models('{"models":[{"slug":"gpt-hidden","visibility":"hide"}]}')
@@ -470,14 +470,14 @@ test("models: agent parsers", function()
   local bad_cm, bad_ce = codex.parse_models("{}")
   eq(bad_cm, nil); assert(bad_ce:find("unrecognized"))
 
-  local claude = require("mico.agents.claude")
+  local claude = require("teia.agents.claude")
   local clm = claude.parse_models('{"catalog":{"config":{"models":[{"id":"claude-opus-5","short_name":"Opus","section":"main"},{"id":"claude-sonnet-5","short_name":"Sonnet","section":"main"},{"id":"claude-old","short_name":"Old","section":"deprecated"}]}}}')
   eq(#clm, 4); eq(clm[1], "opus"); eq(clm[2], "sonnet"); eq(clm[3], "claude-opus-5"); eq(clm[4], "claude-sonnet-5")
   eq(claude.parse_models("{}"), nil)
 end)
 
 test("models: subproviders and filter", function()
-  local models = require("mico.models")
+  local models = require("teia.models")
   local ids = { "anthropic/claude-a", "clinepass/glm-1", "clinepass/glm-2", "anthropic/claude-b" }
   local subs = models.subproviders(ids)
   eq(#subs, 2); eq(subs[1].name, "anthropic"); eq(subs[1].count, 2); eq(subs[2].name, "clinepass"); eq(subs[2].count, 2)
@@ -493,11 +493,11 @@ test("models: subproviders and filter", function()
 end)
 
 test("worker: reload preserves live tasks and rejects broken maps", function()
-  local config = require("mico.config")
-  local worker = require("mico.worker")
+  local config = require("teia.config")
+  local worker = require("teia.worker")
   local builtins = config.builtin_agents()
   assert(builtins.opencode and builtins.pi and builtins.codex and builtins.claude and builtins.agy and builtins.hermes)
-  local w = mico.spawn("sh", { prompt = "sleep 0.2; echo still-alive" })
+  local w = teia.spawn("sh", { prompt = "sleep 0.2; echo still-alive" })
   local ok = pcall(worker.reload, {
     good = { command = function() return { argv = { "echo", "ok" } } end },
     broken = {},
@@ -516,14 +516,14 @@ test("worker: reload preserves live tasks and rejects broken maps", function()
 end)
 
 test("changes: peek is non-destructive and since cleans up", function()
-  local changes = require("mico.changes")
-  local util = require("mico.util")
-  local dir = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-peek-" .. util.random_hex()
+  local changes = require("teia.changes")
+  local util = require("teia.util")
+  local dir = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-peek-" .. util.random_hex()
   assert(core.mkdir(dir))
   local function git(...)
     local argv = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t" }
     for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
-    local r = mico.exec(argv)
+    local r = teia.exec(argv)
     assert(r.ok, r.stderr)
     return r
   end
@@ -563,8 +563,8 @@ test("changes: peek is non-destructive and since cleans up", function()
 end)
 
 test("changes: parse_worktrees and worktrees", function()
-  local changes = require("mico.changes")
-  local util = require("mico.util")
+  local changes = require("teia.changes")
+  local util = require("teia.util")
 
   eq(#changes.parse_worktrees(""), 0)
   eq(#changes.parse_worktrees("not a worktree\n\n"), 0)
@@ -598,14 +598,14 @@ test("changes: parse_worktrees and worktrees", function()
   eq(parsed[4].path, "/repo/bare.git"); eq(parsed[4].bare, true); eq(parsed[4].main, false)
   eq(parsed[5].path, "/repo/tag"); eq(parsed[5].branch, "tags/v1.0"); eq(parsed[5].main, false)
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-wt-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-wt-" .. util.random_hex()
   local repo = tmp .. "/repo"
   local wt2 = tmp .. "/wt-feat"
   assert(core.mkdir(repo))
   local function git(...)
     local argv = { "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t" }
     for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
-    local r = mico.exec(argv)
+    local r = teia.exec(argv)
     assert(r.ok, r.stderr)
     return r
   end
@@ -638,7 +638,7 @@ end)
 
 test("parser activity: pi, claude, codex, opencode", function()
   local function collect(agent, lines)
-    local p, r, evs = require("mico.agents." .. agent), {}, {}
+    local p, r, evs = require("teia.agents." .. agent), {}, {}
     local function emit(ev) evs[#evs + 1] = ev end
     for _, l in ipairs(lines) do p.on_line(l, r, emit) end
     return r, evs
@@ -700,10 +700,10 @@ test("parser activity: pi, claude, codex, opencode", function()
 end)
 
 test("worker: replay_activity and clean_body", function()
-  local worker = require("mico.worker")
+  local worker = require("teia.worker")
   local sh_prof = worker.profile("sh")
   for _, name in ipairs({ "claude", "pi", "codex", "opencode", "agy", "hermes" }) do
-    worker.register(name, require("mico.agents." .. name))
+    worker.register(name, require("teia.agents." .. name))
   end
 
   eq(worker.replay_activity("missing", { "{}" }), nil)
@@ -735,7 +735,7 @@ test("worker: replay_activity and clean_body", function()
 end)
 
 test("usage: parse_usage for claude, codex, opencode, openrouter", function()
-  local claude = require("mico.agents.claude")
+  local claude = require("teia.agents.claude")
   local cu, ce = claude.parse_usage([[{
     "five_hour":{"utilization":64.5,"resets_at":"2026-12-24T22:00:00Z"},
     "seven_day":{"utilization":28,"resets_at":"2026-12-30T00:00:00Z"},
@@ -754,7 +754,7 @@ test("usage: parse_usage for claude, codex, opencode, openrouter", function()
   local bad_c, bad_ce = claude.parse_usage("{}")
   eq(bad_c, nil); assert(bad_ce:find("unrecognized"))
 
-  local codex = require("mico.agents.codex")
+  local codex = require("teia.agents.codex")
   local xu, xe = codex.parse_usage([[{
     "plan_type":"pro",
     "rate_limit":{
@@ -772,7 +772,7 @@ test("usage: parse_usage for claude, codex, opencode, openrouter", function()
   local bad_x, bad_xe = codex.parse_usage("{}")
   eq(bad_x, nil); assert(bad_xe:find("unrecognized"))
 
-  local opencode = require("mico.agents.opencode")
+  local opencode = require("teia.agents.opencode")
   local ou, oe = opencode.parse_usage([[{
     "sessions":16,"prompts":18,"cost":0.02561426,
     "tokens":{"input":223223,"output":7255,"cache":{"read":3736704,"write":0}}
@@ -783,7 +783,7 @@ test("usage: parse_usage for claude, codex, opencode, openrouter", function()
   local bad_o, bad_oe = opencode.parse_usage("not json")
   eq(bad_o, nil); assert(bad_oe:find("unrecognized"))
 
-  local openrouter = require("mico.providers.openrouter")
+  local openrouter = require("teia.providers.openrouter")
   local ru, re = openrouter.parse_usage([[{
     "data":{"usage":2.5,"limit":10,"limit_remaining":7.5,"is_free_tier":true}
   }]])
@@ -797,8 +797,8 @@ test("usage: parse_usage for claude, codex, opencode, openrouter", function()
 end)
 
 test("usage: profile inheritance and local_stats", function()
-  local worker = require("mico.worker")
-  local usage = require("mico.usage")
+  local worker = require("teia.worker")
+  local usage = require("teia.usage")
   local fn = function() return { label = "Custom" } end
   local pfn = function() return { label = "Parsed" } end
   worker.configure("custom-u", {
@@ -820,9 +820,9 @@ test("usage: profile inheritance and local_stats", function()
 end)
 
 test("acp: client, streaming, permissions, cancel, pool", function()
-  local acp = require("mico.acp")
-  local worker = require("mico.worker")
-  local config = require("mico.config")
+  local acp = require("teia.acp")
+  local worker = require("teia.worker")
+  local config = require("teia.config")
 
   -- Profile inheritance: acp stays on profile, not in defaults.
   local builtins = config.agents()
@@ -878,9 +878,9 @@ while True:
             "agentCapabilities": {"loadSession": True},
         }})
     elif method == "session/new":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1", "mcpServers": params.get("mcpServers")}})
     elif method == "session/load":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"loaded": params.get("sessionId")}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"loaded": params.get("sessionId"), "mcpServers": params.get("mcpServers")}})
     elif method == "session/set_model":
         last_model = params.get("modelId")
         send({"jsonrpc": "2.0", "id": mid, "result": {"modelId": last_model}})
@@ -960,6 +960,12 @@ while True:
   local sid, nres = client:new_session(core.cwd())
   eq(sid, "sess-1")
   eq(nres.sessionId, "sess-1")
+  eq(#nres.mcpServers, 0)
+
+  local sid2, nres2 = client:new_session(core.cwd(), { { name = "teia", command = "teia", args = core.json_array({ "mcp" }) } })
+  eq(sid2, "sess-1")
+  eq(#nres2.mcpServers, 1)
+  eq(nres2.mcpServers[1].name, "teia")
 
   -- 1. Streaming prompt: text, thought, tool_call, tool_call_update.
   local texts, thoughts, tools = {}, {}, {}
@@ -979,8 +985,9 @@ while True:
   eq(tools[2].id, "tc1"); eq(tools[2].status, "completed"); eq(tools[2].output.ok, true)
 
   -- 2. load_session, set_model, set_mode.
-  local lres, lerr = client:load_session("sess-prev", core.cwd())
+  local lres, lerr = client:load_session("sess-prev", core.cwd(), { { name = "teia" } })
   assert(lres, lerr); eq(lres.loaded, "sess-prev")
+  eq(#lres.mcpServers, 1); eq(lres.mcpServers[1].name, "teia")
   local mres, merr = client:set_model(sid, "m-2")
   assert(mres, merr); eq(mres.modelId, "m-2")
   local mdres, mderr = client:set_mode(sid, "code")
@@ -992,7 +999,7 @@ while True:
     on_thought = function(s) perm_thoughts[#perm_thoughts + 1] = s end,
     on_permission = function(params)
       eq(params.sessionId, sid)
-      mico.sleep(0.02)
+      teia.sleep(0.02)
       return true
     end,
   })
@@ -1015,7 +1022,7 @@ while True:
   -- 4. session/cancel via Turn:cancel().
   local turn = Turn.new()
   local c_texts = {}
-  local cancel_task = mico.go(function()
+  local cancel_task = teia.go(function()
     return client:prompt(sid, "cancel", {
       turn = turn,
       on_text = function(s)
@@ -1052,9 +1059,9 @@ while True:
 end)
 
 test("worker: acp transport, activity replay, cancel, permissions, validation", function()
-  local acp = require("mico.acp")
-  local delegation = require("mico.delegation")
-  local worker = require("mico.worker")
+  local acp = require("teia.acp")
+  local delegation = require("teia.delegation")
+  local worker = require("teia.worker")
 
   local worker_py = [[
 import json, sys, time
@@ -1236,7 +1243,7 @@ while True:
 
   -- 5. Cancellation and silence.
   local wc = worker.spawn("fake-worker-acp", { prompt = "cancel-me", acp = true })
-  while not (worker.activity(wc.id) and #worker.activity(wc.id) > 0) do mico.sleep(0.01) end
+  while not (worker.activity(wc.id) and #worker.activity(wc.id) > 0) do teia.sleep(0.01) end
   assert(wc:silence() ~= nil)
   eq(wc:cancel("stop now"), true)
   local rc = wc:wait()
@@ -1248,10 +1255,10 @@ while True:
 end)
 
 test("bots: ensure_default_skills and acp_context", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local util = require("mico.util")
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-bots-" .. util.random_hex()
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local util = require("teia.util")
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-bots-" .. util.random_hex()
   local proj = tmp .. "/proj"
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(proj))
@@ -1330,10 +1337,10 @@ test("bots: ensure_default_skills and acp_context", function()
 end)
 
 test("store: worktree chats stay under parent project", function()
-  local store = require("mico.store")
-  local util = require("mico.util")
-  local main = "/tmp/mico-wt-main-" .. util.random_hex()
-  local wt = "/tmp/mico-wt-sec-" .. util.random_hex()
+  local store = require("teia.store")
+  local util = require("teia.util")
+  local main = "/tmp/teia-wt-main-" .. util.random_hex()
+  local wt = "/tmp/teia-wt-sec-" .. util.random_hex()
   local ws = store.workspaces()[1].id
   local pid = store.add_project(main)
   store.place_project(pid, ws)
@@ -1352,11 +1359,11 @@ test("store: worktree chats stay under parent project", function()
 end)
 
 test("bots: roots, files.resolve, prompt and acp_context include linked worktrees", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local files = require("mico.files")
-  local util = require("mico.util")
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-bot-wt-" .. util.random_hex()
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local files = require("teia.files")
+  local util = require("teia.util")
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-bot-wt-" .. util.random_hex()
   local repo, wt2, outside = tmp .. "/repo", tmp .. "/wt-side", tmp .. "/outside"
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(repo))
@@ -1375,7 +1382,7 @@ test("bots: roots, files.resolve, prompt and acp_context include linked worktree
     local function git(...)
       local argv = { "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t" }
       for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
-      local r = mico.exec(argv)
+      local r = teia.exec(argv)
       assert(r.ok, r.stderr)
       return r
     end
@@ -1431,9 +1438,9 @@ test("bots: roots, files.resolve, prompt and acp_context include linked worktree
 end)
 
 test("bots: plan storage helpers, symlinks, and prompt isolation", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local util = require("mico.util")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local util = require("teia.util")
 
   eq(bots.slugify("  Hello, World!! 2026 "), "hello-world-2026")
   eq(bots.slugify("___---"), "plan")
@@ -1445,7 +1452,7 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
   eq(bots.plan_title("## Not H1\nBody text", "my-release-plan"), "my release plan")
   eq(bots.plan_title("# " .. string.rep("x", 150), "fallback"), string.rep("x", 120) .. "...")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-plans-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-plans-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(tmp .. "/outside"))
   local orig_dir = config.dir
@@ -1539,12 +1546,12 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
 end)
 
 test("bots: save_plan tool registration, execution, and prompt isolation", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local tools = require("mico.tools")
-  local util = require("mico.util")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-save-plan-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-save-plan-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   local orig_dir = config.dir
   config.dir = function() return tmp .. "/conf" end
@@ -1614,7 +1621,7 @@ test("bots: save_plan tool registration, execution, and prompt isolation", funct
 end)
 
 test("bots: plan_progress checklist parsing", function()
-  local bots = require("mico.bots")
+  local bots = require("teia.bots")
 
   -- Empty / nil / no checkboxes.
   local p0 = bots.plan_progress("")
@@ -1661,11 +1668,11 @@ test("bots: plan_progress checklist parsing", function()
 end)
 
 test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local util = require("mico.util")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-sketches-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-sketches-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(tmp .. "/outside"))
   local orig_dir = config.dir
@@ -1777,12 +1784,12 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
 end)
 
 test("bots: save_sketch tool registration, execution, and prompt isolation", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local tools = require("mico.tools")
-  local util = require("mico.util")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-save-sketch-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-save-sketch-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   local orig_dir = config.dir
   config.dir = function() return tmp .. "/conf" end
@@ -1852,7 +1859,7 @@ test("bots: save_sketch tool registration, execution, and prompt isolation", fun
 end)
 
 test("diff: unified, context, and truncation", function()
-  local diff = require("mico.diff")
+  local diff = require("teia.diff")
   eq(diff.unified("a\nb\n", "a\nb\n", "f.txt"), "")
 
   local old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
@@ -1871,13 +1878,13 @@ test("diff: unified, context, and truncation", function()
 end)
 
 test("tools_code: edit_file, write_file, run_command", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local tools = require("mico.tools")
-  local util = require("mico.util")
-  require("mico.tools_code")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+  require("teia.tools_code")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-code-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-code-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local outside = tmp .. "/outside"
   assert(core.mkdir(proj))
@@ -2025,12 +2032,12 @@ test("tools_code: edit_file, write_file, run_command", function()
 end)
 
 test("files_api: tree, read, write, scopes and confinement", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local files_api = require("mico.files_api")
-  local util = require("mico.util")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local files_api = require("teia.files_api")
+  local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-fapi-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-fapi-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local wt = tmp .. "/proj-wt"
   local outside = tmp .. "/outside"
@@ -2165,15 +2172,15 @@ test("files_api: tree, read, write, scopes and confinement", function()
 end)
 
 test("skills: builtins, overrides, security, read_file, and acp_context", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local skills = require("mico.skills")
-  local tools = require("mico.tools")
-  local util = require("mico.util")
-  require("mico.tools_fs")
-  require("mico.tools_code")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+  require("teia.tools_fs")
+  require("teia.tools_code")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-skills-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-skills-" .. util.random_hex()
   local conf = tmp .. "/conf"
   local proj = tmp .. "/proj"
   local outside = tmp .. "/outside"
@@ -2334,12 +2341,12 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
 end)
 
 test("tools_user: list_ui, read_source, remove, and symlink security", function()
-  local config = require("mico.config")
-  local tools = require("mico.tools")
-  local tools_user = require("mico.tools_user")
-  local util = require("mico.util")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local tools_user = require("teia.tools_user")
+  local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-tools-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-tools-" .. util.random_hex()
   local conf = tmp .. "/conf"
   local outside = tmp .. "/outside"
   assert(core.mkdir(conf .. "/tools/my_tool"))
@@ -2405,7 +2412,7 @@ test("tools_user: list_ui, read_source, remove, and symlink security", function(
 end)
 
 test("outline: extract and format across languages", function()
-  local outline = require("mico.outline")
+  local outline = require("teia.outline")
 
   local lua_src = table.concat({
     "-- comment",
@@ -2514,11 +2521,11 @@ test("outline: extract and format across languages", function()
 end)
 
 test("outline_file tool: valid file, binary, @skills, and outside-project refusal", function()
-  local tools = require("mico.tools")
-  local util = require("mico.util")
-  require("mico.tools_fs")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+  require("teia.tools_fs")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-outline-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-outline-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local outside = tmp .. "/outside"
   assert(core.mkdir(tmp))
@@ -2562,7 +2569,7 @@ test("outline_file tool: valid file, binary, @skills, and outside-project refusa
 end)
 
 test("agent.prune_messages: non-destructive pruning of old large tool outputs", function()
-  local agent = require("mico.agent")
+  local agent = require("teia.agent")
   local orig = {}
   local big1 = ("A"):rep(1500)
   local small_old = "short old output"
@@ -2592,7 +2599,7 @@ test("agent.prune_messages: non-destructive pruning of old large tool outputs", 
 end)
 
 test("search.build_fts_query: sanitizes operators and punctuation", function()
-  local search = require("mico.search")
+  local search = require("teia.search")
   local and_q, or_q = search.build_fts_query("foo-bar: (baz) NOT *")
   eq(and_q, '"foo" AND "bar" AND "baz" AND "NOT"')
   eq(or_q, '"foo" OR "bar" OR "baz" OR "NOT"')
@@ -2616,11 +2623,11 @@ test("search.build_fts_query: sanitizes operators and punctuation", function()
 end)
 
 test("search.search_roots: ranking, chunking, filters, symlinks, and cache", function()
-  local search = require("mico.search")
-  local util = require("mico.util")
+  local search = require("teia.search")
+  local util = require("teia.util")
   search.clear_cache()
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-search-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-search-" .. util.random_hex()
   local root1, root2, outside = tmp .. "/r1", tmp .. "/r2", tmp .. "/outside"
   assert(core.mkdir(root1 .. "/src"))
   assert(core.mkdir(root1 .. "/.git"))
@@ -2732,15 +2739,15 @@ test("search.search_roots: ranking, chunking, filters, symlinks, and cache", fun
 end)
 
 test("search_knowledge tool: project and bot scopes and confinement", function()
-  local bots = require("mico.bots")
-  local config = require("mico.config")
-  local search = require("mico.search")
-  local tools = require("mico.tools")
-  local util = require("mico.util")
-  require("mico.tools_search")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local search = require("teia.search")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+  require("teia.tools_search")
   search.clear_cache()
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-search-tool-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-search-tool-" .. util.random_hex()
   local proj, outside = tmp .. "/proj", tmp .. "/outside"
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(proj))
@@ -2824,8 +2831,8 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
 end)
 
 test("voice: base64_decode and pick_model priority", function()
-  local voice = require("mico.voice")
-  local util = require("mico.util")
+  local voice = require("teia.voice")
+  local util = require("teia.util")
 
   eq(voice.base64_decode(""), "")
   eq(voice.base64_decode("Zg=="), "f")
@@ -2839,7 +2846,7 @@ test("voice: base64_decode and pick_model priority", function()
   end
   throws("invalid base64", voice.base64_decode, 123)
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-voice-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-voice-" .. util.random_hex()
   local d1, d2 = tmp .. "/d1", tmp .. "/d2"
   assert(core.mkdir(tmp))
   assert(core.mkdir(d1))
@@ -2878,12 +2885,12 @@ test("voice: base64_decode and pick_model priority", function()
 end)
 
 test("prefs: load, save, validation, expansion and voice.list_models", function()
-  local config = require("mico.config")
-  local prefs = require("mico.prefs")
-  local voice = require("mico.voice")
-  local util = require("mico.util")
+  local config = require("teia.config")
+  local prefs = require("teia.prefs")
+  local voice = require("teia.voice")
+  local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-prefs-" .. util.random_hex()
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-prefs-" .. util.random_hex()
   local conf = tmp .. "/conf"
   local mdir = tmp .. "/models"
   local mdir2 = tmp .. "/models2"
@@ -3014,9 +3021,9 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
 end)
 
 test("agent.Session:run step limit asks before continuing", function()
-  local agent = require("mico.agent")
-  local llm = require("mico.llm")
-  local Turn = require("mico.turn")
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local Turn = require("teia.turn")
   local orig_complete = llm.complete
   local calls = 0
   local ok, err = xpcall(function()
@@ -3066,8 +3073,8 @@ test("agent.Session:run step limit asks before continuing", function()
 end)
 
 test("webchat_cli.supported validates profile fields and binary", function()
-  local webchat_cli = require("mico.webchat_cli")
-  local worker = require("mico.worker")
+  local webchat_cli = require("teia.webchat_cli")
+  local worker = require("teia.worker")
   worker.configure("cli-ok", {
     bin = "sh",
     command = function() return { argv = { "sh", "-c", "true" } } end,
@@ -3086,6 +3093,222 @@ test("webchat_cli.supported validates profile fields and binary", function()
   eq(webchat_cli.supported("cli-no-online"), false)
   eq(webchat_cli.supported("cli-missing-bin"), false)
   eq(webchat_cli.supported("no-such-agent"), false)
+end)
+
+test("config.dir falls back to legacy ~/.config/mico when ~/.config/teia is absent", function()
+  local config = require("teia.config")
+  local util = require("teia.util")
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-cfgdir-" .. util.random_hex()
+  local home = tmp .. "/home"
+  local dotcfg = home .. "/.config"
+  assert(core.mkdir(dotcfg))
+  local orig_getenv = os.getenv
+  local fake_env = { HOME = home }
+  os.getenv = function(k) return fake_env[k] end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function()
+    eq(config.dir(), dotcfg .. "/teia")
+    assert(core.mkdir(dotcfg .. "/mico"))
+    eq(config.dir(), dotcfg .. "/mico")
+    assert(core.mkdir(dotcfg .. "/teia"))
+    eq(config.dir(), dotcfg .. "/teia")
+    fake_env.MICO_CONFIG_DIR = tmp .. "/legacy-env"
+    eq(config.dir(), tmp .. "/legacy-env")
+    fake_env.TEIA_CONFIG_DIR = tmp .. "/new-env"
+    eq(config.dir(), tmp .. "/new-env")
+  end, debug.traceback)
+  os.getenv = orig_getenv
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("mcp: protocol, group filtering, tools/call, and security invariants", function()
+  require("teia.tools_fs")
+  require("teia.tools_search")
+  require("teia.tools_code")
+  require("teia.tools_agents")
+  require("teia.tools_models")
+  require("teia.tools_lua")
+  require("teia.tools_user")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local mcp = require("teia.mcp")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-mcp-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  local cfg = tmp .. "/cfg"
+  assert(core.mkdir(proj))
+  assert(core.mkdir(cfg))
+  util.write_file(proj .. "/sample.lua", "local function hello_mcp(x)\n  return x + 1\nend\n-- MCP_UNIQUE_TOKEN_42\n")
+
+  local orig_dir = config.dir
+  local orig_general = config.general
+  config.dir = function() return cfg end
+  config.general = function() return {} end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local sent = {}
+    local srv = mcp.new({
+      cwd = proj,
+      groups = { "orchestration", "search" },
+      write = function(m) sent[#sent + 1] = m end,
+    })
+
+    -- approve() returns false for every kind by default.
+    for _, k in ipairs({ "edit", "memory", "write", "delete", "tool", "cmd", "read", "steps" }) do
+      eq(srv.ctx.approve("Allow?", k), false)
+    end
+    eq(srv.ctx.approve("Allow?"), false)
+
+    -- allow_edits permits ONLY kind == "edit".
+    local srv_edits = mcp.new({ cwd = proj, allow_edits = true, write = function() end })
+    eq(srv_edits.ctx.approve("Edit?", "edit"), true)
+    for _, k in ipairs({ "memory", "write", "delete", "tool", "cmd", "read", "steps" }) do
+      eq(srv_edits.ctx.approve("Allow?", k), false)
+    end
+    eq(srv_edits.ctx.approve("Allow?"), false)
+
+    -- initialize
+    mcp.handle_message(srv, { jsonrpc = "2.0", id = 1, method = "initialize", params = {} })
+    eq(#sent, 1)
+    eq(sent[1].id, 1)
+    eq(sent[1].result.protocolVersion, "2024-11-05")
+    eq(sent[1].result.serverInfo.name, "teia")
+    eq(sent[1].result.serverInfo.version, core.version)
+    assert(type(sent[1].result.capabilities.tools) == "table")
+
+    -- notification without id produces no response
+    mcp.handle_message(srv, { jsonrpc = "2.0", method = "notifications/initialized" })
+    eq(#sent, 1)
+
+    -- ping
+    mcp.handle_message(srv, { jsonrpc = "2.0", id = 2, method = "ping" })
+    eq(#sent, 2)
+    eq(sent[2].id, 2)
+    assert(type(sent[2].result) == "table")
+
+    -- unknown method returns -32601
+    mcp.handle_message(srv, { jsonrpc = "2.0", id = 3, method = "resources/list" })
+    eq(sent[3].error.code, -32601)
+
+    -- tools/list filtering & MCP schema shape
+    mcp.handle_message(srv, { jsonrpc = "2.0", id = 4, method = "tools/list" })
+    local list = sent[4].result.tools
+    local by_name = {}
+    for _, t in ipairs(list) do
+      by_name[t.name] = t
+      assert(type(t.description) == "string" and t.description ~= "")
+      assert(type(t.inputSchema) == "table" and t.inputSchema.type == "object")
+    end
+    assert(by_name.delegate and by_name.list_tasks and by_name.list_models)
+    assert(by_name.outline_file and by_name.search_knowledge and by_name.read_file and by_name.list_dir)
+    eq(by_name.edit_file, nil)
+    eq(by_name.write_file, nil)
+    eq(by_name.run_command, nil)
+    eq(by_name.run_lua, nil)
+    eq(by_name.save_plan, nil)
+    eq(by_name.save_tool, nil)
+
+    -- tools/call on outline_file
+    local _, f1 = mcp.handle_message(srv, {
+      jsonrpc = "2.0", id = 5, method = "tools/call",
+      params = { name = "outline_file", arguments = { path = "sample.lua" } },
+    })
+    if f1 then f1:wait_done() end
+    local r5 = sent[5].result
+    eq(r5.isError, false)
+    assert(r5.content[1].text:find("hello_mcp", 1, true), r5.content[1].text)
+
+    -- tools/call on search_knowledge
+    local _, f2 = mcp.handle_message(srv, {
+      jsonrpc = "2.0", id = 6, method = "tools/call",
+      params = { name = "search_knowledge", arguments = { query = "MCP_UNIQUE_TOKEN_42" } },
+    })
+    if f2 then f2:wait_done() end
+    local r6 = sent[6].result
+    eq(r6.isError, false)
+    assert(r6.content[1].text:find("sample.lua", 1, true), r6.content[1].text)
+
+    -- calling edit_file when code group is disabled is rejected cleanly
+    mcp.handle_message(srv, {
+      jsonrpc = "2.0", id = 7, method = "tools/call",
+      params = { name = "edit_file", arguments = { path = "sample.lua", old_text = "hello_mcp", new_text = "x" } },
+    })
+    assert(sent[7].error or (sent[7].result and sent[7].result.isError == true))
+
+    -- opt-in code group exposes edit_file, write_file, run_command, but edit_file still fails without --allow-edits
+    local code_sent = {}
+    local srv_code = mcp.new({
+      cwd = proj,
+      groups = { "code" },
+      write = function(m) code_sent[#code_sent + 1] = m end,
+    })
+    mcp.handle_message(srv_code, { jsonrpc = "2.0", id = 1, method = "tools/list" })
+    local code_names = {}
+    for _, t in ipairs(code_sent[1].result.tools) do code_names[t.name] = true end
+    assert(code_names.edit_file and code_names.write_file and code_names.run_command)
+    eq(code_names.list_dir, nil)
+    local _, f3 = mcp.handle_message(srv_code, {
+      jsonrpc = "2.0", id = 2, method = "tools/call",
+      params = { name = "edit_file", arguments = { path = "sample.lua", old_text = "hello_mcp", new_text = "x" } },
+    })
+    if f3 then f3:wait_done() end
+    eq(code_sent[2].result.isError, true)
+    assert(code_sent[2].result.content[1].text:find("authorize", 1, true))
+
+    -- bot scope exposes plans group (save_plan, save_sketch) and user tools
+    tools.register({
+      name = "user_demo_tool",
+      description = "demo user tool",
+      user = true,
+      parameters = {},
+      required = {},
+      run = function() return "ok-user" end,
+    })
+    local ws = store.create_workspace("mcp-ws")
+    local bot_id = bots.create(ws, "mcp-bot")
+    local bot = assert(store.bot(bot_id))
+    local bot_sent = {}
+    local srv_bot = mcp.new({
+      bot = bot,
+      write = function(m) bot_sent[#bot_sent + 1] = m end,
+    })
+    mcp.handle_message(srv_bot, { jsonrpc = "2.0", id = 1, method = "tools/list" })
+    local bot_names = {}
+    for _, t in ipairs(bot_sent[1].result.tools) do bot_names[t.name] = true end
+    assert(bot_names.save_plan and bot_names.save_sketch and bot_names.user_demo_tool)
+    eq(bot_names.update_memory, nil)
+    tools.unregister("user_demo_tool")
+
+    -- config.general().mcp.groups fallback when opts.groups is nil
+    config.general = function() return { mcp = { groups = { "search" } } } end
+    local cfg_sent = {}
+    local srv_cfg = mcp.new({ cwd = proj, write = function(m) cfg_sent[#cfg_sent + 1] = m end })
+    mcp.handle_message(srv_cfg, { jsonrpc = "2.0", id = 1, method = "tools/list" })
+    local cfg_names = {}
+    for _, t in ipairs(cfg_sent[1].result.tools) do cfg_names[t.name] = true end
+    assert(cfg_names.list_dir)
+    eq(cfg_names.delegate, nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  config.general = orig_general
+  rm(tmp)
+  if not ok then error(err, 0) end
 end)
 
 print(count .. " tests ok")

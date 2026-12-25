@@ -1,10 +1,10 @@
 /* Child processes: own group, timeouts, output limit and guaranteed termination. */
-#include "mico.h"
+#include "teia.h"
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define PROC_MT "mico.process"
+#define PROC_MT "teia.process"
 
 typedef struct proc proc;
 struct proc {
@@ -18,7 +18,7 @@ struct proc {
   int nhandles, spawned, exited, out_open, err_open, done;
   int64_t code;
   int sig;
-  const char *reason; /* why mico stopped the process, or NULL */
+  const char *reason; /* why teia stopped the process, or NULL */
   uint64_t idle_ms;
   size_t bytes, max_bytes;
   int ref_out, ref_err, ref_exit, ref_ud;
@@ -28,7 +28,7 @@ typedef struct { proc *p; } proc_ud;
 static proc *procs;
 static int nprocs;
 
-int mico_live_procs(void) { return nprocs; }
+int teia_live_procs(void) { return nprocs; }
 
 static void kill_group(proc *p, int sig) {
   if (p->spawned) uv_kill(-p->h.pid, sig);
@@ -47,7 +47,7 @@ static void close_h(void *h) {
 static void finish(proc *p) {
   if (p->done || !p->exited || p->out_open || p->err_open) return;
   p->done = 1;
-  lua_State *L = mico.L;
+  lua_State *L = teia.L;
   lua_rawgeti(L, LUA_REGISTRYINDEX, p->ref_ud);
   ((proc_ud *)lua_touserdata(L, -1))->p = NULL;
   lua_pop(L, 1);
@@ -65,8 +65,8 @@ static void finish(proc *p) {
   close_h(&p->h); close_h(&p->in); close_h(&p->out);
   close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
   nprocs--;
-  mico_call(L, 3);
-  if (mico.stopping && nprocs == 0) uv_stop(&mico.loop);
+  teia_call(L, 3);
+  if (teia.stopping && nprocs == 0) uv_stop(&teia.loop);
 }
 
 static void on_kill_grace(uv_timer_t *t) { kill_group(t->data, SIGKILL); }
@@ -76,10 +76,10 @@ static void terminate(proc *p, int sig, const char *reason) {
   if (!p->reason) p->reason = reason;
   uv_timer_stop(&p->idle);
   kill_group(p, sig);
-  uv_timer_start(&p->timer, on_kill_grace, MICO_KILL_GRACE_MS, 0);
+  uv_timer_start(&p->timer, on_kill_grace, TEIA_KILL_GRACE_MS, 0);
 }
 
-void mico_kill_all(int sig, const char *reason) {
+void teia_kill_all(int sig, const char *reason) {
   for (proc *p = procs; p; p = p->next) terminate(p, sig, reason);
 }
 
@@ -109,7 +109,7 @@ static void on_exit_cb(uv_process_t *h, int64_t code, int sig) {
   uv_timer_stop(&p->idle);
   uv_timer_stop(&p->timer);
   if (p->reason) kill_group(p, SIGKILL); /* leftovers of the group we stopped */
-  uv_timer_start(&p->timer, on_drain, MICO_DRAIN_MS, 0);
+  uv_timer_start(&p->timer, on_drain, TEIA_DRAIN_MS, 0);
   finish(p);
 }
 
@@ -135,9 +135,9 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
   p->bytes += (size_t)n;
   int ref = s == (uv_stream_t *)&p->out ? p->ref_out : p->ref_err;
   if (ref == LUA_NOREF) return;
-  lua_rawgeti(mico.L, LUA_REGISTRYINDEX, ref);
-  lua_pushlstring(mico.L, b->base, (size_t)n);
-  mico_call(mico.L, 1);
+  lua_rawgeti(teia.L, LUA_REGISTRYINDEX, ref);
+  lua_pushlstring(teia.L, b->base, (size_t)n);
+  teia_call(teia.L, 1);
 }
 
 /* Input that stays open (opts.stdin = true): h:write(s). */
@@ -149,7 +149,7 @@ static int l_write(lua_State *L) {
   const char *s = luaL_checklstring(L, 2, &n);
   proc *p = ud->p;
   int ok = p && !p->exited && !uv_is_closing((uv_handle_t *)&p->in)
-    && uv_stream_get_write_queue_size((uv_stream_t *)&p->in) + n <= MICO_MAX_OUTPUT;
+    && uv_stream_get_write_queue_size((uv_stream_t *)&p->in) + n <= TEIA_MAX_OUTPUT;
   wreq *r = ok ? malloc(sizeof *r + n) : NULL;
   if (r) {
     memcpy(r->data, s, n);
@@ -183,7 +183,7 @@ static int fail(lua_State *L, const char *msg) {
   return 2;
 }
 
-/* Inherited environment + opts.env (false removes) + MICO_DEPTH. Anchored on the Lua stack. */
+/* Inherited environment + opts.env (false removes) + TEIA_DEPTH. Anchored on the Lua stack. */
 static char **build_env(lua_State *L) {
   uv_env_item_t *items;
   int n;
@@ -208,8 +208,8 @@ static char **build_env(lua_State *L) {
     }
   }
   lua_pop(L, 1);
-  lua_pushfstring(L, "%d", mico.depth + 1);
-  lua_setfield(L, -2, "MICO_DEPTH");
+  lua_pushfstring(L, "%d", teia.depth + 1);
+  lua_setfield(L, -2, "TEIA_DEPTH");
   n = 0;
   for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) n++;
   char **env = lua_newuserdata(L, sizeof(char *) * (size_t)(n + 1));
@@ -224,13 +224,13 @@ static char **build_env(lua_State *L) {
   return env;
 }
 
-int mico_process(lua_State *L) {
+int teia_process(lua_State *L) {
   luaL_checktype(L, 1, LUA_TTABLE);
   lua_settop(L, 1);
   luaL_checkstack(L, 20, NULL);
-  if (mico.stopping) return fail(L, "mico is shutting down");
-  if (mico.depth >= MICO_MAX_DEPTH) return fail(L, "maximum delegation depth reached");
-  if (nprocs >= MICO_MAX_PROCS) return fail(L, "concurrent process limit reached");
+  if (teia.stopping) return fail(L, "teia is shutting down");
+  if (teia.depth >= TEIA_MAX_DEPTH) return fail(L, "maximum delegation depth reached");
+  if (nprocs >= TEIA_MAX_PROCS) return fail(L, "concurrent process limit reached");
 
   lua_getfield(L, 1, "argv");
   luaL_argcheck(L, lua_istable(L, -1), 1, "argv must be a list");
@@ -273,11 +273,11 @@ int mico_process(lua_State *L) {
     if (!p->input) { free(p); return fail(L, "out of memory"); }
     memcpy(p->input, input, inlen);
   }
-  uv_pipe_init(&mico.loop, &p->in, 0);
-  uv_pipe_init(&mico.loop, &p->out, 0);
-  uv_pipe_init(&mico.loop, &p->err, 0);
-  uv_timer_init(&mico.loop, &p->timer);
-  uv_timer_init(&mico.loop, &p->idle);
+  uv_pipe_init(&teia.loop, &p->in, 0);
+  uv_pipe_init(&teia.loop, &p->out, 0);
+  uv_pipe_init(&teia.loop, &p->err, 0);
+  uv_timer_init(&teia.loop, &p->timer);
+  uv_timer_init(&teia.loop, &p->idle);
   p->h.data = p->in.data = p->out.data = p->err.data = p->timer.data = p->idle.data = p->wr.data = p;
   p->nhandles = 6;
 
@@ -296,7 +296,7 @@ int mico_process(lua_State *L) {
   o.stdio_count = 3;
   o.exit_cb = on_exit_cb;
   o.flags = UV_PROCESS_DETACHED; /* setsid: lets us stop the whole tree */
-  int rc = uv_spawn(&mico.loop, &p->h, &o);
+  int rc = uv_spawn(&teia.loop, &p->h, &o);
   if (rc) {
     close_h(&p->h); close_h(&p->in); close_h(&p->out);
     close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
@@ -314,7 +314,7 @@ int mico_process(lua_State *L) {
   p->ref_err = opt_fn(L, "on_stderr");
   p->ref_exit = opt_fn(L, "on_exit");
   lua_Number max = opt_num(L, "max_output");
-  p->max_bytes = max > 0 && max < MICO_MAX_OUTPUT ? (size_t)max : MICO_MAX_OUTPUT;
+  p->max_bytes = max > 0 && max < TEIA_MAX_OUTPUT ? (size_t)max : TEIA_MAX_OUTPUT;
   uint64_t timeout = (uint64_t)opt_num(L, "timeout_ms");
   p->idle_ms = (uint64_t)opt_num(L, "idle_ms");
   if (timeout) uv_timer_start(&p->timer, on_timeout, timeout, 0);
@@ -349,7 +349,7 @@ static int l_pid(lua_State *L) {
   return 1;
 }
 
-void mico_process_init(lua_State *L) {
+void teia_process_init(lua_State *L) {
   luaL_newmetatable(L, PROC_MT);
   lua_pushvalue(L, -1);
   lua_setfield(L, -2, "__index");

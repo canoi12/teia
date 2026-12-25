@@ -1,10 +1,10 @@
 /* JSON <-> Lua on top of yyjson. */
-#include "mico.h"
+#include "teia.h"
 #include <math.h>
 #include <stdlib.h>
 #include <yyjson.h>
 
-#define ARRAY_MT "mico.json.array"
+#define ARRAY_MT "teia.json.array"
 #define MAX_NEST 128
 static char null_key;
 
@@ -161,7 +161,7 @@ static int l_array(lua_State *L) {
   return 1;
 }
 
-void mico_json_init(lua_State *L) {
+void teia_json_init(lua_State *L) {
   luaL_newmetatable(L, ARRAY_MT);
   lua_pop(L, 1);
   lua_pushcfunction(L, l_encode); lua_setfield(L, -2, "json_encode");
