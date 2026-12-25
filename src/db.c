@@ -44,6 +44,7 @@ static int l_query(lua_State *L) {
   sqlite3_stmt *st;
   if (sqlite3_prepare_v2(h, sql, (int)len, &st, NULL) != SQLITE_OK)
     return luaL_error(L, "sqlite: %s", sqlite3_errmsg(h));
+  if (!st) { lua_newtable(L); return 1; }
   if (sqlite3_bind_parameter_count(st) != nargs) {
     sqlite3_finalize(st);
     return luaL_error(L, "sqlite: wrong number of parameters");

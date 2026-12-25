@@ -92,8 +92,11 @@ static const char *lockdown(void) {
   limit(RLIMIT_AS, TEIA_SANDBOX_MEM);
 #endif
 #if defined(__linux__) && defined(ARCH_OK)
-  if (syscall(__NR_close_range, 3u, ~0u, 0u))
-    for (int fd = 3; fd < 1024; fd++) close(fd);
+  if (syscall(__NR_close_range, 3u, ~0u, 0u)) {
+    long maxfd = sysconf(_SC_OPEN_MAX);
+    if (maxfd <= 0 || maxfd > 65536) maxfd = 65536;
+    for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+  }
   return lock_syscalls();
 #else
   return "unsupported system or architecture";
@@ -111,17 +114,25 @@ static int l_read_line(lua_State *L) { /* without the \n; nil at the end */
   static size_t pos, len;
   luaL_Buffer b;
   luaL_buffinit(L, &b);
+  int has_bytes = 0;
   for (;;) {
     if (pos == len) {
       ssize_t n = read(0, buf, sizeof buf);
       if (n < 0 && errno == EINTR) continue;
-      if (n <= 0) return 0;
+      if (n <= 0) {
+        if (!has_bytes) return 0;
+        luaL_pushresult(&b);
+        return 1;
+      }
       pos = 0;
       len = (size_t)n;
     }
     char *nl = memchr(buf + pos, '\n', len - pos);
     size_t n = nl ? (size_t)(nl - buf) - pos : len - pos;
-    luaL_addlstring(&b, buf + pos, n);
+    if (n) {
+      luaL_addlstring(&b, buf + pos, n);
+      has_bytes = 1;
+    }
     pos += n;
     if (nl) { pos++; luaL_pushresult(&b); return 1; }
   }
@@ -178,7 +189,7 @@ static void *capped_alloc(void *ud, void *p, size_t old, size_t n) {
     used -= old;
     return NULL;
   }
-  if (used - old + n > TEIA_SANDBOX_MEM) return NULL;
+  if (n > TEIA_SANDBOX_MEM || (used - old) > TEIA_SANDBOX_MEM - n) return NULL;
   void *q = realloc(p, n);
   if (q) used = used - old + n;
   return q;
@@ -192,7 +203,7 @@ int teia_sandbox_main(void) {
   lua_State *L = new_state();
   if (!L) return 70;
   luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF); /* no machine code generation */
-  if (lua_cpcall(L, (lua_CFunction)(void *)run, NULL)) {
+  if (lua_cpcall(L, run, NULL)) {
     const char *e = lua_tostring(L, -1);
     if (!e) e = "unknown error";
     if (write(2, e, strlen(e)) < 0) _exit(70);

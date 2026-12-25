@@ -82,10 +82,22 @@ function usePoll(path, ms, initial) {
       } catch (e) {
         if (!stopped) setProblem(e.message);
       }
-      if (!stopped) timer = setTimeout(poll, ms);
+      if (!stopped && !document.hidden) {
+        clearTimeout(timer);
+        timer = setTimeout(poll, ms);
+      }
     };
+    const onVis = () => {
+      clearTimeout(timer);
+      if (!document.hidden && !stopped) poll();
+    };
+    document.addEventListener("visibilitychange", onVis);
     poll();
-    return () => { stopped = true; clearTimeout(timer); };
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
   return [data, problem, setData];
 }

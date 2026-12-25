@@ -9,7 +9,7 @@ local util = require("teia.util")
 local worker = require("teia.worker")
 
 local M = {}
-local MAX_SPAWNS, MAX_REQUESTS, MAX_PRINT, MAX_TEXT = 32, 20000, 24000, 1024 * 1024
+local MAX_SPAWNS, MAX_REQUESTS, MAX_PRINTS, MAX_PRINT, MAX_TEXT = 32, 20000, 500, 24000, 1024 * 1024
 local TIMEOUT = 3600
 
 local function str(v, name, optional)
@@ -23,7 +23,7 @@ function M.run(job, ctx)
   if type(job) == "string" then job = { code = job } end
   local limit = job.timeout or TIMEOUT
   local done = future.new()
-  local out, out_size, spawned, requests = {}, 0, 0, 0
+  local out, out_size, spawned, requests, prints = {}, 0, 0, 0, 0
   local workers, proc, closed = {}, nil, false
   local stderr = ""
 
@@ -105,6 +105,8 @@ function M.run(job, ctx)
     local msg = core.json_decode(line)
     if type(msg) ~= "table" then return finish({ error = "the isolated process sent an invalid message" }) end
     if msg.m == "print" then
+      prints = prints + 1
+      if prints > MAX_PRINTS then return finish({ error = "the script printed too many times" }) end
       local s = tostring(msg.text)
       if out_size <= MAX_PRINT then out[#out + 1] = (util.cut(s, MAX_PRINT - out_size)) end
       out_size = out_size + #s + 1
@@ -117,7 +119,8 @@ function M.run(job, ctx)
     if requests > MAX_REQUESTS then return finish({ error = "the script made too many requests" }) end
     if type(msg.id) ~= "number" then return end
     if msg.m == "timer" then
-      return core.timer(math.min(tonumber(msg.ms) or 0, TIMEOUT * 1000), function() reply({ id = msg.id }) end)
+      local ms = math.max(0, math.min(tonumber(msg.ms) or 0, TIMEOUT * 1000))
+      return core.timer(ms, function() reply({ id = msg.id }) end)
     end
     local fn = methods[msg.m]
     if not fn then return reply({ id = msg.id, error = "unknown request" }) end

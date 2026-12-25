@@ -29,9 +29,7 @@ function M.write_avatar(bot, data_url)
   end
   assert(core.mkdir(bots.dir(bot)))
   local base = bots.dir(bot)
-  for _, e in ipairs(core.scandir(base) or {}) do
-    if e.name == "avatar.data" and e.type == "link" then error("avatar.data is a link", 0) end
-  end
+  if util.is_link(base, "avatar.data") then error("avatar.data is a link", 0) end
   util.write_file(base .. "/avatar.data", data_url)
 end
 
@@ -116,9 +114,9 @@ local function validate_sketch(slug, data)
   return { version = 1, title = title, elements = core.json_array(clean) }, title
 end
 
-function M.sketches(bot)
+function M.sketches(bot, files_list)
   local out = {}
-  for _, f in ipairs(bots.files(bot)) do
+  for _, f in ipairs(files_list or bots.files(bot)) do
     local slug = f.path:match("^docs/sketches/([%w_-]+)%.sketch%.json$")
     if slug and #slug <= 60 then
       local full = bots.dir(bot) .. "/" .. f.path
@@ -214,9 +212,9 @@ function M.widget_title(html, fallback_slug)
   return fb ~= "" and fb or "widget"
 end
 
-function M.widgets(bot)
+function M.widgets(bot, files_list)
   local out = {}
-  for _, f in ipairs(bots.files(bot)) do
+  for _, f in ipairs(files_list or bots.files(bot)) do
     local slug = f.path:match("^docs/widgets/([%w_-]+)%.html$")
     if slug and #slug <= 60 then
       local full = bots.dir(bot) .. "/" .. f.path

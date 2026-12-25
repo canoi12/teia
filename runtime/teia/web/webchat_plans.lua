@@ -35,14 +35,6 @@ return function(deps)
     return target, is_acp
   end
 
-  local function fence_for(s)
-    local max_run = 2
-    for ticks in tostring(s or ""):gmatch("(`+)") do
-      if #ticks > max_run then max_run = #ticks end
-    end
-    return string.rep("`", max_run + 1)
-  end
-
   function P.list_plans(bot_id)
     return { plans = core.json_array(bots.plans(bot(bot_id))) }
   end
@@ -107,7 +99,7 @@ return function(deps)
       parts[#parts + 1] = "Target section heading: " .. b.section
     end
     if b.selection and b.selection:match("%S") then
-      local sf = fence_for(b.selection)
+      local sf = util.fence_for(b.selection)
       parts[#parts + 1] = "Selected excerpt to revise:"
       parts[#parts + 1] = sf .. "markdown"
       parts[#parts + 1] = b.selection
@@ -121,7 +113,7 @@ return function(deps)
     parts[#parts + 1] = "- Save the complete updated Markdown plan to " .. target .. "."
     parts[#parts + 1] = "- Reply with a brief summary of what changed."
     parts[#parts + 1] = ""
-    local pf = fence_for(plan.text)
+    local pf = util.fence_for(plan.text)
     parts[#parts + 1] = "Current full plan Markdown:"
     parts[#parts + 1] = pf .. "markdown"
     parts[#parts + 1] = plan.text
@@ -173,7 +165,7 @@ return function(deps)
       parts[#parts + 1] = b.notes
       parts[#parts + 1] = ""
     end
-    local pf = fence_for(p.text)
+    local pf = util.fence_for(p.text)
     parts[#parts + 1] = "Plan Markdown:"
     parts[#parts + 1] = pf .. "markdown"
     parts[#parts + 1] = p.text

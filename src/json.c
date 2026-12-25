@@ -10,11 +10,8 @@ static char null_key;
 
 static void push_null(lua_State *L) { lua_pushlightuserdata(L, &null_key); }
 
-static void push_val(lua_State *L, yyjson_val *v, int depth) {
-  if (depth > MAX_NEST || !lua_checkstack(L, 6)) {
-    lua_pushnil(L); /* the caller already rejected documents that are too deep */
-    return;
-  }
+static int push_val(lua_State *L, yyjson_val *v, int depth) {
+  if (depth > MAX_NEST || !lua_checkstack(L, 6)) return 0;
   switch (yyjson_get_type(v)) {
     case YYJSON_TYPE_BOOL: lua_pushboolean(L, yyjson_get_bool(v)); break;
     case YYJSON_TYPE_NUM: lua_pushnumber(L, yyjson_get_num(v)); break;
@@ -24,7 +21,10 @@ static void push_val(lua_State *L, yyjson_val *v, int depth) {
       lua_createtable(L, (int)yyjson_arr_size(v), 0);
       luaL_getmetatable(L, ARRAY_MT);
       lua_setmetatable(L, -2);
-      yyjson_arr_foreach(v, i, n, x) { push_val(L, x, depth + 1); lua_rawseti(L, -2, (int)i + 1); }
+      yyjson_arr_foreach(v, i, n, x) {
+        if (!push_val(L, x, depth + 1)) { lua_pop(L, 1); return 0; }
+        lua_rawseti(L, -2, (int)i + 1);
+      }
       break;
     }
     case YYJSON_TYPE_OBJ: {
@@ -32,21 +32,14 @@ static void push_val(lua_State *L, yyjson_val *v, int depth) {
       lua_createtable(L, 0, (int)yyjson_obj_size(v));
       yyjson_obj_foreach(v, i, n, k, x) {
         lua_pushlstring(L, yyjson_get_str(k), yyjson_get_len(k));
-        push_val(L, x, depth + 1);
+        if (!push_val(L, x, depth + 1)) { lua_pop(L, 2); return 0; }
         lua_rawset(L, -3);
       }
       break;
     }
     default: push_null(L);
   }
-}
-
-static int nesting(yyjson_val *v, int d) {
-  if (d > MAX_NEST) return d;
-  int m = d; size_t i, n; yyjson_val *k, *x;
-  if (yyjson_is_arr(v)) yyjson_arr_foreach(v, i, n, x) { int c = nesting(x, d + 1); if (c > m) m = c; }
-  if (yyjson_is_obj(v)) yyjson_obj_foreach(v, i, n, k, x) { int c = nesting(x, d + 1); if (c > m) m = c; }
-  return m;
+  return 1;
 }
 
 static int l_decode(lua_State *L) {
@@ -59,14 +52,13 @@ static int l_decode(lua_State *L) {
     lua_pushfstring(L, "invalid JSON at position %d: %s", (int)e.pos, e.msg);
     return 2;
   }
-  if (nesting(yyjson_doc_get_root(doc), 0) > MAX_NEST) {
-    yyjson_doc_free(doc);
+  int ok = push_val(L, yyjson_doc_get_root(doc), 0);
+  yyjson_doc_free(doc);
+  if (!ok) {
     lua_pushnil(L);
-    lua_pushliteral(L, "JSON nested too deeply");
+    lua_pushliteral(L, "json nested too deeply");
     return 2;
   }
-  push_val(L, yyjson_doc_get_root(doc), 0);
-  yyjson_doc_free(doc);
   return 1;
 }
 
@@ -132,6 +124,7 @@ static int l_encode(lua_State *L) {
   luaL_checkany(L, 1);
   const char *err = NULL;
   yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+  if (!d) return luaL_error(L, "out of memory");
   yyjson_mut_val *v = to_val(L, 1, d, 0, &err);
   size_t len = 0;
   char *out = NULL;

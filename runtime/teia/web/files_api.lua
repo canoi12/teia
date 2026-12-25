@@ -18,13 +18,6 @@ local function inside(path, root)
   return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
 end
 
-local function is_link(dir, name)
-  for _, e in ipairs(core.scandir(dir) or {}) do
-    if e.name == name then return e.type == "link" end
-  end
-  return false
-end
-
 local function parse_id(id)
   if type(id) == "string" then
     if not id:match("^%d+$") then refuse(400, "invalid id") end
@@ -95,7 +88,7 @@ local function resolve_under(root, rel, for_write)
     local next_path = join(cur, seg)
     if for_write then
       if not missing then
-        if is_link(cur, seg) then refuse(403, "cannot write through a symlink") end
+        if util.is_link(cur, seg) then refuse(403, "cannot write through a symlink") end
         local real = core.realpath(next_path)
         if real then
           if real ~= next_path or not inside(real, root) then refuse(403, "cannot write through a symlink") end
@@ -214,7 +207,7 @@ function M.write(scope, id, cwd, rel, text)
   if not real_parent or real_parent ~= parent or not inside(real_parent, root) then
     refuse(403, "cannot write through a symlink")
   end
-  if is_link(parent, name) or is_link(parent, name .. ".tmp") then
+  if util.is_link(parent, name) or util.is_link(parent, name .. ".tmp") then
     refuse(403, "cannot write through a symlink")
   end
   local st = core.stat(full)

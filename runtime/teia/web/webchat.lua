@@ -119,11 +119,14 @@ end
 
 local function short(json) return util.oneline(text_of(json), 80) end
 local function title(id) return short(store.first_message(id)) end
-local function artifact_of_chat(id)
-  local line = text_of(store.first_message(id)):match("^[^\r\n]+") or ""
+local function first_info(first_json)
+  local text = text_of(first_json)
+  local t = util.oneline(text, 80)
+  local line = text:match("^[^\r\n]+") or ""
   local kind, art_title, slug = line:match("^(Widget) `(.-)` %(([%w_-]+)%)")
   if not kind then kind, art_title, slug = line:match("^(Sketch) `(.-)` %(([%w_-]+)%)") end
-  if kind then return { kind = kind:lower(), slug = slug, title = util.utf8(art_title) } end
+  local art = kind and { kind = kind:lower(), slug = slug, title = util.utf8(art_title) } or nil
+  return t, art
 end
 
 -- "waiting" (for an approval), "busy" or nil.
@@ -156,9 +159,9 @@ local function project_cwds(project_path)
   return out
 end
 
-local function project_id_for_cwd(cwd)
+local function project_id_for_cwd(cwd, proj_list)
   if not cwd then return nil end
-  for _, p in ipairs(store.projects()) do
+  for _, p in ipairs(proj_list or store.projects()) do
     if p.path == cwd then return p.id end
     for _, wt in ipairs((changes.worktrees_cached(p.path))) do
       if wt.path == cwd then return p.id end
@@ -190,7 +193,8 @@ function M.home()
     local a = activity(t)
     if a then
       local c = chat(id)
-      active[#active + 1] = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, title = title(id), activity = a, artifact = artifact_of_chat(id) }
+      local t_title, t_art = first_info(store.first_message(id))
+      active[#active + 1] = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, title = t_title, activity = a, artifact = t_art }
     end
   end
   for i, p in ipairs(store.projects()) do
@@ -210,14 +214,15 @@ function M.home()
   for _, b in ipairs(store.bots()) do
     links[b.id] = core.json_array()
     bot_rows[b.id] = b
+    local flist = bots.files(b)
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, color = b.color,
       avatar = b.avatar, style = b.style,
       avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
       projects = links[b.id],
-      plans = core.json_array(bots.plans(b)),
-      sketches = core.json_array(bot_assets.sketches(b)),
-      widgets = core.json_array(bot_assets.widgets(b)),
+      plans = core.json_array(bots.plans(b, flist)),
+      sketches = core.json_array(bot_assets.sketches(b, flist)),
+      widgets = core.json_array(bot_assets.widgets(b, flist)),
       has_soul = has_doc(b, "soul"),
       has_memory = has_doc(b, "memory"),
     })
@@ -434,7 +439,8 @@ function M.layout(workspace_id)
       if c then
         out[row.key] = item
         if item.open then
-          chats[id] = { project = chat_project(c), bot = c.bot, title = title(c.id), cwd = c.cwd and util.utf8(c.cwd) or nil, artifact = artifact_of_chat(c.id) }
+          local c_title, c_art = first_info(store.first_message(c.id))
+          chats[id] = { project = chat_project(c), bot = c.bot, title = c_title, cwd = c.cwd and util.utf8(c.cwd) or nil, artifact = c_art }
         end
       end
     elseif p_bot and p_slug then
@@ -464,9 +470,9 @@ function M.layout(workspace_id)
         local sid = tostring(c.id)
         local key = "chat:" .. sid
         if not chats[sid] and not (out[key] and out[key].open == false) then
-          local art = artifact_of_chat(c.id)
+          local c_title, art = first_info(c.first)
           if art then
-            chats[sid] = { bot = b.id, title = title(c.id), cwd = c.cwd and util.utf8(c.cwd) or nil, artifact = art }
+            chats[sid] = { bot = b.id, title = c_title, cwd = c.cwd and util.utf8(c.cwd) or nil, artifact = art }
           end
         end
       end

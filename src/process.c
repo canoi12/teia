@@ -15,7 +15,7 @@ struct proc {
   uv_write_t wr;
   char *input;
   proc *prev, *next;
-  int nhandles, spawned, exited, out_open, err_open, done;
+  int nhandles, spawned, exited, out_open, err_open, done, has_in;
   int64_t code;
   int sig;
   const char *reason; /* why teia stopped the process, or NULL */
@@ -142,13 +142,19 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
 
 /* Input that stays open (opts.stdin = true): h:write(s). */
 typedef struct { uv_write_t w; char data[]; } wreq;
+static int fail(lua_State *L, const char *msg) {
+  lua_pushnil(L);
+  lua_pushstring(L, msg);
+  return 2;
+}
 static void on_wrote(uv_write_t *w, int status) { free(w->data); }
 static int l_write(lua_State *L) {
   proc_ud *ud = luaL_checkudata(L, 1, PROC_MT);
   size_t n;
   const char *s = luaL_checklstring(L, 2, &n);
   proc *p = ud->p;
-  int ok = p && !p->exited && !uv_is_closing((uv_handle_t *)&p->in)
+  if (!p || !p->has_in) return fail(L, "stdin is closed");
+  int ok = !p->exited && !uv_is_closing((uv_handle_t *)&p->in)
     && uv_stream_get_write_queue_size((uv_stream_t *)&p->in) + n <= TEIA_MAX_OUTPUT;
   wreq *r = ok ? malloc(sizeof *r + n) : NULL;
   if (r) {
@@ -169,6 +175,7 @@ static void on_written(uv_write_t *w, int status) {
 static int opt_fn(lua_State *L, const char *k) {
   lua_getfield(L, 1, k);
   if (lua_isnil(L, -1)) { lua_pop(L, 1); return LUA_NOREF; }
+  luaL_checktype(L, -1, LUA_TFUNCTION);
   return luaL_ref(L, LUA_REGISTRYINDEX);
 }
 static lua_Number opt_num(lua_State *L, const char *k) {
@@ -177,10 +184,9 @@ static lua_Number opt_num(lua_State *L, const char *k) {
   lua_pop(L, 1);
   return v > 0 ? v : 0;
 }
-static int fail(lua_State *L, const char *msg) {
-  lua_pushnil(L);
-  lua_pushstring(L, msg);
-  return 2;
+static uint64_t clamp_ms(lua_Number ms) {
+  if (!(ms > 0)) return 0;
+  return ms >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)ms;
 }
 
 /* Inherited environment + opts.env (false removes) + TEIA_DEPTH. Anchored on the Lua stack. */
@@ -260,6 +266,11 @@ int teia_process(lua_State *L) {
   }
   lua_getfield(L, 1, "on_exit");
   luaL_checktype(L, -1, LUA_TFUNCTION);
+  for (const char *const *k = (const char *const[]){"on_stdout", "on_stderr", NULL}; *k; k++) {
+    lua_getfield(L, 1, *k);
+    if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TFUNCTION);
+    lua_pop(L, 1);
+  }
   size_t inlen = 0;
   lua_getfield(L, 1, "stdin");
   const char *input = lua_tolstring(L, -1, &inlen);
@@ -305,6 +316,7 @@ int teia_process(lua_State *L) {
     return 2;
   }
   p->spawned = p->out_open = p->err_open = 1;
+  p->has_in = input != NULL || keep_in;
   p->next = procs;
   if (procs) procs->prev = p;
   procs = p;
@@ -315,8 +327,8 @@ int teia_process(lua_State *L) {
   p->ref_exit = opt_fn(L, "on_exit");
   lua_Number max = opt_num(L, "max_output");
   p->max_bytes = max > 0 && max < TEIA_MAX_OUTPUT ? (size_t)max : TEIA_MAX_OUTPUT;
-  uint64_t timeout = (uint64_t)opt_num(L, "timeout_ms");
-  p->idle_ms = (uint64_t)opt_num(L, "idle_ms");
+  uint64_t timeout = clamp_ms(opt_num(L, "timeout_ms"));
+  p->idle_ms = clamp_ms(opt_num(L, "idle_ms"));
   if (timeout) uv_timer_start(&p->timer, on_timeout, timeout, 0);
   if (p->idle_ms) uv_timer_start(&p->idle, on_idle, p->idle_ms, 0);
   uv_read_start((uv_stream_t *)&p->out, on_alloc, on_read);

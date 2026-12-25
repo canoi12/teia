@@ -37,6 +37,21 @@ function M.oneline(s, n)
   return was_cut and c .. "..." or c
 end
 
+function M.fence_for(s)
+  local max_run = 2
+  for ticks in tostring(s or ""):gmatch("(`+)") do
+    if #ticks > max_run then max_run = #ticks end
+  end
+  return string.rep("`", max_run + 1)
+end
+
+function M.is_link(dir, name)
+  for _, e in ipairs(core.scandir(dir) or {}) do
+    if e.name == name then return e.type == "link" end
+  end
+  return false
+end
+
 -- Joins chunks and delivers complete lines.
 function M.line_splitter(fn)
   local parts = {}

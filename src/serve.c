@@ -100,6 +100,11 @@ static int l_serve(lua_State *L) {
   luaL_checktype(L, 2, LUA_TFUNCTION);
   if (port < 0 || port > 65535) return luaL_error(L, "invalid port");
   if (serving) return luaL_error(L, "already serving");
+  if (uv_is_closing((uv_handle_t *)&server)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "server is closing");
+    return 2;
+  }
   struct sockaddr_in addr;
   struct sockaddr_storage got;
   int size = sizeof got;

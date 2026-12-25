@@ -101,14 +101,6 @@ local function starter_html(title)
 ]]):format(safe, safe)
 end
 
-local function fence_for(s)
-  local max_run = 2
-  for ticks in tostring(s or ""):gmatch("(`+)") do
-    if #ticks > max_run then max_run = #ticks end
-  end
-  return string.rep("`", max_run + 1)
-end
-
 function M.new(deps)
   local bot, refuse, send = deps.bot, deps.refuse, deps.send
   local W = {}
@@ -175,7 +167,7 @@ function M.new(deps)
     local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
     local me_path = "@me/docs/widgets/" .. slug .. ".html"
     local real_path = bot_dir .. "/docs/widgets/" .. slug .. ".html"
-    local fence = fence_for(w.html)
+    local fence = util.fence_for(w.html)
     local parts = {
       ("Widget `%s` (%s) at `%s` (file path: `%s`):"):format(w.title, slug, me_path, real_path),
       "",

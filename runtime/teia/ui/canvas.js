@@ -477,15 +477,17 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, plans 
   const [wire, setWire] = useState(null); // a connection being dragged: { from, x, y, over }
   latest.current = { nodes, camera, act };
   useEffect(() => {
+    const el = view.current;
+    if (!el) return;
     // Not a passive listener: the wheel zooms the canvas instead of scrolling the page. Text scrolls.
     const wheel = e => {
       if (!e.ctrlKey && e.target.closest(".log, textarea, .popover, .plan-body, .plan-popover, .selection-pill, .revise-pill")) return;
       e.preventDefault();
-      const r = view.current.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
     };
-    view.current.addEventListener("wheel", wheel, { passive: false });
-    return () => view.current && view.current.removeEventListener("wheel", wheel);
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
   }, []);
 
   const connect = (e, key) => {

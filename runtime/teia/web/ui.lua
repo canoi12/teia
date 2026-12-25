@@ -90,11 +90,11 @@ local function state()
       CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
     FROM tasks ORDER BY id DESC LIMIT ?]],
     MAX_SUMMARY, MAX_TASKS)
-  local tasks = core.json_array()
+  local tasks, proj_list = core.json_array(), store.projects()
   local now = core.now()
   for i = #rows, 1, -1 do
     local t, w = clean(rows[i]), worker.live[rows[i].id]
-    if not t.project and t.owner_cwd then t.project = webchat.project_for_cwd(t.owner_cwd) end
+    if not t.project and t.owner_cwd then t.project = webchat.project_for_cwd(t.owner_cwd, proj_list) end
     t.owner_cwd = nil
     local limit = worker.QUIET
     if w then limit = w.opts.quiet end

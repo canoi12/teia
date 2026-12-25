@@ -80,7 +80,8 @@ static int l_timer(lua_State *L) { /* core.timer(ms, fn) */
   r->t.data = r;
   lua_settop(L, 2);
   r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-  uv_timer_start(&r->t, on_timer, ms > 0 ? (uint64_t)ms : 0, 0);
+  uint64_t delay = !(ms > 0) ? 0 : ms >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)ms;
+  uv_timer_start(&r->t, on_timer, delay, 0);
   return 0;
 }
 
@@ -108,6 +109,7 @@ static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
   char p[4096];
   size_t n;
   const char *s = luaL_checklstring(L, 1, &n);
+  if (!n) return luaL_error(L, "empty path");
   if (n >= sizeof p) return luaL_error(L, "path too long");
   memcpy(p, s, n + 1);
   for (char *c = p + 1;; c++) {

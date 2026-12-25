@@ -16,13 +16,6 @@ end
 
 local function join(dir, name) return dir == "/" and ("/" .. name) or (dir .. "/" .. name) end
 
-local function is_link(dir, name)
-  for _, e in ipairs(core.scandir(dir) or {}) do
-    if e.name == name then return e.type == "link" end
-  end
-  return false
-end
-
 local function check_no_symlinks(cur, ctx)
   local roots = {}
   if ctx.roots then
@@ -44,7 +37,7 @@ local function check_no_symlinks(cur, ctx)
     if not pn or pd == "" then break end
     if pn ~= "." and pn ~= ".." then
       local pdr = core.realpath(pd)
-      if pdr and is_link(pdr, pn) then error("cannot write through a symlink", 0) end
+      if pdr and util.is_link(pdr, pn) then error("cannot write through a symlink", 0) end
     end
     p = pd
   end
@@ -69,7 +62,7 @@ local function resolve_write_target(path, ctx)
 
   check_no_symlinks(cur, ctx)
   local base_real = files.resolve(cur, ctx, "Write")
-  if #missing == 0 and is_link(base_real, name) then error("cannot write through a symlink", 0) end
+  if #missing == 0 and util.is_link(base_real, name) then error("cannot write through a symlink", 0) end
 
   local full = base_real
   for i = #missing, 1, -1 do full = join(full, missing[i]) end
@@ -188,7 +181,7 @@ tools.register({
 
     local parent, name = full:match("^(.*)/([^/]+)$")
     if #missing > 0 and parent and parent ~= "" then assert(core.mkdir(parent)) end
-    if parent and is_link(parent, name) then error("cannot write through a symlink", 0) end
+    if parent and util.is_link(parent, name) then error("cannot write through a symlink", 0) end
     util.write_file(full, a.content)
     return ("%s %s (%d bytes)"):format(exists and "overwrote" or "created", a.path, #a.content)
   end,

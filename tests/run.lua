@@ -1329,6 +1329,18 @@ test("bots: ensure_default_skills and acp_context", function()
     assert(os.execute(("ln -s %q %q"):format(outside, bots.dir(bot2) .. "/skills")))
     throws("is a link", bots.ensure_default_skills, bot2)
     eq(core.stat(outside .. "/bot-memory"), nil)
+
+    -- Symlink protection: refuse writing soul.md, memory.md, or history/YYYY-MM.md through symlinks.
+    local outside_file = outside .. "/target.md"
+    util.write_file(outside_file, "KEEP_ME")
+    assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/soul.md")))
+    assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/memory.md")))
+    assert(core.mkdir(bots.dir(bot2) .. "/history"))
+    assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/history/2026-01.md")))
+    throws("is a link", bots.write, bot2, "soul", "OVERWRITE")
+    throws("is a link", bots.write, bot2, "memory", "OVERWRITE")
+    throws("is a link", bots.save_doc, bot2, "history/2026-01.md", "OVERWRITE")
+    eq(util.read_file(outside_file, 1024), "KEEP_ME")
   end, debug.traceback)
 
   config.dir = orig_dir

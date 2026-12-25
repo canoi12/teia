@@ -24,16 +24,9 @@ local function check_tool_name(name)
   return name
 end
 
-local function is_link(dir, name)
-  for _, e in ipairs(core.scandir(dir) or {}) do
-    if e.name == name then return e.type == "link" end
-  end
-  return false
-end
-
 local function confine_tools_root()
   local conf = config.dir()
-  if is_link(conf, "tools") then return nil, "tools directory is a link" end
+  if util.is_link(conf, "tools") then return nil, "tools directory is a link" end
   local base_real = core.realpath(root())
   if not base_real then return nil, nil end
   local conf_real = core.realpath(conf)
@@ -47,7 +40,7 @@ local function confine_tool_dir(name)
   local base_real, err = confine_tools_root()
   if err then error(err, 0) end
   if not base_real then error("tool not found: " .. name, 0) end
-  if is_link(base_real, name) then error("tool path is a link", 0) end
+  if util.is_link(base_real, name) then error("tool path is a link", 0) end
   local dir = base_real .. "/" .. name
   local st = core.stat(dir)
   if not st then error("tool not found: " .. name, 0) end
@@ -57,7 +50,7 @@ local function confine_tool_dir(name)
 end
 
 local function read_plain(dir_real, fname)
-  if is_link(dir_real, fname) then error("tool file is a link: " .. fname, 0) end
+  if util.is_link(dir_real, fname) then error("tool file is a link: " .. fname, 0) end
   local full = dir_real .. "/" .. fname
   local st = core.stat(full)
   if not st then return nil end
@@ -242,7 +235,7 @@ function M.remove(name)
   check_tool_name(name)
   local dir_real = confine_tool_dir(name)
   for _, f in ipairs({ "tool.json", "run.lua", "test.lua" }) do
-    if is_link(dir_real, f) then error("tool file is a link: " .. f, 0) end
+    if util.is_link(dir_real, f) then error("tool file is a link: " .. f, 0) end
     local full = dir_real .. "/" .. f
     if core.stat(full) then
       local real = core.realpath(full)

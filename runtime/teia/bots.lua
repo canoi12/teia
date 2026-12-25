@@ -29,9 +29,14 @@ end
 
 function M.write(bot, what, text)
   if #text > M.max_text then error(("the %s can have up to %d bytes"):format(what, M.max_text), 0) end
-  assert(core.mkdir(M.dir(bot)))
-  local path = M.dir(bot) .. "/" .. what .. ".md"
-  util.write_file(core.realpath(path) or path, text)
+  local base = M.dir(bot)
+  assert(core.mkdir(base))
+  local name = what .. ".md"
+  if util.is_link(base, name) then error(name .. " is a link", 0) end
+  local path = base .. "/" .. name
+  local home, real = core.realpath(base), core.realpath(path)
+  if real and (not home or real ~= home .. "/" .. name) then error(name .. " is a link", 0) end
+  util.write_file(path, text)
 end
 
 function M.create(workspace, name)
@@ -78,15 +83,26 @@ end
 
 -- path is relative, already checked. Creates the directories.
 local function save(bot, path, text)
-  local home, dir = assert(core.realpath(M.dir(bot))), M.dir(bot) .. "/" .. path:match("^(.*)/")
+  local dir_rel, leaf = path:match("^(.*)/([^/]+)$")
+  assert(dir_rel and leaf, "invalid bot path")
+  local home = assert(core.realpath(M.dir(bot)))
+  local dir = M.dir(bot) .. "/" .. dir_rel
   local at = home
-  for part in path:match("^(.*)/"):gmatch("[^/]+") do -- a link must not take the write elsewhere
+  for part in dir_rel:gmatch("[^/]+") do -- a link must not take the write elsewhere
+    if util.is_link(at, part) then error(dir .. " is a link; the bot does not write through links", 0) end
     at = at .. "/" .. part
     local real = core.realpath(at)
     if real and real ~= at then error(dir .. " is a link; the bot does not write through links", 0) end
   end
   assert(core.mkdir(dir))
-  util.write_file(home .. "/" .. path, text)
+  local parent = home .. "/" .. dir_rel
+  local full = home .. "/" .. path
+  if util.is_link(parent, leaf) or util.is_link(parent, leaf .. ".tmp") then
+    error(path .. " is a link; the bot does not write through links", 0)
+  end
+  local real_full = core.realpath(full)
+  if real_full and real_full ~= full then error(path .. " is a link; the bot does not write through links", 0) end
+  util.write_file(full, text)
 end
 
 function M.save_doc(bot, path, text)
@@ -99,18 +115,11 @@ function M.check_doc_slug(slug, kind)
   end
 end
 
-local function is_link(dir, name)
-  for _, e in ipairs(core.scandir(dir) or {}) do
-    if e.name == name then return e.type == "link" end
-  end
-  return false
-end
-
 function M.check_doc_links(bot, subroot, ext, slug)
   local base = M.dir(bot)
-  if is_link(base, "docs") then error("docs is a link", 0) end
-  if is_link(base .. "/docs", subroot) then error("docs/" .. subroot .. " is a link", 0) end
-  if slug and is_link(base .. "/docs/" .. subroot, slug .. ext) then
+  if util.is_link(base, "docs") then error("docs is a link", 0) end
+  if util.is_link(base .. "/docs", subroot) then error("docs/" .. subroot .. " is a link", 0) end
+  if slug and util.is_link(base .. "/docs/" .. subroot, slug .. ext) then
     error("docs/" .. subroot .. "/" .. slug .. ext .. " is a link", 0)
   end
   local home = core.realpath(base)
@@ -189,9 +198,9 @@ function M.plan_progress(text)
   return { total = total, done = done, current_section = current_section }
 end
 
-function M.plans(bot)
+function M.plans(bot, files_list)
   local out = {}
-  for _, f in ipairs(M.files(bot)) do
+  for _, f in ipairs(files_list or M.files(bot)) do
     local slug = f.path:match("^docs/plans/([%w_-]+)%.md$")
     if slug and #slug <= 60 then
       local full = M.dir(bot) .. "/" .. f.path

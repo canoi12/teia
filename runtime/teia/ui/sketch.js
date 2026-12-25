@@ -126,6 +126,11 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
   const lastRemoteRef = useRef("");
   const boardRef = useRef();
   const editInputRef = useRef();
+  const dragCleanupRef = useRef(null);
+
+  useEffect(() => () => {
+    if (dragCleanupRef.current) dragCleanupRef.current();
+  }, []);
 
   useEffect(() => {
     const key = botId && slug ? sketchChatKey(botId, slug) : "";
@@ -281,11 +286,21 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
     if (editingId) commitEdit();
     const p = boardPoint(e);
     if (tool === "box") {
+      if (dragCleanupRef.current) dragCleanupRef.current();
       setDragBox({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
       const move = ev => { const q = boardPoint(ev); setDragBox(b => b ? { ...b, x2: q.x, y2: q.y } : null); };
-      const up = ev => {
+      const stopDrag = () => {
         removeEventListener("pointermove", move);
         removeEventListener("pointerup", up);
+        removeEventListener("pointercancel", cancel);
+        if (dragCleanupRef.current === stopDrag) dragCleanupRef.current = null;
+      };
+      const cancel = () => {
+        stopDrag();
+        setDragBox(null);
+      };
+      const up = ev => {
+        stopDrag();
         const q = boardPoint(ev);
         setDragBox(null);
         const rw = Math.abs(q.x - p.x), rh = Math.abs(q.y - p.y);
@@ -301,8 +316,10 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
         setTool("select");
         setDirty(true);
       };
+      dragCleanupRef.current = stopDrag;
       addEventListener("pointermove", move);
       addEventListener("pointerup", up);
+      addEventListener("pointercancel", cancel);
       return;
     }
     if (tool === "text") {
@@ -334,6 +351,7 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
       return;
     }
     setSelectedId(el.id);
+    if (dragCleanupRef.current) dragCleanupRef.current();
     const sx = e.clientX, sy = e.clientY, ox = el.x, oy = el.y;
     let moved = false;
     const move = ev => {
@@ -343,13 +361,21 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
       setElements(prev => prev.map(item => item.id === el.id ? { ...item, x: Math.max(0, ox + dx), y: Math.max(0, oy + dy) } : item));
       setDirty(true);
     };
-    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      if (dragCleanupRef.current === up) dragCleanupRef.current = null;
+    };
+    dragCleanupRef.current = up;
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
   };
 
   const onResizeDown = (e, el) => {
     e.stopPropagation();
+    if (dragCleanupRef.current) dragCleanupRef.current();
     const sx = e.clientX, sy = e.clientY, ow = el.w || 180, oh = el.h || 96;
     const move = ev => {
       const w = Math.max(80, Math.round(ow + ev.clientX - sx));
@@ -357,9 +383,16 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
       setElements(prev => prev.map(item => item.id === el.id ? { ...item, w, h } : item));
       setDirty(true);
     };
-    const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      if (dragCleanupRef.current === up) dragCleanupRef.current = null;
+    };
+    dragCleanupRef.current = up;
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
   };
 
   const pickColor = cid => {

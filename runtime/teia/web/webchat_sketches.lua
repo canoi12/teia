@@ -25,14 +25,6 @@ return function(deps)
     end
   end
 
-  local function fence_for(s)
-    local max_run = 2
-    for ticks in tostring(s or ""):gmatch("(`+)") do
-      if #ticks > max_run then max_run = #ticks end
-    end
-    return string.rep("`", max_run + 1)
-  end
-
   local function summarize_sketch(data)
     local elems = type(data) == "table" and type(data.elements) == "table" and data.elements or {}
     local by_id, boxes, texts, arrows = {}, 0, 0, 0
@@ -120,7 +112,7 @@ return function(deps)
     local me_path = "@me/docs/sketches/" .. slug .. ".sketch.json"
     local real_path = bot_dir .. "/docs/sketches/" .. slug .. ".sketch.json"
     local encoded = assert(core.json_encode(sk.data, true))
-    local fence = fence_for(encoded)
+    local fence = util.fence_for(encoded)
     local prompt = table.concat({
       ("Sketch `%s` (%s) at `%s` (file path: `%s`):"):format(sk.title, slug, me_path, real_path),
       "",

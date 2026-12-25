@@ -59,10 +59,22 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
       const r = await api(path).catch(() => null);
       if (stopped) return;
       if (r) setChats(r.chats);
-      timer = setTimeout(load, LIST_MS);
+      if (!document.hidden) {
+        clearTimeout(timer);
+        timer = setTimeout(load, LIST_MS);
+      }
     };
+    const onVis = () => {
+      clearTimeout(timer);
+      if (!document.hidden && !stopped) load();
+    };
+    document.addEventListener("visibilitychange", onVis);
     load();
-    return () => { stopped = true; clearTimeout(timer); };
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [expanded, version]);
   const fold = () => { localStorage.setItem("fold " + board, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;

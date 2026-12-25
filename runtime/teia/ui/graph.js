@@ -1189,14 +1189,16 @@ export function GraphCanvas({
   latest.current = { gNodes, camera, act, expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks };
 
   useEffect(() => {
+    const el = view.current;
+    if (!el) return;
     const wheel = e => {
       if (!e.ctrlKey && e.target.closest(".popover, .plan-popover, .g-chat-inline-body, .g-chat-inline textarea, .g-chat-inline button, .g-chat-inline .log, .g-chat-inline .popover, .g-task-inline-body, .g-task-inline textarea, .g-task-inline button, .g-bot-inline-body, .g-bot-inline button, .g-widget-inline-body, .g-widget-inline button, .g-block-inline-body, .g-block-inline button, .g-block-inline a, .g-block-inline input")) return;
       e.preventDefault();
-      const r = view.current.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
     };
-    view.current.addEventListener("wheel", wheel, { passive: false });
-    return () => view.current && view.current.removeEventListener("wheel", wheel);
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
   }, []);
 
   const startWire = (e, botKey) => {

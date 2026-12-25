@@ -25,6 +25,7 @@ typedef struct { uv_poll_t poll; curl_socket_t fd; } sock_ctx;
 
 static CURLM *multi;
 static uv_timer_t timer;
+static int timer_init;
 static req *reqs;
 
 static void drop(req *r) {
@@ -159,8 +160,14 @@ static const char *ca_bundle(void) {
     "/etc/ssl/cert.pem", NULL};                          /* macOS, BSD */
   const char *env = getenv("SSL_CERT_FILE");
   if (env && *env) return env;
-  for (int i = 0; paths[i]; i++) if (access(paths[i], R_OK) == 0) return paths[i];
-  return NULL;
+  static const char *cached;
+  static int probed;
+  if (!probed) {
+    probed = 1;
+    for (int i = 0; paths[i]; i++)
+      if (access(paths[i], R_OK) == 0) { cached = paths[i]; break; }
+  }
+  return cached;
 }
 
 static int l_cancel(lua_State *L) {
@@ -176,7 +183,9 @@ static int l_http(lua_State *L) {
   if (!multi) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     multi = curl_multi_init();
+    if (!multi) { curl_global_cleanup(); return luaL_error(L, "out of memory"); }
     uv_timer_init(&teia.loop, &timer);
+    timer_init = 1;
     curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, socket_cb);
     curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb);
   }
@@ -211,7 +220,8 @@ static int l_http(lua_State *L) {
   curl_easy_setopt(r->e, CURLOPT_URL, url);
   curl_easy_setopt(r->e, CURLOPT_PROTOCOLS_STR, "http,https");
   /* This machine is never reached through http_proxy: the token of the daemon would go with it. */
-  if (!strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://localhost:", 17))
+  if (!strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://localhost:", 17) ||
+      !strncmp(url, "http://[::1]:", 13))
     curl_easy_setopt(r->e, CURLOPT_PROXY, "");
   if (lua_isstring(L, 3)) curl_easy_setopt(r->e, CURLOPT_CUSTOMREQUEST, lua_tostring(L, 3));
   curl_easy_setopt(r->e, CURLOPT_HTTPHEADER, r->headers);
@@ -252,6 +262,12 @@ void teia_http_init(lua_State *L) {
 
 void teia_http_close(void) {
   while (reqs) drop(reqs);
+  if (timer_init) {
+    uv_timer_stop(&timer);
+    if (!uv_is_closing((uv_handle_t *)&timer))
+      uv_close((uv_handle_t *)&timer, NULL);
+    timer_init = 0;
+  }
   if (multi) { curl_multi_cleanup(multi); curl_global_cleanup(); }
   multi = NULL;
 }
