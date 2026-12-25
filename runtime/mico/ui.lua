@@ -1,10 +1,12 @@
 -- `mico ui`: the web page, on the loopback interface. Routes and access checks.
 local core = require("mico.core")
 local files_api = require("mico.files_api")
+local prefs = require("mico.prefs")
 local skills = require("mico.skills")
 local store = require("mico.store")
 local tools_user = require("mico.tools_user")
 local util = require("mico.util")
+local voice = require("mico.voice")
 local webchat = require("mico.webchat")
 local worker = require("mico.worker")
 
@@ -17,8 +19,8 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js", ["/skills_panel.js"] = "skills_panel.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js", ["/skills_panel.js"] = "skills_panel.js", ["/settings_panel.js"] = "settings_panel.js",
+  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/voice.js"] = "voice.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -137,6 +139,21 @@ local function call_api(fn, ...)
   error({ status = status, message = msg }, 0)
 end
 
+local function settings_payload()
+  local vp = prefs.get("voice")
+  local pp = prefs.get("permissions")
+  return {
+    voice = {
+      prefs = vp,
+      status = voice.status(),
+      models = core.json_array(voice.list_models(vp.models_dir)),
+    },
+    permissions = {
+      approval_mode = pp.approval_mode or "ask",
+    },
+  }
+end
+
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
@@ -194,6 +211,9 @@ local GET = {
     local q = parse_query(qs)
     return call_api(tools_user.read_source, q.name)
   end },
+  { "^/api/settings$", settings_payload },
+  { "^/api/voice/status$", function() return voice.status() end },
+  { "^/api/voice/jobs/([%w_-]+)$", function(_, id) return voice.job(id) end },
 }
 local new_code -- set by M.start
 local POST = {
@@ -232,6 +252,23 @@ local POST = {
   { "^/api/skills/save$", function(b) return call_api(skills.save, b.path, b.text) end },
   { "^/api/skills/remove$", function(b) return call_api(skills.remove, b.path) end },
   { "^/api/tools/remove$", function(b) return call_api(tools_user.remove, b.name) end },
+  { "^/api/settings$", function(b)
+    local patch = {}
+    if b.voice ~= nil then
+      if type(b.voice) ~= "table" then error({ status = 400, message = "voice settings must be an object" }, 0) end
+      patch.voice = b.voice
+    end
+    if b.permissions ~= nil then
+      if type(b.permissions) ~= "table" then error({ status = 400, message = "permissions settings must be an object" }, 0) end
+      patch.permissions = b.permissions
+    end
+    if next(patch) == nil then error({ status = 400, message = "voice or permissions settings must be provided" }, 0) end
+    call_api(prefs.save, patch)
+    return settings_payload()
+  end },
+  { "^/api/voice/start$", function(b) return voice.start(b) end },
+  { "^/api/voice/chunk$", function(b) return voice.chunk(b.id, b.data) end },
+  { "^/api/voice/finish$", function(b) return voice.finish(b.id) end },
 }
 
 local function route(routes, path, body)

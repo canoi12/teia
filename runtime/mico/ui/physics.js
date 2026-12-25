@@ -60,8 +60,14 @@ export function createSim(initialSpread = 1) {
     for (const g of ordered) {
       const existing = nodes.get(g.key);
       if (existing) {
-        existing.r = g.r ?? existing.r;
-        existing.mass = g.mass ?? existing.mass;
+        const nextR = g.r ?? existing.r;
+        const nextMass = g.mass ?? existing.mass;
+        if (nextR !== existing.r || nextMass !== existing.mass) {
+          existing.r = nextR;
+          existing.mass = nextMass;
+          gravityAlpha = Math.max(gravityAlpha, 0.22);
+          changed = true;
+        }
         existing.anchor = !!g.anchor;
         existing.kind = g.kind ?? existing.kind;
         continue;

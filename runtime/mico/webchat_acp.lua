@@ -65,7 +65,18 @@ return function(deps)
     return q
   end
 
-  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd)
+  local ACP_EDITS_KINDS = { read = true, search = true, fetch = true, think = true, edit = true }
+
+  local function should_auto_approve_acp(mode, params)
+    if mode == "full" then return true end
+    local raw_kind = type(params) == "table" and ((type(params.toolCall) == "table" and params.toolCall.kind) or params.kind) or ""
+    local tc_kind = type(raw_kind) == "string" and raw_kind:lower() or ""
+    if mode == "commands" then return tc_kind ~= "delete" end
+    if mode == "edits" then return ACP_EDITS_KINDS[tc_kind] == true end
+    return false
+  end
+
+  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
     if not acp.supported(engine) then
       refuse(400, "agent " .. engine .. " does not support direct ACP chat")
     end
@@ -84,7 +95,7 @@ return function(deps)
     end
     local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
     local t = { turn = Turn.new(), acp = true, cwd = cwd, busy = true, text = {}, thought = {}, log = {},
-      live_tools = {}, live_tools_by_id = {}, at = 0 }
+      live_tools = {}, live_tools_by_id = {}, at = 0, approval_mode = approval_mode }
     turns[id] = t
     local ui = make_ui(t)
     future.go(function()
@@ -155,6 +166,11 @@ return function(deps)
           end
         end,
         on_permission = function(params)
+          if should_auto_approve_acp(t.approval_mode, params) then
+            if t.turn.cancelled then return false end
+            ui.notify("auto-approved (" .. engine .. "): " .. util.oneline(acp_permission_question(engine, params), 100))
+            return true
+          end
           local perm_options = {}
           if type(params.options) == "table" then
             for _, o in ipairs(params.options) do

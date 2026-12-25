@@ -10,6 +10,8 @@ import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
 import { SkillsIcon, SkillsPanel } from "./skills_panel.js";
+import { SettingsIcon, SettingsPanel } from "./settings_panel.js";
+import { invalidateVoiceStatus } from "./voice.js";
 import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
@@ -182,9 +184,12 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     });
   };
   const [order, setOrder] = useState({});
+  const [expandedChats, setExpandedChats] = useState({});
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
   const [modal, setModal] = useState(null);
   const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
+  const cameraRef = useRef(camera), pendingFocusRef = useRef(null);
+  cameraRef.current = camera;
   const projects = home.projects.filter(p => workspace.projects.includes(p.id));
 
   const show = (b, most) => {
@@ -217,6 +222,34 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     }
   }, [saved]);
 
+  const expandChat = key => setExpandedChats(prev => prev[key] ? prev : { ...prev, [key]: true });
+  const collapseChat = key => setExpandedChats(prev => {
+    if (!prev[key]) return prev;
+    const next = { ...prev };
+    delete next[key];
+    return next;
+  });
+  const focusChatNode = key => { pendingFocusRef.current = key; };
+  useEffect(() => {
+    const key = pendingFocusRef.current;
+    if (!key || !saved) return;
+    const box = graphRef.current && graphRef.current.nodeBox(key);
+    pendingFocusRef.current = null;
+    if (!box || !view.current) return;
+    const r = view.current.getBoundingClientRect();
+    const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+    const c = cameraRef.current;
+    const sx = cx * c.z + c.x, sy = cy * c.z + c.y;
+    const padX = Math.min(r.width * 0.35, (box.w * c.z) / 2);
+    const padY = Math.min(r.height * 0.35, (box.h * c.z) / 2);
+    const off = sx - padX < 0 || sx + padX > r.width || sy - padY < 0 || sy + padY > r.height || c.z < 0.6;
+    if (!off) return;
+    if (c.z < 0.6 || box.w * c.z > r.width - 40 || box.h * c.z > r.height - 40) {
+      show(box, 1);
+    } else {
+      setCamera(cur => ({ ...cur, x: r.width / 2 - cx * cur.z, y: r.height / 2 - cy * cur.z }));
+    }
+  });
   const raise = key => {
     if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current }));
     if ((key.startsWith("chat:") || isNew(key)) && chats[key]) {
@@ -235,6 +268,19 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   };
   const act = {
     change, save, raise, select: selectPanel,
+    collapseChat,
+    expandToModal: node => {
+      collapseChat(node.key);
+      raise(node.key);
+      setModal({
+        kind: "chat",
+        key: node.key,
+        id: node.chatId ?? null,
+        board: node.board,
+        title: node.title || "",
+        cwd: node.cwd,
+      });
+    },
     openExplorer: target => {
       setSelected(null);
       setExplorer(cur => cur && cur.scope === target.scope && cur.id === target.id && (cur.cwd || null) === (target.cwd || null)
@@ -247,7 +293,9 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     newChat: (board, cwd) => {
       const key = "new:" + ++windows;
       openWindow(key, board, "", undefined, cwd);
-      setModal({ kind: "chat", key, id: null, board, title: "", cwd });
+      setModal(null);
+      expandChat(key);
+      focusChatNode(key);
     },
     openChat: (board, chatId, title, cwd) => {
       const key = "chat:" + chatId;
@@ -255,20 +303,52 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       const finalTitle = title ?? (prev && prev.title) ?? "";
       const finalCwd = cwd ?? (prev && prev.cwd);
       openWindow(key, board, finalTitle, (current.current[key] || {}).open && { at: current.current[key].at }, finalCwd);
-      setModal({ kind: "chat", key, id: chatId, board, title: finalTitle, cwd: finalCwd });
+      setModal(null);
+      expandChat(key);
+      focusChatNode(key);
     },
     openChatNode: node => {
       if (node.chatId) act.openChat(node.board, node.chatId, node.title, node.cwd);
-      else setModal({ kind: "chat", key: node.key, id: null, board: node.board, title: node.title || "", cwd: node.cwd });
+      else {
+        setModal(null);
+        expandChat(node.key);
+        raise(node.key);
+        focusChatNode(node.key);
+      }
     },
     created: (key, chatId) => {
       const place = current.current[key], prev = chats[key] || {};
-      openWindow("chat:" + chatId, prev.board, "", place, prev.cwd);
-      change({ [key]: null });
-      setModal(m => m && m.key === key ? { kind: "chat", key: "chat:" + chatId, id: chatId, board: prev.board, title: "", cwd: prev.cwd } : m);
+      const nextKey = "chat:" + chatId;
+      if (graphRef.current && graphRef.current.rename) graphRef.current.rename(key, nextKey);
+      setChats(c => {
+        const next = { ...c, [nextKey]: { board: prev.board, title: "", cwd: prev.cwd } };
+        delete next[key];
+        return next;
+      });
+      change({
+        [key]: null,
+        [nextKey]: { open: true, min: false, at: Date.now(), ...place },
+        ...(current.current[prev.board] || {}).min && { [prev.board]: { min: false } },
+      });
+      setOrder(o => {
+        const next = { ...o, [nextKey]: ++top.current };
+        delete next[key];
+        return next;
+      });
+      onFocusChat(id, { key: nextKey, id: chatId, board: prev.board, title: "", cwd: prev.cwd });
+      setExpandedChats(ex => {
+        if (!ex[key]) return ex;
+        const next = { ...ex };
+        delete next[key];
+        next[nextKey] = "steady";
+        return next;
+      });
+      setModal(m => m && m.key === key ? { kind: "chat", key: nextKey, id: chatId, board: prev.board, title: "", cwd: prev.cwd } : m);
     },
     closeChat: key => {
+      if (isNew(key)) setChats(c => { const next = { ...c }; delete next[key]; return next; });
       change({ [key]: isNew(key) ? null : { open: false } });
+      collapseChat(key);
       setModal(m => m && m.key === key ? null : m);
       const remaining = Object.keys(current.current)
         .filter(k => k !== key && current.current[k] && current.current[k].open && chats[k])
@@ -373,8 +453,10 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     if (!hasBoard) return;
     onDone();
     if (request.focusKey && chats[request.focusKey]) {
-      const c = chats[request.focusKey];
-      setModal({ kind: "chat", key: request.focusKey, id: isNew(request.focusKey) ? null : +request.focusKey.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
+      setModal(null);
+      expandChat(request.focusKey);
+      raise(request.focusKey);
+      focusChatNode(request.focusKey);
     } else if (request.newPlan) {
       const b = graphRef.current && graphRef.current.nodeBox(request.board);
       if (b) show(b, 1);
@@ -406,6 +488,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       <${GraphCanvas} view=${view} graphRef=${graphRef} workspaceId=${id}
         bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats}
         active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
+        expandedChats=${expandedChats} order=${order}
         planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}
         defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
         camera=${camera} setCamera=${setCamera} act=${act} />
@@ -468,7 +551,7 @@ function App() {
   const [focusByWs, setFocusByWs] = useState({});
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
-  const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills"
+  const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills" | "settings"
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
   const focusChat = workspace ? focusByWs[workspace.id] || null : null;
@@ -482,6 +565,9 @@ function App() {
         delete next[wsId];
         return next;
       }
+      const cur = prev[wsId];
+      if (cur && cur.key === chatObj.key && cur.id === chatObj.id && cur.board === chatObj.board
+          && cur.title === chatObj.title && cur.cwd === chatObj.cwd) return prev;
       return { ...prev, [wsId]: chatObj };
     });
   };
@@ -626,6 +712,9 @@ function App() {
       <button type="button" class=${sidePanel === "usage" ? "usage-btn active" : "usage-btn"}
         aria-label="Usage & Quotas" title="Usage & Quotas"
         onClick=${() => setSidePanel(v => v === "usage" ? null : "usage")}><${UsageIcon} /></button>
+      <button type="button" class=${sidePanel === "settings" ? "usage-btn active" : "usage-btn"}
+        aria-label="Settings" title="Settings"
+        onClick=${() => setSidePanel(v => v === "settings" ? null : "settings")}><${SettingsIcon} /></button>
     </header>
     <main>
       ${workspace && mode === "chat" && html`
@@ -654,6 +743,7 @@ function App() {
           ask=${act.ask} reload=${act.reload} onProblem=${setProblem} />`}
       ${sidePanel === "usage" && html`<${UsagePanel} onClose=${() => setSidePanel(null)} />`}
       ${sidePanel === "skills" && html`<${SkillsPanel} onClose=${() => setSidePanel(null)} />`}
+      ${sidePanel === "settings" && html`<${SettingsPanel} onClose=${() => setSidePanel(null)} onSaved=${invalidateVoiceStatus} />`}
     </main>
     <${Palette} open=${paletteOpen} onClose=${() => setPaletteOpen(false)} home=${home} workspace=${workspace} mode=${mode}
       onSwitchMode=${switchMode}
@@ -665,6 +755,7 @@ function App() {
       onNewPlan=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlan: true })}
       onOpenUsage=${() => setSidePanel("usage")}
       onOpenSkills=${() => setSidePanel("skills")}
+      onOpenSettings=${() => setSidePanel("settings")}
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }

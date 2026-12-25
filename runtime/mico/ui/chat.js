@@ -2,7 +2,8 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
-import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
+import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose } from "./picker.js";
+import { VoiceButton } from "./voice.js";
 
 const BUSY_MS = 250, IDLE_MS = 3000;
 
@@ -94,6 +95,56 @@ function Item({ item, busy, turnIndex }) {
 const EMPTY = { items: [] };
 let born; // the conversation just created here, whose window replaces the one being typed in
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
+const approvalModes = new Map(); // per-conversation approval mode override, keyed by chat id or window key
+
+const APPROVAL_OPTIONS = [
+  { value: "", label: "Default", title: "Default (Settings)", desc: "Use global setting" },
+  { value: "ask", label: "Ask", title: "Ask", desc: "Ask before every action" },
+  { value: "edits", label: "Auto-edit", title: "Auto-edit", desc: "Auto-approve file edits" },
+  { value: "commands", label: "Auto-cmd", title: "Auto-cmd", desc: "Auto-approve edits & commands" },
+  { value: "full", label: "Full", title: "Full", desc: "Auto-approve edits, commands & reads" },
+];
+
+const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8 1.75L13 3.75V7.5C13 10.85 10.85 13.45 8 14.35C5.15 13.45 3 10.85 3 7.5V3.75L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+</svg>`;
+
+function PermissionSelect({ value, onSelect }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef();
+  usePopoverClose(open, setOpen, rootRef);
+
+  const cur = APPROVAL_OPTIONS.find(o => o.value === value) || APPROVAL_OPTIONS[0];
+  const tone = value === "edits" ? " perm-edits"
+    : (value === "commands" || value === "full") ? " perm-elevated"
+    : value === "ask" ? " perm-ask"
+    : "";
+
+  const choose = m => {
+    onSelect(m);
+    setOpen(false);
+  };
+
+  return html`<div class="picker" ref=${rootRef}>
+    <button type="button" class=${"pill perm-pill" + tone} aria-label="Approval level"
+      aria-expanded=${open} title=${"Approval level: " + cur.title} onClick=${() => setOpen(o => !o)}>
+      <${ShieldIcon} />
+      <span class="pill-text">${cur.label}</span>
+      <${ChevronIcon} />
+    </button>
+    ${open && html`<div class="popover popover-narrow" role="dialog" aria-label="Choose approval level">
+      <div class="popover-list">
+        ${APPROVAL_OPTIONS.map(o => html`<button type="button" key=${o.value || "default"}
+          class=${"popover-item agent-item" + (value === o.value ? " active" : "")}
+          title=${o.title + " — " + o.desc}
+          onClick=${() => choose(o.value)}>
+          <b>${o.title}</b>
+          <small>${o.desc}</small>
+        </button>`)}
+      </div>
+    </div>`}
+  </div>`;
+}
 
 const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
   : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
@@ -124,10 +175,12 @@ const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" f
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
 export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
+  const modeKey = id ? "chat:" + id : key;
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
   const [delegateModel, setDelegateModel] = useState("");
+  const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
   const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
   const [round, setRound] = useState(0); // restarts polling right after an action
@@ -140,7 +193,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === delegateAgent);
   const acpEngine = chat.engine || (!id && selectedAgentObj && selectedAgentObj.acp ? delegateAgent : "");
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
+  useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
   const setDraft = text => { drafts.set(key, text); setText(text); };
+  const chooseApproval = m => {
+    if (m) approvalModes.set(modeKey, m);
+    else approvalModes.delete(modeKey);
+    setApprovalMode(m);
+  };
 
   useEffect(() => {
     const el = input.current;
@@ -223,6 +282,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     known.current = {};
     const body = { text: draft, workspace };
     if (!id && cwd) body.cwd = cwd;
+    if (approvalMode) body.approval_mode = approvalMode;
     if (acpEngine) {
       if (!id) body.engine = acpEngine;
       if (delegateModel) body.model = delegateModel;
@@ -240,9 +300,25 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       setDraft("");
       setModel("");
       delegateDirty.current = false;
-      if (!id) { born = r.id; return onCreated(r.id); }
+      if (!id) {
+        if (approvalMode) approvalModes.set("chat:" + r.id, approvalMode);
+        approvalModes.delete(key);
+        born = r.id;
+        return onCreated(r.id);
+      }
     }
     setSending(false);
+  };
+  const appendTranscript = text => {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    setText(prev => {
+      const sep = prev && !/\s$/.test(prev) ? " " : "";
+      const next = prev + sep + clean;
+      drafts.set(key, next);
+      return next;
+    });
+    if (input.current) input.current.focus({ preventScroll: true });
   };
   const answer = (allow, option) => act(`/api/chats/${id}/approve`,
     option !== undefined ? { approval: chat.approval.id, allow, option } : { approval: chat.approval.id, allow });
@@ -332,6 +408,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 listable=${agentModels.entry ? agentModels.entry.listable : true}
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { delegateDirty.current = true; setDelegateModel(m); }} />`}
+          <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval} />
         </div>
         <div class="composer-right">
           ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>
@@ -343,6 +420,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             title="Compact conversation context to free up the context window"
             disabled=${sending}
             onClick=${() => act(`/api/chats/${id}/compact`, {})}><${CompactIcon} /><span>Compact</span></button>`}
+          <${VoiceButton} disabled=${chat.busy || sending} onTranscript=${appendTranscript} onError=${setProblem} />
           ${chat.busy
             ? html`<button type="button" class="stop-btn" aria-label="Stop" title="Stop"
                 onClick=${() => act(`/api/chats/${id}/cancel`, {})}><${StopIcon} /></button>`

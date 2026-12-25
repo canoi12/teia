@@ -9,6 +9,7 @@ local delegation = require("mico.delegation")
 local future = require("mico.future")
 local llm = require("mico.llm")
 local models_mod = require("mico.models")
+local prefs = require("mico.prefs")
 local store = require("mico.store")
 local Turn = require("mico.turn")
 local usage_mod = require("mico.usage")
@@ -413,6 +414,19 @@ local function items(id)
   return out
 end
 
+local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
+local AUTO_KINDS = {
+  edits = { edit = true },
+  commands = { edit = true, cmd = true },
+  full = { edit = true, cmd = true, read = true },
+}
+
+local function should_auto_approve(mode, kind)
+  if type(kind) ~= "string" then return false end
+  local allowed = AUTO_KINDS[mode]
+  return allowed ~= nil and allowed[kind] == true
+end
+
 -- rev is what the page already has; the messages are only sent again when they changed.
 function M.view(id, rev)
   local c, t = chat(id), turns[id]
@@ -422,7 +436,9 @@ function M.view(id, rev)
     or nil
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
-    delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now, busy = t ~= nil and t.busy }
+    delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now,
+    busy = t ~= nil and t.busy,
+    approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
     if t.acp then
@@ -456,7 +472,12 @@ local function make_ui(t)
   -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
   last:resolve(true)
-  function ui.approve(question, options)
+  function ui.approve(question, kind_or_options)
+    if type(kind_or_options) == "string" and should_auto_approve(t.approval_mode, kind_or_options) then
+      if t.turn.cancelled then return false end
+      ui.notify("auto-approved (" .. kind_or_options .. "): " .. util.oneline(question, 100))
+      return true
+    end
     local mine, before = future.new(), last
     last = mine
     before:wait_done()
@@ -464,7 +485,7 @@ local function make_ui(t)
     if not t.turn.cancelled then
       approvals = approvals + 1
       local f = future.new()
-      local opts = type(options) == "table" and #options > 0 and options or nil
+      local opts = type(kind_or_options) == "table" and #kind_or_options > 0 and kind_or_options or nil
       t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, future = f }
       local off = t.turn:on_cancel(function() f:resolve(false) end)
       f:wait_done()
@@ -499,6 +520,14 @@ function M.send(id, place, text, ref, opts)
   if req_engine == "" or req_engine == "mico" then req_engine = nil end
   if opts.delegate_agent ~= nil and type(opts.delegate_agent) ~= "string" then refuse(400, "delegate_agent must be a string") end
   if opts.delegate_model ~= nil and type(opts.delegate_model) ~= "string" then refuse(400, "delegate_model must be a string") end
+  if opts.approval_mode ~= nil and opts.approval_mode ~= core.null then
+    if type(opts.approval_mode) ~= "string" then refuse(400, "approval_mode must be a string") end
+    if opts.approval_mode ~= "" and not APPROVAL_MODES[opts.approval_mode] then
+      refuse(400, "invalid approval_mode")
+    end
+  end
+  local req_approval = (type(opts.approval_mode) == "string" and opts.approval_mode ~= "") and opts.approval_mode or nil
+  local approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask"
   local c = id and chat(id)
   local b = place.bot and bot(place.bot)
   if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
@@ -532,7 +561,7 @@ function M.send(id, place, text, ref, opts)
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
-  if engine then return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd) end
+  if engine then return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode) end
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
@@ -561,7 +590,8 @@ function M.send(id, place, text, ref, opts)
   if da ~= (c and c.delegate_agent) or dm ~= (c and c.delegate_model) then session:set_delegate(da, dm) end
   id = session.chat_id
   local before = #session.messages
-  local t = { turn = Turn.new(), session = session, cwd = cwd, busy = true, text = {}, log = {}, at = -1 }
+  local t = { turn = Turn.new(), session = session, cwd = cwd, busy = true, text = {}, log = {}, at = -1,
+    approval_mode = approval_mode }
   turns[id] = t
   future.go(session.run, session, text, t.turn, make_ui(t)):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]

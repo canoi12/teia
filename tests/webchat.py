@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The chat of `mico ui` against a fake provider and a fake agent. Usage: webchat.py <mico>"""
-import http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 MICO = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -197,12 +197,26 @@ srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 conf, PIDFILE = T.name + "/conf", T.name + "/pid"
-os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents")
+os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents"); os.makedirs(T.name + "/vtmp")
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
-env = dict(os.environ, MICO_DB=T.name + "/m.db", MICO_CONFIG_DIR=conf, PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE)
+put(T.name + "/ggml-fake.bin", "fake-model")
+put(P + "/bin/whisper-cli", """#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+assert "-m" in args and "-f" in args and "-nt" in args and "-np" in args, args
+audio = args[args.index("-f") + 1]
+data = open(audio, "rb").read()
+assert data.startswith(b"RIFF") and data[8:12] == b"WAVE", len(data)
+if b"FAIL" in data:
+    sys.stderr.write("fake decode error\\n")
+    sys.exit(2)
+sys.stdout.write("  Hello from fake whisper!  \\n\\n[BLANK_AUDIO]\\n")
+""", 0o755)
+env = dict(os.environ, MICO_DB=T.name + "/m.db", MICO_CONFIG_DIR=conf, PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE,
+           MICO_WHISPER_MODEL=T.name + "/ggml-fake.bin", TMPDIR=T.name + "/vtmp")
 for k in list(env):
-    if k in ("MICO_DEPTH", "MICO_MODEL", "MICO_BASE_URL") or k.endswith("_API_KEY"): del env[k]
+    if k in ("MICO_DEPTH", "MICO_MODEL", "MICO_BASE_URL", "MICO_WHISPER_BIN", "MICO_WHISPER_LANG") or k.endswith("_API_KEY"): del env[k]
 
 def start(cwd=P):
     p = subprocess.Popen([MICO, "ui", "0"], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -1146,6 +1160,201 @@ try:
         st, trm = req("/api/tools/remove", {"name": "demo_tool"})
         check(st == 200 and trm["ok"] is True and not os.path.exists(tdir), trm)
         check(req("/api/tools")[1] == {"tools": []}, "tools empty after remove")
+
+    @test
+    def voice_api():
+        # Unauthenticated requests are refused
+        check(req("/api/voice/status", headers={"X-Mico-Token": None})[0] == 403, "voice status requires token")
+        check(req("/api/voice/start", {}, {"X-Mico-Token": None})[0] == 403, "voice start requires token")
+        check(req("/api/voice/chunk", {"id": "x", "data": ""}, {"X-Mico-Token": None})[0] == 403, "voice chunk requires token")
+        check(req("/api/voice/finish", {"id": "x"}, {"X-Mico-Token": None})[0] == 403, "voice finish requires token")
+        check(req("/api/voice/jobs/abc", headers={"X-Mico-Token": None})[0] == 403, "voice job requires token")
+
+        st, vst = req("/api/voice/status")
+        check(st == 200 and vst["available"] is True and vst["model_name"] == "ggml-fake.bin" and vst["lang"] == "auto", vst)
+        check(vst["bin"] == P + "/bin/whisper-cli", vst)
+
+        # Chunked upload -> finish -> poll -> done
+        st, js = req("/api/voice/start", {"mime": "audio/wav"})
+        check(st == 200 and "id" in js, js)
+        jid = js["id"]
+        wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
+        for part in (wav[:15], wav[15:]):
+            cst, cres = req("/api/voice/chunk", {"id": jid, "data": base64.b64encode(part).decode("ascii")})
+            check(cst == 200 and cres["ok"] is True, cres)
+        check(req("/api/voice/chunk", {"id": jid, "data": "not!b64"})[0] == 400, "invalid base64 refused")
+        fst, fres = req("/api/voice/finish", {"id": jid})
+        check(fst == 200 and fres["id"] == jid, fres)
+
+        done = None
+        for _ in range(100):
+            jst, jres = req("/api/voice/jobs/" + jid)
+            check(jst == 200, jres)
+            if jres["status"] in ("done", "error"):
+                done = jres
+                break
+            time.sleep(0.03)
+        check(done and done["status"] == "done" and done["text"] == "Hello from fake whisper!", done)
+        check(done["model_name"] == "ggml-fake.bin", done)
+        check(req("/api/voice/jobs/missing_id")[0] == 404, "missing voice job returns 404")
+
+        # Empty recording and whisper-cli failure paths
+        eid = req("/api/voice/start", {"mime": "audio/wav"})[1]["id"]
+        check(req("/api/voice/finish", {"id": eid})[0] == 400, "empty voice job refused")
+
+        bad_id = req("/api/voice/start", {"mime": "audio/wav"})[1]["id"]
+        req("/api/voice/chunk", {"id": bad_id, "data": base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEFAIL").decode("ascii")})
+        req("/api/voice/finish", {"id": bad_id})
+        err_job = None
+        for _ in range(100):
+            jres = req("/api/voice/jobs/" + bad_id)[1]
+            if jres["status"] in ("done", "error"):
+                err_job = jres
+                break
+            time.sleep(0.03)
+        check(err_job and err_job["status"] == "error" and "whisper-cli failed" in err_job["error"], err_job)
+        check([n for n in os.listdir(T.name + "/vtmp") if n.startswith("mico-voice-")] == [], "voice temp dirs cleaned")
+
+    @test
+    def settings_api():
+        # Unauthenticated requests are refused
+        check(req("/api/settings", headers={"X-Mico-Token": None})[0] == 403, "settings GET requires token")
+        check(req("/api/settings", {"voice": {}}, {"X-Mico-Token": None})[0] == 403, "settings POST requires token")
+
+        st, sres = req("/api/settings")
+        check(st == 200 and isinstance(sres.get("voice"), dict), sres)
+        check(isinstance(sres["voice"].get("models"), list) and "status" in sres["voice"], sres)
+        check(sres.get("permissions") == {"approval_mode": "ask"}, sres)
+
+        # Validation errors return 400
+        check(req("/api/settings", {})[0] == 400, "empty settings refused")
+        check(req("/api/settings", {"voice": "bad"})[0] == 400, "non-object voice refused")
+        check(req("/api/settings", {"permissions": "bad"})[0] == 400, "non-object permissions refused")
+        check(req("/api/settings", {"permissions": {"approval_mode": "bogus"}})[0] == 400, "invalid approval_mode refused")
+        check(req("/api/settings", {"permissions": {"unknown": "x"}})[0] == 400, "unknown permissions field refused")
+        check(req("/api/settings", {"voice": {"threads": 0}})[0] == 400, "threads=0 refused")
+        check(req("/api/settings", {"voice": {"threads": 65}})[0] == 400, "threads=65 refused")
+        check(req("/api/settings", {"voice": {"threads": "fast"}})[0] == 400, "string threads refused")
+        check(req("/api/settings", {"voice": {"lang": "en;rm"}})[0] == 400, "invalid lang refused")
+        check(req("/api/settings", {"voice": {"lang": "x" * 17}})[0] == 400, "long lang refused")
+        check(req("/api/settings", {"voice": {"vad": "yes"}})[0] == 400, "string vad refused")
+        check(req("/api/settings", {"voice": {"api_key": "nope"}})[0] == 400, "unknown field refused")
+
+        # Test against a ui instance without MICO_WHISPER_MODEL so prefs.voice.model takes effect live
+        sconf = T.name + "/sconf"
+        smodels = T.name + "/smodels"
+        os.makedirs(sconf, exist_ok=True)
+        os.makedirs(smodels, exist_ok=True)
+        put(sconf + "/config.lua", 'return { model = "fake/m1" }')
+        put(smodels + "/ggml-base.bin", "base-model")
+        put(smodels + "/ggml-small-q5_1.bin", "small-model")
+        put(smodels + "/ggml-silero-v5.1.2.bin", "vad-model")
+        senv = dict(env, MICO_CONFIG_DIR=sconf, MICO_DB=T.name + "/s.db")
+        del senv["MICO_WHISPER_MODEL"]
+        sui = subprocess.Popen([MICO, "ui", "0"], cwd=P, env=senv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            surl = sui.stdout.readline().split()[-1]
+            sat = (int(surl.split(":")[2].split("/")[0]), surl.split("#")[1].split("&")[0])
+            pst, pres = req("/api/settings", {
+                "voice": {
+                    "models_dir": smodels,
+                    "model": smodels + "/ggml-base.bin",
+                    "lang": "pt",
+                    "threads": 6,
+                    "vad": False,
+                }
+            }, at=sat)
+            check(pst == 200, pres)
+            check(pres["voice"]["status"]["model"] == smodels + "/ggml-base.bin", pres)
+            check(pres["voice"]["status"]["lang"] == "pt", pres)
+            check(pres["voice"]["status"]["threads"] == 6, pres)
+            check(pres["voice"]["status"]["vad_available"] is True, pres)
+            check(pres["voice"]["status"]["vad_enabled"] is False, pres)
+            discovered = [m["name"] for m in pres["voice"]["models"]]
+            check("ggml-small-q5_1.bin" in discovered and "ggml-base.bin" in discovered, discovered)
+            check("ggml-silero-v5.1.2.bin" not in discovered, discovered)
+
+            # Immediately reflected in GET /api/voice/status without restart
+            vst_code, vst = req("/api/voice/status", at=sat)
+            check(vst_code == 200 and vst["available"] is True, vst)
+            check(vst["model"] == smodels + "/ggml-base.bin" and vst["model_name"] == "ggml-base.bin", vst)
+            check(vst["lang"] == "pt" and vst["threads"] == 6 and vst["vad_enabled"] is False, vst)
+
+            # Save permissions.approval_mode via POST /api/settings and verify persistence
+            apst, apres = req("/api/settings", {"permissions": {"approval_mode": "commands"}}, at=sat)
+            check(apst == 200 and apres["permissions"] == {"approval_mode": "commands"}, apres)
+            gst, gres = req("/api/settings", at=sat)
+            check(gst == 200 and gres["permissions"] == {"approval_mode": "commands"}, gres)
+        finally:
+            sui.terminate()
+            sui.wait(timeout=5)
+
+    @test
+    def approval_levels():
+        last_tool = lambda v: [i for i in v["items"] if i["role"] == "tool"][-1]
+        # Invalid approval_mode on chat send is rejected with 400
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "approval_mode": "bogus"})[0] == 400, "invalid approval_mode")
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "approval_mode": 123})[0] == 400, "non-string approval_mode")
+
+        # edits mode: auto-approves edit_file, still asks for run_command
+        put(P + "/perm.txt", "before\n")
+        id_edits = send(tool("edit_file", path="perm.txt", old_text="before", new_text="after"), approval_mode="edits")
+        ve = finish(id_edits)
+        check("edited perm.txt" in last_tool(ve)["result"], ve)
+        check(open(P + "/perm.txt").read() == "after\n", "edit_file auto-approved in edits mode")
+        check(any("auto-approved (edit):" in l for l in ve["log"]), ve["log"])
+
+        send(tool("run_command", command="echo cmd-check"), id=id_edits, approval_mode="edits")
+        vc_ask = until(id_edits, lambda x: x.get("approval"), "run_command still asks in edits mode")
+        check("echo cmd-check" in vc_ask["approval"]["question"], vc_ask["approval"])
+        check(vc_ask["approval_mode"] == "edits", vc_ask)
+        req("/api/chats/%d/approve" % id_edits, {"approval": vc_ask["approval"]["id"], "allow": False})
+        vc_denied = finish(id_edits)
+        check("did not authorize" in last_tool(vc_denied)["result"], vc_denied["items"])
+
+        # commands mode (via global settings): auto-approves edit_file & run_command,
+        # while STILL requiring approval for bot update_memory and enforcing ctx.roots
+        check(req("/api/settings", {"permissions": {"approval_mode": "commands"}})[0] == 200, "set global commands mode")
+        try:
+            id_cmd = send(tool("edit_file", path="perm.txt", old_text="after", new_text="after2"))
+            vc1 = finish(id_cmd)
+            check(open(P + "/perm.txt").read() == "after2\n", "edit_file auto-approved under global commands")
+            send(tool("run_command", command="echo cmd-ok"), id=id_cmd)
+            vc2 = finish(id_cmd)
+            check("cmd-ok" in last_tool(vc2)["result"], vc2["items"])
+            check(any("auto-approved (cmd):" in l for l in vc2["log"]), vc2["log"])
+
+            # Bot memory STILL asks for explicit approval even in commands / full mode
+            bid = req("/api/workspaces/1/bots", {"name": "PermBot"})[1]["id"]
+            check(req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})[0] == 200, "link PermBot")
+            r_mem = req("/api/bots/%d/chats" % bid, {"text": tool("update_memory", add="Remember X"), "approval_mode": "full"})
+            check(r_mem[0] == 200, r_mem)
+            id_mem = r_mem[1]["id"]
+            vm_ask = until(id_mem, lambda x: x.get("approval"), "update_memory still asks in full mode")
+            check("memory of PermBot" in vm_ask["approval"]["question"], vm_ask["approval"])
+            req("/api/chats/%d/approve" % id_mem, {"approval": vm_ask["approval"]["id"], "allow": False})
+            vm_done = finish(id_mem)
+            check("did not authorize" in last_tool(vm_done)["result"], vm_done["items"])
+
+            # Bot project confinement (ctx.roots) is never bypassed even in full mode
+            outside = T.name + "/outside_secret.txt"
+            put(outside, "top-secret\n")
+            r_out = req("/api/bots/%d/chats" % bid, {"text": tool("read_file", path=outside), "approval_mode": "full"})
+            check(r_out[0] == 200, r_out)
+            vo = finish(r_out[1]["id"])
+            check("not in a project connected to you" in last_tool(vo)["result"], vo["items"])
+            req("/api/bots/%d/remove" % bid, {})
+        finally:
+            check(req("/api/settings", {"permissions": {"approval_mode": "ask"}})[0] == 200, "restore global ask mode")
+
+        # ACP chat with approval_mode = "commands" auto-approves session/request_permission
+        r_acp = req("/api/workspaces/1/projects/1/chats", {
+            "text": "hello PERM", "engine": "opencode", "model": "anthropic/claude-test", "approval_mode": "commands"
+        })
+        check(r_acp[0] == 200, r_acp)
+        va = finish(r_acp[1]["id"])
+        check(va["items"][-1]["text"].endswith("[perm:allow_once]"), va["items"])
+        check(any("auto-approved (opencode):" in l for l in va["log"]), va["log"])
 
     @test
     def ctrl_c_stops_the_workers():

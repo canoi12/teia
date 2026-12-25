@@ -30,6 +30,7 @@ set(MICO_ASSETS
   "task.js=mico/ui/task.js"
   "usage.js=mico/ui/usage.js"
   "skills_panel.js=mico/ui/skills_panel.js"
+  "settings_panel.js=mico/ui/settings_panel.js"
   "picker.js=mico/ui/picker.js"
   "plan.js=mico/ui/plan.js"
   "botdoc.js=mico/ui/botdoc.js"
@@ -38,6 +39,7 @@ set(MICO_ASSETS
   "explorer.js=mico/ui/explorer.js"
   "highlight.js=mico/ui/highlight.js"
   "markdown.js=mico/ui/markdown.js"
+  "voice.js=mico/ui/voice.js"
   "preact.js=../third_party/htm/standalone.module.js")
 set(MICO_ASSET_ABS ${MICO_ASSETS})
 list(TRANSFORM MICO_ASSET_ABS REPLACE "^[^=]*=" "${CMAKE_SOURCE_DIR}/runtime/")

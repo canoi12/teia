@@ -57,7 +57,7 @@ local function load_table(path)
   return t
 end
 
-local GENERAL = { model = "string", max_parallel = "number" }
+local GENERAL = { model = "string", max_parallel = "number", voice = "table" }
 local general
 function M.general()
   if general then return general end

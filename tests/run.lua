@@ -2632,4 +2632,194 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
   if not ok then error(err, 0) end
 end)
 
+test("voice: base64_decode and pick_model priority", function()
+  local voice = require("mico.voice")
+  local util = require("mico.util")
+
+  eq(voice.base64_decode(""), "")
+  eq(voice.base64_decode("Zg=="), "f")
+  eq(voice.base64_decode("Zm8="), "fo")
+  eq(voice.base64_decode("Zm9v"), "foo")
+  eq(voice.base64_decode("SGVsbG8sIHdvcmxkIQ=="), "Hello, world!")
+  local bin = string.char(0, 1, 127, 128, 254, 255)
+  eq(voice.base64_decode("AAF/gP7/"), bin)
+  for _, bad in ipairs({ "a", "abc", "ab=c", "a===", "====", "ab==cd==", "a!cd", "ab c" }) do
+    throws("invalid base64", voice.base64_decode, bad)
+  end
+  throws("invalid base64", voice.base64_decode, 123)
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-voice-" .. util.random_hex()
+  local d1, d2 = tmp .. "/d1", tmp .. "/d2"
+  assert(core.mkdir(tmp))
+  assert(core.mkdir(d1))
+  assert(core.mkdir(d2))
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function()
+    util.write_file(d1 .. "/ggml-silero-v5.1.2.bin", "vad")
+    util.write_file(d1 .. "/ggml-vad-en.bin", "vad")
+    util.write_file(d1 .. "/for-tests-ggml-large.bin", "test")
+    eq(voice.pick_model({ d1 }), nil)
+
+    util.write_file(d1 .. "/ggml-tiny.bin", "t")
+    eq(voice.pick_model({ d1 }), d1 .. "/ggml-tiny.bin")
+    util.write_file(d1 .. "/ggml-large-v3.bin", "l")
+    eq(voice.pick_model({ d1, d2 }), d1 .. "/ggml-large-v3.bin")
+    util.write_file(d2 .. "/ggml-medium.bin", "m")
+    eq(voice.pick_model({ d1, d2 }), d2 .. "/ggml-medium.bin")
+    util.write_file(d2 .. "/ggml-large-v3-turbo-q5_0.bin", "q5")
+    eq(voice.pick_model({ d1, d2 }), d2 .. "/ggml-large-v3-turbo-q5_0.bin")
+    util.write_file(d2 .. "/ggml-base.bin", "b")
+    eq(voice.pick_model({ d1, d2 }), d2 .. "/ggml-base.bin")
+    util.write_file(d1 .. "/ggml-base-q5_1.bin", "bq5")
+    eq(voice.pick_model({ d1, d2 }), d1 .. "/ggml-base-q5_1.bin")
+    util.write_file(d1 .. "/ggml-small.bin", "s")
+    eq(voice.pick_model({ d1, d2 }), d1 .. "/ggml-small.bin")
+    util.write_file(d2 .. "/ggml-small-q5_1.bin", "sq5")
+    eq(voice.pick_model({ d1, d2 }), d2 .. "/ggml-small-q5_1.bin")
+  end, debug.traceback)
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("prefs: load, save, validation, expansion and voice.list_models", function()
+  local config = require("mico.config")
+  local prefs = require("mico.prefs")
+  local voice = require("mico.voice")
+  local util = require("mico.util")
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-prefs-" .. util.random_hex()
+  local conf = tmp .. "/conf"
+  local mdir = tmp .. "/models"
+  local mdir2 = tmp .. "/models2"
+  assert(core.mkdir(tmp))
+  assert(core.mkdir(mdir))
+  assert(core.mkdir(mdir2))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    -- Missing prefs.json yields empty table
+    eq(next(prefs.load()), nil)
+    eq(next(prefs.get("voice")), nil)
+
+    -- Invalid fields are refused without writing
+    throws("invalid voice.threads", prefs.save, { voice = { threads = 0 } })
+    throws("invalid voice.threads", prefs.save, { voice = { threads = 65 } })
+    throws("invalid voice.threads", prefs.save, { voice = { threads = 2.5 } })
+    throws("invalid voice.threads", prefs.save, { voice = { threads = "8" } })
+    throws("invalid voice.lang", prefs.save, { voice = { lang = "pt;rm" } })
+    throws("invalid voice.lang", prefs.save, { voice = { lang = string.rep("a", 17) } })
+    throws("invalid voice.vad", prefs.save, { voice = { vad = "true" } })
+    throws("invalid voice.model", prefs.save, { voice = { model = "bad\0path" } })
+    throws("unknown voice preference", prefs.save, { voice = { api_key = "secret" } })
+    throws("unknown preference section", prefs.save, { secrets = {} })
+    eq(core.stat(conf .. "/prefs.json"), nil)
+
+    -- Save valid preferences, persist and merge
+    local saved = prefs.save({
+      voice = {
+        model = mdir .. "/ggml-base.bin",
+        models_dir = "~/custom-whisper-models",
+        lang = "pt",
+        threads = 4,
+        vad = false,
+      },
+    })
+    local home = os.getenv("HOME") or ""
+    local expected_dir = home ~= "" and (home .. "/custom-whisper-models") or "~/custom-whisper-models"
+    eq(saved.voice.model, mdir .. "/ggml-base.bin")
+    eq(saved.voice.models_dir, expected_dir)
+    eq(saved.voice.lang, "pt")
+    eq(saved.voice.threads, 4)
+    eq(saved.voice.vad, false)
+
+    local reloaded = prefs.get("voice")
+    eq(reloaded.model, mdir .. "/ggml-base.bin")
+    eq(reloaded.models_dir, expected_dir)
+    eq(reloaded.lang, "pt")
+    eq(reloaded.threads, 4)
+    eq(reloaded.vad, false)
+
+    -- Partial patch preserves other keys and empty values clear keys
+    local merged = prefs.save({ voice = { lang = "en", model = "", threads = "" } })
+    eq(merged.voice.lang, "en")
+    eq(merged.voice.model, nil)
+    eq(merged.voice.threads, nil)
+    eq(merged.voice.vad, false)
+    eq(merged.voice.models_dir, expected_dir)
+
+    -- voice.list_models scans extra_dir, excludes silero/vad, sorts by rank then name, deduplicates
+    util.write_file(mdir .. "/ggml-silero-v5.1.2.bin", "vad")
+    util.write_file(mdir .. "/ggml-vad-en.bin", "vad2")
+    util.write_file(mdir .. "/ggml-tiny.bin", "t")
+    util.write_file(mdir .. "/ggml-small-q5_1.bin", "sq5")
+    util.write_file(mdir2 .. "/ggml-base.bin", "b")
+    assert(os.execute(("ln -s %q %q"):format(mdir .. "/ggml-tiny.bin", mdir2 .. "/ggml-tiny.bin")))
+
+    prefs.save({ voice = { models_dir = mdir2 } })
+    local models = voice.list_models(mdir)
+    local by_name = {}
+    for i, m in ipairs(models) do
+      assert(not m.name:find("silero", 1, true))
+      assert(not m.name:find("vad", 1, true))
+      if m.path:sub(1, #tmp) == tmp then
+        by_name[m.name] = { idx = i, path = m.path, size = m.size }
+      end
+    end
+    assert(by_name["ggml-small-q5_1.bin"] and by_name["ggml-base.bin"] and by_name["ggml-tiny.bin"])
+    assert(by_name["ggml-small-q5_1.bin"].idx < by_name["ggml-base.bin"].idx)
+    assert(by_name["ggml-base.bin"].idx < by_name["ggml-tiny.bin"].idx)
+    eq(by_name["ggml-tiny.bin"].path, mdir .. "/ggml-tiny.bin")
+    -- Confirm deduplication across mdir and mdir2
+    local tiny_count = 0
+    for _, m in ipairs(models) do
+      if m.path:sub(1, #tmp) == tmp and m.name == "ggml-tiny.bin" then tiny_count = tiny_count + 1 end
+    end
+    eq(tiny_count, 1)
+
+    -- voice.status reflects prefs threads and vad toggle when model is available
+    prefs.save({ voice = { model = mdir .. "/ggml-small-q5_1.bin", threads = 6, vad = false } })
+    local st_off = voice.status()
+    eq(st_off.threads, 6)
+    eq(st_off.vad_available, true)
+    eq(st_off.vad_enabled, false)
+
+    prefs.save({ voice = { vad = true } })
+    local st_on = voice.status()
+    eq(st_on.vad_available, true)
+    eq(st_on.vad_enabled, true)
+
+    -- Permissions section: save, reload, clear, and invalid rejection
+    throws("invalid permissions.approval_mode", prefs.save, { permissions = { approval_mode = "bogus" } })
+    throws("invalid permissions.approval_mode", prefs.save, { permissions = { approval_mode = 123 } })
+    throws("unknown permissions preference", prefs.save, { permissions = { extra = "x" } })
+    throws("permissions preferences must be an object", prefs.save, { permissions = "commands" })
+
+    local psaved = prefs.save({ permissions = { approval_mode = "commands" } })
+    eq(psaved.permissions.approval_mode, "commands")
+    eq(psaved.voice.vad, true)
+    eq(prefs.get("permissions").approval_mode, "commands")
+
+    local pcleared = prefs.save({ permissions = { approval_mode = "" } })
+    eq(pcleared.permissions.approval_mode, nil)
+    eq(prefs.get("permissions").approval_mode, nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 print(count .. " tests ok")
