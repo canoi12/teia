@@ -4,9 +4,10 @@
 // started); a conversation holds tasks. A line goes from each bot to the projects it can use. Saved positions are relative to the parent, so moving a parent moves what it holds.
 // What was never moved flows: conversations under each other in their board, bots in a
 // column and projects in another to its right.
-const PAD = 24, HEAD = 46, BAR = 44, GAP = 32;
-const TASK = { w: 220, h: 96, gap: 16 };
-export const CHAT = { w: 440, h: 540, minW: 320, minH: 260, max: 1600 };
+const PAD = 24, BAR = 44, GAP = 32;
+export const HEAD = 58;
+const TASK = { w: 260, h: 116, gap: 18 };
+export const CHAT = { w: 460, h: 560, minW: 340, minH: 280, max: 1600 };
 const RECENT = 12;
 
 export function layout({ bots, projects, tasks, chats, saved, all }) {
@@ -70,7 +71,7 @@ export function layout({ bots, projects, tasks, chats, saved, all }) {
     const right = Math.max(own.min ? 300 : 480, ...inside.map(n => n.x + n.w)), bottom = Math.max(own.min ? -PAD : 60, ...inside.map(n => n.y + n.h));
     // Not from left and top: pulling something out of a board must not push the rest.
     const rx = own.x ?? column, ry = own.y ?? flow + HEAD + PAD;
-    const board = { key, kind, id: p.id, path: p.path, name: p.name, model: p.model, min: !!own.min, empty: !keys.length, rx, ry,
+    const board = { key, kind, id: p.id, path: p.path, name: p.name, model: p.model, projectsCount: (p.projects || []).length, min: !!own.min, empty: !keys.length, rx, ry,
       x: rx + left - PAD, y: ry + top - PAD - HEAD, w: right - left + 2 * PAD, h: bottom - top + 2 * PAD + HEAD };
     nodes.push(board);
     boards.set(key, board);

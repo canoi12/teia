@@ -5,6 +5,7 @@ import { api } from "./api.js";
 import { Canvas, nameOf, zoomAt } from "./canvas.js";
 import { BotPanel } from "./bot.js";
 import { TaskPanel } from "./task.js";
+import { UsagePanel } from "./usage.js";
 import { Sidebar } from "./sidebar.js";
 import { layout, pinNeighbours, bounds } from "./layout.js";
 
@@ -227,6 +228,7 @@ function App() {
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
+  const [showUsage, setShowUsage] = useState(false);
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
 
@@ -273,6 +275,7 @@ function App() {
       ${home.active.filter(a => a.activity === "waiting").map(a => html`<button key=${a.chat} class="waiting" title=${a.title}
         onClick=${() => act.go(a.workspace, { board: a.bot ? "bot:" + a.bot : "project:" + a.project, chat: a.chat, title: a.title })}>${label(a)} needs your answer</button>`)}
       ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
+      <button class=${showUsage ? "usage-btn active" : "usage-btn"} onClick=${() => setShowUsage(v => !v)}>Usage</button>
     </header>
     <main>
       ${workspace && html`
@@ -281,6 +284,7 @@ function App() {
           catalog=${catalog} refreshModels=${() => loadModels(true)}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onOpen=${setOpen} reload=${act.reload} onProblem=${setProblem} />`}
+      ${showUsage && html`<${UsagePanel} onClose=${() => setShowUsage(false)} />`}
     </main>
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }

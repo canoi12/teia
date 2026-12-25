@@ -1,7 +1,7 @@
 // The canvas: pans, zooms, and moves or resizes what is on it. What things mean is up to app.js.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Chat } from "./chat.js";
-import { CHAT, isBoard } from "./layout.js";
+import { CHAT, HEAD, isBoard } from "./layout.js";
 
 const STATES = ["succeeded", "running", "queued", "failed"];
 const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
@@ -9,9 +9,75 @@ export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.star
 export const silent = t => { const s = Math.round(t.quiet / 1000); return "no output for " + (s < 120 ? s + " s" : Math.round(s / 60) + " min"); };
 export const nameOf = path => path.split("/").pop() || path || "other tasks";
 const ACTIVITY = { waiting: "waiting for your answer", busy: "working" };
+const shortModel = id => (id ? id.split("/").pop() : "");
+const AGENTS = new Set(["claude", "codex", "opencode", "pi", "agy", "hermes"]);
+const agentClass = a => "agent-tag" + (AGENTS.has(a) ? " agent-" + a : "");
+
+const BOT_HUES = [210, 165, 275, 32, 335, 190, 145, 245];
+function botHue(id, name) {
+  let h = Number(id) || 0;
+  for (const ch of String(name || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return BOT_HUES[h % BOT_HUES.length];
+}
+
+const ChatPlusIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M8.5 3H4a2 2 0 0 0-2 2v5.5a2 2 0 0 0 2 2h1.5v2l2.5-2h4a2 2 0 0 0 2-2V8.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M12.5 2v4M10.5 4h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+</svg>`;
+
+const SlidersIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M2.5 4.5h1.5M7 4.5h6.5M2.5 8h6.5M12 8h1.5M2.5 11.5h2.5M8 11.5h5.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+  <circle cx="5.5" cy="4.5" r="1.5" stroke="currentColor" stroke-width="1.4" />
+  <circle cx="10.5" cy="8" r="1.5" stroke="currentColor" stroke-width="1.4" />
+  <circle cx="6.5" cy="11.5" r="1.5" stroke="currentColor" stroke-width="1.4" />
+</svg>`;
+
+const FolderIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6c.4 0 .78.16 1.06.44L8.2 4.5h4.3A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"
+    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
+</svg>`;
+
+const MinimizeIcon = ({ min }) => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  ${min
+    ? html`<path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`
+    : html`<path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`}
+</svg>`;
+
+const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
+</svg>`;
+
+const StopIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
+</svg>`;
+
+const RepeatIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M13 8a5 5 0 1 1-1.35-3.42" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+  <path d="M13 2.5v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+const ContinueIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+function BotAvatar({ name, id }) {
+  const hue = botHue(id, name);
+  const letter = ((name || "").trim().match(/[a-zA-Z0-9]/) || [])[0];
+  return html`<div class="bot-avatar" aria-hidden="true"
+    style=${{ background: `hsl(${hue} 55% 22%)`, borderColor: `hsl(${hue} 65% 42%)`, color: `hsl(${hue} 90% 82%)` }}>
+    ${letter ? letter.toUpperCase() : html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.5" y="4" width="11" height="8.5" rx="2.5" stroke="currentColor" stroke-width="1.4" />
+      <circle cx="6" cy="8.2" r="1" fill="currentColor" />
+      <circle cx="10" cy="8.2" r="1" fill="currentColor" />
+      <path d="M8 1.5V4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+    </svg>`}
+  </div>`;
+}
 
 const box = (n, z) => ({ left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px", zIndex: z });
-export const Icon = ({ label, sign, onClick }) => html`<button class="icon" title=${label} aria-label=${label} onClick=${onClick}>${sign}</button>`;
+export const Icon = ({ label, sign, cls = "", active = false, onClick, children }) => html`<button type="button"
+  class=${"icon" + (cls ? " " + cls : "") + (active ? " active" : "")}
+  title=${label} aria-label=${label} onClick=${onClick}>${children || sign}</button>`;
 export const Dot = ({ activity }) => activity ? html`<i class=${"dot " + activity} title=${ACTIVITY[activity]}></i>` : null;
 
 export const summary = active => active.some(a => a.activity === "waiting") ? "waiting" : active.length ? "busy" : null;
@@ -22,36 +88,50 @@ function taskSummary(tasks) {
 }
 
 function ProjectHead({ node, z, activity, act }) {
-  return html`<div class="head" data-key=${node.key} style=${{ ...box(node, z), height: "46px" }}>
-    <${Dot} activity=${node.min && activity} />
-    <b>${nameOf(node.path)}</b><small title=${node.path}>${node.path}</small>
-    ${node.id > 0 && html`<button onClick=${() => act.newChat(node.key)}>new chat</button>`}
-    <${Icon} label=${node.min ? "Expand the project" : "Minimize the project"} sign=${node.min ? "+" : "–"} onClick=${() => act.change({ [node.key]: { min: !node.min } })} />
-    ${node.id > 0 && html`<${Icon} label="Take the project out of this workspace; everything in it is kept" sign="×" onClick=${() => act.removeProject(node.id)} />`}
+  return html`<div class=${"head project-head" + (node.min ? " min" : "")} data-key=${node.key} style=${{ ...box(node, z), height: HEAD + "px" }}>
+    <div class="proj-badge"><${FolderIcon} /></div>
+    <div class="head-meta">
+      <div class="head-title"><${Dot} activity=${node.min && activity} /><b title=${nameOf(node.path)}>${nameOf(node.path)}</b></div>
+      <small title=${node.path}>${node.path}</small>
+    </div>
+    <div class="head-actions">
+      ${node.id > 0 && html`<${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>`}
+      <${Icon} cls="head-btn" label=${node.min ? "Expand the project" : "Minimize the project"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
+      ${node.id > 0 && html`<${Icon} cls="head-btn danger-hover" label="Take the project out of this workspace; everything in it is kept" onClick=${() => act.removeProject(node.id)}><${CloseIcon} /></${Icon}>`}
+    </div>
   </div>`;
 }
 
 function BotHead({ node, z, activity, selected, act }) {
-  return html`<div class=${"head bot" + (selected ? " selected" : "")} data-key=${node.key} style=${{ ...box(node, z), height: "46px" }}>
-    <${Dot} activity=${node.min && activity} />
-    <b>${node.name}</b><small>${node.model || "bot"}</small>
-    <button onClick=${() => act.newChat(node.key)}>new chat</button>
-    <button onClick=${() => act.select(node.key)}>soul</button>
-    <${Icon} label=${node.min ? "Expand the bot" : "Minimize the bot"} sign=${node.min ? "+" : "–"} onClick=${() => act.change({ [node.key]: { min: !node.min } })} />
+  const count = node.projectsCount || 0;
+  const sub = `${node.model ? shortModel(node.model) : "bot"} · ${count} project${count === 1 ? "" : "s"}`;
+  return html`<div class=${"head bot-head" + (selected ? " selected" : "") + (node.min ? " min" : "")} data-key=${node.key} style=${{ ...box(node, z), height: HEAD + "px" }}>
+    <${BotAvatar} name=${node.name} id=${node.id} />
+    <div class="head-meta">
+      <div class="head-title"><${Dot} activity=${node.min && activity} /><b title=${node.name}>${node.name}</b></div>
+      <small title=${sub}>${sub}</small>
+    </div>
+    <div class="head-actions">
+      <${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>
+      <${Icon} cls="head-btn" active=${selected} label="Bot settings & soul" onClick=${() => act.select(node.key)}><${SlidersIcon} /></${Icon}>
+      <${Icon} cls="head-btn" label=${node.min ? "Expand the bot" : "Minimize the bot"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
+    </div>
     <div class="port" data-port=${node.key} title="Drag to a project to connect it"></div>
   </div>`;
 }
 
-function ChatWindow({ node, z, workspace, chat, activity, defaults, catalog, refreshModels, act }) {
+function ChatWindow({ node, z, focused, workspace, chat, activity, defaults, catalog, refreshModels, act }) {
   const [kind, owner] = node.board.split(":");
   const start = kind === "bot" ? `/api/bots/${owner}/chats` : `/api/workspaces/${workspace}/projects/${owner}/chats`;
   const id = node.key.startsWith("chat:") ? +node.key.slice(5) : null;
-  return html`<div class="window" style=${box(node, z)} onPointerDownCapture=${() => act.raise(node.key)}>
+  return html`<div class=${"window" + (focused ? " focused" : "")} style=${box(node, z)} onPointerDownCapture=${() => act.raise(node.key)}>
     <div class="bar" data-key=${node.key}>
       <${Dot} activity=${activity} />
       <b title=${chat.title}>${chat.title || "new conversation"}</b><small>${node.min && taskSummary(node.tasks)}</small>
-      <${Icon} label=${node.min ? "Expand" : "Minimize"} sign=${node.min ? "+" : "–"} onClick=${() => act.change({ [node.key]: { min: !node.min } })} />
-      <${Icon} label="Close the window; the conversation is kept" sign="×" onClick=${() => act.closeChat(node.key)} />
+      <div class="head-actions">
+        <${Icon} cls="head-btn" label=${node.min ? "Expand" : "Minimize"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
+        <${Icon} cls="head-btn danger-hover" label="Close the window; the conversation is kept" onClick=${() => act.closeChat(node.key)}><${CloseIcon} /></${Icon}>
+      </div>
     </div>
     ${!node.min && html`<${Chat} window=${node.key} id=${id} workspace=${workspace} start=${start} defaults=${defaults}
       catalog=${catalog} refreshModels=${refreshModels}
@@ -63,27 +143,40 @@ function ChatWindow({ node, z, workspace, chat, activity, defaults, catalog, ref
 function Card({ node, z, now, selected, act }) {
   if (node.kind === "scripts") return html`<div class="window" style=${box(node, z)}><div class="bar" data-key=${node.key}>
     <b title="Tasks that no conversation started">from scripts</b><small>${taskSummary(node.tasks)}</small>
-    <${Icon} label=${node.min ? "Show the tasks" : "Hide the tasks"} sign=${node.min ? "+" : "–"} onClick=${() => act.change({ [node.key]: { min: !node.min } })} />
+    <div class="head-actions">
+      <${Icon} cls="head-btn" label=${node.min ? "Show the tasks" : "Hide the tasks"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
+    </div>
   </div></div>`;
-  if (node.kind === "more") return html`<button class="node more" style=${box(node, z)} onClick=${() => act.toggleAll(node.owner)}>
+  if (node.kind === "more") return html`<button type="button" class="node more" style=${box(node, z)} onClick=${() => act.toggleAll(node.owner)}>
     ${node.task.more ? `${node.task.more} older tasks` : "hide older tasks"}</button>`;
   const t = node.task;
+  const model = t.model ? shortModel(t.model) : "";
   return html`<div class=${"node task" + (selected ? " selected" : "")} data-key=${node.key} tabindex="0" role="button"
       style=${{ ...box(node, z), "--state": t.quiet ? "var(--other)" : color(t.status) }} onKeyDown=${e => { if (e.key === "Enter" && e.target === e.currentTarget) act.select(node.key); }}>
-    <small><b>#${t.id} ${t.agent}</b><span>${t.quiet ? silent(t) : t.status + " " + seconds(t, now)}</span></small><p>${t.prompt}</p>
-    <div class="foot"><small>${t.changes || ""}</small>
+    <div class="task-top">
+      <span class="task-who">
+        <span class=${agentClass(t.agent)}>${t.agent}</span>
+        <span class="task-id">#${t.id}</span>
+      </span>
+      <span class=${"task-status" + (t.quiet ? " quiet" : "")}>${t.quiet ? silent(t) : `${t.status} · ${seconds(t, now)}`}</span>
+    </div>
+    <div class="task-body">
+      <p class="task-prompt">${t.prompt}</p>
+      ${model && html`<div class="task-model" title=${t.model}>${model}</div>`}
+    </div>
+    <div class="foot"><small title=${t.changes || ""}>${t.changes || ""}</small>
       ${t.status === "running" || t.status === "queued"
-        ? html`<${Icon} label=${"Cancel task " + t.id} sign="■" onClick=${() => act.cancelTask(t.id)} />`
-        : html`<${Icon} label=${"Repeat task " + t.id} sign="↻" onClick=${() => act.again(t.id, "repeat")} />
-          ${t.session_id && html`<${Icon} label=${"Continue task " + t.id} sign="→" onClick=${() => act.again(t.id, "continue")} />`}`}
+        ? html`<${Icon} cls="task-btn danger-hover" label=${"Cancel task " + t.id} onClick=${() => act.cancelTask(t.id)}><${StopIcon} /></${Icon}>`
+        : html`<${Icon} cls="task-btn" label=${"Repeat task " + t.id} onClick=${() => act.again(t.id, "repeat")}><${RepeatIcon} /></${Icon}>
+          ${t.session_id && html`<${Icon} cls="task-btn" label=${"Continue task " + t.id} onClick=${() => act.again(t.id, "continue")}><${ContinueIcon} /></${Icon}>`}`}
     </div>
   </div>`;
 }
 
 // Lines meet boards at the title.
-const exit = n => ({ x: n.x + n.w, y: n.y + (isBoard(n) ? 23 : Math.min(n.h / 2, 60)) });
+const exit = n => ({ x: n.x + n.w, y: n.y + (isBoard(n) ? HEAD / 2 : Math.min(n.h / 2, 60)) });
 function curve({ a, b }) {
-  const { x: x1, y: y1 } = exit(a), x2 = b.x, y2 = b.y + (isBoard(b) ? 23 : b.h / 2), mid = (x1 + x2) / 2;
+  const { x: x1, y: y1 } = exit(a), x2 = b.x, y2 = b.y + (isBoard(b) ? HEAD / 2 : b.h / 2), mid = (x1 + x2) / 2;
   return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
 }
 
@@ -166,19 +259,26 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
   };
 
   const z = key => 10 + (order[key] || 0);
+  const topOrder = Math.max(0, ...Object.values(order));
   return html`<div class="view" ref=${view} onPointerDown=${down}
       onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; } /* focus must not scroll it */}>
     <div class="world" style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
       ${nodes.filter(isBoard).map(n => html`<div key=${"frame " + n.key}
           class=${"frame " + n.kind + (wire && wire.over === n.key ? " over" : "")} style=${box(n, 0)}>
-        ${n.empty && !n.min && html`<p>${n.kind === "bot" && !links.some(l => l.a === n) ? "Drag the dot at the right to a project this bot can use."
-          : "Start a new chat, or open one from the sidebar."}</p>`}</div>`)}
+        ${n.empty && !n.min && html`<div class="board-empty">
+          <p>${n.kind === "bot" && !links.some(l => l.a === n)
+            ? "Drag the dot on the right to a project this bot can use, or start a chat."
+            : "Start a new chat, or open one from the sidebar."}</p>
+          ${(n.kind === "bot" || n.id > 0) && html`<button type="button" class="empty-cta" onClick=${() => act.newChat(n.key)}>
+            <${ChatPlusIcon} /><span>Start a chat</span>
+          </button>`}
+        </div>`}</div>`)}
       <svg>${links.map(l => html`<path key=${l.a.key + l.b.key} class=${l.cls || ""} d=${curve(l)} />`)}
         ${wire && html`<path class="access" d=${curve({ a: wire.from, b: wire })} />`}</svg>
-      ${links.filter(l => l.cls === "access").map(l => html`<button key=${"cut " + l.a.key + l.b.key} class="cut"
+      ${links.filter(l => l.cls === "access").map(l => html`<button type="button" key=${"cut " + l.a.key + l.b.key} class="cut"
         title=${`Disconnect ${l.a.name} from ${nameOf(l.b.path)}`} aria-label=${`Disconnect ${l.a.name} from ${nameOf(l.b.path)}`}
-        style=${{ left: (exit(l.a).x + l.b.x) / 2 - 10 + "px", top: (exit(l.a).y + l.b.y + 23) / 2 - 10 + "px" }}
-        onClick=${() => act.connect(l.a.id, l.b.id, false)}>×</button>`)}
+        style=${{ left: (exit(l.a).x + l.b.x) / 2 - 10 + "px", top: (exit(l.a).y + l.b.y + HEAD / 2) / 2 - 10 + "px" }}
+        onClick=${() => act.connect(l.a.id, l.b.id, false)}><${CloseIcon} /></button>`)}
       ${nodes.map(n => n.kind === "project"
         ? html`<${ProjectHead} key=${n.key} node=${n} z=${z(n.key)} act=${act}
             activity=${summary(active.filter(a => !a.bot && a.project === n.id))} />`
@@ -186,7 +286,7 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
         ? html`<${BotHead} key=${n.key} node=${n} z=${z(n.key)} act=${act} selected=${n.key === selected}
             activity=${summary(active.filter(a => a.bot === n.id))} />`
         : n.kind === "chat"
-        ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} workspace=${workspace} chat=${chats[n.key]}
+        ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} focused=${topOrder > 0 && order[n.key] === topOrder} workspace=${workspace} chat=${chats[n.key]}
             defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act}
             activity=${(active.find(a => "chat:" + a.chat === n.key) || {}).activity} />`
         : html`<${Card} key=${n.key} node=${n} z=${z(n.key)} now=${now} selected=${n.key === selected} act=${act} />`)}

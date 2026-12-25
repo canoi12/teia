@@ -283,6 +283,139 @@ test("command: pi", function()
   assert(not ok and tostring(err):find("max_cost_usd"))
 end)
 
+test("command and parser: agy", function()
+  local agy = require("mico.agents.agy")
+  local function has_pair(argv, flag, val)
+    for i = 1, #argv - 1 do
+      if argv[i] == flag and argv[i + 1] == val then return true end
+    end
+    return false
+  end
+  local function has(argv, flag)
+    for i = 1, #argv do if argv[i] == flag then return true end end
+    return false
+  end
+
+  local cr = agy.command({ mode = "read", prompt = "--flag-like hi", model = "gemini-4-neon-high", session = "c1" })
+  eq(cr.stdin, nil)
+  assert(has_pair(cr.argv, "--output-format", "stream-json"))
+  assert(has(cr.argv, "--disable-slash-commands"))
+  assert(has_pair(cr.argv, "--mode", "plan"))
+  assert(has_pair(cr.argv, "--model", "gemini-4-neon-high"))
+  assert(has_pair(cr.argv, "--resume", "c1"))
+  assert(has(cr.argv, "-p=--flag-like hi"))
+
+  local ce = agy.command({ mode = "edit", prompt = "fix it" })
+  assert(has_pair(ce.argv, "--mode", "accept-edits"))
+  assert(has(ce.argv, "-p=fix it"))
+  throws("max_cost_usd", agy.command, { mode = "read", prompt = "hi", max_cost_usd = 1 })
+
+  local r, evs = {}, {}
+  local function emit(ev) evs[#evs + 1] = ev end
+  for _, l in ipairs({
+    "not json",
+    '{"event":"init","conversation_id":"conv-1"}',
+    '{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","tool_name":"read_file","state":"ACTIVE","tool_info":{"name":"read_file","parameters":{"Path":"a.lua"}}}}',
+    '{"event":"step_update","step_update":{"step_index":2,"step_type":"tool","tool_info":{"name":"replace_file_content","parameters":{"TargetFile":"b.lua"}},"state":"DONE"}}',
+    '{"event":"step_update","step_update":{"step_index":3,"step_type":"tool","tool_name":"run_command","state":"FAILED","tool_info":{"parameters":{"CommandLine":"make test"}}}}',
+    '{"event":"step_update","step_update":{"step_index":4,"step_type":"agent_response","text_delta":"working..."}}',
+    '{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"banana","usage":{"input_tokens":10,"cache_read_tokens":5,"output_tokens":4}}}',
+  }) do agy.on_line(l, r, emit) end
+  eq(r.session_id, "conv-1"); eq(r.text, "banana"); eq(r.error, nil)
+  eq(r.usage.input, 15); eq(r.usage.output, 4)
+  eq(#evs, 4)
+  eq(evs[1].id, "1"); eq(evs[1].kind, "read"); eq(evs[1].title, "read_file"); eq(evs[1].detail, "a.lua"); eq(evs[1].status, "running")
+  eq(evs[2].id, "2"); eq(evs[2].kind, "edit"); eq(evs[2].title, "replace_file_content"); eq(evs[2].detail, "b.lua"); eq(evs[2].status, "done")
+  eq(evs[3].id, "3"); eq(evs[3].kind, "cmd"); eq(evs[3].detail, "make test"); eq(evs[3].status, "error")
+  eq(evs[4].id, "4"); eq(evs[4].kind, "text"); eq(evs[4].detail, "working...")
+
+  local r_err = {}
+  agy.on_line('{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}', r_err)
+  eq(r_err.error, "quota exceeded")
+  local r_err2 = {}
+  agy.on_line('{"event":"result","result":{"status":"CANCELLED"}}', r_err2)
+  eq(r_err2.error, "CANCELLED")
+
+  local am, ae = agy.parse_models("Fetching available models...\r\n\27[1mgemini-4-neon-high\tGemini Neon (High)\27[0m\r\ngemini-4-carbon-low\tGemini Carbon (Low)\r\ngemini-4-neon-high\tDuplicate\r\n")
+  eq(#am, 2); eq(am[1], "gemini-4-neon-high"); eq(am[2], "gemini-4-carbon-low"); eq(ae, nil)
+  local bad_am, bad_ae = agy.parse_models("Fetching available models...\n")
+  eq(bad_am, nil); eq(bad_ae, "agy listed no models")
+
+  local au, aue = agy.parse_usage([[{
+    "command":{"name":"usage","data":{"groups":[
+      {"name":"Gemini Models","buckets":[
+        {"window":"weekly","remaining_fraction":0.4,"reset_time":"2026-12-28T21:23:05Z"},
+        {"window":"5h","remaining_fraction":0.25,"reset_time":"2026-12-25T01:35:43Z"}
+      ]},
+      {"name":"Claude and GPT models","buckets":[
+        {"window":"weekly","remaining_fraction":1},
+        {"window":"5h","remaining_fraction":0.9}
+      ]}
+    ]}}
+  }]])
+  eq(aue, nil); eq(au.label, "Antigravity"); eq(#au.windows, 4)
+  eq(au.windows[1].label, "Gemini 7d"); assert(math.abs(au.windows[1].used_pct - 60) < 1e-9); eq(au.windows[1].resets_at, "2026-12-28T21:23:05Z")
+  eq(au.windows[2].label, "Gemini 5h"); assert(math.abs(au.windows[2].used_pct - 75) < 1e-9)
+  eq(au.windows[3].label, "Claude/GPT 7d"); eq(au.windows[3].used_pct, 0); eq(au.windows[3].resets_at, nil)
+  eq(au.windows[4].label, "Claude/GPT 5h"); assert(math.abs(au.windows[4].used_pct - 10) < 1e-9)
+  local bad_au, bad_aue = agy.parse_usage("{}")
+  eq(bad_au, nil); assert(bad_aue:find("unrecognized"))
+end)
+
+test("command and parser: hermes", function()
+  local hermes = require("mico.agents.hermes")
+  local function has_pair(argv, flag, val)
+    for i = 1, #argv - 1 do
+      if argv[i] == flag and argv[i + 1] == val then return true end
+    end
+    return false
+  end
+  local function has(argv, flag)
+    for i = 1, #argv do if argv[i] == flag then return true end end
+    return false
+  end
+
+  throws("read%-only", hermes.command, { mode = "read", prompt = "hi" })
+  throws("max_cost_usd", hermes.command, { mode = "edit", prompt = "hi", max_cost_usd = 1 })
+
+  local ce = hermes.command({ mode = "edit", prompt = "hello", model = "openai/gpt-5", session = "hs1" })
+  eq(ce.stdin, "hello")
+  assert(has_pair(ce.argv, "--query-file", "-"))
+  assert(has(ce.argv, "--oneshot"))
+  assert(has_pair(ce.argv, "--format", "stream-json"))
+  assert(has(ce.argv, "--yolo"))
+  assert(has_pair(ce.argv, "-m", "openai/gpt-5"))
+  assert(has_pair(ce.argv, "--resume", "hs1"))
+  assert(has(ce.argv, "--no-restore-cwd"))
+
+  local r, evs = {}, {}
+  local function emit(ev) evs[#evs + 1] = ev end
+  for _, l in ipairs({
+    "Session: 20261224_1234",
+    "session_id: hs1",
+    '{"type":"tool_start","id":"t1","tool":"write_file","args":{"path":"x.lua"}}',
+    '{"type":"tool_end","id":"t1","tool":"write_file"}',
+    '{"type":"text","session_id":"hs1","text":"draft"}',
+    '{"type":"result","session_id":"hs1","text":"done","tokens":{"input":8,"cache_read":2,"cache_write":1,"output":5},"exit_code":0}',
+  }) do hermes.on_line(l, r, emit) end
+  eq(r.session_id, "hs1"); eq(r.text, "done"); eq(r.error, nil)
+  eq(r.usage.input, 11); eq(r.usage.output, 5)
+  eq(#evs, 3)
+  eq(evs[1].kind, "edit"); eq(evs[1].detail, "x.lua"); eq(evs[1].status, "running")
+  eq(evs[2].id, "t1"); eq(evs[2].status, "done")
+  eq(evs[3].kind, "text"); eq(evs[3].detail, "draft")
+
+  local r_err = {}
+  hermes.on_line('{"type":"result","exit_code":2,"error":"boom"}', r_err)
+  eq(r_err.error, "boom")
+  local r_err2 = {}
+  hermes.on_line('{"type":"result","exit_code":3}', r_err2)
+  eq(r_err2.error, "exited with code 3")
+  local r_err3 = {}
+  hermes.on_line('{"type":"error","message":"auth failed"}', r_err3)
+  eq(r_err3.error, "auth failed")
+end)
+
 test("models: agent parsers", function()
   local pi = require("mico.agents.pi")
   local pm, pe = pi.parse_models("\27[1mprovider    model                  context\27[0m\r\nclinepass   cline-pass/deepseek    1M\r\nanthropic   claude-sonnet-4        200K\r\nclinepass   cline-pass/deepseek    1M\r\n")
@@ -332,7 +465,7 @@ test("worker: reload preserves live tasks and rejects broken maps", function()
   local config = require("mico.config")
   local worker = require("mico.worker")
   local builtins = config.builtin_agents()
-  assert(builtins.opencode and builtins.pi and builtins.codex and builtins.claude)
+  assert(builtins.opencode and builtins.pi and builtins.codex and builtins.claude and builtins.agy and builtins.hermes)
   local w = mico.spawn("sh", { prompt = "sleep 0.2; echo still-alive" })
   local ok = pcall(worker.reload, {
     good = { command = function() return { argv = { "echo", "ok" } } end },
@@ -456,6 +589,91 @@ test("parser activity: pi, claude, codex, opencode", function()
   eq(oev[2].status, "done")
   eq(oev[3].kind, "cmd"); eq(oev[3].status, "error"); eq(oev[3].detail, "false")
   eq(oev[4].kind, "text"); eq(oev[4].detail, "all good")
+end)
+
+test("usage: parse_usage for claude, codex, opencode, openrouter", function()
+  local claude = require("mico.agents.claude")
+  local cu, ce = claude.parse_usage([[{
+    "five_hour":{"utilization":64.5,"resets_at":"2026-12-24T22:00:00Z"},
+    "seven_day":{"utilization":28,"resets_at":"2026-12-30T00:00:00Z"},
+    "seven_day_opus":{"utilization":12,"resets_at":"2026-12-30T00:00:00Z"},
+    "seven_day_sonnet":{"utilization":35.2,"resets_at":"2026-12-30T00:00:00Z"},
+    "extra_usage":{"is_enabled":true,"utilization":40,"used_credits":20,"monthly_limit":50}
+  }]])
+  eq(ce, nil); eq(cu.label, "Claude"); eq(#cu.windows, 5)
+  eq(cu.windows[1].label, "5h"); eq(cu.windows[1].used_pct, 64.5); eq(cu.windows[1].resets_at, "2026-12-24T22:00:00Z")
+  eq(cu.windows[2].label, "7d"); eq(cu.windows[2].used_pct, 28)
+  eq(cu.windows[3].label, "7d Opus"); eq(cu.windows[4].label, "7d Sonnet")
+  eq(cu.windows[5].label, "Extra"); eq(cu.windows[5].used_pct, 40)
+  eq(cu.metrics[1].value, "20 / 50")
+  local cu_disabled = claude.parse_usage('{"five_hour":{"utilization":10},"extra_usage":{"is_enabled":false,"utilization":99}}')
+  eq(#cu_disabled.windows, 1); eq(#cu_disabled.metrics, 0)
+  local bad_c, bad_ce = claude.parse_usage("{}")
+  eq(bad_c, nil); assert(bad_ce:find("unrecognized"))
+
+  local codex = require("mico.agents.codex")
+  local xu, xe = codex.parse_usage([[{
+    "plan_type":"pro",
+    "rate_limit":{
+      "primary_window":{"used_percent":42,"limit_window_seconds":18000,"reset_at":1798156800},
+      "secondary_window":{"used_percent":15,"limit_window_seconds":604800,"reset_at":"2026-12-31T00:00:00Z"}
+    },
+    "credits":{"has_credits":true,"balance":"12.50"}
+  }]])
+  eq(xe, nil); eq(xu.label, "Codex"); eq(xu.plan, "pro"); eq(#xu.windows, 2)
+  eq(xu.windows[1].label, "5h"); eq(xu.windows[1].used_pct, 42); eq(xu.windows[1].resets_at, 1798156800 * 1000)
+  eq(xu.windows[2].label, "7d"); eq(xu.windows[2].used_pct, 15); eq(xu.windows[2].resets_at, "2026-12-31T00:00:00Z")
+  eq(xu.metrics[1].label, "Credits"); eq(xu.metrics[1].value, "12.50")
+  local xu2 = codex.parse_usage('{"rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":86400},"secondary_window":{"used_percent":8,"limit_window_seconds":3600}}}')
+  eq(xu2.windows[1].label, "1d"); eq(xu2.windows[2].label, "1h")
+  local bad_x, bad_xe = codex.parse_usage("{}")
+  eq(bad_x, nil); assert(bad_xe:find("unrecognized"))
+
+  local opencode = require("mico.agents.opencode")
+  local ou, oe = opencode.parse_usage([[{
+    "sessions":16,"prompts":18,"cost":0.02561426,
+    "tokens":{"input":223223,"output":7255,"cache":{"read":3736704,"write":0}}
+  }]])
+  eq(oe, nil); eq(ou.label, "OpenCode (24h)"); eq(#ou.metrics, 2)
+  eq(ou.metrics[1].label, "Today"); eq(ou.metrics[1].value, "$0.0256 · 16 sessions · 18 prompts")
+  eq(ou.metrics[2].label, "Tokens"); eq(ou.metrics[2].value, "223k in · 7.3k out · 3.7M cached")
+  local bad_o, bad_oe = opencode.parse_usage("not json")
+  eq(bad_o, nil); assert(bad_oe:find("unrecognized"))
+
+  local openrouter = require("mico.providers.openrouter")
+  local ru, re = openrouter.parse_usage([[{
+    "data":{"usage":2.5,"limit":10,"limit_remaining":7.5,"is_free_tier":true}
+  }]])
+  eq(re, nil); eq(ru.label, "OpenRouter"); eq(#ru.windows, 1)
+  eq(ru.windows[1].label, "Credit limit"); eq(ru.windows[1].used_pct, 25)
+  eq(ru.metrics[1].label, "Remaining"); eq(ru.metrics[1].value, "$7.5000")
+  eq(ru.metrics[2].label, "Used"); eq(ru.metrics[2].value, "$2.5000")
+  eq(ru.metrics[3].label, "Tier"); eq(ru.metrics[3].value, "free")
+  local bad_r, bad_re = openrouter.parse_usage("{}")
+  eq(bad_r, nil); assert(bad_re:find("unrecognized"))
+end)
+
+test("usage: profile inheritance and local_stats", function()
+  local worker = require("mico.worker")
+  local usage = require("mico.usage")
+  local fn = function() return { label = "Custom" } end
+  local pfn = function() return { label = "Parsed" } end
+  worker.configure("custom-u", {
+    command = function() return { argv = { "true" } } end,
+    usage = fn,
+    parse_usage = pfn,
+    model = "m1",
+  })
+  local prof = worker.profile("custom-u")
+  eq(prof.usage, fn); eq(prof.parse_usage, pfn)
+  eq(prof.defaults.usage, nil); eq(prof.defaults.parse_usage, nil)
+  eq(prof.defaults.model, "m1")
+
+  local stats = usage.local_stats("5h")
+  eq(stats.window, "5h")
+  assert(stats.totals.tasks >= 1)
+  assert(#stats.agents >= 1)
+  throws("invalid usage window", usage.local_stats, "bad")
 end)
 
 print(count .. " tests ok")

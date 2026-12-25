@@ -14,7 +14,8 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/picker.js"] = "picker.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
+  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js",
+  ["/picker.js"] = "picker.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
@@ -108,6 +109,17 @@ local GET = {
   { "^/api/models%?refresh=1$", function() return webchat.models(true) end },
   { "^/api/agents/([%w_-]+)/models$", function(_, name) return webchat.agent_models(name, false) end },
   { "^/api/agents/([%w_-]+)/models%?refresh=1$", function(_, name) return webchat.agent_models(name, true) end },
+  { "^/api/usage$", function() return webchat.usage("24h", false) end },
+  { "^/api/usage%?(.+)$", function(_, qs)
+    local window, refresh = "24h", false
+    for part in qs:gmatch("[^&]+") do
+      local k, v = part:match("^([^=]+)=?(.*)$")
+      if k == "window" then window = v
+      elseif k == "refresh" then refresh = (v == "1" or v == "true")
+      end
+    end
+    return webchat.usage(window, refresh)
+  end },
 }
 local new_code -- set by M.start
 local POST = {

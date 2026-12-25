@@ -1,6 +1,6 @@
 ---
 name: mico-cli
-description: Operate the mico orchestrator from the command line. Use when asked to run mico, ask it a question, delegate work to claude, opencode, codex or pi through it, inspect its past tasks, or find out why a mico task failed.
+description: Operate the mico orchestrator from the command line. Use when asked to run mico, ask it a question, delegate work to claude, opencode, codex, pi, agy or hermes through it, inspect its past tasks, or find out why a mico task failed.
 ---
 
 # Operating mico
@@ -33,6 +33,9 @@ Scripts only need an agent. `ask` and `chat` also need a model: `-m provider/mod
 `ask` prints the answer on stdout and progress on stderr. It has no terminal to ask on, so anything
 that needs approval is refused. `--edit` approves every edit delegated in that run: pass it only when
 the user asked for changes. Reads outside the project and of files that look secret stay refused.
+
+Permissions: `agy` uses `--mode plan` in read mode and `--mode accept-edits` in edit mode; `hermes`
+supports edit mode only and refuses `mode = "read"`.
 
 Delegated work can take many minutes. Run it in the background or with a generous timeout.
 

@@ -89,4 +89,31 @@ function M.write_file(path, s)
   assert(os.rename(path .. ".tmp", path))
 end
 
+function M.fmt_tokens(n)
+  n = tonumber(n) or 0
+  if n >= 1e6 then return ("%.1fM"):format(n / 1e6) end
+  if n >= 1e4 then return ("%.0fk"):format(n / 1e3) end
+  if n >= 1e3 then return ("%.1fk"):format(n / 1e3) end
+  return ("%d"):format(math.floor(n + 0.5))
+end
+
+-- Performs an HTTP GET inside a mico task; supports opts.turn cancellation.
+function M.http_get(url, headers, opts)
+  if opts and opts.turn and opts.turn.cancelled then return nil, nil, "cancelled" end
+  local future = require("mico.future")
+  local done, out = future.new(), {}
+  local req = core.http({
+    url = url, method = "GET", headers = headers,
+    idle_s = (opts and opts.idle_s) or 10,
+    on_data = function(s) out[#out + 1] = s end,
+    on_done = function(status, err) done:resolve({ status = status, err = err }) end,
+  })
+  local off = opts and opts.turn and opts.turn:on_cancel(function() req:cancel(); done:resolve({ cancelled = true }) end)
+  done:wait_done()
+  if off then off() end
+  if done.value.cancelled then return nil, nil, "cancelled" end
+  if done.value.err then return nil, nil, done.value.err end
+  return done.value.status, table.concat(out)
+end
+
 return M

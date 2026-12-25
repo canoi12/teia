@@ -14,6 +14,7 @@ usage: mico chat [-c] [-m provider/model]          conversation (-c resumes the 
        mico models <provider>      models the provider offers
        mico models --agent <agent> [provider]  models an agent offers
        mico agents                 configured agents
+       mico usage [5h|24h|7d|all]  quotas and local usage stats
        mico tools [show|remove <name>]  tools mico wrote for itself
        mico script.lua [args...]   run an orchestration script
        mico -e 'code' [args...]    run code from the command line
@@ -142,6 +143,21 @@ return function(args)
         if not ids then error(err, 0) end
       end
       for _, id in ipairs(ids) do print(id) end
+    end):on_done(function(f)
+      if not f.value[1] then io.stderr:write("mico: ", tostring(f.value[2]), "\n") end
+      core.stop(f.value[1] and 0 or 1)
+    end)
+    return
+  end
+  if first == "usage" then
+    future.go(function()
+      local usage = require("mico.usage")
+      local window = args[2] or "24h"
+      if not usage.WINDOWS[window] or args[3] then error("usage: mico usage [5h|24h|7d|all]", 0) end
+      load_agents()
+      local q = usage.quotas_sync()
+      local loc = usage.local_stats(window)
+      usage.print_report(q, loc)
     end):on_done(function(f)
       if not f.value[1] then io.stderr:write("mico: ", tostring(f.value[2]), "\n") end
       core.stop(f.value[1] and 0 or 1)

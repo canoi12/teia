@@ -25,6 +25,12 @@ local function parse_models(text)
   return out
 end
 
+local function codex_dir()
+  local dir = os.getenv("CODEX_HOME")
+  if not dir or dir == "" then dir = (os.getenv("HOME") or "") .. "/.codex" end
+  return dir
+end
+
 local function models(opts)
   local r = exec({ "codex", "debug", "models" }, { timeout = 15, turn = opts and opts.turn })
   if r.reason == "cancelled" then return nil, "cancelled" end
@@ -32,11 +38,73 @@ local function models(opts)
     local ids = parse_models(r.stdout)
     if ids and #ids > 0 then return ids end
   end
-  local codex_home = os.getenv("CODEX_HOME")
-  if not codex_home or codex_home == "" then codex_home = (os.getenv("HOME") or "") .. "/.codex" end
-  local raw = util.read_file(codex_home .. "/models_cache.json", 4 * 1024 * 1024)
+  local raw = util.read_file(codex_dir() .. "/models_cache.json", 4 * 1024 * 1024)
   if raw then return parse_models(raw) end
   return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or "could not list codex models", 200)
+end
+
+local function window_label(sec)
+  if sec == 18000 then return "5h" end
+  if sec == 604800 then return "7d" end
+  if sec and sec >= 86400 then return ("%dd"):format(math.floor(sec / 86400 + 0.5)) end
+  if sec and sec >= 3600 then return ("%dh"):format(math.floor(sec / 3600 + 0.5)) end
+  return "Window"
+end
+
+local function iso_or_ms(v)
+  if type(v) == "number" then return v < 1e12 and v * 1000 or v end
+  if type(v) == "string" and v ~= "" then return v end
+  return nil
+end
+
+local function add_window(windows, w)
+  if type(w) ~= "table" or not tonumber(w.used_percent) then return end
+  windows[#windows + 1] = {
+    label = window_label(tonumber(w.limit_window_seconds)),
+    used_pct = tonumber(w.used_percent),
+    resets_at = iso_or_ms(w.reset_at),
+  }
+end
+
+local function parse_usage(body)
+  local d = core.json_decode(body or "")
+  if type(d) ~= "table" then return nil, "unrecognized codex usage response" end
+  local windows, metrics = {}, {}
+  if type(d.rate_limit) == "table" then
+    add_window(windows, d.rate_limit.primary_window)
+    add_window(windows, d.rate_limit.secondary_window)
+  end
+  if type(d.credits) == "table" and d.credits.has_credits == true
+    and d.credits.balance ~= nil and d.credits.balance ~= core.null then
+    metrics[#metrics + 1] = { label = "Credits", value = tostring(d.credits.balance) }
+  end
+  if #windows == 0 and #metrics == 0 then return nil, "unrecognized codex usage response" end
+  return {
+    label = "Codex",
+    plan = type(d.plan_type) == "string" and d.plan_type ~= "" and d.plan_type or nil,
+    windows = windows,
+    metrics = metrics,
+  }
+end
+
+local function usage(opts)
+  local raw = util.read_file(codex_dir() .. "/auth.json", 128 * 1024)
+  local d = raw and core.json_decode(raw)
+  local tokens = type(d) == "table" and type(d.tokens) == "table" and d.tokens
+  local token = tokens and type(tokens.access_token) == "string" and tokens.access_token ~= "" and tokens.access_token
+  if not token then return nil, "no Codex OAuth credentials" end
+  local headers = {
+    "Authorization: Bearer " .. token,
+    "Accept: application/json",
+  }
+  if type(tokens.account_id) == "string" and tokens.account_id ~= "" then
+    headers[#headers + 1] = "ChatGPT-Account-Id: " .. tokens.account_id
+  end
+  local status, body, err = util.http_get("https://chatgpt.com/backend-api/wham/usage", headers,
+    { idle_s = 10, turn = opts and opts.turn })
+  if not status then return nil, err end
+  if status ~= 200 then return nil, ("HTTP %d"):format(status) end
+  return parse_usage(body)
 end
 
 return {
@@ -44,6 +112,8 @@ return {
   description = "Codex; good at implementation, debugging and review",
   parse_models = parse_models,
   models = models,
+  parse_usage = parse_usage,
+  usage = usage,
   command = function(o)
     if o.max_cost_usd then error("codex has no cost limit (max_cost_usd)", 0) end
     local argv = { "codex", "exec", "--json", "--skip-git-repo-check",

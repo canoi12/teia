@@ -26,11 +26,49 @@ local function models(opts)
   return parse_models(r.stdout)
 end
 
+local function parse_usage(text)
+  local d = core.json_decode(text or "")
+  if type(d) ~= "table" or (d.sessions == nil and d.prompts == nil and d.cost == nil and type(d.tokens) ~= "table") then
+    return nil, "unrecognized opencode usage response"
+  end
+  local cost = tonumber(d.cost) or 0
+  local sessions = tonumber(d.sessions) or 0
+  local prompts = tonumber(d.prompts) or 0
+  local metrics = {
+    { label = "Today", value = ("$%.4f · %d sessions · %d prompts"):format(cost, sessions, prompts) },
+  }
+  if type(d.tokens) == "table" then
+    local t = d.tokens
+    local cache = type(t.cache) == "table" and t.cache or {}
+    local parts = {
+      util.fmt_tokens(t.input) .. " in",
+      util.fmt_tokens(t.output) .. " out",
+    }
+    local cached = tonumber(cache.read)
+    if cached and cached > 0 then
+      parts[#parts + 1] = util.fmt_tokens(cached) .. " cached"
+    end
+    metrics[#metrics + 1] = { label = "Tokens", value = table.concat(parts, " · ") }
+  end
+  return { label = "OpenCode (24h)", metrics = metrics }
+end
+
+local function usage(opts)
+  local r = exec({ "opencode", "stats", "--json", "--days", "1" }, { timeout = 15, turn = opts and opts.turn })
+  if r.reason == "cancelled" then return nil, "cancelled" end
+  if not r.ok then
+    return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or ("exited with code " .. tostring(r.code)), 200)
+  end
+  return parse_usage(r.stdout)
+end
+
 return {
   bin = "opencode",
   description = "OpenCode; good at implementation and general coding tasks",
   parse_models = parse_models,
   models = models,
+  parse_usage = parse_usage,
+  usage = usage,
   command = function(o)
     if o.max_cost_usd then error("opencode has no cost limit (max_cost_usd)", 0) end
     local argv = { "opencode", "run", "--format", "json" }

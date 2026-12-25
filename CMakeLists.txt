@@ -23,6 +23,7 @@ set(MICO_ASSETS
   "sidebar.js=mico/ui/sidebar.js"
   "bot.js=mico/ui/bot.js"
   "task.js=mico/ui/task.js"
+  "usage.js=mico/ui/usage.js"
   "picker.js=mico/ui/picker.js"
   "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")

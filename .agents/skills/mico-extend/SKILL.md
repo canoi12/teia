@@ -22,8 +22,9 @@ return { base_url = "https://api.acme.com/v1", api_key_env = "ACME_API_KEY", des
 ```
 
 Optional: `model` (default), `headers`, `extra` (additional body fields), `idle_timeout`,
-`models_url` and `models_list` (when the usable catalog is not at `/models`; see `cline.lua`). Never write
-the key in the file. Check with `mico providers`, `mico models acme` and
+`models_url` and `models_list` (when the usable catalog is not at `/models`; see `cline.lua`), and
+`usage(provider, opts)` / `parse_usage(body)` (optional quota probe returning `{ label, plan, windows, metrics, note }`; see `openrouter.lua`).
+Never write the key in the file. Check with `mico providers`, `mico models acme` and
 `mico ask -m acme/<model> "Which files are in this directory?"`, which also exercises tool calls.
 
 ## Agent
@@ -54,6 +55,9 @@ return {
   end,
   models = function(opts)              -- optional: returns list of model IDs (or nil, err)
     return { "model-a", "model-b" }    -- or a static table { "model-a", ... }
+  end,
+  usage = function(opts)               -- optional: returns { label, plan, windows, metrics, note } or nil, err
+    return { label = "Acme", windows = { { label = "5h", used_pct = 20 } } }
   end,
 }
 ```

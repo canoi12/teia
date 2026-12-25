@@ -585,6 +585,21 @@ try:
         finish(id)
 
     @test
+    def usage_endpoint():
+        check(req("/api/usage?window=bogus")[0] == 400, "invalid usage window")
+        r = req("/api/usage?window=5h&refresh=1")[1]
+        for _ in range(100):
+            if not r["quotas"]["loading"]: break
+            time.sleep(0.05)
+            r = req("/api/usage?window=5h")[1]
+        check(r["window"] == "5h", r)
+        check(not r["quotas"]["loading"] and isinstance(r["quotas"]["items"], list), r["quotas"])
+        check(any(a["agent"] == "opencode" and a["tasks"] >= 1 for a in r["tracked"]["agents"]), r["tracked"])
+        check(any(c["chats"] >= 1 and c["tokens_in"] >= 1200 for c in r["tracked"]["chats"]), r["tracked"])
+        r2 = req("/api/usage")[1]
+        check(r2["window"] == "24h" and r2["tracked"]["totals"]["tasks"] >= 1, r2)
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

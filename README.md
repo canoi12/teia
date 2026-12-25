@@ -31,7 +31,7 @@ In the chat, `/model provider/model` switches models mid-conversation and keeps 
 | Tool | What it does |
 |---|---|
 | `read_file`, `list_dir`, `find_files`, `search_text` | Direct reading by mico |
-| `delegate` | Up to 8 parallel tasks for claude, opencode, codex or pi |
+| `delegate` | Up to 8 parallel tasks for claude, opencode, codex, pi, agy or hermes |
 | `read_task` | Answer, diff, raw output events, or status of a delegated task |
 | `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
 | `cancel_task` | Cancels a running or queued delegated task by id |
@@ -113,8 +113,8 @@ return {
 `mico models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to the
 prepaid balance and fail with HTTP 402 if it is empty.
 
-**Agents.** `claude`, `opencode`, `codex` and `pi` are built in. Fields that are not part of the profile
-(`bin`, `description`, `command`, `on_line`, `models`, `parse_models`) become defaults for `mico.spawn`.
+**Agents.** `claude`, `opencode`, `codex`, `pi`, `agy` and `hermes` are built in. Fields that are not part of the profile
+(`bin`, `description`, `command`, `on_line`, `models`, `parse_models`, `usage`, `parse_usage`) become defaults for `mico.spawn`.
 
 ```lua
 -- agents/opencode.lua: changes the built-in's defaults
@@ -127,7 +127,7 @@ return { base = "claude", model = "opus", description = "careful code review" }
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/mico/agents/` for examples.
 
-`mico providers`, `mico agents`, `mico models <provider>` and `mico models --agent <agent> [provider]` show what is available.
+`mico providers`, `mico agents`, `mico models <provider>`, `mico models --agent <agent> [provider]` and `mico usage [5h|24h|7d|all]` show what is available and current quota/usage stats.
 
 The model is chosen in this order: `-m`, the resumed conversation's, `$MICO_MODEL`, `config.lua`.
 With no files at all, `MICO_BASE_URL`, `MICO_MODEL` and `MICO_API_KEY` define a one-off provider.
@@ -172,7 +172,7 @@ In edit mode inside a git repository, also `changes` (a summary such as `2 files
 ### Permissions
 
 `mode = "read"` is the default and relies on each CLI's own restriction: read-only tools in claude and pi (with MCP disabled),
-the `plan` agent in opencode and the `read-only` sandbox in codex. `mode = "edit"` allows edits; in
+the `plan` agent in opencode, `--mode plan` in agy and the `read-only` sandbox in codex. `hermes` has no read-only file mode and therefore refuses `mode = "read"` (edit mode only). `mode = "edit"` allows edits; in
 opencode that is `--auto`, which approves everything your configuration does not deny. mico passes
 these options along but does not isolate workers itself yet.
 
@@ -220,6 +220,10 @@ mico open               # in the directory of a project
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
   with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
   waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
+- **Usage:** click **Usage** in the top bar to open the Usage & Quota panel, showing live agent and
+  provider quotas (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local
+  usage tracked by `mico.db` across `5h`, `24h`, `7d`, and `All` windows, with 3-minute caching and
+  manual refresh.
 - **Sidebar:** the workspaces, with the bots, projects and conversations of the current one, and which are
   working or waiting for you.
 - **Canvas:** each project of the workspace is a board that holds its conversations as windows, and each conversation is

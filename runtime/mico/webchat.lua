@@ -10,6 +10,7 @@ local llm = require("mico.llm")
 local models_mod = require("mico.models")
 local store = require("mico.store")
 local Turn = require("mico.turn")
+local usage_mod = require("mico.usage")
 local util = require("mico.util")
 local worker = require("mico.worker")
 
@@ -560,6 +561,16 @@ function M.agent_models(name, refresh)
   end
   return { agent = name, models = core.json_array(state.ids), providers = core.json_array(models_mod.subproviders(state.ids)),
     default = state.meta.default, listable = true, loading = false }
+end
+
+function M.usage(window, refresh)
+  window = window or "24h"
+  if not usage_mod.WINDOWS[window] then refuse(400, "invalid usage window") end
+  return {
+    window = window,
+    tracked = usage_mod.local_stats(window),
+    quotas = usage_mod.quotas(refresh == true),
+  }
 end
 
 return M
