@@ -19,6 +19,9 @@ set(MICO_ASSETS
   "api.js=mico/ui/api.js"
   "chat.js=mico/ui/chat.js"
   "canvas.js=mico/ui/canvas.js"
+  "graph.js=mico/ui/graph.js"
+  "physics.js=mico/ui/physics.js"
+  "overlay.js=mico/ui/overlay.js"
   "layout.js=mico/ui/layout.js"
   "sidebar.js=mico/ui/sidebar.js"
   "focus.js=mico/ui/focus.js"
@@ -29,6 +32,7 @@ set(MICO_ASSETS
   "picker.js=mico/ui/picker.js"
   "plan.js=mico/ui/plan.js"
   "filetree.js=mico/ui/filetree.js"
+  "filegrid.js=mico/ui/filegrid.js"
   "explorer.js=mico/ui/explorer.js"
   "markdown.js=mico/ui/markdown.js"
   "preact.js=../third_party/htm/standalone.module.js")

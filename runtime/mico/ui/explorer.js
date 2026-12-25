@@ -1,7 +1,19 @@
-// Reusable file system explorer panel: tree + file viewer/editor.
+// Reusable file system explorer panel: tree or icon grid + file viewer/editor.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { FileGrid } from "./filegrid.js";
 import { FileTree, FilesIcon } from "./filetree.js";
+
+const TreeViewIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M2.5 3.5h4.5M5 6.5h8.5M5 9.5h8.5M2.5 12.5h6.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+</svg>`;
+
+const GridViewIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="2.25" y="2.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+  <rect x="9" y="2.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+  <rect x="2.25" y="9" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+  <rect x="9" y="9" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+</svg>`;
 
 const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -23,6 +35,7 @@ function planTitle(text, slug) {
 }
 
 export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClose }) {
+  const [viewMode, setViewMode] = useState(() => scope === "bot" ? "grid" : "tree");
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState(null);
   const [fileData, setFileData] = useState(null);
@@ -38,6 +51,7 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
   const targetKey = `${scope || ""}:${id ?? ""}:${cwd || ""}`;
   useEffect(() => {
     reqRef.current++;
+    setViewMode(scope === "bot" ? "grid" : "tree");
     setSelected(null);
     setFileData(null);
     setLoading(false);
@@ -69,7 +83,12 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
       setDraft(typeof res.text === "string" ? res.text : "");
     } catch (err) {
       if (reqRef.current !== seq) return;
-      setLoadErr(err.message);
+      if (scope === "bot" && (path === "soul.md" || path === "memory.md") && err.message === "file not found") {
+        setFileData({ path, text: "", size: 0 });
+        setDraft("");
+      } else {
+        setLoadErr(err.message);
+      }
     } finally {
       if (reqRef.current === seq) setLoading(false);
     }
@@ -119,7 +138,8 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
     }
   };
 
-  const editable = !!(fileData && !fileData.binary && !fileData.too_large && typeof fileData.text === "string" && !loading && !loadErr);
+  const readOnly = scope === "bot" && selected === "memory.md";
+  const editable = !!(!readOnly && fileData && !fileData.binary && !fileData.too_large && typeof fileData.text === "string" && !loading && !loadErr);
   const dirty = editing && fileData && draft !== fileData.text;
   const planMatch = scope === "bot" && selected ? selected.match(PLAN_RE) : null;
 
@@ -130,6 +150,12 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
         <span class="explorer-title-text" title=${title || "Files"}>${title || "Files"}</span>
       </span>
       <span class="explorer-head-actions">
+        <span class="explorer-view-toggle" role="group" aria-label="View mode">
+          <button type="button" class=${viewMode === "tree" ? "active" : ""} title="Tree view" aria-label="Tree view"
+            aria-pressed=${viewMode === "tree"} onClick=${() => setViewMode("tree")}><${TreeViewIcon} /></button>
+          <button type="button" class=${viewMode === "grid" ? "active" : ""} title="Grid view" aria-label="Grid view"
+            aria-pressed=${viewMode === "grid"} onClick=${() => setViewMode("grid")}><${GridViewIcon} /></button>
+        </span>
         <button type="button" class="icon" title="Refresh files" aria-label="Refresh files" onClick=${refresh}>
           <${RefreshIcon} />
         </button>
@@ -138,8 +164,13 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
     </h2>
 
     <div class="explorer-tree">
-      <${FileTree} scope=${scope} id=${id} cwd=${cwd} badges=${badges}
-        refreshKey=${refreshKey} selectedPath=${selected} onSelect=${openFile} />
+      ${viewMode === "grid"
+        ? html`<${FileGrid} scope=${scope} id=${id} cwd=${cwd} title=${title}
+            refreshKey=${refreshKey} selectedPath=${selected}
+            onOpenPlan=${scope === "bot" ? onOpenPlan : null}
+            onOpenFile=${openFile} />`
+        : html`<${FileTree} scope=${scope} id=${id} cwd=${cwd} badges=${badges}
+            refreshKey=${refreshKey} selectedPath=${selected} onSelect=${openFile} />`}
     </div>
 
     <div class="explorer-viewer">
@@ -153,6 +184,7 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
             </span>
             ${fileData && fileData.size != null && html`<span class="explorer-size">${formatSize(fileData.size)}</span>`}
             <div class="explorer-bar-actions">
+              ${readOnly && html`<span class="doc-readonly-badge">Read-only</span>`}
               ${planMatch && onOpenPlan && html`<button type="button" class="explorer-btn"
                 onClick=${() => onOpenPlan(planMatch[1], planTitle(fileData && fileData.text, planMatch[1]))}>Open on canvas</button>`}
               ${editable && (!editing
@@ -181,7 +213,9 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onClo
                             if (!saving && dirty) saveFile();
                           }
                         }} />`
-                    : html`<pre class="explorer-code">${fileData ? fileData.text : ""}</pre>`}
+                    : fileData && readOnly && !fileData.text.trim()
+                      ? html`<div class="explorer-hint">MEMORY.md is empty. Ask the bot to remember something.</div>`
+                      : html`<pre class="explorer-code">${fileData ? fileData.text : ""}</pre>`}
         `}
     </div>
   </aside>`;

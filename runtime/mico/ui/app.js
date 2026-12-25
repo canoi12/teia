@@ -2,7 +2,9 @@
 // Text from the database is only ever rendered as text, never as markup.
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { Canvas, nameOf, zoomAt } from "./canvas.js";
+import { nameOf, zoomAt } from "./canvas.js";
+import { GraphCanvas } from "./graph.js";
+import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
@@ -10,7 +12,6 @@ import { UsagePanel } from "./usage.js";
 import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
-import { layout, pinNeighbours, bounds } from "./layout.js";
 
 const ChatModeIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.45" />
@@ -54,6 +55,12 @@ const GridIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill
   <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
   <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
   <rect x="9" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.45" />
+</svg>`;
+
+const SpreadIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M5.5 8H2.25M2.25 8L4 6.25M2.25 8L4 9.75M10.5 8h3.25M13.75 8L12 6.25M13.75 8L12 9.75"
+    stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="8" cy="8" r="1.4" stroke="currentColor" stroke-width="1.35" />
 </svg>`;
 
 // Asks again for as long as the page is open.
@@ -150,6 +157,11 @@ function storedCamera(key) {
   }
 }
 
+function storedSpread() {
+  const v = parseFloat(localStorage.getItem("mico graph spread"));
+  return Number.isFinite(v) ? Math.max(0.7, Math.min(2, v)) : 1;
+}
+
 let windows = 0;
 
 // The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, focusKey?, action? }.
@@ -157,6 +169,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
+  const [spread, setSpread] = useState(storedSpread);
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
   const [again, setAgain] = useState(null); // what the panel of a task is asking about
@@ -168,31 +181,28 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     });
   };
   const [order, setOrder] = useState({});
-  const [all, setAll] = useState({}); // windows that show every task
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
-  const view = useRef(), top = useRef(0), target = useRef(null), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
+  const [modal, setModal] = useState(null);
+  const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
   const projects = home.projects.filter(p => workspace.projects.includes(p.id));
-  const { nodes, links } = saved ? layout({ bots: workspace.bots, projects, tasks, chats, plans, docs, saved, all }) : { nodes: [], links: [] };
 
   const show = (b, most) => {
     const r = view.current.getBoundingClientRect();
     const z = Math.max(0.15, Math.min(most, (r.width - 60) / b.w, (r.height - 40) / b.h));
     setCamera({ x: (r.width - b.w * z) / 2 - b.x * z, y: (r.height - b.h * z) / 2 - b.y * z, z });
   };
-  // Goes to something as soon as it is on the canvas.
-  const goTo = key => { target.current = key; setOrder(o => ({ ...o })); };
-  useEffect(() => {
-    const node = target.current === "everything" ? bounds(nodes) : nodes.find(n => n.key === target.current);
-    if (!node) return;
-    target.current = null;
-    show(node, 1);
-  });
+  const fitGraph = (most = 1) => {
+    const b = graphRef.current && graphRef.current.bounds();
+    if (b) show(b, most);
+  };
   useEffect(() => { if (!first.current) localStorage.setItem(cameraKey, JSON.stringify(camera)); }, [camera]);
+  useEffect(() => { localStorage.setItem("mico graph spread", String(spread)); }, [spread]);
   useEffect(() => { // a workspace never seen here starts with everything in view
-    if (!first.current || !nodes.length) return;
+    if (!first.current || !saved) return;
+    if (!workspace.bots.length && !projects.length) return;
     first.current = false;
-    if (!target.current) goTo("everything");
-  }, [nodes.length > 0]);
+    fitGraph(1);
+  }, [!!saved, workspace.bots.length, projects.length]);
   useEffect(() => { if (saved) onOpen(new Set(Object.keys(saved).filter(k => saved[k].open))); }, [saved]);
   useEffect(() => {
     if (!saved || syncedInitial.current) return;
@@ -229,25 +239,36 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       setExplorer(cur => cur && cur.scope === target.scope && cur.id === target.id && (cur.cwd || null) === (target.cwd || null)
         ? null : target);
     },
-    pin: node => change(pinNeighbours(node, nodes, current.current), false),
-    toggleAll: key => setAll(a => ({ ...a, [key]: !a[key] })),
     title: (chatId, title) => {
       setChats(c => (c["chat:" + chatId] || {}).title === title ? c : { ...c, ["chat:" + chatId]: { ...c["chat:" + chatId], title } });
       onChatTitle(chatId, title);
     },
-    newChat: (board, cwd) => { const key = "new:" + ++windows; openWindow(key, board, "", undefined, cwd); goTo(key); },
+    newChat: (board, cwd) => {
+      const key = "new:" + ++windows;
+      openWindow(key, board, "", undefined, cwd);
+      setModal({ kind: "chat", key, id: null, board, title: "", cwd });
+    },
     openChat: (board, chatId, title, cwd) => {
       const key = "chat:" + chatId;
-      openWindow(key, board, title, (current.current[key] || {}).open && { at: current.current[key].at }, cwd ?? (chats[key] || {}).cwd);
-      goTo(key);
+      const prev = chats[key];
+      const finalTitle = title ?? (prev && prev.title) ?? "";
+      const finalCwd = cwd ?? (prev && prev.cwd);
+      openWindow(key, board, finalTitle, (current.current[key] || {}).open && { at: current.current[key].at }, finalCwd);
+      setModal({ kind: "chat", key, id: chatId, board, title: finalTitle, cwd: finalCwd });
+    },
+    openChatNode: node => {
+      if (node.chatId) act.openChat(node.board, node.chatId, node.title, node.cwd);
+      else setModal({ kind: "chat", key: node.key, id: null, board: node.board, title: node.title || "", cwd: node.cwd });
     },
     created: (key, chatId) => {
       const place = current.current[key], prev = chats[key] || {};
       openWindow("chat:" + chatId, prev.board, "", place, prev.cwd);
       change({ [key]: null });
+      setModal(m => m && m.key === key ? { kind: "chat", key: "chat:" + chatId, id: chatId, board: prev.board, title: "", cwd: prev.cwd } : m);
     },
     closeChat: key => {
       change({ [key]: isNew(key) ? null : { open: false } });
+      setModal(m => m && m.key === key ? null : m);
       const remaining = Object.keys(current.current)
         .filter(k => k !== key && current.current[k] && current.current[k].open && chats[k])
         .sort((a, b) => (current.current[b].at || 0) - (current.current[a].at || 0))[0];
@@ -258,9 +279,15 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         onFocusChat(id, null);
       }
     },
-    openPlan: (botId, slug, title, chatId) => {
+    openBotFiles: (botId, title) => {
+      const b = workspace.bots.find(x => x.id === botId);
+      setModal({ kind: "files", scope: "bot", id: botId, title: title || (b && b.name) || "Files" });
+    },
+    openPlan: (botId, slug, title, chatId, back = null) => {
       const key = `plan:${botId}-${slug}`;
       const board = "bot:" + botId;
+      const finalTitle = title || (plans[key] && plans[key].title) || slug;
+      const finalChat = chatId ?? (plans[key] && plans[key].chatId);
       setPlans(prev => ({
         ...prev,
         [key]: {
@@ -268,8 +295,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
           board,
           bot: botId,
           slug,
-          title: title || (prev[key] && prev[key].title) || slug,
-          chatId: chatId ?? (prev[key] && prev[key].chatId),
+          title: finalTitle,
+          chatId: finalChat,
         },
       }));
       const existing = current.current[key] || {};
@@ -278,21 +305,22 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         ...(current.current[board] || {}).min && { [board]: { min: false } },
       });
       raise(key);
-      goTo(key);
+      setModal({ kind: "plan", key, botId, slug, title: finalTitle, chatId: finalChat, back });
     },
-    createPlan: async (botId, goal, opts = {}) => {
+    createPlan: async (botId, goal, opts = {}, back = null) => {
       const body = { goal };
       if (opts.engine) body.engine = opts.engine;
       if (opts.model) body.model = opts.model;
       const r = await api(`/api/bots/${botId}/plans`, body);
-      act.openPlan(botId, r.slug, r.title, r.chat_id);
+      act.openPlan(botId, r.slug, r.title, r.chat_id, back);
       await reload();
       return r;
     },
     closePlan: key => {
       change({ [key]: { open: false } });
+      setModal(m => m && m.key === key ? null : m);
     },
-    openDoc: (botId, what) => {
+    openDoc: (botId, what, back = null) => {
       const key = `doc:${botId}-${what}`;
       const board = "bot:" + botId;
       setDocs(prev => ({
@@ -305,12 +333,13 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         ...(current.current[board] || {}).min && { [board]: { min: false } },
       });
       raise(key);
-      goTo(key);
+      setModal({ kind: "doc", key, botId, what, back });
     },
     closeDoc: key => {
       change({ [key]: { open: false } });
+      setModal(m => m && m.key === key ? null : m);
     },
-    showTask: taskId => { selectPanel("task:" + taskId); if (nodes.some(n => n.key === "task:" + taskId)) goTo("task:" + taskId); },
+    showTask: taskId => { selectPanel("task:" + taskId); },
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
@@ -326,22 +355,26 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   };
   useEffect(() => {
     if (!request || !saved) return;
-    if (request.action === "fit") { onDone(); show(bounds(nodes), 1); return; }
+    if (request.action === "fit") { onDone(); fitGraph(1); return; }
     if (request.action === "tidy") { onDone(); tidy(); return; }
-    if (!nodes.some(n => n.key === request.board)) return;
+    const hasBoard = workspace.bots.some(b => "bot:" + b.id === request.board) || projects.some(p => "project:" + p.id === request.board);
+    if (!hasBoard) return;
     onDone();
-    if (request.focusKey && nodes.some(n => n.key === request.focusKey)) {
-      raise(request.focusKey);
-      goTo(request.focusKey);
+    if (request.focusKey && chats[request.focusKey]) {
+      const c = chats[request.focusKey];
+      setModal({ kind: "chat", key: request.focusKey, id: isNew(request.focusKey) ? null : +request.focusKey.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
     } else if (request.newPlan) {
-      raise(request.board);
-      goTo(request.board);
+      const b = graphRef.current && graphRef.current.nodeBox(request.board);
+      if (b) show(b, 1);
       setPlanPopoverBot(+request.board.split(":")[1]);
     } else if (request.plan) {
       act.openPlan(request.plan.bot, request.plan.slug, request.plan.title, request.plan.chatId);
     } else if (request.create) act.newChat(request.board, request.cwd);
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
-    else goTo(request.board);
+    else {
+      const b = graphRef.current && graphRef.current.nodeBox(request.board);
+      if (b) show(b, 1);
+    }
     if (request.details) selectPanel(request.board);
   });
   const tidy = () => {
@@ -350,16 +383,19 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       const { x, y, ...rest } = item;
       return [key, Object.keys(rest).length ? { ...rest, x: undefined, y: undefined } : null];
     })));
-    goTo("everything");
+    if (graphRef.current) graphRef.current.reset();
+    fitGraph(1);
   };
   const zoom = f => { const r = view.current.getBoundingClientRect(); setCamera(c => zoomAt(c, f, r.width / 2, r.height / 2)); };
   const bot = selected && workspace.bots.find(b => "bot:" + b.id === selected);
   const task = selected && tasks.find(t => "task:" + t.id === selected);
 
   return html`<div class="stage">
-      <${Canvas} view=${view} nodes=${nodes} links=${links} now=${now} selected=${selected} order=${order} chats=${chats}
-        plans=${plans} docs=${docs} planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
-        workspace=${id} active=${home.active} defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
+      <${GraphCanvas} view=${view} graphRef=${graphRef} workspaceId=${id}
+        bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats}
+        active=${home.active} saved=${saved || {}} now=${now} selected=${selected}
+        planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}
+        defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
         camera=${camera} setCamera=${setCamera} act=${act} />
       ${saved && !workspace.projects.length && !workspace.bots.length && html`<p class="welcome">Add a project to this workspace to start, and a bot to work on it.</p>`}
       <div class="tools">
@@ -368,9 +404,18 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
           <button type="button" title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>
           <button type="button" class="tool-icon" aria-label="Zoom in" title="Zoom in" onClick=${() => zoom(1.25)}><${PlusIcon} /></button>
         </span>
-        <button type="button" class="tool-icon" aria-label="See everything" title="See everything" onClick=${() => show(bounds(nodes), 1)}><${FitViewIcon} /></button>
+        <div class="spread-ctrl" title="Node spacing">
+          <${SpreadIcon} />
+          <input type="range" min="0.7" max="2" step="0.1" value=${spread}
+            title="Node spacing" aria-label="Node spacing"
+            onInput=${e => setSpread(parseFloat(e.currentTarget.value))} />
+        </div>
+        <button type="button" class="tool-icon" aria-label="See everything" title="See everything" onClick=${() => fitGraph(1)}><${FitViewIcon} /></button>
         <button type="button" class="tool-icon" aria-label="Tidy up" title="Tidy up — forget positions and arrange everything again" onClick=${tidy}><${GridIcon} /></button>
       </div>
+      <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} now=${now}
+        catalog=${catalog} refreshModels=${refreshModels} chats=${chats} plans=${plans} docs=${docs}
+        act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
     </div>
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
       title=${explorer.title}
@@ -378,7 +423,11 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
-      onChat=${t => act.openChat(chats["chat:" + t.chat_id].board, t.chat_id, chats["chat:" + t.chat_id].title)} />`}`;
+      onChat=${t => {
+        const c = chats["chat:" + t.chat_id];
+        const b = (c && c.board) || (t.project ? "project:" + t.project : null);
+        if (b) act.openChat(b, t.chat_id, (c && c.title) || "", (c && c.cwd) || t.cwd);
+      }} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.

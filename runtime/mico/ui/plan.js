@@ -96,7 +96,7 @@ export function splitSections(text) {
 
 const box = (n, z) => ({ left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px", zIndex: z });
 
-export function PlanWindow({ node, z, focused, plan, botModel, defaults, catalog, refreshModels, act }) {
+export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, plan, botModel, defaults, catalog, refreshModels, act }) {
   const botId = plan?.bot;
   const slug = plan?.slug;
   const chatId = plan?.chatId;
@@ -199,12 +199,13 @@ export function PlanWindow({ node, z, focused, plan, botModel, defaults, catalog
     }
   }, [reviseTarget]);
 
+  const isMin = !modal && !!(node && node.min);
   useEffect(() => {
-    if (node.min || editing) {
+    if (isMin || editing) {
       setSelPill(null);
       setReviseTarget(null);
     }
-  }, [node.min, editing]);
+  }, [isMin, editing]);
 
   useEffect(() => {
     if (!selPill) return;
@@ -388,7 +389,7 @@ export function PlanWindow({ node, z, focused, plan, botModel, defaults, catalog
     setSelPill({ left, centerX, top, winY, text: selectedText, sectionIndex, heading });
   };
 
-  const winHeight = winRef.current ? winRef.current.clientHeight : node.h;
+  const winHeight = winRef.current ? winRef.current.clientHeight : (node ? node.h : 560);
   const reviseTop = reviseTarget ? Math.max(52, Math.min(reviseTarget.anchorY || 56, Math.max(52, winHeight - 210))) : 56;
   const reviseDown = reviseTop <= winHeight * 0.52;
   const effectiveModelLabel = reviseAgent
@@ -397,10 +398,13 @@ export function PlanWindow({ node, z, focused, plan, botModel, defaults, catalog
   const reviseSnippet = reviseTarget && reviseTarget.selection
     ? reviseTarget.selection.replace(/\s+/g, " ").trim()
     : "";
+  const nodeKey = node?.key || (botId && slug ? `plan:${botId}-${slug}` : "");
+  const winStyle = modal ? { position: "relative", width: "100%", height: "100%" } : box(node, z);
 
-  return html`<div ref=${winRef} class=${"window plan-window" + (focused ? " focused" : "")} style=${box(node, z)}
-      onPointerDownCapture=${() => act.raise(node.key)}>
-    <div class="bar plan-bar" data-key=${node.key}>
+  return html`<div ref=${winRef} class=${"window plan-window" + (focused ? " focused" : "") + (modal ? " modal-inner" : "")} style=${winStyle}
+      onPointerDownCapture=${modal ? undefined : () => act.raise(nodeKey)}>
+    <div class="bar plan-bar" data-key=${modal ? undefined : nodeKey}>
+      ${modal && onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back to Files</button>`}
       <span class="plan-bar-icon"><${PlanIcon} /></span>
       <b title=${title}>${title}</b>
       ${isDrafting && html`<span class="plan-badge" title="Waiting for bot to write the plan file"><i class="dot" />Drafting...</span>`}
@@ -420,23 +424,23 @@ export function PlanWindow({ node, z, focused, plan, botModel, defaults, catalog
           onClick=${() => editing ? setEditing(false) : startEdit()}>
           ${editing ? html`<${EyeIcon} />` : html`<${EditIcon} />`}
         </button>`}
-        <button type="button" class="icon head-btn"
-          title=${node.min ? "Expand" : "Minimize"} aria-label=${node.min ? "Expand" : "Minimize"}
-          onClick=${() => act.change({ [node.key]: { min: !node.min } })}>
-          <${MinimizeIcon} min=${node.min} />
-        </button>
+        ${!modal && node && html`<button type="button" class="icon head-btn"
+          title=${isMin ? "Expand" : "Minimize"} aria-label=${isMin ? "Expand" : "Minimize"}
+          onClick=${() => act.change({ [nodeKey]: { min: !isMin } })}>
+          <${MinimizeIcon} min=${isMin} />
+        </button>`}
         <button type="button" class="icon head-btn danger-hover"
           title="Close the window; the plan file is kept" aria-label="Close the window; the plan file is kept"
-          onClick=${() => act.closePlan(node.key)}>
+          onClick=${() => modal ? (onClose && onClose()) : act.closePlan(nodeKey)}>
           <${CloseIcon} />
         </button>
       </div>
     </div>
-    ${!node.min && html`
+    ${!isMin && html`
       ${problem && html`<div class="notice problem">${problem}</div>`}
       ${editing ? html`<form class="plan-editor" onSubmit=${saveEdit}>
         <textarea ref=${editorRef} value=${draft} onInput=${e => setDraft(e.currentTarget.value)}
-          onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); setEditing(false); } }}
+          onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(false); } }}
           placeholder="# Plan Title&#10;&#10;## Goal&#10;..." />
         <div class="plan-editor-foot">
           <small class="hint">${data?.path || `docs/plans/${slug}.md`}</small>
@@ -553,16 +557,19 @@ export function PlanWindow({ node, z, focused, plan, botModel, defaults, catalog
           </div>
         </div>
       </form>`}
-      <div class="grip" data-resize=${node.key} title="Resize"></div>
+      ${!modal && html`<div class="grip" data-resize=${nodeKey} title="Resize"></div>`}
     `}
   </div>`;
 }
 
-export function BotDocWindow({ node, z, focused, doc, act }) {
-  const m = !doc && node.key.match(/^doc:(\d+)-(soul|memory)$/);
+export function BotDocWindow({ node, z, focused, modal = false, readOnly = false, onBack, onClose, doc, act }) {
+  const m = !doc && node && node.key.match(/^doc:(\d+)-(soul|memory)$/);
   const botId = doc?.bot ?? (m ? +m[1] : null);
   const what = doc?.what ?? (m ? m[2] : "soul");
-  const title = what === "memory" ? "memory.md" : "soul.md";
+  const isReadOnly = readOnly || what === "memory";
+  const title = what === "soul" ? "SOUL.md" : "MEMORY.md";
+  const nodeKey = node?.key || (botId ? `doc:${botId}-${what}` : "");
+  const isMin = !modal && !!(node && node.min);
   const [loaded, setLoaded] = useState(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -572,7 +579,7 @@ export function BotDocWindow({ node, z, focused, doc, act }) {
   const editorRef = useRef();
 
   useEffect(() => {
-    if (!botId || editing) return;
+    if (!botId || (editing && !isReadOnly)) return;
     let timer, stopped = false;
     const poll = async () => {
       try {
@@ -587,13 +594,18 @@ export function BotDocWindow({ node, z, focused, doc, act }) {
     };
     poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [botId, what, editing, round]);
+  }, [botId, what, editing, isReadOnly, round]);
 
   useEffect(() => {
-    if (editing && editorRef.current) editorRef.current.focus({ preventScroll: true });
-  }, [editing]);
+    if (isReadOnly && editing) setEditing(false);
+  }, [isReadOnly, editing]);
+
+  useEffect(() => {
+    if (editing && !isReadOnly && editorRef.current) editorRef.current.focus({ preventScroll: true });
+  }, [editing, isReadOnly]);
 
   const startEdit = () => {
+    if (isReadOnly) return;
     setDraft(loaded ?? "");
     setProblem("");
     setEditing(true);
@@ -601,7 +613,7 @@ export function BotDocWindow({ node, z, focused, doc, act }) {
 
   const saveEdit = async e => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || isReadOnly) return;
     setSaving(true);
     setProblem("");
     try {
@@ -617,36 +629,40 @@ export function BotDocWindow({ node, z, focused, doc, act }) {
     }
   };
 
-  return html`<div class=${"window plan-window doc-window" + (focused ? " focused" : "")} style=${box(node, z)}
-      onPointerDownCapture=${() => act.raise(node.key)}>
-    <div class="bar plan-bar" data-key=${node.key}>
+  const winStyle = modal ? { position: "relative", width: "100%", height: "100%" } : box(node, z);
+
+  return html`<div class=${"window plan-window doc-window" + (focused ? " focused" : "") + (modal ? " modal-inner" : "")} style=${winStyle}
+      onPointerDownCapture=${modal ? undefined : () => act.raise(nodeKey)}>
+    <div class="bar plan-bar" data-key=${modal ? undefined : nodeKey}>
+      ${modal && onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back to Files</button>`}
       <span class="plan-bar-icon">${what === "memory" ? html`<${MemoryIcon} />` : html`<${SoulIcon} />`}</span>
       <b title=${title}>${title}</b>
+      ${isReadOnly && html`<span class="doc-readonly-badge">Read-only</span>`}
       <div class="head-actions">
-        ${loaded !== null && html`<button type="button" class=${"icon head-btn" + (editing ? " active" : "")}
+        ${!isReadOnly && loaded !== null && html`<button type="button" class=${"icon head-btn" + (editing ? " active" : "")}
           title=${editing ? "Preview " + title : "Edit " + title}
           aria-label=${editing ? "Preview " + title : "Edit " + title}
           onClick=${() => editing ? setEditing(false) : startEdit()}>
           ${editing ? html`<${EyeIcon} />` : html`<${EditIcon} />`}
         </button>`}
-        <button type="button" class="icon head-btn"
-          title=${node.min ? "Expand" : "Minimize"} aria-label=${node.min ? "Expand" : "Minimize"}
-          onClick=${() => act.change({ [node.key]: { min: !node.min } })}>
-          <${MinimizeIcon} min=${node.min} />
-        </button>
+        ${!modal && node && html`<button type="button" class="icon head-btn"
+          title=${isMin ? "Expand" : "Minimize"} aria-label=${isMin ? "Expand" : "Minimize"}
+          onClick=${() => act.change({ [nodeKey]: { min: !isMin } })}>
+          <${MinimizeIcon} min=${isMin} />
+        </button>`}
         <button type="button" class="icon head-btn danger-hover"
           title=${"Close the window; " + title + " is kept"} aria-label=${"Close the window; " + title + " is kept"}
-          onClick=${() => act.closeDoc(node.key)}>
+          onClick=${() => modal ? (onClose && onClose()) : act.closeDoc(nodeKey)}>
           <${CloseIcon} />
         </button>
       </div>
     </div>
-    ${!node.min && html`
+    ${!isMin && html`
       ${problem && html`<div class="notice problem">${problem}</div>`}
-      ${editing ? html`<form class="plan-editor" onSubmit=${saveEdit}>
+      ${editing && !isReadOnly ? html`<form class="plan-editor" onSubmit=${saveEdit}>
         <textarea ref=${editorRef} value=${draft} onInput=${e => setDraft(e.currentTarget.value)}
-          onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); setEditing(false); } }}
-          placeholder=${what === "soul" ? "Define who this bot is and how it works..." : "- Remember key preferences and facts..."} />
+          onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(false); } }}
+          placeholder="Define who this bot is and how it works..." />
         <div class="plan-editor-foot">
           <small class="hint">${title}</small>
           <div class="plan-editor-actions">
@@ -657,13 +673,15 @@ export function BotDocWindow({ node, z, focused, doc, act }) {
       </form>` : loaded === null ? html`<div class="plan-body"><p class="hint">Loading ${title}...</p></div>`
       : !loaded.trim() ? html`<div class="plan-body">
         <div class="doc-empty">
-          <p class="hint">${what === "soul" ? "No soul instructions yet. Edit to define this bot's identity and working style." : "Memory is empty."}</p>
-          <button type="button" class="plan-jump-btn" onClick=${startEdit}>Edit ${title}</button>
+          <p class="hint">${isReadOnly
+            ? "MEMORY.md is empty. Ask the bot to remember something."
+            : "No soul instructions yet. Edit to define this bot's identity and working style."}</p>
+          ${!isReadOnly && html`<button type="button" class="plan-jump-btn" onClick=${startEdit}>Edit ${title}</button>`}
         </div>
       </div>` : html`<div class="plan-body">
         <section class="plan-section doc-content"><${Markdown} text=${loaded} /></section>
       </div>`}
-      <div class="grip" data-resize=${node.key} title="Resize"></div>
+      ${!modal && html`<div class="grip" data-resize=${nodeKey} title="Resize"></div>`}
     `}
   </div>`;
 }

@@ -1,0 +1,224 @@
+// Frosted-glass focus modals for interacting with Chats, Files, Plans, and Bot Docs over the graph.
+import { html, useEffect, useRef, useState } from "./vendor/preact.js";
+import { Chat } from "./chat.js";
+import { FileGrid } from "./filegrid.js";
+import { FilesIcon } from "./filetree.js";
+import {
+  BotAvatar, BranchIcon, CloseIcon, FolderIcon, Icon, SlidersIcon,
+  agentClass, color, nameOf, seconds, shortModel, silent, wtLabel, wtTitle,
+} from "./canvas.js";
+import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
+import { BotDocWindow, PlanWindow } from "./plan.js";
+
+function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels, chats, act, onClose }) {
+  const live = (chats && chats[modal.key]) || {};
+  const board = live.board || modal.board;
+  const cwd = live.cwd !== undefined ? live.cwd : modal.cwd;
+  const title = live.title || modal.title || "";
+  const chatId = modal.key.startsWith("chat:") ? +modal.key.slice(5) : (modal.id ?? null);
+  const [kind, ownerStr] = (board || "").split(":");
+  const ownerId = +ownerStr;
+  const isBot = kind === "bot";
+  const botObj = isBot ? workspace.bots.find(b => b.id === ownerId) : null;
+  const projObj = !isBot ? home.projects.find(p => p.id === ownerId) : null;
+  const wt = projObj && cwd ? (projObj.worktrees || []).find(w => w.path === cwd) : null;
+  const start = isBot
+    ? `/api/bots/${ownerId}/chats`
+    : `/api/workspaces/${workspace.id}/projects/${ownerId}/chats`;
+  const chatTasks = chatId ? tasks.filter(t => t.chat_id === chatId) : [];
+
+  const openFiles = () => {
+    if (isBot) {
+      act.openExplorer({ scope: "bot", id: ownerId, title: botObj ? botObj.name : "Bot" });
+    } else {
+      const pName = projObj ? nameOf(projObj.path) : "Project";
+      act.openExplorer({
+        scope: "project",
+        id: ownerId,
+        cwd: cwd || null,
+        title: wt ? `${pName} (${wtLabel(wt)})` : pName,
+      });
+    }
+  };
+
+  return html`<div class="graph-modal graph-modal-chat" role="dialog" aria-modal="true"
+      aria-label=${title || "Conversation"}>
+    <div class="graph-modal-head">
+      ${isBot
+        ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} />
+            <span class="focus-owner">${botObj ? botObj.name : "Bot"}</span>`
+        : html`<div class="proj-badge"><${FolderIcon} /></div>
+            <span class="focus-owner">${projObj ? nameOf(projObj.path) : "Project"}</span>
+            ${wt && html`<span class="focus-wt" title=${wtTitle(wt)}><${BranchIcon} /><span>${wtLabel(wt)}</span></span>`}`}
+      <span class="focus-sep" aria-hidden="true">/</span>
+      <h2 class="focus-title" title=${title || "new conversation"}>${title || "new conversation"}</h2>
+      <div class="focus-actions">
+        ${ownerId > 0 && html`<${Icon} cls="head-btn" label="Browse files" onClick=${openFiles}><${FilesIcon} /></${Icon}>`}
+        ${isBot && botObj && html`<${Icon} cls="head-btn" label="Bot settings & soul"
+          onClick=${() => act.select(board)}><${SlidersIcon} /></${Icon}>`}
+        <${Icon} cls="head-btn danger-hover" label="Close conversation modal" onClick=${onClose}><${CloseIcon} /></${Icon}>
+      </div>
+    </div>
+    ${chatTasks.length > 0 && html`<div class="focus-tasks" aria-label="Linked tasks">
+      ${chatTasks.map(t => {
+        const model = t.model ? shortModel(t.model) : "";
+        const tip = `${t.agent} #${t.id}${model ? " · " + t.model : ""} · ${t.quiet ? silent(t) : t.status + " · " + seconds(t, now)}`;
+        return html`<button key=${t.id} type="button" class="focus-task-pill"
+          style=${{ "--state": t.quiet ? "var(--other)" : color(t.status) }}
+          title=${tip} onClick=${() => act.showTask(t.id)}>
+          <span class=${"focus-task-dot" + (t.status === "running" ? " live" : "")}></span>
+          <span class="focus-task-id">#${t.id}</span>
+          <span class=${agentClass(t.agent)}>${t.agent}</span>
+          ${model && html`<span class="focus-task-model">${model}</span>`}
+        </button>`;
+      })}
+    </div>`}
+    <div class="graph-modal-body focus-body">
+      <${Chat} key=${modal.key} window=${modal.key} id=${chatId} isBot=${isBot} focus=${true}
+        workspace=${workspace.id} cwd=${cwd} start=${start} defaults=${home}
+        catalog=${catalog} refreshModels=${refreshModels}
+        onCreated=${newId => act.created(modal.key, newId)}
+        onTitle=${act.title}
+        onTask=${act.showTask} />
+    </div>
+  </div>`;
+}
+
+function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUpdateModal, onClose }) {
+  const [creating, setCreating] = useState(false);
+  const [goal, setGoal] = useState("");
+  const [agent, setAgent] = useState("");
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const inputRef = useRef();
+  const agentModels = useAgentModels(agent);
+  const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
+  const title = modal.title || (botObj && botObj.name) || "Files";
+
+  useEffect(() => {
+    setCreating(false);
+    setGoal("");
+    setProblem("");
+  }, [modal.scope, modal.id]);
+
+  useEffect(() => {
+    if (creating) requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
+  }, [creating]);
+
+  const submitPlan = async e => {
+    if (e) e.preventDefault();
+    const text = goal.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      const opts = {};
+      if (agent) opts.engine = agent;
+      if (model) opts.model = model;
+      await act.createPlan(modal.id, text, opts, modal);
+    } catch (err) {
+      setProblem(err.message);
+      setBusy(false);
+    }
+  };
+
+  return html`<div class="graph-modal graph-modal-files" role="dialog" aria-modal="true"
+      aria-label=${title + " files"}>
+    ${creating && html`<form class="fg-create-plan" onSubmit=${submitPlan}
+        onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); } }}>
+      <div class="plan-popover-head">
+        <strong>New plan</strong>
+        <small>${title}</small>
+      </div>
+      <textarea ref=${inputRef} rows="2" placeholder="What do you want to plan?" value=${goal}
+        onInput=${e => { setProblem(""); setGoal(e.currentTarget.value); }}
+        onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitPlan(); } }} />
+      <div class="plan-popover-controls">
+        <${AgentSelect} value=${agent} agents=${acpAgents} directAcp=${true} down=${true}
+          onSelect=${a => { setAgent(a); setModel(""); setProblem(""); }} />
+        ${!agent
+          ? html`<${ModelPicker} key="mico" value=${model}
+              placeholder=${(botObj && botObj.model) || (defaults && defaults.model) || "provider/model"}
+              models=${catalog && catalog.models} loading=${catalog && catalog.loading}
+              onRefresh=${refreshModels} down=${true} label="mico model" defaultLabel="Use default"
+              onSelect=${m => { setModel(m); setProblem(""); }} />`
+          : html`<${ModelPicker} key=${agent} value=${model}
+              placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
+              models=${agentModels.entry && agentModels.entry.models} providers=${agentModels.entry && agentModels.entry.providers}
+              loading=${agentModels.loading} error=${agentModels.error}
+              listable=${agentModels.entry ? agentModels.entry.listable : true}
+              onRefresh=${agentModels.refresh} down=${true} label=${agent + " model"} defaultLabel="Agent default"
+              onSelect=${m => { setModel(m); setProblem(""); }} />`}
+        <div class="fg-create-actions">
+          <button type="button" onClick=${() => setCreating(false)}>Cancel</button>
+          <button type="submit" class="plan-create-btn" disabled=${busy || !goal.trim()}>${busy ? "Starting..." : "Create"}</button>
+        </div>
+      </div>
+      ${problem && html`<div class="plan-popover-err">${problem}</div>`}
+    </form>`}
+    <${FileGrid} scope=${modal.scope || "bot"} id=${modal.id} cwd=${modal.cwd || null} title=${title}
+      initialPath=${modal.path || ""}
+      onPathChange=${p => onUpdateModal && onUpdateModal({ ...modal, path: p })}
+      onOpenDoc=${what => act.openDoc(modal.id, what, modal)}
+      onOpenPlan={(slug, name) => act.openPlan(modal.id, slug, name, undefined, modal)}
+      onCreatePlan=${() => { setProblem(""); setCreating(c => !c); }}
+      onClose=${onClose} />
+  </div>`;
+}
+
+export function GraphOverlay({
+  modal, workspace, home, tasks, now, catalog, refreshModels, chats, plans = {}, docs = {}, act, onNavigate, onClose,
+}) {
+  useEffect(() => {
+    if (!modal) return;
+    const onKey = e => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [!!modal, onClose]);
+
+  if (!modal) return null;
+
+  let content;
+  if (modal.kind === "chat") {
+    content = html`<${ChatModal} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} now=${now}
+      catalog=${catalog} refreshModels=${refreshModels} chats=${chats} act=${act} onClose=${onClose} />`;
+  } else if (modal.kind === "files") {
+    const botObj = modal.scope === "bot" ? workspace.bots.find(b => b.id === modal.id) : null;
+    content = html`<${FilesModal} modal=${modal} botObj=${botObj} defaults=${home}
+      catalog=${catalog} refreshModels=${refreshModels} act=${act} onUpdateModal=${onNavigate} onClose=${onClose} />`;
+  } else if (modal.kind === "plan") {
+    const plan = plans[modal.key] || {
+      board: "bot:" + modal.botId,
+      bot: modal.botId,
+      slug: modal.slug,
+      title: modal.title,
+      chatId: modal.chatId,
+    };
+    const botObj = workspace.bots.find(b => b.id === (plan.bot || modal.botId));
+    content = html`<div class="graph-modal graph-modal-doc" role="dialog" aria-modal="true"
+        aria-label=${plan.title || modal.slug || "Plan"}>
+      <${PlanWindow} key=${modal.key} modal=${true} onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} focused=${true} plan=${plan} botModel=${botObj && botObj.model}
+        defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} />
+    </div>`;
+  } else if (modal.kind === "doc") {
+    const doc = docs[modal.key] || { board: "bot:" + modal.botId, bot: modal.botId, what: modal.what };
+    const what = doc.what || modal.what;
+    content = html`<div class="graph-modal graph-modal-doc" role="dialog" aria-modal="true"
+        aria-label=${what === "memory" ? "MEMORY.md" : "SOUL.md"}>
+      <${BotDocWindow} key=${modal.key} modal=${true} readOnly=${what === "memory"}
+        onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} focused=${true} doc=${doc} act=${act} />
+    </div>`;
+  }
+
+  return html`<div class="graph-modal-backdrop" onMouseDown=${e => { if (e.target === e.currentTarget) onClose(); }}>
+    ${content}
+  </div>`;
+}

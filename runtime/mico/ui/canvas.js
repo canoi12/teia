@@ -18,7 +18,7 @@ const AGENTS = new Set(["claude", "codex", "opencode", "pi", "agy", "hermes"]);
 export const agentClass = a => "agent-tag" + (AGENTS.has(a) ? " agent-" + a : "");
 
 const BOT_HUES = [210, 165, 275, 32, 335, 190, 145, 245];
-function botHue(id, name) {
+export function botHue(id, name) {
   let h = Number(id) || 0;
   for (const ch of String(name || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return BOT_HUES[h % BOT_HUES.length];
@@ -64,7 +64,7 @@ const MinimizeIcon = ({ min }) => html`<svg width="15" height="15" viewBox="0 0 
     : html`<path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`}
 </svg>`;
 
-const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+export const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
 </svg>`;
 

@@ -1,0 +1,522 @@
+// Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
+import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { createSim } from "./physics.js";
+import { FilesIcon } from "./filetree.js";
+import {
+  BotAvatar, BranchIcon, ChatPlusIcon, CloseIcon, Dot, FolderIcon, SlidersIcon,
+  agentClass, botHue, color, nameOf, seconds, shortModel, silent, summary, wtLabel, wtTitle, zoomAt,
+} from "./canvas.js";
+import { PlanIcon } from "./plan.js";
+import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
+
+const MAX_TASKS_PER_OWNER = 10;
+
+function pickTasks(list) {
+  if (list.length <= MAX_TASKS_PER_OWNER) return list;
+  const active = list.filter(t => t.status === "running" || t.status === "queued");
+  const rest = list.filter(t => t.status !== "running" && t.status !== "queued");
+  const keep = Math.max(0, MAX_TASKS_PER_OWNER - active.length);
+  return [...active, ...rest.slice(-keep)];
+}
+
+export function buildGraph({ workspaceId, bots = [], projects = [], tasks = [], chats = {}, active = [], saved = {} }) {
+  const nodes = [], edges = [], nodeMap = new Map();
+  const pushNode = n => { nodes.push(n); nodeMap.set(n.key, n); };
+  const botIds = new Set(bots.map(b => b.id));
+  const byId = (a, b) => a.id - b.id;
+
+  const projList = [...projects].sort(byId);
+  const hasOrphanScripts = tasks.some(t => !t.chat_id && !t.project);
+  if (hasOrphanScripts && !projList.some(p => p.id === 0)) projList.push({ id: 0, path: "", worktrees: [] });
+  const projIds = new Set(projList.map(p => p.id));
+
+  for (const b of [...bots].sort(byId)) {
+    const botKey = "bot:" + b.id;
+    pushNode({
+      key: botKey, kind: "bot", id: b.id, name: b.name, model: b.model,
+      projects: b.projects || [], projectsCount: (b.projects || []).length,
+      hue: botHue(b.id, b.name), r: 48, mass: 1.8, anchor: true,
+      activity: summary(active.filter(a => a.bot === b.id)),
+    });
+  }
+
+  for (const p of projList) {
+    const projKey = "project:" + p.id;
+    const wts = p.worktrees || [];
+    pushNode({
+      key: projKey, kind: "project", id: p.id, path: p.path,
+      name: p.id === 0 ? "other tasks" : nameOf(p.path),
+      worktrees: wts, worktreesCount: wts.length, r: 46, mass: 1.8, anchor: true,
+      activity: summary(active.filter(a => !a.bot && a.project === p.id)),
+    });
+    wts.forEach((wt, wi) => {
+      const wtKey = `wt:${p.id}-${wi}`;
+      pushNode({
+        key: wtKey, kind: "wt", board: projKey, projectId: p.id, wt, path: wt.path,
+        label: wtLabel(wt), main: !!wt.main, r: 36, mass: 1.1, parent: projKey,
+      });
+      edges.push({ a: projKey, b: wtKey, rest: 190, strength: 0.085, cls: "wt-link" });
+    });
+  }
+
+  for (const b of bots) {
+    const a = "bot:" + b.id;
+    for (const pid of b.projects || []) {
+      const bKey = "project:" + pid;
+      if (nodeMap.has(bKey)) edges.push({ a, b: bKey, rest: 460, strength: 0.035, cls: "access", bot: b, projectId: pid });
+    }
+  }
+
+  const wtFor = (projId, cwd) => {
+    const proj = nodeMap.get("project:" + projId);
+    const wts = proj && proj.worktrees;
+    if (!wts || !wts.length) return "project:" + projId;
+    let wi = cwd ? wts.findIndex(w => w.path === cwd) : -1;
+    if (wi < 0) wi = Math.max(0, wts.findIndex(w => w.main));
+    return `wt:${projId}-${wi}`;
+  };
+
+  const chatEntries = new Map();
+  for (const [key, c] of Object.entries(chats)) {
+    if (!c || (saved[key] && saved[key].open === false)) continue;
+    const [kind, oid] = (c.board || "").split(":");
+    const id = +oid;
+    if ((kind === "bot" && botIds.has(id)) || (kind === "project" && projIds.has(id))) {
+      chatEntries.set(key, { key, chatId: key.startsWith("chat:") ? +key.slice(5) : null, board: c.board, title: c.title || "", cwd: c.cwd });
+    }
+  }
+  for (const a of active) {
+    if (workspaceId && a.workspace && a.workspace !== workspaceId) continue;
+    const key = "chat:" + a.chat;
+    if (chatEntries.has(key)) continue;
+    const board = a.bot ? "bot:" + a.bot : a.project ? "project:" + a.project : null;
+    if (!board || !nodeMap.has(board)) continue;
+    chatEntries.set(key, { key, chatId: a.chat, board, title: a.title || "", cwd: a.cwd });
+  }
+
+  const tasksByChat = new Map(), scriptTasks = new Map();
+  for (const t of tasks) {
+    if (t.chat_id) {
+      const ck = "chat:" + t.chat_id;
+      if (!tasksByChat.has(ck)) tasksByChat.set(ck, []);
+      tasksByChat.get(ck).push(t);
+    } else {
+      const pk = wtFor(t.project || 0, t.cwd);
+      if (!scriptTasks.has(pk)) scriptTasks.set(pk, []);
+      scriptTasks.get(pk).push(t);
+    }
+  }
+
+  const emitTasks = (parentKey, list) => {
+    const sessions = new Map();
+    for (const t of pickTasks(list)) {
+      const tk = "task:" + t.id;
+      pushNode({ key: tk, kind: "task", task: t, parent: parentKey, r: 38, mass: 0.95 });
+      edges.push({ a: parentKey, b: tk, rest: 185, strength: 0.085, cls: "task-link" });
+      const sess = t.session_id && `${t.agent}\n${t.session_id}`;
+      if (sess && sessions.has(sess)) edges.push({ a: sessions.get(sess), b: tk, rest: 120, strength: 0.06, cls: "session" });
+      if (sess) sessions.set(sess, tk);
+    }
+  };
+
+  for (const c of chatEntries.values()) {
+    const [kind, oid] = c.board.split(":");
+    const parentKey = kind === "bot" ? c.board : wtFor(+oid, c.cwd);
+    const mine = tasksByChat.get(c.key) || [];
+    const actItem = active.find(a => "chat:" + a.chat === c.key);
+    pushNode({
+      key: c.key, kind: "chat", chatId: c.chatId, board: c.board, cwd: c.cwd, title: c.title,
+      activity: actItem && actItem.activity, tasksCount: mine.length, r: 40, mass: 1.0, parent: parentKey,
+    });
+    edges.push({ a: parentKey, b: c.key, rest: 215, strength: 0.075, cls: parentKey.startsWith("wt:") ? "wt-link" : "chat-link" });
+    emitTasks(c.key, mine);
+  }
+  for (const [parentKey, list] of scriptTasks.entries()) {
+    if (nodeMap.has(parentKey)) emitTasks(parentKey, list);
+  }
+  return { nodes, edges };
+}
+
+function edgeCurve(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+  const bend = Math.min(22, len * 0.07);
+  const mx = (a.x + b.x) / 2 - (dy / len) * bend, my = (a.y + b.y) / 2 + (dx / len) * bend;
+  return { d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,
+    midX: 0.25 * a.x + 0.5 * mx + 0.25 * b.x, midY: 0.25 * a.y + 0.5 * my + 0.25 * b.y };
+}
+
+function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, onClose }) {
+  const [goal, setGoal] = useState("");
+  const [agent, setAgent] = useState("");
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const inputRef = useRef();
+  const agentModels = useAgentModels(agent);
+  const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
+
+  useEffect(() => {
+    requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
+  }, [bot.id]);
+
+  const submit = async e => {
+    if (e) e.preventDefault();
+    const text = goal.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      const opts = {};
+      if (agent) opts.engine = agent;
+      if (model) opts.model = model;
+      await act.createPlan(bot.id, text, opts);
+      setGoal("");
+      onClose();
+    } catch (err) {
+      setProblem(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sx = pos.x * camera.z + camera.x;
+  const sy = (pos.y + bot.r) * camera.z + camera.y + 12;
+  return html`<form class="plan-popover graph-plan-popover" style=${{ left: sx + "px", top: sy + "px" }}
+      onPointerDown=${e => e.stopPropagation()} onSubmit=${submit}
+      onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
+    <div class="plan-popover-head"><strong>Create plan</strong><small>${bot.name}</small></div>
+    <textarea ref=${inputRef} rows="3" placeholder="What do you want to plan?" value=${goal}
+      onInput=${e => { setProblem(""); setGoal(e.currentTarget.value); }}
+      onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} />
+    <div class="plan-popover-controls">
+      <${AgentSelect} value=${agent} agents=${acpAgents} directAcp=${true} down=${true}
+        onSelect=${a => { setAgent(a); setModel(""); setProblem(""); }} />
+      ${!agent
+        ? html`<${ModelPicker} key="mico" value=${model} placeholder=${bot.model || (defaults && defaults.model) || "provider/model"}
+            models=${catalog && catalog.models} loading=${catalog && catalog.loading}
+            onRefresh=${refreshModels} down=${true} label="mico model" defaultLabel="Use default"
+            onSelect=${m => { setModel(m); setProblem(""); }} />`
+        : html`<${ModelPicker} key=${agent} value=${model}
+            placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
+            models=${agentModels.entry && agentModels.entry.models} providers=${agentModels.entry && agentModels.entry.providers}
+            loading=${agentModels.loading} error=${agentModels.error}
+            listable=${agentModels.entry ? agentModels.entry.listable : true}
+            onRefresh=${agentModels.refresh} down=${true} label=${agent + " model"} defaultLabel="Agent default"
+            onSelect=${m => { setModel(m); setProblem(""); }} />`}
+    </div>
+    ${problem && html`<div class="plan-popover-err">${problem}</div>`}
+    <div class="plan-popover-foot">
+      <button type="button" onClick=${onClose}>Cancel</button>
+      <button type="submit" class="plan-create-btn" disabled=${busy || !goal.trim()}>${busy ? "Starting..." : "Create"}</button>
+    </div>
+  </form>`;
+}
+
+function ActionPill({ node, pos, camera, viewEl, planning, onPlanToggle, act, onDismiss }) {
+  const btns = [];
+  if (node.kind === "bot") {
+    btns.push({ label: "+ Chat", icon: html`<${ChatPlusIcon} />`, run: () => { onDismiss(); act.newChat(node.key); } });
+    btns.push({ label: "+ Plan", icon: html`<${PlanIcon} />`, active: planning, run: () => onPlanToggle(!planning) });
+    btns.push({ label: "Files", icon: html`<${FilesIcon} />`, run: () => { onDismiss(); act.openBotFiles(node.id, node.name); } });
+    btns.push({ label: "Settings", icon: html`<${SlidersIcon} />`, run: () => { onDismiss(); act.select(node.key); } });
+  } else if (node.kind === "project" && node.id > 0) {
+    if (node.worktreesCount === 0) btns.push({ label: "+ Chat", icon: html`<${ChatPlusIcon} />`, run: () => { onDismiss(); act.newChat(node.key); } });
+    btns.push({ label: "Files", icon: html`<${FilesIcon} />`, run: () => { onDismiss(); act.openExplorer({ scope: "project", id: node.id, title: node.name }); } });
+    btns.push({ label: "Remove", icon: html`<${CloseIcon} />`, danger: true, run: () => { onDismiss(); act.removeProject(node.id); } });
+  } else if (node.kind === "wt") {
+    btns.push({ label: "+ Chat", icon: html`<${ChatPlusIcon} />`, run: () => { onDismiss(); act.newChat(node.board, node.path); } });
+    btns.push({ label: "Files", icon: html`<${FilesIcon} />`, run: () => { onDismiss(); act.openExplorer({ scope: "project", id: node.projectId, cwd: node.path, title: `${nameOf(node.path)} (${node.label})` }); } });
+  }
+  if (!btns.length) return null;
+  const vw = viewEl ? viewEl.clientWidth : 900;
+  const sx = Math.max(120, Math.min(vw - 120, pos.x * camera.z + camera.x));
+  const aboveY = (pos.y - node.r) * camera.z + camera.y - 12;
+  const below = aboveY < 54;
+  const sy = below ? (pos.y + node.r) * camera.z + camera.y + 12 : aboveY;
+  return html`<div class=${"graph-actions" + (below ? " below" : "")} style=${{ left: sx + "px", top: sy + "px" }} onPointerDown=${e => e.stopPropagation()}>
+    ${btns.map(b => html`<button key=${b.label} type="button"
+      class=${"graph-act-btn" + (b.active ? " active" : "") + (b.danger ? " danger" : "")}
+      onClick=${b.run}>${b.icon}<span>${b.label}</span></button>`)}
+  </div>`;
+}
+
+function GraphNode({ node, pos, now, selected, actionActive, wireOver }) {
+  const style = { left: pos.x + "px", top: pos.y + "px" };
+  if (node.kind === "bot") {
+    const sub = node.model ? shortModel(node.model) : "bot";
+    return html`<div class=${"g-node g-bot" + (node.activity ? " " + node.activity : "") + (selected || actionActive ? " selected" : "")}
+        data-gnode=${node.key} style=${{ ...style, "--hue": node.hue }}>
+      <div class="g-body g-bot-orb">
+        <${BotAvatar} name=${node.name} id=${node.id} />
+        <b title=${node.name}>${node.name}</b>
+        <small title=${sub}>${sub}</small>
+        ${node.activity && html`<${Dot} activity=${node.activity} />`}
+        <div class="g-port" data-port=${node.key} title="Drag to a project to connect or disconnect"></div>
+      </div>
+    </div>`;
+  }
+  if (node.kind === "project") {
+    const sub = node.id === 0 ? "scripts" : node.worktreesCount ? `${node.worktreesCount} wt` : "project";
+    return html`<div class=${"g-node g-project" + (node.activity ? " " + node.activity : "") + (actionActive ? " selected" : "") + (wireOver ? " over" : "")}
+        data-gnode=${node.key} style=${style} title=${node.path || node.name}>
+      <div class="g-body g-proj-core">
+        <div class="proj-badge"><${FolderIcon} /></div>
+        <b title=${node.name}>${node.name}</b>
+        <small>${sub}</small>
+        ${node.activity && html`<${Dot} activity=${node.activity} />`}
+      </div>
+    </div>`;
+  }
+  if (node.kind === "wt") {
+    return html`<div class=${"g-node g-wt" + (actionActive ? " selected" : "")} data-gnode=${node.key} style=${style} title=${wtTitle(node.wt)}>
+      <div class="g-body g-pill">
+        <${BranchIcon} />
+        <span class="g-pill-label">${node.label}</span>
+        ${node.main && html`<span class="wt-main-tag">main</span>`}
+      </div>
+    </div>`;
+  }
+  if (node.kind === "artifact") {
+    const tip = node.sub ? `${node.label} — ${node.sub}` : node.label;
+    return html`<div class=${"g-node g-artifact art-" + node.artKind + (actionActive ? " selected" : "")}
+        data-gnode=${node.key} style=${style} title=${tip}>
+      <div class="g-body g-pill g-files-pill">
+        <span class="artifact-icon"><${FilesIcon} /></span>
+        <span class="g-files-meta">
+          <span class="g-pill-label">${node.label}</span>
+          ${node.sub && html`<span class="g-files-sub">${node.sub}</span>`}
+        </span>
+      </div>
+    </div>`;
+  }
+  if (node.kind === "chat") {
+    return html`<div class=${"g-node g-chat" + (node.activity ? " " + node.activity : "")} data-gnode=${node.key} style=${style} title=${node.title || "new conversation"}>
+      <div class="g-body g-chat-card">
+        <${Dot} activity=${node.activity} />
+        <span class="g-chat-title">${node.title || "new conversation"}</span>
+        ${node.tasksCount > 0 && html`<span class="g-badge">${node.tasksCount}</span>`}
+      </div>
+    </div>`;
+  }
+  const t = node.task, model = t.model ? shortModel(t.model) : "";
+  const stColor = t.quiet ? "var(--other)" : color(t.status);
+  const live = t.status === "running" || t.status === "queued";
+  return html`<div class=${"g-node g-task" + (selected ? " selected" : "")} data-gnode=${node.key}
+      style=${{ ...style, "--state": stColor }} title=${t.prompt}>
+    <div class="g-body g-task-card">
+      <div class="g-task-top">
+        <span class=${agentClass(t.agent)}>${t.agent}</span>
+        <span class="task-id">#${t.id}</span>
+        <span class="g-task-time">${live && html`<i class="dot" />`}${t.quiet ? silent(t) : seconds(t, now)}</span>
+      </div>
+      <div class="g-task-sub">${model || t.status}</div>
+    </div>
+  </div>`;
+}
+
+export function GraphCanvas({
+  view, graphRef, workspaceId, bots, projects, tasks, chats, active, saved, now, selected,
+  planPopoverBot, setPlanPopoverBot, spread = 1,
+  defaults, catalog, refreshModels, camera, setCamera, act,
+}) {
+  const simRef = useRef(null);
+  if (!simRef.current) simRef.current = createSim(spread);
+  const sim = simRef.current;
+  const [, setTick] = useState(0);
+  const [actionKey, setActionKey] = useState(null);
+  const [wire, setWire] = useState(null);
+  const rafRef = useRef(0), draggingRef = useRef(false), warmupRef = useRef(false), lastTsRef = useRef(0);
+  const latest = useRef();
+
+  const { nodes: gNodes, edges: gEdges } = buildGraph({ workspaceId, bots, projects, tasks, chats, active, saved });
+  const changed = sim.sync(gNodes, gEdges, saved);
+  if (!warmupRef.current && sim.nodes.size > 0) {
+    warmupRef.current = true;
+    const anySaved = gNodes.some(n => saved[n.key] && Number.isFinite(saved[n.key].x));
+    if (!anySaved) for (let i = 0; i < 90; i++) sim.step(1);
+  }
+
+  const wake = () => {
+    if (rafRef.current) return;
+    lastTsRef.current = performance.now();
+    const loop = ts => {
+      const dt = Math.min(2, Math.max(0.25, (ts - lastTsRef.current) / 16.667));
+      lastTsRef.current = ts;
+      const maxSpeed = sim.step(dt);
+      setTick(t => t + 1);
+      if (maxSpeed >= 0.12 || draggingRef.current) rafRef.current = requestAnimationFrame(loop);
+      else rafRef.current = 0;
+    };
+    rafRef.current = requestAnimationFrame(loop);
+  };
+
+  useEffect(() => { if (changed) wake(); }, [changed, gNodes.length, gEdges.length]);
+  useEffect(() => { if (sim.setSpread(spread)) wake(); }, [spread]);
+  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
+  useEffect(() => {
+    if (planPopoverBot) {
+      setActionKey("bot:" + planPopoverBot);
+    }
+  }, [planPopoverBot]);
+
+  if (graphRef) {
+    graphRef.current = {
+      bounds: () => sim.bounds(),
+      nodeBox: key => { const n = sim.nodes.get(key); return n ? { x: n.x - n.r - 60, y: n.y - n.r - 60, w: n.r * 2 + 120, h: n.r * 2 + 120 } : null; },
+      reset: () => { sim.reset(); sim.sync(gNodes, gEdges, {}); for (let i = 0; i < 15; i++) sim.step(1); setTick(t => t + 1); wake(); },
+    };
+  }
+
+  latest.current = { gNodes, camera, act };
+
+  useEffect(() => {
+    const wheel = e => {
+      if (!e.ctrlKey && e.target.closest(".popover, .plan-popover")) return;
+      e.preventDefault();
+      const r = view.current.getBoundingClientRect();
+      setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
+    };
+    view.current.addEventListener("wheel", wheel, { passive: false });
+    return () => view.current && view.current.removeEventListener("wheel", wheel);
+  }, []);
+
+  const startWire = (e, botKey) => {
+    const from = latest.current.gNodes.find(n => n.key === botKey);
+    const fromPos = sim.nodes.get(botKey);
+    if (!from || !fromPos) return;
+    const at = ev => {
+      const r = view.current.getBoundingClientRect(), c = latest.current.camera;
+      const x = (ev.clientX - r.left - c.x) / c.z, y = (ev.clientY - r.top - c.y) / c.z;
+      const over = latest.current.gNodes.find(n => {
+        if (n.kind !== "project" || n.id <= 0) return false;
+        const p = sim.nodes.get(n.key);
+        return p && Math.hypot(x - p.x, y - p.y) <= n.r + 20;
+      });
+      return { from, x, y, over: over && over.key };
+    };
+    const move = ev => setWire(at(ev));
+    const up = ev => {
+      for (const [n, fn] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) removeEventListener(n, fn);
+      document.body.classList.remove("dragging");
+      setWire(null);
+      const res = at(ev);
+      if (ev.type === "pointerup" && res.over) {
+        const pid = +res.over.split(":")[1];
+        const connected = (from.projects || []).includes(pid);
+        latest.current.act.connect(from.id, pid, !connected);
+      }
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+    document.body.classList.add("dragging");
+  };
+
+  const down = e => {
+    if (e.button !== 0 || e.target.closest("button, input, select, textarea, a, .plan-popover, .graph-actions, .popover")) return;
+    const port = e.target.closest("[data-port]");
+    if (port) return startWire(e, port.dataset.port);
+    const el = e.target.closest("[data-gnode]");
+    const key = el && el.dataset.gnode;
+    const node = key && latest.current.gNodes.find(n => n.key === key);
+    const simNode = key && sim.nodes.get(key);
+    const from = { x: e.clientX, y: e.clientY }, startCam = latest.current.camera;
+    const startPos = simNode ? { x: simNode.x, y: simNode.y } : null;
+    let moved = false;
+
+    const move = ev => {
+      const dx = ev.clientX - from.x, dy = ev.clientY - from.y;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+      if (node && startPos) {
+        draggingRef.current = true;
+        const c = latest.current.camera;
+        sim.setDrag(key, startPos.x + dx / c.z, startPos.y + dy / c.z);
+        wake();
+      } else {
+        setCamera({ ...startCam, x: startCam.x + dx, y: startCam.y + dy });
+      }
+    };
+
+    const up = () => {
+      for (const [n, fn] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) removeEventListener(n, fn);
+      document.body.classList.remove("dragging");
+      if (moved) {
+        if (node) {
+          draggingRef.current = false;
+          sim.endDrag();
+          const finalPos = sim.nodes.get(key);
+          if (finalPos && !key.startsWith("new:") && key.length < 90) {
+            latest.current.act.change({ [key]: { x: Math.round(finalPos.x), y: Math.round(finalPos.y) } });
+          }
+          wake();
+        }
+        return;
+      }
+      if (!node) {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        latest.current.act.select(null);
+        return;
+      }
+      if (node.kind === "bot" || node.kind === "project" || node.kind === "wt") {
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        setActionKey(cur => cur === key ? null : key);
+      } else if (node.kind === "chat") {
+        setActionKey(null);
+        latest.current.act.openChatNode(node);
+      } else if (node.kind === "artifact") {
+        setActionKey(null);
+        setPlanPopoverBot && setPlanPopoverBot(null);
+        latest.current.act.openBotFiles(node.botId, node.botName);
+      } else if (node.kind === "task") {
+        setActionKey(null);
+        latest.current.act.select(key);
+      }
+    };
+
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+    document.body.classList.add("dragging");
+  };
+
+  const activeNode = actionKey && gNodes.find(n => n.key === actionKey);
+  const activePos = activeNode && sim.nodes.get(activeNode.key);
+  const planBot = planPopoverBot && gNodes.find(n => n.key === "bot:" + planPopoverBot);
+  const planBotPos = planBot && sim.nodes.get(planBot.key);
+
+  return html`<div class="view graph-view" ref=${view} onPointerDown=${down}
+      onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; }}>
+    <div class="world" style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
+      <svg>${gEdges.map(e => {
+        const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
+        if (!a || !b) return null;
+        return html`<path key=${e.a + ">" + e.b} class=${e.cls || ""} d=${edgeCurve(a, b).d} />`;
+      })}
+      ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${edgeCurve(sim.nodes.get(wire.from.key), wire).d} />`}</svg>
+      ${gEdges.filter(e => e.cls === "access").map(e => {
+        const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
+        if (!a || !b) return null;
+        const { midX, midY } = edgeCurve(a, b);
+        const proj = gNodes.find(n => n.key === e.b);
+        return html`<button type="button" key=${"cut " + e.a + e.b} class="cut"
+          title=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
+          aria-label=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
+          style=${{ left: midX - 10 + "px", top: midY - 10 + "px" }}
+          onClick=${ev => { ev.stopPropagation(); act.connect(e.bot.id, e.projectId, false); }}><${CloseIcon} /></button>`;
+      })}
+      ${gNodes.map(n => {
+        const p = sim.nodes.get(n.key);
+        return p ? html`<${GraphNode} key=${n.key} node=${n} pos=${p} now=${now}
+          selected=${n.key === selected} actionActive=${n.key === actionKey} wireOver=${wire && wire.over === n.key} />` : null;
+      })}
+    </div>
+    ${activeNode && activePos && !planBot && html`<${ActionPill} node=${activeNode} pos=${activePos} camera=${camera} viewEl=${view.current}
+      planning=${false} onPlanToggle=${on => setPlanPopoverBot && setPlanPopoverBot(on ? activeNode.id : null)}
+      act=${act} onDismiss=${() => setActionKey(null)} />`}
+    ${planBot && planBotPos && html`<${PlanPopover} bot=${planBot} pos=${planBotPos} camera=${camera}
+      defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act}
+      onClose=${() => setPlanPopoverBot && setPlanPopoverBot(null)} />`}
+  </div>`;
+}

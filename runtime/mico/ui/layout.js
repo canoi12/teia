@@ -122,8 +122,8 @@ export function layout({ bots, projects, tasks, chats, plans = {}, docs = {}, sa
     } else if (kind === "bot") {
       if (!own.min) {
         const artifacts = [
-          { key: "art:" + p.id + "-soul", artKind: "soul", botId: p.id, targetKey: "doc:" + p.id + "-soul", label: "soul.md", filled: !!p.has_soul },
-          { key: "art:" + p.id + "-memory", artKind: "memory", botId: p.id, targetKey: "doc:" + p.id + "-memory", label: "memory.md", filled: !!p.has_memory },
+          { key: "art:" + p.id + "-soul", artKind: "soul", botId: p.id, targetKey: "doc:" + p.id + "-soul", label: "SOUL.md", filled: !!p.has_soul },
+          { key: "art:" + p.id + "-memory", artKind: "memory", botId: p.id, targetKey: "doc:" + p.id + "-memory", label: "MEMORY.md", filled: !!p.has_memory },
           ...(p.plans || []).map(pl => ({
             key: "art:" + p.id + "-plan-" + pl.slug,
             artKind: "plan",
