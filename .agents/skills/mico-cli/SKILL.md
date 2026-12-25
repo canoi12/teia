@@ -42,7 +42,7 @@ Delegated work can take many minutes. Run it in the background or with a generou
 ## Inspect results
 
 ```sh
-mico tasks 20      # latest tasks: id, status, agent, time, cost
+mico tasks 20      # latest tasks: id, status, agent, model, time, cost
 mico show <id>     # prompt, answer, error and session of one task
 mico events <id>   # the agent's raw output; look here when the error is not clear
 mico open          # web page for the user, with chat and tasks (needs `mico daemon install`, once)

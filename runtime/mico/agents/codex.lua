@@ -79,7 +79,12 @@ local function parse_usage(body)
     metrics[#metrics + 1] = { label = "Credits", value = tostring(d.credits.balance) }
   end
   if #windows == 0 and #metrics == 0 then return nil, "unrecognized codex usage response" end
-  return {
+  local function non_empty(v)
+  if v == nil or v == core.null or v == "" then return nil end
+  return v
+end
+
+return {
     label = "Codex",
     plan = type(d.plan_type) == "string" and d.plan_type ~= "" and d.plan_type or nil,
     windows = windows,
@@ -107,6 +112,11 @@ local function usage(opts)
   return parse_usage(body)
 end
 
+local function non_empty(v)
+  if v == nil or v == core.null or v == "" then return nil end
+  return v
+end
+
 return {
   bin = "codex",
   description = "Codex; good at implementation, debugging and review",
@@ -121,11 +131,21 @@ return {
     if o.model then argv[#argv + 1] = "--model"; argv[#argv + 1] = o.model end
     if o.session then argv[#argv + 1] = "resume"; argv[#argv + 1] = o.session end
     argv[#argv + 1] = "-" -- prompt on standard input
-    return { argv = argv, stdin = (o.mode == "read" and READ_NOTE or "") .. o.prompt }
+    local function non_empty(v)
+  if v == nil or v == core.null or v == "" then return nil end
+  return v
+end
+
+return { argv = argv, stdin = (o.mode == "read" and READ_NOTE or "") .. o.prompt }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)
     if type(ev) ~= "table" then return end
+    if type(ev.model) == "string" and ev.model ~= "" then
+      r.model = ev.model
+    elseif type(ev.item) == "table" and type(ev.item.model) == "string" and ev.item.model ~= "" then
+      r.model = ev.item.model
+    end
     if ev.type == "thread.started" then
       r.session_id = ev.thread_id
     elseif (ev.type == "item.started" or ev.type == "item.completed") and type(ev.item) == "table" then
@@ -136,7 +156,14 @@ return {
       if emit then
         local st = ev.type == "item.started" and "running" or (it.status == "failed" and "error" or "done")
         if it.type == "command_execution" then
-          emit({ id = it.id, kind = "cmd", title = "bash", detail = it.command, status = st })
+          local out
+          if ev.type == "item.completed" then
+            out = non_empty(it.aggregated_output) or non_empty(it.output)
+            if out == nil and it.exit_code ~= nil and it.exit_code ~= core.null then
+              out = "exit code: " .. tostring(it.exit_code)
+            end
+          end
+          emit({ id = it.id, kind = "cmd", title = "bash", detail = it.command, input = it.command, output = out, status = st })
         elseif it.type == "file_change" then
           local paths
           if type(it.changes) == "table" then
@@ -147,9 +174,9 @@ return {
             end
             if #list > 0 then paths = table.concat(list, ", ") end
           end
-          emit({ id = it.id, kind = "edit", title = "file_change", detail = paths or it.path, status = st })
+          emit({ id = it.id, kind = "edit", title = "file_change", detail = paths or it.path, input = it.changes or it.path, status = st })
         elseif it.type == "agent_message" and ev.type == "item.completed" and type(it.text) == "string" and it.text ~= "" then
-          emit({ id = it.id, kind = "text", title = "response", detail = it.text, status = "done" })
+          emit({ id = it.id, kind = "text", title = "response", detail = it.text, input = it.text, status = "done" })
         end
       end
     elseif ev.type == "turn.completed" then

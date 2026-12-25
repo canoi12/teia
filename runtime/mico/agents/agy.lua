@@ -87,6 +87,7 @@ end
 
 return {
   bin = "agy",
+  acp = { "agy", "acp" },
   description = "Antigravity; good at complex coding, planning, review and research",
   parse_models = parse_models,
   models = models,
@@ -111,7 +112,9 @@ return {
     if type(ev.conversation_id) == "string" and ev.conversation_id ~= "" then
       r.session_id = ev.conversation_id
     end
-    if ev.event == "step_update" and type(ev.step_update) == "table" then
+    if ev.event == "init" and type(ev.init) == "table" and type(ev.init.model) == "string" and ev.init.model ~= "" then
+      r.model = ev.init.model
+    elseif ev.event == "step_update" and type(ev.step_update) == "table" then
       local s = ev.step_update
       if type(s.conversation_id) == "string" and s.conversation_id ~= "" then
         r.session_id = s.conversation_id
@@ -131,9 +134,12 @@ return {
           local status = s.state == "ACTIVE" and "running"
             or (s.state == "ERROR" or s.state == "FAILED") and "error"
             or "done"
-          emit({ id = id, kind = kind, title = name, detail = detail, status = status })
+          local out = (s.tool_result ~= nil and s.tool_result ~= core.null and s.tool_result)
+            or (info and info.output ~= nil and info.output ~= core.null and info.output)
+            or s.error
+          emit({ id = id, kind = kind, title = name, detail = detail, input = params, output = out, status = status })
         elseif s.step_type == "agent_response" and type(s.text_delta) == "string" and s.text_delta ~= "" then
-          emit({ id = id, kind = "text", title = "response", detail = s.text_delta, status = "done" })
+          emit({ id = id, kind = "text", title = "response", detail = s.text_delta, input = s.text_delta, append = true, status = "done" })
         end
       end
     elseif ev.event == "result" and type(ev.result) == "table" then

@@ -65,7 +65,7 @@ const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" f
 </svg>`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, workspace, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, isBot, workspace, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
@@ -76,7 +76,10 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
   const [sending, setSending] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
   const input = useRef(), delegateDirty = useRef(false);
-  const agentModels = useAgentModels(delegateAgent);
+  const pickerAgent = chat.engine || delegateAgent;
+  const agentModels = useAgentModels(pickerAgent);
+  const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === delegateAgent);
+  const acpEngine = chat.engine || (!id && !isBot && selectedAgentObj && selectedAgentObj.acp ? delegateAgent : "");
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   const setDraft = text => { drafts.set(key, text); setText(text); };
 
@@ -100,8 +103,8 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
         known.current = next;
         setChat(next);
         if (!delegateDirty.current) {
-          setDelegateAgent(next.delegate_agent || "");
-          setDelegateModel(next.delegate_model || "");
+          setDelegateAgent(next.engine || next.delegate_agent || "");
+          setDelegateModel((next.engine ? next.model : next.delegate_model) || "");
         }
         if (next.busy) wait = BUSY_MS;
         setProblem("");
@@ -134,11 +137,17 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
     setSending(true);
     pinned.current = true;
     known.current = {};
-    const body = { text: draft, model: model || undefined, workspace };
-    if (!id || delegateDirty.current) {
-      if (delegateAgent || id) {
-        body.delegate_agent = delegateAgent;
-        body.delegate_model = delegateModel;
+    const body = { text: draft, workspace };
+    if (acpEngine) {
+      if (!id) body.engine = acpEngine;
+      if (delegateModel) body.model = delegateModel;
+    } else {
+      if (model) body.model = model;
+      if (!id || delegateDirty.current) {
+        if (delegateAgent || id) {
+          body.delegate_agent = delegateAgent;
+          body.delegate_model = delegateModel;
+        }
       }
     }
     const r = await act(id ? `/api/chats/${id}` : start, body);
@@ -166,6 +175,8 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
       ${chat.items.slice(0, cut).map(show)}
       ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
       ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
+      ${chat.busy && (chat.live_tools || []).map((tl, i) => html`<${Item} key=${"lt" + (tl.id || i)}
+        item=${{ role: "tool", name: tl.name, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
       ${chat.live && html`<${Markdown} text=${chat.live} />`}
       ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
         <pre>${chat.approval.question}</pre>
@@ -182,20 +193,21 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
         onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
       <div class="composer-bar">
         <div class="composer-left">
-          <${AgentSelect} value=${delegateAgent} agents=${catalog && catalog.agents}
+          <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
+            directAcp=${!id && !isBot} locked=${!!chat.engine}
             onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); }} />
-          ${!delegateAgent
+          ${!pickerAgent
             ? html`<${ModelPicker} key="mico" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}
                 models=${catalog && catalog.models} loading=${catalog && catalog.loading}
                 onRefresh=${refreshModels} label="mico model" defaultLabel="Use default"
                 onSelect=${m => setModel(m || (chat.model && defaults.model ? defaults.model : ""))} />`
-            : html`<${ModelPicker} key=${delegateAgent} value=${delegateModel}
+            : html`<${ModelPicker} key=${pickerAgent} value=${delegateModel}
                 placeholder=${(agentModels.entry && agentModels.entry.default) || "default"}
                 models=${agentModels.entry && agentModels.entry.models}
                 providers=${agentModels.entry && agentModels.entry.providers}
                 loading=${agentModels.loading} error=${agentModels.error}
                 listable=${agentModels.entry ? agentModels.entry.listable : true}
-                onRefresh=${agentModels.refresh} label=${delegateAgent + " model"} defaultLabel="Agent default"
+                onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { delegateDirty.current = true; setDelegateModel(m); }} />`}
         </div>
         <div class="composer-right">
@@ -204,7 +216,7 @@ export function Chat({ window: key, id, workspace, start, defaults, catalog, ref
               ? html` · <span class="ctx-cache">${Math.round((chat.usage.cache_hit / chat.usage.input) * 100)}% cache</span>`
               : ""}
           </span>`}
-          ${id && !chat.busy && chat.items.length >= 2 && html`<button type="button" class="compact-btn"
+          ${id && !chat.engine && !chat.busy && chat.items.length >= 2 && html`<button type="button" class="compact-btn"
             title="Compact conversation context to free up the context window"
             disabled=${sending}
             onClick=${() => act(`/api/chats/${id}/compact`, {})}><${CompactIcon} /><span>Compact</span></button>`}

@@ -9,7 +9,7 @@ export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.star
 export const silent = t => { const s = Math.round(t.quiet / 1000); return "no output for " + (s < 120 ? s + " s" : Math.round(s / 60) + " min"); };
 export const nameOf = path => path.split("/").pop() || path || "other tasks";
 const ACTIVITY = { waiting: "waiting for your answer", busy: "working" };
-const shortModel = id => (id ? id.split("/").pop() : "");
+export const shortModel = id => (id ? id.split("/").pop() : "");
 const AGENTS = new Set(["claude", "codex", "opencode", "pi", "agy", "hermes"]);
 const agentClass = a => "agent-tag" + (AGENTS.has(a) ? " agent-" + a : "");
 
@@ -133,7 +133,7 @@ function ChatWindow({ node, z, focused, workspace, chat, activity, defaults, cat
         <${Icon} cls="head-btn danger-hover" label="Close the window; the conversation is kept" onClick=${() => act.closeChat(node.key)}><${CloseIcon} /></${Icon}>
       </div>
     </div>
-    ${!node.min && html`<${Chat} window=${node.key} id=${id} workspace=${workspace} start=${start} defaults=${defaults}
+    ${!node.min && html`<${Chat} window=${node.key} id=${id} isBot=${kind === "bot"} workspace=${workspace} start=${start} defaults=${defaults}
       catalog=${catalog} refreshModels=${refreshModels}
       onCreated=${id => act.created(node.key, id)} onTitle=${act.title} onTask=${act.showTask} />
       <div class="grip" data-resize=${node.key} title="Resize"></div>`}
@@ -162,7 +162,7 @@ function Card({ node, z, now, selected, act }) {
     </div>
     <div class="task-body">
       <p class="task-prompt">${t.prompt}</p>
-      ${model && html`<div class="task-model" title=${t.model}>${model}</div>`}
+      <div class=${"task-model" + (model ? "" : " muted")} title=${t.model || "Agent default model"}>${model || "default"}</div>
     </div>
     <div class="foot"><small title=${t.changes || ""}>${t.changes || ""}</small>
       ${t.status === "running" || t.status === "queued"

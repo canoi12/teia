@@ -17,6 +17,7 @@ local CMD_TOOLS = {
 
 return {
   bin = "hermes",
+  acp = { "hermes", "acp" },
   description = "Hermes Agent; good at general coding, automation and tool-using tasks (edit mode only)",
   command = function(o)
     if o.max_cost_usd then error("hermes has no cost limit (max_cost_usd)", 0) end
@@ -36,10 +37,12 @@ return {
     if type(ev.session_id) == "string" and ev.session_id ~= "" then
       r.session_id = ev.session_id
     end
-    if ev.type == "text" and type(ev.text) == "string" then
+    if ev.type == "system" and ev.subtype == "init" and type(ev.model) == "string" and ev.model ~= "" then
+      r.model = ev.model
+    elseif ev.type == "text" and type(ev.text) == "string" then
       r.text = ev.text
       if emit and ev.text ~= "" then
-        emit({ kind = "text", title = "response", detail = ev.text, status = "done" })
+        emit({ kind = "text", title = "response", detail = ev.text, input = ev.text, status = "done" })
       end
     elseif ev.type == "tool_start" or ev.type == "tool_call" or ev.type == "tool_use" then
       if emit then
@@ -53,14 +56,17 @@ return {
         local kind = EDIT_TOOLS[low] and "edit" or CMD_TOOLS[low] and "cmd" or "read"
         local detail = args.path or args.file_path or args.command or args.cmd or args.query or args.pattern or ""
         if type(detail) ~= "string" then detail = "" end
-        emit({ id = ev.id or ev.call_id, kind = kind, title = name, detail = detail, status = "running" })
+        emit({ id = ev.id or ev.call_id, kind = kind, title = name, detail = detail, input = args, status = "running" })
       end
     elseif ev.type == "tool_end" or ev.type == "tool_result" then
       if emit then
         local name = (type(ev.tool) == "string" and ev.tool ~= "" and ev.tool)
           or (type(ev.name) == "string" and ev.name ~= "" and ev.name)
           or "tool"
-        emit({ id = ev.id or ev.call_id, title = name, status = (ev.is_error or ev.error) and "error" or "done" })
+        local out = (ev.output ~= nil and ev.output ~= core.null and ev.output)
+          or (ev.result ~= nil and ev.result ~= core.null and ev.result)
+          or ev.error
+        emit({ id = ev.id or ev.call_id, title = name, output = out, status = (ev.is_error or ev.error) and "error" or "done" })
       end
     elseif ev.type == "error" then
       r.error = tostring(ev.message or ev.error or "hermes error")

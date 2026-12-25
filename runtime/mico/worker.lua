@@ -13,7 +13,7 @@ M.QUIET = 60 -- seconds without output that deserve a warning
 
 local MODES = { read = true, edit = true }
 local STDERR_TAIL = 4096
-local MAX_ACTIVITY, PEEK_MS, MAX_RECENT = 80, 3000, 20
+local MAX_ACTIVITY, PEEK_MS, MAX_RECENT, MAX_BODY = 80, 3000, 20, 8192
 local recent, recent_order = {}, {}
 
 -- profile = {
@@ -39,7 +39,7 @@ function M.profile(name) return profiles[name] end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
-  usage = true, parse_usage = true }
+  usage = true, parse_usage = true, acp = true }
 local META = { name = true, enabled = true }
 local function build_profile(name, conf)
   assert(type(name) == "string" and name ~= "", "invalid agent name")
@@ -102,6 +102,7 @@ end
 local function finish(w, result)
   if w.result then return end
   result.id, result.agent = w.id, w.agent
+  result.model = (type(result.model) == "string" and result.model ~= "" and result.model) or w.seen_model or w.opts.model
   result.ok = result.status == "succeeded"
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
   w.status, w.result = result.status, result
@@ -119,25 +120,64 @@ local function clean_str(s)
   return out ~= "" and out or nil
 end
 
+local function clean_body(v, max_len)
+  max_len = max_len or MAX_BODY
+  local out
+  if type(v) == "table" then
+    if next(v) == nil then return nil end
+    out = core.json_encode(v)
+  elseif type(v) == "string" then
+    out = util.utf8(v)
+    if out:match("^%s*$") then return nil end
+  else
+    return nil
+  end
+  if not out or out == "" then return nil end
+  if #out > max_len then
+    out = util.utf8(util.cut(out, max_len)) .. "\n... (truncated)"
+  end
+  return out
+end
+
 local function record_activity(w, ev)
   if type(ev) ~= "table" then return end
   local id = ev.id ~= nil and clean_str(tostring(ev.id)) or nil
   local title = clean_str(ev.title)
   local detail = clean_str(ev.detail)
+  local input = clean_body(ev.input)
+  local output = clean_body(ev.output)
   local existing = id and w.activity_by_id[id]
   if existing then
     if ev.status then existing.status = ev.status end
     if detail then existing.detail = detail end
     if title then existing.title = title end
+    if input then
+      if ev.append and existing.input then
+        existing.input = clean_body(existing.input .. input)
+      else
+        existing.input = input
+      end
+    end
+    if output then
+      if ev.append and existing.output then
+        existing.output = clean_body(existing.output .. output)
+      else
+        existing.output = output
+      end
+    end
     existing.at = core.now()
     return
   end
+  local now = core.now()
   local entry = {
-    at = core.now(),
+    started_at = now,
+    at = now,
     id = id,
     kind = ev.kind or "tool",
     title = title or ev.kind or "tool",
     detail = detail,
+    input = input,
+    output = output,
     status = ev.status or "done",
   }
   w.activity[#w.activity + 1] = entry
@@ -162,7 +202,12 @@ local function launch(w)
       plain[#plain + 1] = line
     elseif not parse_error then
       local ok, err = pcall(profile.on_line, line, result, emit)
-      if not ok then parse_error = "cannot parse the output: " .. tostring(err) end
+      if not ok then
+        parse_error = "cannot parse the output: " .. tostring(err)
+      elseif type(result.model) == "string" and result.model ~= "" and result.model ~= w.seen_model then
+        w.seen_model = result.model
+        store.set_task_model(w.id, result.model)
+      end
     end
     if opts.on_line then
       local ok, err = pcall(opts.on_line, line)
@@ -266,6 +311,7 @@ function M.spawn(agent, opts)
   local o, profile, command = M.validate(agent, opts)
   local w = setmetatable({
     agent = agent, profile = profile, opts = o, status = "queued",
+    seen_model = o.model,
     command = command, future = future.new(),
     activity = {}, activity_by_id = {},
   }, Worker)
@@ -278,6 +324,18 @@ end
 
 function M.activity(id)
   return (M.live[id] and M.live[id].activity) or (recent[id] and recent[id].activity) or nil
+end
+
+function M.replay_activity(agent_name, lines)
+  local profile = profiles[agent_name]
+  if not profile or not profile.on_line then return nil end
+  local fake = { activity = {}, activity_by_id = {} }
+  local r = {}
+  local function emit(ev) record_activity(fake, ev) end
+  for _, line in ipairs(lines or {}) do
+    pcall(profile.on_line, line, r, emit)
+  end
+  return fake.activity
 end
 
 function M.forget(id)

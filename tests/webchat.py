@@ -10,22 +10,152 @@ def put(path, s, mode=0o644):
     with open(path, "w") as f: f.write(s)
     os.chmod(path, mode)
 put(P + "/a.txt", "file content\n")
+put(P + "/bin/acp.py", """import json, queue, sys, threading
+
+out_lock = threading.Lock()
+req_q = queue.Queue()
+pending = {}
+resps = {}
+cancel_ev = threading.Event()
+sessions = {}
+next_sid = 0
+next_srv_id = 0
+
+def send(obj):
+    with out_lock:
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+def reader():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        if "method" in msg:
+            if msg["method"] == "session/cancel":
+                cancel_ev.set()
+            elif "id" in msg:
+                req_q.put(msg)
+        elif "id" in msg:
+            rid = msg["id"]
+            resps[rid] = msg
+            ev = pending.get(rid)
+            if ev:
+                ev.set()
+    req_q.put(None)
+
+threading.Thread(target=reader, daemon=True).start()
+
+while True:
+    msg = req_q.get()
+    if msg is None:
+        break
+    rid = msg["id"]
+    method = msg["method"]
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": True},
+        }})
+    elif method == "session/new":
+        next_sid += 1
+        sid = "acp-s%d" % next_sid
+        sessions[sid] = {"model": None}
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
+    elif method == "session/load":
+        sid = params.get("sessionId")
+        sessions.setdefault(sid, {"model": None})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
+    elif method == "session/set_model":
+        sid = params.get("sessionId")
+        sessions.setdefault(sid, {"model": None})["model"] = params.get("modelId")
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        prompt = params.get("prompt") or []
+        text = prompt[0].get("text", "") if prompt else ""
+        cancel_ev.clear()
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc1",
+                "title": "read_file",
+                "kind": "read",
+                "status": "in_progress",
+                "rawInput": {"path": "a.txt"},
+            },
+        }})
+        perm_note = ""
+        if "PERM" in text:
+            next_srv_id += 1
+            srv_id = "p%d" % next_srv_id
+            ev = threading.Event()
+            pending[srv_id] = ev
+            send({"jsonrpc": "2.0", "id": srv_id, "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "tc1", "title": "bash", "rawInput": {"command": "ls"}},
+                "options": [
+                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Reject once", "kind": "reject_once"},
+                ],
+            }})
+            ev.wait(10)
+            outcome = (resps.pop(srv_id, {}).get("result") or {}).get("outcome") or {}
+            pending.pop(srv_id, None)
+            perm_note = " [perm:" + str(outcome.get("optionId")) + "]"
+        if "SLOW" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial "}},
+            }})
+            if cancel_ev.wait(10):
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
+                continue
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc1",
+                "status": "completed",
+                "rawOutput": "file content\\n",
+            },
+        }})
+        model_name = sessions.get(sid, {}).get("model")
+        reply = "acp(%s,%s): %s%s" % (sid, model_name, text, perm_note)
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}},
+        }})
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 420, "outputTokens": 35, "cachedReadTokens": 100},
+        }})
+    else:
+        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
 put(P + "/bin/opencode", """#!/bin/sh
 if [ "$1" = "models" ]; then
   printf 'anthropic/claude-test\\nclinepass/glm-test\\n'
   exit 0
 fi
+if [ "$1" = "acp" ]; then
+  exec python3 "$(dirname "$0")/acp.py"
+fi
 for a; do p=$a; done
 case "$p" in
   *SLEEP*) echo $$ > "$PIDFILE"; exec sleep 30;;
   *LIVE*)
+    echo '{"type":"step_start","sessionID":"s1","part":{"providerID":"anthropic","modelID":"claude-live"}}'
     echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"running","input":{"filePath":"edited.txt"}}}}'
     echo live-edit > edited.txt
     while [ ! -f "$PIDFILE.go" ]; do sleep 0.05; done
-    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"}}}}'
+    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"},"output":"live output"}}}'
     ;;
   *EDIT*)
-    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"e1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"}}}}'
+    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"e1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"},"output":"updated edited.txt"}}}'
     echo ok > edited.txt
     ;;
 esac
@@ -440,6 +570,8 @@ try:
         check(edit["changes"] == "1 file, +1 -1" and "-before\n+ok\n" in d["diff"] and "not committed" not in d["diff"], d)
         check([(a["kind"], a["title"], a["status"]) for a in d["activity"]] == [("edit", "edit", "done"), ("text", "response", "done")], d)
         check(d["activity"][0]["detail"] == "edited.txt" and d["activity"][1]["detail"] == "done by the worker", d)
+        check(json.loads(d["activity"][0]["input"]) == {"filePath": "edited.txt"} and d["activity"][0]["output"] == "updated edited.txt", d["activity"])
+        check(d["activity"][1]["input"] == "done by the worker" and d["activity"][0]["started_at"] <= d["activity"][0]["at"], d["activity"])
         diff_res = finish(send(tool("read_task", id=edit["id"], section="diff"), c))["items"][-2]["result"]
         check("1 file, +1 -1" in diff_res and "-before\n+ok\n" in diff_res, diff_res)
         check((git("status", "--porcelain").replace(" M edited.txt\n", ""), git("count-objects")) == before and temporary() == left, "leaves no traces")
@@ -479,17 +611,25 @@ try:
                 if d.get("live_diff") and d.get("activity"): break
             time.sleep(0.05)
         check(live_t and d.get("status") == "running" and d.get("live_diff") is True and d.get("changes") == "1 file, +1 -1", d)
+        check(live_t.get("model") == "anthropic/claude-live" and d.get("model") == "anthropic/claude-live", (live_t, d))
         check("+live-edit\n" in d.get("diff", ""), d)
         check(d["activity"][0]["kind"] == "edit" and d["activity"][0]["status"] == "running" and d["activity"][0]["detail"] == "edited.txt", d)
+        check(json.loads(d["activity"][0]["input"]) == {"filePath": "edited.txt"}, d["activity"])
         put(PIDFILE + ".go", "1")
         finish(c_live); os.remove(PIDFILE + ".go")
         d = req("/api/tasks/%d" % live_t["id"])[1]
-        check(d["status"] == "succeeded" and not d.get("live_diff") and "+live-edit\n" in d["diff"], d)
+        check(d["status"] == "succeeded" and d.get("model") == "anthropic/claude-live" and not d.get("live_diff") and "+live-edit\n" in d["diff"], d)
         check([(a["kind"], a["status"]) for a in d["activity"]] == [("edit", "done"), ("text", "done")], d)
+        check(d["activity"][0]["output"] == "live output" and d["activity"][1]["input"] == "done by the worker", d["activity"])
         # A silent agent is noticed, on the board and in the conversation.
         other, op, otoken = start()
         try:
             at = (op, otoken)
+            # Historical task activity replay from stored events in a fresh process.
+            replayed = req("/api/tasks/%d" % edit["id"], at=at)[1]["activity"]
+            check([(a["kind"], a["status"]) for a in replayed] == [("edit", "done"), ("text", "done")], replayed)
+            check(json.loads(replayed[0]["input"]) == {"filePath": "edited.txt"} and replayed[0]["output"] == "updated edited.txt", replayed)
+            check(replayed[1]["input"] == "done by the worker", replayed)
             s, r = req("/api/workspaces/1/projects/1/chats", {"text": tool("delegate", tasks=[{"agent": "slow", "prompt": "SLEEP"}])}, at=at)
             for _ in range(200):
                 v, tasks = req("/api/chats/%d" % r["id"], at=at)[1], req("/api/state", at=at)[1]["tasks"]
@@ -532,7 +672,7 @@ try:
             time.sleep(0.05)
         check("fake/m1" in r["models"] and "fake/m2" in r["models"], r)
         check(any(p["name"] == "fake" for p in r["providers"]), r)
-        check(any(a["name"] == "opencode" for a in r["agents"]), r)
+        check(any(a["name"] == "opencode" and a.get("acp") is True for a in r["agents"]), r)
         for _ in range(100):
             ar = req("/api/agents/opencode/models")[1]
             if not ar.get("loading"): break
@@ -555,6 +695,7 @@ try:
         check("done by the worker" in tool_item["result"], v)
         t = req("/api/state")[1]["tasks"][-1]
         check(t["chat_id"] == id and t["agent"] == "opencode" and t["model"] == "clinepass/glm-test", t)
+        check(req("/api/tasks/%d" % t["id"])[1]["model"] == "clinepass/glm-test", t)
         v = finish(send("clear", id, delegate_agent=""))
         check(v.get("delegate_agent") is None and v.get("delegate_model") is None, v)
 
@@ -598,6 +739,50 @@ try:
         check(any(c["chats"] >= 1 and c["tokens_in"] >= 1200 for c in r["tracked"]["chats"]), r["tracked"])
         r2 = req("/api/usage")[1]
         check(r2["window"] == "24h" and r2["tracked"]["totals"]["tasks"] >= 1, r2)
+
+    @test
+    def direct_acp_chat():
+        id = send("hello acp", engine="opencode", model="anthropic/claude-test")
+        v = finish(id)
+        sid = v.get("ext_session_id")
+        check(v["engine"] == "opencode" and v["model"] == "anthropic/claude-test" and sid == "acp-s1", v)
+        check(v["usage"] == {"input": 420, "output": 35, "cache_hit": 100}, v)
+        check([(i["role"], i.get("name"), i.get("text") or i.get("result")) for i in v["items"]] == [
+            ("user", None, "hello acp"),
+            ("tool", "read_file", "file content\n"),
+            ("assistant", None, "acp(acp-s1,anthropic/claude-test): hello acp"),
+        ], v["items"])
+        chats = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
+        check(any(c["id"] == id and c.get("engine") == "opencode" for c in chats), chats)
+
+        send("PERM check", id)
+        v_perm = until(id, lambda x: x.get("approval"), "acp approval")
+        a = v_perm["approval"]
+        check("Allow opencode to run bash?" in a["question"] and "ls" in a["question"], a)
+        check(v_perm.get("live_tools") and v_perm["live_tools"][0]["name"] == "read_file", v_perm)
+        check(req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": True})[0] == 200, "approve acp")
+        v = finish(id)
+        check(v["ext_session_id"] == sid and "[perm:allow_once]" in v["items"][-1]["text"], v)
+
+        send("switch model", id, model="clinepass/glm-test")
+        v = finish(id)
+        check(v["ext_session_id"] == sid and v["model"] == "clinepass/glm-test", v)
+        check(v["items"][-1]["text"] == "acp(acp-s1,clinepass/glm-test): switch model", v["items"])
+
+        send("SLOW", id)
+        until(id, lambda x: x.get("live"), "acp live")
+        req("/api/chats/%d/cancel" % id, {})
+        v = finish(id)
+        check(v["error"] == "interrupted" and "interrupted by the user" in v["items"][-1]["text"], v)
+
+        check(req("/api/chats/%d/compact" % id, {})[0] == 400, "compact disallowed for acp")
+        check(req("/api/chats/%d" % id, {"text": "x", "engine": "agy"})[0] == 400, "cannot change engine")
+        native_id = send("native"); finish(native_id)
+        check(req("/api/chats/%d" % native_id, {"text": "x", "engine": "opencode"})[0] == 400, "cannot switch native chat to acp")
+        b_acp = req("/api/workspaces/1/bots", {"name": "AcpBot"})[1]["id"]
+        check(req("/api/bots/%d/chats" % b_acp, {"text": "x", "engine": "opencode"})[0] == 400, "bots cannot use acp")
+        req("/api/bots/%d/remove" % b_acp, {})
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "nope"})[0] == 400, "unsupported acp engine")
 
     @test
     def ctrl_c_stops_the_workers():

@@ -64,6 +64,7 @@ end
 
 return {
   bin = "opencode",
+  acp = { "opencode", "acp" },
   description = "OpenCode; good at implementation and general coding tasks",
   parse_models = parse_models,
   models = models,
@@ -85,6 +86,14 @@ return {
     if type(ev) ~= "table" then return end
     if type(ev.sessionID) == "string" then r.session_id = ev.sessionID end
     local part = type(ev.part) == "table" and ev.part or {}
+    local model = (type(ev.model) == "string" and ev.model ~= "" and ev.model)
+      or (type(part.model) == "string" and part.model ~= "" and part.model)
+      or nil
+    if not model and type(part.modelID) == "string" and part.modelID ~= "" then
+      local pid = type(part.providerID) == "string" and part.providerID ~= "" and part.providerID or nil
+      model = (pid and part.modelID:sub(1, #pid + 1) ~= pid .. "/") and (pid .. "/" .. part.modelID) or part.modelID
+    end
+    if model then r.model = model end
     if ev.type == "step_start" then
       r.text = nil -- only the last step's text is the final answer
     elseif ev.type == "tool_use" and type(ev.part) == "table" then
@@ -97,12 +106,13 @@ return {
           or (low == "bash" or low == "shell") and "cmd" or "read"
         local detail = inp.filePath or inp.path or inp.command or inp.pattern
         local status = st.status == "error" and "error" or st.status == "completed" and "done" or "running"
-        emit({ id = part.callID or part.id, kind = kind, title = tool, detail = detail, status = status })
+        local out = (st.output ~= nil and st.output ~= core.null) and st.output or st.error
+        emit({ id = part.callID or part.id, kind = kind, title = tool, detail = detail, input = st.input, output = out, status = status })
       end
     elseif ev.type == "text" and type(part.text) == "string" then
       r.text = r.text and (r.text .. "\n" .. part.text) or part.text
       if emit and part.text ~= "" then
-        emit({ kind = "text", title = "response", detail = part.text, status = "done" })
+        emit({ kind = "text", title = "response", detail = part.text, input = part.text, status = "done" })
       end
     elseif ev.type == "step_finish" then
       r.cost_usd = (r.cost_usd or 0) + (tonumber(part.cost) or 0)

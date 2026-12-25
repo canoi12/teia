@@ -1,7 +1,7 @@
 // The panel of a task: what it did, and starting it again or going on from it.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { seconds, silent } from "./canvas.js";
+import { seconds, silent, shortModel } from "./canvas.js";
 
 const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
@@ -10,7 +10,7 @@ export const active = t => t.status === "running" || t.status === "queued";
 function useDetail(task) {
   const [detail, setDetail] = useState(null);
   const running = task.status === "running";
-  const version = `${task.id} ${task.status} ${task.changes || ""}`;
+  const version = `${task.id} ${task.status} ${task.model || ""} ${task.changes || ""}`;
   useEffect(() => {
     let stale = false, timer;
     const load = async () => {
@@ -96,6 +96,26 @@ const splitPath = p => {
 const ACTIVITY_KINDS = new Set(["edit", "cmd", "read", "text", "error"]);
 const kindClass = k => ACTIVITY_KINDS.has(k) ? k : "read";
 
+const formatBody = s => {
+  if (typeof s !== "string") return s == null ? "" : String(s);
+  const t = s.trimStart();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    try { return JSON.stringify(JSON.parse(t), null, 2); } catch {}
+  }
+  return s;
+};
+
+const formatDuration = ev => {
+  if (!ev.started_at || !ev.at || ev.at <= ev.started_at) return null;
+  const ms = ev.at - ev.started_at;
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+};
+
+const ActivitySection = ({ label, text }) => html`<div class="activity-section">
+  <div class="activity-label">${label}</div>
+  <pre class="activity-pre">${text}</pre>
+</div>`;
+
 // what: "repeat" or "continue"
 function Again({ task, what, onStart, onCancel }) {
   const [prompt, setPrompt] = useState("");
@@ -133,10 +153,11 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
   const [picked, setPicked] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [removing, setRemoving] = useState(false);
+  const [expanded, setExpanded] = useState({});
   const listRef = useRef();
   const pinnedRef = useRef(true);
 
-  useEffect(() => { setRemoving(false); }, [task.id]);
+  useEffect(() => { setRemoving(false); setExpanded({}); }, [task.id]);
 
   const hasDiff = files.length > 0 || (t.changes && t.changes !== "no files changed");
   const tab = picked || (startedActive.current ? "activity" : hasDiff ? "files" : "details");
@@ -161,7 +182,15 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
     t.tokens_in !== undefined && `tokens: ${t.tokens_in} / ${t.tokens_out}`, t.cwd].filter(Boolean).join("\n");
 
   return html`<aside class="wide task-panel">
-    <h2>#${t.id} ${t.agent}<button class="icon" aria-label="Close the details" onClick=${onClose}>×</button></h2>
+    <h2>
+      <span class="task-panel-title">
+        <span class="task-panel-id">#${t.id} ${t.agent}</span>
+        <span class=${"task-panel-model" + (t.model ? "" : " muted")} title=${t.model || "Agent default model"}>
+          ${t.model ? shortModel(t.model) : "default"}
+        </span>
+      </span>
+      <button class="icon" aria-label="Close the details" onClick=${onClose}>×</button>
+    </h2>
     ${task.quiet && html`<p class="quiet">${silent(task)}. It may be stuck, or thinking for long.</p>`}
     <div class="row">
       ${active(task) ? html`<button class="danger" onClick=${() => act.cancelTask(task.id)}>Cancel this task</button>`
@@ -189,16 +218,37 @@ export function TaskPanel({ task, now, what, act, onChat, onClose }) {
     ${tab === "activity" && html`<div class="activity-list" ref=${listRef} onScroll=${onScroll}>
       ${activity.length === 0
         ? html`<p class="hint">${active(task) ? "Waiting for agent activity..." : "No structured activity recorded."}${t.events && t.events.length ? " Inspect Details → raw output (tail) for logs." : ""}</p>`
-        : activity.map((ev, i) => html`<div key=${ev.id || i} class="activity-row">
-          <span class=${"kind-badge kind-" + kindClass(ev.kind)}>${ev.kind || "tool"}</span>
-          <b class="activity-title">${ev.title || ""}</b>
-          ${ev.detail && html`<code class="activity-detail" title=${ev.detail}>${ev.detail}</code>`}
-          <span class="activity-state">
-            ${ev.status === "running" ? html`<i class="dot" title="running"></i>`
-              : ev.status === "error" ? html`<span class="activity-status error" title="error">!</span>`
-              : html`<span class="activity-status done" title="done">✓</span>`}
-          </span>
-        </div>`)}
+        : activity.map((ev, i) => {
+          const key = ev.id || i;
+          const isOpen = !!expanded[key];
+          const dur = formatDuration(ev);
+          const textBody = ev.input || ev.detail;
+          return html`<div key=${key} class=${"activity-item" + (isOpen ? " open" : "")}>
+            <button type="button" class="activity-head" aria-expanded=${isOpen}
+              onClick=${() => setExpanded(prev => ({ ...prev, [key]: !prev[key] }))}>
+              <span class="activity-caret" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+              <span class=${"kind-badge kind-" + kindClass(ev.kind)}>${ev.kind || "tool"}</span>
+              <b class="activity-title">${ev.title || ""}</b>
+              ${ev.detail && html`<code class="activity-detail" title=${ev.detail}>${ev.detail}</code>`}
+              ${dur && html`<span class="activity-dur">${dur}</span>`}
+              <span class="activity-state">
+                ${ev.status === "running" ? html`<i class="dot" title="running"></i>`
+                  : ev.status === "error" ? html`<span class="activity-status error" title="error">!</span>`
+                  : html`<span class="activity-status done" title="done">✓</span>`}
+              </span>
+            </button>
+            ${isOpen && html`<div class="activity-body">
+              ${ev.kind === "text"
+                ? (textBody ? html`<${ActivitySection} label="Response" text=${textBody} />`
+                  : html`<p class="hint">No additional details recorded.</p>`)
+                : (ev.detail || ev.input || ev.output) ? html`
+                  ${ev.detail && (!ev.input || !String(ev.input).includes(ev.detail)) && html`<${ActivitySection} label="Detail" text=${ev.detail} />`}
+                  ${ev.input && html`<${ActivitySection} label="Input" text=${formatBody(ev.input)} />`}
+                  ${ev.output && html`<${ActivitySection} label=${ev.status === "error" ? "Error" : "Output"} text=${formatBody(ev.output)} />`}
+                ` : html`<p class="hint">No additional details recorded.</p>`}
+            </div>`}
+          </div>`;
+        })}
     </div>`}
     ${tab === "files" && html`<div class="files-tab">
       ${t.changes && html`<p class="changes-summary" title="Compares the repository before and after the task, so it includes whatever else changed there meanwhile">${t.changes}${t.live_diff ? " (live)" : " in the repository while it ran"}</p>`}

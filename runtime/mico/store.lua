@@ -5,7 +5,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 9
+local VERSION = 10
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -25,7 +25,8 @@ CREATE INDEX IF NOT EXISTS events_task ON events(task_id);
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
   workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER,
-  delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER);
+  delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER,
+  engine TEXT, ext_session_id TEXT);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -83,6 +84,9 @@ local function upgrade(h)
     end
     if version > 0 and version < 9 then
       h:exec("ALTER TABLE chats ADD COLUMN tokens_cached INTEGER")
+    end
+    if version > 0 and version < 10 then
+      h:exec("ALTER TABLE chats ADD COLUMN engine TEXT; ALTER TABLE chats ADD COLUMN ext_session_id TEXT")
     end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
@@ -155,11 +159,16 @@ function M.start_task(id)
   db:query("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ?", core.now(), id)
 end
 
+function M.set_task_model(id, model)
+  conn():query("UPDATE tasks SET model = ? WHERE id = ?", model, id)
+end
+
 function M.end_task(id, r)
   local usage = r.usage or {}
-  db:query([[UPDATE tasks SET status = ?, text = ?, error = ?, session_id = ?, exit_code = ?,
+  local model = type(r.model) == "string" and r.model ~= "" and r.model or nil
+  db:query([[UPDATE tasks SET status = ?, model = coalesce(?, model), text = ?, error = ?, session_id = ?, exit_code = ?,
     cost_usd = ?, tokens_in = ?, tokens_out = ?, ended_at = ? WHERE id = ?]],
-    r.status, r.text, r.error, r.session_id, r.exit_code, r.cost_usd, usage.input, usage.output, core.now(), id)
+    r.status, model, r.text, r.error, r.session_id, r.exit_code, r.cost_usd, usage.input, usage.output, core.now(), id)
 end
 
 function M.set_changes(id, summary, diff)
@@ -281,9 +290,10 @@ function M.projects()
 end
 
 -- cwd is the project or, for a conversation with a bot, the directory of the bot.
-function M.create_chat(cwd, model, workspace, bot)
+function M.create_chat(cwd, model, workspace, bot, engine)
   if not bot then M.add_project(cwd) end
-  conn():query("INSERT INTO chats (cwd, model, workspace_id, bot_id, created_at) VALUES (?, ?, ?, ?, ?)", cwd, model, workspace, bot, core.now())
+  conn():query("INSERT INTO chats (cwd, model, workspace_id, bot_id, engine, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    cwd, model, workspace, bot, engine, core.now())
   return db:last_id()
 end
 
@@ -295,13 +305,13 @@ end
 
 function M.chat(id)
   return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project,
-    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached FROM chats c
+    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached, c.engine, c.ext_session_id FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
 -- Latest conversations that have messages, with the first message of each.
 local function chats(where, a, b, limit)
-  return conn():query([[SELECT * FROM (SELECT id, model,
+  return conn():query([[SELECT * FROM (SELECT id, model, engine,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
       (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c WHERE ]] .. where .. [[)
     WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], a, b, limit)
@@ -324,6 +334,7 @@ end
 
 function M.set_chat_workspace(id, workspace) conn():query("UPDATE chats SET workspace_id = ? WHERE id = ?", workspace, id) end
 function M.set_chat_model(id, model) conn():query("UPDATE chats SET model = ? WHERE id = ?", model, id) end
+function M.set_chat_ext_session(id, ext_session_id) conn():query("UPDATE chats SET ext_session_id = ? WHERE id = ?", ext_session_id, id) end
 function M.set_chat_delegate(id, agent, model) conn():query("UPDATE chats SET delegate_agent = ?, delegate_model = ? WHERE id = ?", agent, model, id) end
 function M.set_chat_usage(id, tokens_in, tokens_out, tokens_cached)
   conn():query("UPDATE chats SET tokens_in = ?, tokens_out = ?, tokens_cached = ? WHERE id = ?",

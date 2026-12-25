@@ -1,5 +1,6 @@
 -- Conversations for `mico ui`: starts turns, keeps what is in progress and answers for the page.
 -- Finished messages always come from the database, so `mico chat -c` and the page see the same ones.
+local acp = require("mico.acp")
 local agent = require("mico.agent")
 local bots = require("mico.bots")
 local config = require("mico.config")
@@ -254,7 +255,7 @@ end
 local function list(rows)
   local out = core.json_array()
   for i, c in ipairs(rows) do
-    out[i] = { id = c.id, title = short(c.first), model = c.model, activity = activity(turns[c.id]) }
+    out[i] = { id = c.id, title = short(c.first), model = c.model, engine = c.engine, activity = activity(turns[c.id]) }
   end
   return { chats = out }
 end
@@ -299,10 +300,16 @@ function M.view(id, rev)
     or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out, cache_hit = c.tokens_cached })
     or nil
   local out = { id = id, project = c.project, bot = c.bot, model = c.model,
+    engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now, busy = t ~= nil and t.busy }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
-    out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
+    if t.acp then
+      out.live = t.busy and util.utf8(table.concat(t.text)) or nil
+      out.live_tools = core.json_array(t.live_tools or {})
+    else
+      out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
+    end
     out.log, out.error, out.lost = core.json_array(t.log), t.error, t.lost
     if t.approval then out.approval = { id = t.approval.id, question = t.approval.question } end
   end
@@ -347,6 +354,195 @@ local function make_ui(t)
   return ui
 end
 
+local function acp_tool_args(input)
+  if input == nil or input == core.null then return nil end
+  local s = type(input) == "string" and input or core.json_encode(input)
+  if not s then return nil end
+  return util.utf8(util.cut(s, MAX_ARGS))
+end
+
+local function acp_tool_result(output, content, status)
+  local text
+  if output ~= nil and output ~= core.null then
+    text = type(output) == "string" and output or core.json_encode(output)
+  elseif type(content) == "table" and #content > 0 then
+    local parts = {}
+    for _, block in ipairs(content) do
+      if type(block) == "table" then
+        if block.type == "content" and type(block.content) == "table" and type(block.content.text) == "string" then
+          parts[#parts + 1] = block.content.text
+        elseif block.type == "text" and type(block.text) == "string" then
+          parts[#parts + 1] = block.text
+        elseif block.type == "diff" and type(block.path) == "string" then
+          parts[#parts + 1] = "diff: " .. block.path
+        end
+      end
+    end
+    text = #parts > 0 and table.concat(parts, "\n") or core.json_encode(content)
+  end
+  if text then
+    text = util.utf8(util.cut(text, MAX_RESULT))
+    if (status == "failed" or status == "error") and not text:match("^error:") then
+      text = "error: " .. text
+    end
+    return text
+  end
+  if status == "failed" or status == "error" then return "error: failed" end
+  if status == "completed" then return "" end
+  return nil
+end
+
+local function acp_permission_question(engine, params)
+  local tc = type(params.toolCall) == "table" and params.toolCall or params
+  local what = util.oneline(tc.title or tc.kind or "tool", 120)
+  local q = ("Allow %s to run %s?"):format(engine, what)
+  local details = acp_tool_args(tc.rawInput or tc.input or params.rawInput)
+  if details and details ~= "" and details ~= "{}" then
+    q = q .. "\n" .. util.cut(details, 500)
+  end
+  return q
+end
+
+local function send_acp(id, c, engine, cwd, workspace_id, joins, text, ref)
+  if not acp.supported(engine) then
+    refuse(400, "agent " .. engine .. " does not support direct ACP chat")
+  end
+  local prof = worker.profile(engine)
+  local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
+  run = run or store.begin_run("ui")
+  if not id then
+    id = store.create_chat(cwd, chosen_model, workspace_id, nil, engine)
+  else
+    if joins then store.set_chat_workspace(id, workspace_id) end
+    if ref and ref ~= c.model then store.set_chat_model(id, ref) end
+  end
+  local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
+  local t = { turn = Turn.new(), acp = true, cwd = cwd, busy = true, text = {}, log = {},
+    live_tools = {}, live_tools_by_id = {}, at = 0 }
+  turns[id] = t
+  local ui = make_ui(t)
+  future.go(function()
+    local client, err = acp.acquire(engine, cwd)
+    if not client then return nil, err end
+    local sid = c and c.ext_session_id
+    client.loaded_sessions = client.loaded_sessions or {}
+    client.session_models = client.session_models or {}
+    if sid and not client.loaded_sessions[sid] then
+      if client.capabilities and client.capabilities.loadSession then
+        local ok_load = client:load_session(sid, cwd)
+        if ok_load then
+          client.loaded_sessions[sid] = true
+        else
+          sid = nil
+        end
+      else
+        sid = nil
+      end
+    end
+    if not sid then
+      local nerr
+      sid, nerr = client:new_session(cwd)
+      if not sid then return nil, nerr end
+      client.loaded_sessions[sid] = true
+      store.set_chat_ext_session(id, sid)
+    end
+    if chosen_model and client.session_models[sid] ~= chosen_model then
+      local ok_m, merr = client:set_model(sid, chosen_model)
+      if ok_m or (merr and merr:lower():find("method not found", 1, true)) then
+        client.session_models[sid] = chosen_model
+      else
+        ui.notify("! model: " .. tostring(merr))
+      end
+    end
+    local res, perr = client:prompt(sid, text, {
+      turn = t.turn,
+      on_text = function(s) t.text[#t.text + 1] = util.printable(s) end,
+      on_tool = function(ev)
+        local tl = ev.id and t.live_tools_by_id[ev.id]
+        if not tl then
+          tl = {
+            id = ev.id,
+            name = util.utf8(ev.title or ev.kind or "tool"),
+            args = acp_tool_args(ev.input),
+            status = ev.status,
+          }
+          t.live_tools[#t.live_tools + 1] = tl
+          if ev.id then t.live_tools_by_id[ev.id] = tl end
+        else
+          if ev.title or ev.kind then tl.name = util.utf8(ev.title or ev.kind) end
+          if ev.input ~= nil and ev.input ~= core.null then tl.args = acp_tool_args(ev.input) end
+          if ev.status ~= nil then tl.status = ev.status end
+        end
+        local res_str = acp_tool_result(ev.output, ev.content, ev.status)
+        if res_str ~= nil and (res_str ~= "" or tl.result == nil) then
+          tl.result = res_str
+        end
+      end,
+      on_permission = function(params)
+        return ui.approve(acp_permission_question(engine, params))
+      end,
+    })
+    if not res then return nil, perr end
+    return res
+  end):on_done(function(f)
+    local ok, res, err = f.value[1], f.value[2], f.value[3]
+    if not ok then res, err = nil, res end
+    local is_cancel = t.turn.cancelled or err == "cancelled" or (res and res.stop_reason == "cancelled")
+    local answer = res and res.text or table.concat(t.text)
+    local has_tools = #t.live_tools > 0
+    if is_cancel then
+      t.error = "interrupted"
+    elseif err then
+      t.error = util.utf8(util.printable(err))
+    end
+    if has_tools then
+      local calls = {}
+      for i, tl in ipairs(t.live_tools) do
+        local call_id = tl.id or ("acp_" .. i)
+        calls[i] = {
+          id = call_id,
+          type = "function",
+          ["function"] = {
+            name = util.utf8(tl.name or "tool"),
+            arguments = tl.args or "{}",
+          },
+        }
+      end
+      store.add_message(id, core.json_encode({ role = "assistant", tool_calls = calls }))
+      for i, tl in ipairs(t.live_tools) do
+        local result = tl.result
+        if result == nil and not err and not is_cancel then result = "" end
+        if result ~= nil then
+          store.add_message(id, core.json_encode({
+            role = "tool",
+            tool_call_id = calls[i].id,
+            content = util.utf8(result),
+          }))
+        end
+      end
+    end
+    if is_cancel then
+      store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer .. "[interrupted by the user]") }))
+    elseif answer ~= "" then
+      store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer) }))
+    elseif err and not has_tools then
+      store.delete_message(user_row)
+      t.lost = util.utf8(text)
+    end
+    if res and type(res.usage) == "table" then
+      local u = res.usage
+      local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
+      local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
+      local tcached = tonumber(u.cachedReadTokens or u.cacheReadTokens or u.cached_tokens or u.cache_hit or u.prompt_cache_hit_tokens)
+      if tin or tout or tcached then
+        store.set_chat_usage(id, tin, tout, tcached)
+      end
+    end
+    t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text = false, nil, nil, nil, nil
+  end)
+  return { id = id }
+end
+
 -- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
 -- A conversation without a workspace joins the one it is used from.
 -- place = { workspace, project } or { bot }
@@ -355,9 +551,26 @@ function M.send(id, place, text, ref, opts)
   if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
+  if opts.engine ~= nil and type(opts.engine) ~= "string" then refuse(400, "engine must be a string") end
+  local req_engine = opts.engine
+  if req_engine == "" or req_engine == "mico" then req_engine = nil end
   if opts.delegate_agent ~= nil and type(opts.delegate_agent) ~= "string" then refuse(400, "delegate_agent must be a string") end
   if opts.delegate_model ~= nil and type(opts.delegate_model) ~= "string" then refuse(400, "delegate_model must be a string") end
   local c = id and chat(id)
+  local b = place.bot and bot(place.bot)
+  if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
+  if b and req_engine then refuse(400, "bots always run on mico to keep soul, memory and project isolation") end
+  if c and req_engine and req_engine ~= c.engine then
+    refuse(400, "cannot change the engine of an existing conversation")
+  end
+  local engine = c and c.engine or req_engine
+  local workspace_id = b and b.workspace or place.workspace
+  local joins = c and not b and not c.workspace and workspace_id ~= nil
+  if joins then placed(type(workspace_id) == "number" and workspace_id or -1, c.project) end
+  local cwd = c and c.cwd or b and bots.dir(b) or placed(workspace_id, place.project).path
+  if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
+  if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  if engine then return send_acp(id, c, engine, cwd, workspace_id, joins, text, ref) end
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
@@ -377,14 +590,6 @@ function M.send(id, place, text, ref, opts)
   end
   if da and not worker.profile(da) then refuse(400, "unknown agent: " .. da) end
   if dm and not da then refuse(400, "choose an agent before setting a delegation model") end
-  local b = place.bot and bot(place.bot)
-  if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
-  local workspace_id = b and b.workspace or place.workspace
-  local joins = c and not b and not c.workspace and workspace_id ~= nil
-  if joins then placed(type(workspace_id) == "number" and workspace_id or -1, c.project) end
-  local cwd = c and c.cwd or b and bots.dir(b) or placed(workspace_id, place.project).path
-  if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
-  if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   local provider = model(ref or c and c.model or b and b.model)
   run = run or store.begin_run("ui")
   local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b,
@@ -417,6 +622,7 @@ end
 
 function M.compact(id, focus)
   local c = chat(id)
+  if c.engine then refuse(400, "compaction is only available for mico conversations") end
   if focus ~= nil and type(focus) ~= "string" then refuse(400, "focus must be a string") end
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   local b = c.bot and (store.bot(c.bot) or refuse(409, "the bot of this conversation was removed")) or nil

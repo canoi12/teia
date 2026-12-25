@@ -12,6 +12,16 @@ local function add_usage(r, u)
   if cost then r.cost_usd = (r.cost_usd or 0) + cost end
 end
 
+local function set_model(r, msg)
+  if msg.role ~= "assistant" or type(msg.model) ~= "string" or msg.model == "" then return end
+  local prov = msg.provider
+  if type(prov) == "string" and prov ~= "" and msg.model:sub(1, #prov + 1) ~= prov .. "/" then
+    r.model = prov .. "/" .. msg.model
+  else
+    r.model = msg.model
+  end
+end
+
 local function parse_models(text)
   local clean = (text or ""):gsub("\27%[[%d;]*m", ""):gsub("\r", "")
   local header, seen, out = false, {}, {}
@@ -54,6 +64,21 @@ local function models(opts)
   return parse_models(r.stdout)
 end
 
+local function extract_result(res)
+  if type(res) == "string" then return res end
+  if type(res) ~= "table" then return nil end
+  if type(res.content) == "table" then
+    local parts = {}
+    for _, blk in ipairs(res.content) do
+      if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
+        parts[#parts + 1] = blk.text
+      end
+    end
+    if #parts > 0 then return table.concat(parts, "\n") end
+  end
+  return res
+end
+
 return {
   bin = "pi",
   description = "Pi; good at implementation, investigation and general coding tasks",
@@ -72,7 +97,22 @@ return {
     end
     if o.model then add("--model", o.model) end
     if o.session then add("--session", o.session) end
-    return { argv = argv, stdin = o.prompt }
+    local function extract_result(res)
+  if type(res) == "string" then return res end
+  if type(res) ~= "table" then return nil end
+  if type(res.content) == "table" then
+    local parts = {}
+    for _, blk in ipairs(res.content) do
+      if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
+        parts[#parts + 1] = blk.text
+      end
+    end
+    if #parts > 0 then return table.concat(parts, "\n") end
+  end
+  return res
+end
+
+return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)
@@ -87,17 +127,20 @@ return {
           or (low == "bash" or low == "powershell") and "cmd" or "read"
         local args = type(ev.args) == "table" and ev.args or {}
         local detail = args.path or args.command or args.pattern
-        emit({ id = ev.toolCallId, kind = kind, title = name, detail = detail, status = "running" })
+        emit({ id = ev.toolCallId, kind = kind, title = name, detail = detail, input = ev.args, status = "running" })
       end
     elseif ev.type == "tool_execution_end" then
       if emit then
-        emit({ id = ev.toolCallId, title = ev.toolName, status = ev.isError and "error" or "done" })
+        emit({ id = ev.toolCallId, title = ev.toolName, output = extract_result(ev.result), status = ev.isError and "error" or "done" })
       end
+    elseif ev.type == "message_start" and type(ev.message) == "table" then
+      set_model(r, ev.message)
     elseif ev.type == "message_end" and type(ev.message) == "table" then
       local msg = ev.message
       if msg.role == "toolResult" then
         add_usage(r, msg.usage)
       elseif msg.role == "assistant" then
+        set_model(r, msg)
         add_usage(r, msg.usage)
         local parts = {}
         if type(msg.content) == "table" then
@@ -109,7 +152,7 @@ return {
         end
         local text = #parts > 0 and table.concat(parts, "\n") or nil
         if emit and text and text ~= "" and msg.stopReason ~= "error" then
-          emit({ kind = "text", title = "response", detail = text, status = "done" })
+          emit({ kind = "text", title = "response", detail = text, input = text, status = "done" })
         end
         if msg.stopReason == "error" or msg.stopReason == "aborted" then
           r.text = text

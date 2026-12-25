@@ -218,8 +218,10 @@ mico open               # in the directory of a project
   memory, saving a skill, replacing a file or deleting one. The panel of the bot shows these files and
   can delete them.
 - **Chat:** the same conversations as `mico chat`, with streaming, a model picker, Stop, and approvals
-  with Allow and Deny. Several conversations can work at once; a button at the top leads to the ones
-  waiting for an answer. Do not use one conversation here and in the terminal at the same moment.
+  with Allow and Deny. New project chats can also run directly against an ACP-capable agent (`agy`,
+  `opencode`, `hermes`) via its own model and session with live tool calls and permission prompts.
+  Several conversations can work at once; a button at the top leads to the ones waiting for an answer.
+  Do not use one conversation here and in the terminal at the same moment.
 - **Usage:** click **Usage** in the top bar to open the Usage & Quota panel, showing live agent and
   provider quotas (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local
   usage tracked by `mico.db` across `5h`, `24h`, `7d`, and `All` windows, with 3-minute caching and

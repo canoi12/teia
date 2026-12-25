@@ -102,24 +102,39 @@ export function useAgentModels(agent) {
   return { entry: null, loading: true, error: "", refresh };
 }
 
-export function AgentSelect({ value, agents, onSelect }) {
+export function AgentSelect({ value, agents, directAcp, locked, onSelect }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
 
   usePopoverClose(open, setOpen, rootRef);
+
+  if (locked) {
+    return html`<div class="picker">
+      <span class="pill active locked" title=${"Direct ACP chat: " + value}>
+        <${AgentIcon} />
+        <span class="pill-text">${value}</span>
+        <span class="acp-tag">ACP</span>
+      </span>
+    </div>`;
+  }
 
   const choose = a => {
     onSelect(a);
     setOpen(false);
   };
 
-  const title = value ? "Agent: " + value : "Agent: mico (orchestrator, auto-delegation)";
+  const selected = (agents || []).find(a => a.name === value);
+  const isAcp = !!(directAcp && selected && selected.acp);
+  const title = value
+    ? (isAcp ? `Direct ACP chat: ${value}` : `Agent: ${value}`)
+    : "Agent: mico (orchestrator, auto-delegation)";
 
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill" + (value ? " active" : "")} aria-label="Agent"
       aria-expanded=${open} title=${title} onClick=${() => setOpen(o => !o)}>
       <${AgentIcon} />
       <span class="pill-text">${value || "mico"}</span>
+      ${isAcp && html`<span class="acp-tag">ACP</span>`}
       <${ChevronIcon} />
     </button>
     ${open && html`<div class="popover popover-narrow" role="dialog" aria-label="Choose agent">
@@ -133,7 +148,10 @@ export function AgentSelect({ value, agents, onSelect }) {
           class=${"popover-item agent-item" + (value === a.name ? " active" : "")}
           title=${a.description ? `${a.name} — ${a.description}` : a.name}
           onClick=${() => choose(a.name)}>
-          <b>${a.name}</b>
+          <div class="agent-item-head">
+            <b>${a.name}</b>
+            ${directAcp && a.acp && html`<span class="acp-tag">ACP</span>`}
+          </div>
           ${a.description && html`<small>${a.description}</small>`}
         </button>`)}
       </div>

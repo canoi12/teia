@@ -80,10 +80,20 @@ local function task(id)
     MAX_LINE, id, MAX_EVENTS)
   local events = core.json_array()
   for i = #rows, 1, -1 do events[#events + 1] = clean(rows[i]) end
+  local act = worker.activity(id)
+  if not act and t.agent then
+    local ev_rows = store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stdout' ORDER BY id ASC LIMIT 2000", id)
+    if #ev_rows > 0 then
+      local lines = {}
+      for i = 1, #ev_rows do lines[i] = ev_rows[i].line end
+      act = worker.replay_activity(t.agent, lines)
+    end
+  end
   local activity = core.json_array()
-  for _, ev in ipairs(worker.activity(id) or {}) do
+  for _, ev in ipairs(act or {}) do
     activity[#activity + 1] = clean({
-      at = ev.at, id = ev.id, kind = ev.kind, title = ev.title, detail = ev.detail, status = ev.status,
+      at = ev.at, started_at = ev.started_at, id = ev.id, kind = ev.kind, title = ev.title,
+      detail = ev.detail, input = ev.input, output = ev.output, status = ev.status,
     })
   end
   if t.status == "running" then

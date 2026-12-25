@@ -40,6 +40,28 @@ test("worker: success, text and record", function()
   eq(store.query("SELECT count(*) n FROM events WHERE task_id = ?", r.id)[1].n, 2)
 end)
 
+test("worker: detected model saved live and on finish", function()
+  mico.agent.register("sh_model", {
+    command = function(o) return { argv = { "sh", "-c", o.prompt } } end,
+    on_line = function(line, res)
+      if line:sub(1, 6) == "model:" then res.model = line:sub(7) else res.text = line end
+    end,
+  })
+  local seen_live
+  local w = mico.spawn("sh_model", {
+    prompt = "echo model:detected/m1; sleep 0.1; echo ok",
+    on_line = function(line)
+      if line == "model:detected/m1" then
+        seen_live = store.query("SELECT model FROM tasks ORDER BY id DESC LIMIT 1")[1].model
+      end
+    end,
+  })
+  local r = w:wait()
+  eq(seen_live, "detected/m1")
+  eq(r.model, "detected/m1")
+  eq(store.query("SELECT model FROM tasks WHERE id = ?", r.id)[1].model, "detected/m1")
+end)
+
 test("worker: failure carries code and stderr", function()
   local r = sh("echo bad >&2; exit 3"):wait()
   eq(r.ok, false); eq(r.status, "failed"); eq(r.exit_code, 3); eq(r.stderr, "bad\n")
@@ -223,33 +245,41 @@ local function parse(agent, lines)
   return r
 end
 test("parser: claude", function()
-  local r = parse("claude", { "junk", '{"type":"system","subtype":"init","session_id":"s1"}',
+  local r = parse("claude", { "junk", '{"type":"system","subtype":"init","session_id":"s1","model":"claude-sonnet-4-5"}',
+    '{"type":"assistant","message":{"model":"claude-opus-4-6","content":[]}}',
     '{"type":"result","subtype":"success","is_error":false,"result":"banana","session_id":"s1","total_cost_usd":0.5,"usage":{"input_tokens":4,"cache_read_input_tokens":6,"output_tokens":3}}' })
-  eq(r.text, "banana"); eq(r.session_id, "s1"); eq(r.cost_usd, 0.5); eq(r.usage.input, 10); eq(r.error, nil)
+  eq(r.text, "banana"); eq(r.session_id, "s1"); eq(r.model, "claude-opus-4-6"); eq(r.cost_usd, 0.5); eq(r.usage.input, 10); eq(r.error, nil)
+  eq(parse("claude", { '{"type":"system","subtype":"init","model":"claude-haiku-4-5"}' }).model, "claude-haiku-4-5")
   eq(parse("claude", { '{"type":"result","subtype":"error_max_budget_usd","is_error":true}' }).error, "error_max_budget_usd")
 end)
 test("parser: opencode", function()
-  local r = parse("opencode", { '{"type":"step_start","sessionID":"s"}', '{"type":"text","part":{"text":"draft"}}',
+  local r = parse("opencode", { '{"type":"step_start","sessionID":"s","model":"anthropic/claude-test"}', '{"type":"text","part":{"text":"draft"}}',
     '{"type":"step_finish","part":{"cost":0.1,"tokens":{"input":5,"output":1,"cache":{"read":2,"write":0}}}}',
     '{"type":"step_start","sessionID":"s"}', '{"type":"text","part":{"text":"final"}}',
-    '{"type":"step_finish","part":{"cost":0.2,"tokens":{"input":5,"output":1}}}' })
-  eq(r.text, "final"); eq(r.usage.input, 12); assert(math.abs(r.cost_usd - 0.3) < 1e-9)
+    '{"type":"step_finish","part":{"providerID":"openai","modelID":"gpt-5","cost":0.2,"tokens":{"input":5,"output":1}}}' })
+  eq(r.text, "final"); eq(r.model, "openai/gpt-5"); eq(r.usage.input, 12); assert(math.abs(r.cost_usd - 0.3) < 1e-9)
+  eq(parse("opencode", { '{"type":"text","part":{"model":"custom/m","text":"ok"}}' }).model, "custom/m")
+  eq(parse("opencode", { '{"type":"step_finish","part":{"providerID":"openai","modelID":"openai/gpt-5-mini"}}' }).model, "openai/gpt-5-mini")
   assert(parse("opencode", { '{"type":"error","error":{"type":"x","message":"no credit"}}' }).error:find("no credit"))
 end)
 test("parser: codex", function()
-  local r = parse("codex", { '{"type":"thread.started","thread_id":"t"}',
+  local r = parse("codex", { '{"type":"thread.started","thread_id":"t","model":"gpt-5.3-codex"}',
     '{"type":"item.completed","item":{"type":"agent_message","text":"banana"}}',
     '{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":2}}' })
-  eq(r.text, "banana"); eq(r.session_id, "t"); eq(r.usage.input, 9)
+  eq(r.text, "banana"); eq(r.session_id, "t"); eq(r.model, "gpt-5.3-codex"); eq(r.usage.input, 9)
+  eq(parse("codex", { '{"type":"item.completed","item":{"type":"agent_message","model":"gpt-5.4","text":"ok"}}' }).model, "gpt-5.4")
 end)
 test("parser: pi", function()
   local r = parse("pi", { "junk",
     '{"type":"session","version":3,"id":"s-pi","timestamp":"2026-12-24T20:00:00.000Z","cwd":"/tmp"}',
-    '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"draft"},{"type":"toolCall","id":"c1","name":"read","arguments":{}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":1,"reasoning":3,"cost":{"total":0.1}}}}',
+    '{"type":"message_start","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4"}}',
+    '{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4","stopReason":"toolUse","content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"draft"},{"type":"toolCall","id":"c1","name":"read","arguments":{}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":1,"reasoning":3,"cost":{"total":0.1}}}}',
     '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"529 overloaded","content":[],"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}',
-    '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"final"}],"usage":{"input":4,"output":3,"cacheRead":6,"cacheWrite":0,"cost":{"total":0.2}}}}' })
-  eq(r.text, "final"); eq(r.session_id, "s-pi"); eq(r.error, nil)
+    '{"type":"message_end","message":{"role":"assistant","provider":"cline-pass","model":"cline-pass/deepseek","stopReason":"stop","content":[{"type":"text","text":"final"}],"usage":{"input":4,"output":3,"cacheRead":6,"cacheWrite":0,"cost":{"total":0.2}}}}' })
+  eq(r.text, "final"); eq(r.session_id, "s-pi"); eq(r.model, "cline-pass/deepseek"); eq(r.error, nil)
   eq(r.usage.input, 23); eq(r.usage.output, 8); assert(math.abs(r.cost_usd - 0.3) < 1e-9)
+  eq(parse("pi", { '{"type":"message_start","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4"}}' }).model, "anthropic/claude-sonnet-4")
+  eq(parse("pi", { '{"type":"message_end","message":{"role":"assistant","model":"gpt-5","stopReason":"stop","content":[]}}' }).model, "gpt-5")
   assert(parse("pi", { '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"402: no credit"}}' }).error:find("no credit"))
   local trunc = parse("pi", { '{"type":"message_end","message":{"role":"assistant","stopReason":"length","content":[{"type":"text","text":"half"}]}}' })
   eq(trunc.text, "half"); assert(trunc.error:find("truncated"))
@@ -314,20 +344,20 @@ test("command and parser: agy", function()
   local function emit(ev) evs[#evs + 1] = ev end
   for _, l in ipairs({
     "not json",
-    '{"event":"init","conversation_id":"conv-1"}',
+    '{"event":"init","conversation_id":"conv-1","init":{"model":"gemini-4-neon-high"}}',
     '{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","tool_name":"read_file","state":"ACTIVE","tool_info":{"name":"read_file","parameters":{"Path":"a.lua"}}}}',
-    '{"event":"step_update","step_update":{"step_index":2,"step_type":"tool","tool_info":{"name":"replace_file_content","parameters":{"TargetFile":"b.lua"}},"state":"DONE"}}',
-    '{"event":"step_update","step_update":{"step_index":3,"step_type":"tool","tool_name":"run_command","state":"FAILED","tool_info":{"parameters":{"CommandLine":"make test"}}}}',
+    '{"event":"step_update","step_update":{"step_index":2,"step_type":"tool","tool_info":{"name":"replace_file_content","parameters":{"TargetFile":"b.lua"},"output":"replaced"},"state":"DONE"}}',
+    '{"event":"step_update","step_update":{"step_index":3,"step_type":"tool","tool_name":"run_command","state":"FAILED","error":"exit 1","tool_info":{"parameters":{"CommandLine":"make test"}}}}',
     '{"event":"step_update","step_update":{"step_index":4,"step_type":"agent_response","text_delta":"working..."}}',
     '{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"banana","usage":{"input_tokens":10,"cache_read_tokens":5,"output_tokens":4}}}',
   }) do agy.on_line(l, r, emit) end
-  eq(r.session_id, "conv-1"); eq(r.text, "banana"); eq(r.error, nil)
+  eq(r.session_id, "conv-1"); eq(r.model, "gemini-4-neon-high"); eq(r.text, "banana"); eq(r.error, nil)
   eq(r.usage.input, 15); eq(r.usage.output, 4)
   eq(#evs, 4)
-  eq(evs[1].id, "1"); eq(evs[1].kind, "read"); eq(evs[1].title, "read_file"); eq(evs[1].detail, "a.lua"); eq(evs[1].status, "running")
-  eq(evs[2].id, "2"); eq(evs[2].kind, "edit"); eq(evs[2].title, "replace_file_content"); eq(evs[2].detail, "b.lua"); eq(evs[2].status, "done")
-  eq(evs[3].id, "3"); eq(evs[3].kind, "cmd"); eq(evs[3].detail, "make test"); eq(evs[3].status, "error")
-  eq(evs[4].id, "4"); eq(evs[4].kind, "text"); eq(evs[4].detail, "working...")
+  eq(evs[1].id, "1"); eq(evs[1].kind, "read"); eq(evs[1].title, "read_file"); eq(evs[1].detail, "a.lua"); eq(evs[1].input.Path, "a.lua"); eq(evs[1].status, "running")
+  eq(evs[2].id, "2"); eq(evs[2].kind, "edit"); eq(evs[2].title, "replace_file_content"); eq(evs[2].detail, "b.lua"); eq(evs[2].input.TargetFile, "b.lua"); eq(evs[2].output, "replaced"); eq(evs[2].status, "done")
+  eq(evs[3].id, "3"); eq(evs[3].kind, "cmd"); eq(evs[3].detail, "make test"); eq(evs[3].input.CommandLine, "make test"); eq(evs[3].output, "exit 1"); eq(evs[3].status, "error")
+  eq(evs[4].id, "4"); eq(evs[4].kind, "text"); eq(evs[4].detail, "working..."); eq(evs[4].input, "working..."); eq(evs[4].append, true)
 
   local r_err = {}
   agy.on_line('{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}', r_err)
@@ -393,17 +423,18 @@ test("command and parser: hermes", function()
   for _, l in ipairs({
     "Session: 20261224_1234",
     "session_id: hs1",
-    '{"type":"tool_start","id":"t1","tool":"write_file","args":{"path":"x.lua"}}',
-    '{"type":"tool_end","id":"t1","tool":"write_file"}',
+    '{"type":"system","subtype":"init","session_id":"hs1","model":"openai/gpt-5"}',
+    '{"type":"tool_start","id":"t1","tool":"write_file","args":{"path":"x.lua","content":"abc"}}',
+    '{"type":"tool_end","id":"t1","tool":"write_file","output":"wrote x.lua"}',
     '{"type":"text","session_id":"hs1","text":"draft"}',
     '{"type":"result","session_id":"hs1","text":"done","tokens":{"input":8,"cache_read":2,"cache_write":1,"output":5},"exit_code":0}',
   }) do hermes.on_line(l, r, emit) end
-  eq(r.session_id, "hs1"); eq(r.text, "done"); eq(r.error, nil)
+  eq(r.session_id, "hs1"); eq(r.model, "openai/gpt-5"); eq(r.text, "done"); eq(r.error, nil)
   eq(r.usage.input, 11); eq(r.usage.output, 5)
   eq(#evs, 3)
-  eq(evs[1].kind, "edit"); eq(evs[1].detail, "x.lua"); eq(evs[1].status, "running")
-  eq(evs[2].id, "t1"); eq(evs[2].status, "done")
-  eq(evs[3].kind, "text"); eq(evs[3].detail, "draft")
+  eq(evs[1].kind, "edit"); eq(evs[1].detail, "x.lua"); eq(evs[1].input.content, "abc"); eq(evs[1].status, "running")
+  eq(evs[2].id, "t1"); eq(evs[2].output, "wrote x.lua"); eq(evs[2].status, "done")
+  eq(evs[3].kind, "text"); eq(evs[3].detail, "draft"); eq(evs[3].input, "draft")
 
   local r_err = {}
   hermes.on_line('{"type":"result","exit_code":2,"error":"boom"}', r_err)
@@ -541,54 +572,92 @@ test("parser activity: pi, claude, codex, opencode", function()
 
   local _, pev = collect("pi", {
     '{"type":"tool_execution_start","toolCallId":"p1","toolName":"read","args":{"path":"a.lua"}}',
-    '{"type":"tool_execution_end","toolCallId":"p1","toolName":"read","isError":false}',
+    '{"type":"tool_execution_end","toolCallId":"p1","toolName":"read","isError":false,"result":{"content":[{"type":"text","text":"l1"},{"type":"text","text":"l2"}]}}',
     '{"type":"tool_execution_start","toolCallId":"p2","toolName":"edit","args":{"path":"b.lua"}}',
-    '{"type":"tool_execution_end","toolCallId":"p2","toolName":"edit","isError":true}',
+    '{"type":"tool_execution_end","toolCallId":"p2","toolName":"edit","isError":true,"result":"nope"}',
     '{"type":"tool_execution_start","toolCallId":"p3","toolName":"bash","args":{"command":"ls"}}',
     '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}}',
   })
   eq(#pev, 6)
-  eq(pev[1].kind, "read"); eq(pev[1].detail, "a.lua"); eq(pev[1].status, "running")
-  eq(pev[2].id, "p1"); eq(pev[2].status, "done")
-  eq(pev[3].kind, "edit"); eq(pev[4].status, "error")
-  eq(pev[5].kind, "cmd"); eq(pev[5].detail, "ls")
-  eq(pev[6].kind, "text"); eq(pev[6].detail, "done")
+  eq(pev[1].kind, "read"); eq(pev[1].detail, "a.lua"); eq(pev[1].input.path, "a.lua"); eq(pev[1].status, "running")
+  eq(pev[2].id, "p1"); eq(pev[2].output, "l1\nl2"); eq(pev[2].status, "done")
+  eq(pev[3].kind, "edit"); eq(pev[4].output, "nope"); eq(pev[4].status, "error")
+  eq(pev[5].kind, "cmd"); eq(pev[5].detail, "ls"); eq(pev[5].input.command, "ls")
+  eq(pev[6].kind, "text"); eq(pev[6].detail, "done"); eq(pev[6].input, "done")
 
   local _, cev = collect("claude", {
-    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Edit","input":{"file_path":"x.lua"}},{"type":"tool_use","id":"c2","name":"Bash","input":{"command":"pwd"}},{"type":"tool_use","id":"c3","name":"Grep","input":{"pattern":"foo"}},{"type":"text","text":"ok"}]}}',
-    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","is_error":false},{"type":"tool_result","tool_use_id":"c2","is_error":true}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Edit","input":{"file_path":"x.lua","old_string":"a"}},{"type":"tool_use","id":"c2","name":"Bash","input":{"command":"pwd"}},{"type":"tool_use","id":"c3","name":"Grep","input":{"pattern":"foo"}},{"type":"text","text":"ok"}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"saved","is_error":false},{"type":"tool_result","tool_use_id":"c2","content":[{"type":"text","text":"err1"},{"type":"text","text":"err2"}],"is_error":true},{"type":"tool_result","tool_use_id":"c3","content":{"matches":2}}]}}',
   })
-  eq(#cev, 6)
-  eq(cev[1].kind, "edit"); eq(cev[1].detail, "x.lua"); eq(cev[1].status, "running")
+  eq(#cev, 7)
+  eq(cev[1].kind, "edit"); eq(cev[1].detail, "x.lua"); eq(cev[1].input.old_string, "a"); eq(cev[1].status, "running")
   eq(cev[2].kind, "cmd"); eq(cev[2].detail, "pwd")
   eq(cev[3].kind, "read"); eq(cev[3].detail, "foo")
-  eq(cev[4].kind, "text"); eq(cev[4].detail, "ok")
-  eq(cev[5].id, "c1"); eq(cev[5].status, "done")
-  eq(cev[6].id, "c2"); eq(cev[6].status, "error")
+  eq(cev[4].kind, "text"); eq(cev[4].detail, "ok"); eq(cev[4].input, "ok")
+  eq(cev[5].id, "c1"); eq(cev[5].output, "saved"); eq(cev[5].status, "done")
+  eq(cev[6].id, "c2"); eq(cev[6].output, "err1\nerr2"); eq(cev[6].status, "error")
+  eq(cev[7].id, "c3"); eq(cev[7].output.matches, 2)
 
   local _, xev = collect("codex", {
     '{"type":"item.started","item":{"id":"x1","type":"command_execution","command":"git status"}}',
-    '{"type":"item.completed","item":{"id":"x1","type":"command_execution","command":"git status","status":"completed"}}',
+    '{"type":"item.completed","item":{"id":"x1","type":"command_execution","command":"git status","aggregated_output":"clean","status":"completed"}}',
+    '{"type":"item.completed","item":{"id":"x1b","type":"command_execution","command":"false","exit_code":1,"status":"failed"}}',
     '{"type":"item.completed","item":{"id":"x2","type":"file_change","changes":[{"path":"f1.lua"},{"path":"f2.lua"}],"status":"failed"}}',
     '{"type":"item.completed","item":{"id":"x3","type":"agent_message","text":"finished"}}',
   })
-  eq(#xev, 4)
-  eq(xev[1].kind, "cmd"); eq(xev[1].status, "running"); eq(xev[1].detail, "git status")
-  eq(xev[2].status, "done")
-  eq(xev[3].kind, "edit"); eq(xev[3].detail, "f1.lua, f2.lua"); eq(xev[3].status, "error")
-  eq(xev[4].kind, "text"); eq(xev[4].detail, "finished")
+  eq(#xev, 5)
+  eq(xev[1].kind, "cmd"); eq(xev[1].status, "running"); eq(xev[1].detail, "git status"); eq(xev[1].input, "git status")
+  eq(xev[2].status, "done"); eq(xev[2].output, "clean")
+  eq(xev[3].status, "error"); eq(xev[3].output, "exit code: 1")
+  eq(xev[4].kind, "edit"); eq(xev[4].detail, "f1.lua, f2.lua"); eq(#xev[4].input, 2); eq(xev[4].status, "error")
+  eq(xev[5].kind, "text"); eq(xev[5].detail, "finished"); eq(xev[5].input, "finished")
 
   local _, oev = collect("opencode", {
     '{"type":"tool_use","part":{"callID":"o1","tool":"write","state":{"status":"running","input":{"filePath":"out.txt"}}}}',
-    '{"type":"tool_use","part":{"callID":"o1","tool":"write","state":{"status":"completed","input":{"filePath":"out.txt"}}}}',
-    '{"type":"tool_use","part":{"id":"o2","tool":"bash","state":{"status":"error","input":{"command":"false"}}}}',
+    '{"type":"tool_use","part":{"callID":"o1","tool":"write","state":{"status":"completed","input":{"filePath":"out.txt"},"output":"wrote 3B"}}}',
+    '{"type":"tool_use","part":{"id":"o2","tool":"bash","state":{"status":"error","input":{"command":"false"},"error":"failed"}}}',
     '{"type":"text","part":{"text":"all good"}}',
   })
   eq(#oev, 4)
-  eq(oev[1].kind, "edit"); eq(oev[1].detail, "out.txt"); eq(oev[1].status, "running")
-  eq(oev[2].status, "done")
-  eq(oev[3].kind, "cmd"); eq(oev[3].status, "error"); eq(oev[3].detail, "false")
-  eq(oev[4].kind, "text"); eq(oev[4].detail, "all good")
+  eq(oev[1].kind, "edit"); eq(oev[1].detail, "out.txt"); eq(oev[1].input.filePath, "out.txt"); eq(oev[1].status, "running")
+  eq(oev[2].status, "done"); eq(oev[2].output, "wrote 3B")
+  eq(oev[3].kind, "cmd"); eq(oev[3].status, "error"); eq(oev[3].detail, "false"); eq(oev[3].output, "failed")
+  eq(oev[4].kind, "text"); eq(oev[4].detail, "all good"); eq(oev[4].input, "all good")
+end)
+
+test("worker: replay_activity and clean_body", function()
+  local worker = require("mico.worker")
+  local sh_prof = worker.profile("sh")
+  for _, name in ipairs({ "claude", "pi", "codex", "opencode", "agy", "hermes" }) do
+    worker.register(name, require("mico.agents." .. name))
+  end
+
+  eq(worker.replay_activity("missing", { "{}" }), nil)
+  eq(worker.replay_activity("sh", { "{}" }), nil)
+
+  local c_act = worker.replay_activity("claude", {
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"echo hi"}},{"type":"tool_use","id":"c2","name":"Read","input":{}}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"hi\\n","is_error":false}]}}',
+  })
+  eq(#c_act, 2)
+  eq(c_act[1].id, "c1"); eq(c_act[1].status, "done")
+  assert(c_act[1].input:find('"command":"echo hi"'))
+  eq(c_act[1].output, "hi\n")
+  eq(c_act[2].id, "c2"); eq(c_act[2].input, nil)
+
+  local big = ("ç"):rep(4500) -- 9000 UTF-8 bytes
+  local a_act = worker.replay_activity("agy", {
+    '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"hello "}}',
+    '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"world"}}',
+    ('{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","text_delta":"%s"}}'):format(big),
+  })
+  eq(#a_act, 2)
+  eq(a_act[1].input, "hello world")
+  assert(#a_act[2].input <= 8192 + 16)
+  assert(a_act[2].input:sub(-16) == "\n... (truncated)")
+  assert(core.json_encode(a_act[2].input) ~= nil, "truncated UTF-8 must stay valid")
+
+  worker.reload({ sh = sh_prof })
 end)
 
 test("usage: parse_usage for claude, codex, opencode, openrouter", function()
@@ -674,6 +743,231 @@ test("usage: profile inheritance and local_stats", function()
   assert(stats.totals.tasks >= 1)
   assert(#stats.agents >= 1)
   throws("invalid usage window", usage.local_stats, "bad")
+end)
+
+test("acp: client, streaming, permissions, cancel, pool", function()
+  local acp = require("mico.acp")
+  local worker = require("mico.worker")
+  local config = require("mico.config")
+
+  -- Profile inheritance: acp stays on profile, not in defaults.
+  local builtins = config.agents()
+  assert(type(builtins.agy.acp) == "table" and builtins.agy.acp[2] == "acp")
+  assert(type(builtins.opencode.acp) == "table" and builtins.opencode.acp[2] == "acp")
+  assert(type(builtins.hermes.acp) == "table" and builtins.hermes.acp[2] == "acp")
+  worker.configure("custom-acp", {
+    bin = "python3",
+    acp = { "python3", "-V" },
+    command = function() return { argv = { "true" } } end,
+    model = "m-acp",
+  })
+  local cprof = worker.profile("custom-acp")
+  eq(cprof.acp[1], "python3")
+  eq(cprof.defaults.acp, nil)
+  eq(cprof.defaults.model, "m-acp")
+  assert(acp.supported("custom-acp") ~= nil)
+  eq(acp.supported("missing-acp"), nil)
+
+  local server_py = [[
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def read_msg():
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            continue
+        return json.loads(line)
+
+last_model = None
+last_mode = None
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        sys.stdout.write("non-json banner line\n")
+        sys.stdout.flush()
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": True},
+        }})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
+    elif method == "session/load":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"loaded": params.get("sessionId")}})
+    elif method == "session/set_model":
+        last_model = params.get("modelId")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"modelId": last_model}})
+    elif method == "session/set_mode":
+        last_mode = params.get("modeId")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"modeId": last_mode}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        text = params.get("prompt", [{}])[0].get("text", "")
+        if text == "stream":
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "plan"}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc1", "title": "read_file", "kind": "read", "status": "in_progress", "rawInput": {"path": "a.lua"}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc1", "status": "completed", "rawOutput": {"ok": True}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello "}}
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": [{"type": "text", "text": "world"}]}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 4}}})
+        elif text == "perm":
+            send({"jsonrpc": "2.0", "id": "srv-perm", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "options": [
+                    {"optionId": "opt-reject", "name": "Reject", "kind": "reject_once"},
+                    {"optionId": "opt-allow", "name": "Allow", "kind": "allow_once"},
+                ],
+            }})
+            # Keep emitting while the client is deciding on permission.
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "waiting"}}
+            }})
+            resp = read_msg()
+            chosen = resp["result"]["outcome"]["optionId"]
+            send({"jsonrpc": "2.0", "id": "srv-unk", "method": "unknown/method", "params": {}})
+            uresp = read_msg()
+            ucode = uresp["error"]["code"]
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"{chosen}:{ucode}:{last_model}:{last_mode}"}}
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif text == "cancel":
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}
+            }})
+            while True:
+                n = read_msg()
+                if n is None or n.get("method") == "session/cancel":
+                    break
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
+]]
+
+  local argv = { "python3", "-u", "-c", server_py }
+  local client, err = acp.connect(argv, { cwd = core.cwd() })
+  assert(client, err)
+
+  local init_res, ierr = client:initialize()
+  assert(init_res, ierr)
+  eq(client.initialized, true)
+  eq(client.capabilities.loadSession, true)
+
+  local sid, nres = client:new_session(core.cwd())
+  eq(sid, "sess-1")
+  eq(nres.sessionId, "sess-1")
+
+  -- 1. Streaming prompt: text, thought, tool_call, tool_call_update.
+  local texts, thoughts, tools = {}, {}, {}
+  local pres, perr = client:prompt(sid, "stream", {
+    on_text = function(s) texts[#texts + 1] = s end,
+    on_thought = function(s) thoughts[#thoughts + 1] = s end,
+    on_tool = function(ev) tools[#tools + 1] = ev end,
+  })
+  assert(pres, perr)
+  eq(pres.text, "hello world")
+  eq(pres.stop_reason, "end_turn")
+  eq(pres.usage.inputTokens, 10)
+  eq(table.concat(texts), "hello world")
+  eq(table.concat(thoughts), "plan")
+  eq(#tools, 2)
+  eq(tools[1].id, "tc1"); eq(tools[1].title, "read_file"); eq(tools[1].kind, "read"); eq(tools[1].status, "in_progress"); eq(tools[1].input.path, "a.lua")
+  eq(tools[2].id, "tc1"); eq(tools[2].status, "completed"); eq(tools[2].output.ok, true)
+
+  -- 2. load_session, set_model, set_mode.
+  local lres, lerr = client:load_session("sess-prev", core.cwd())
+  assert(lres, lerr); eq(lres.loaded, "sess-prev")
+  local mres, merr = client:set_model(sid, "m-2")
+  assert(mres, merr); eq(mres.modelId, "m-2")
+  local mdres, mderr = client:set_mode(sid, "code")
+  assert(mdres, mderr); eq(mdres.modeId, "code")
+
+  -- 3. session/request_permission: allow -> allow_once, deny -> reject_once; async non-blocking.
+  local perm_thoughts = {}
+  local allow_res, allow_err = client:prompt(sid, "perm", {
+    on_thought = function(s) perm_thoughts[#perm_thoughts + 1] = s end,
+    on_permission = function(params)
+      eq(params.sessionId, sid)
+      mico.sleep(0.02)
+      return true
+    end,
+  })
+  assert(allow_res, allow_err)
+  eq(perm_thoughts[1], "waiting")
+  eq(allow_res.text, "opt-allow:-32601:m-2:code")
+
+  local deny_res, deny_err = client:prompt(sid, "perm", {
+    on_permission = function() return false end,
+  })
+  assert(deny_res, deny_err)
+  eq(deny_res.text, "opt-reject:-32601:m-2:code")
+
+  -- 4. session/cancel via Turn:cancel().
+  local turn = Turn.new()
+  local c_texts = {}
+  local cancel_task = mico.go(function()
+    return client:prompt(sid, "cancel", {
+      turn = turn,
+      on_text = function(s)
+        c_texts[#c_texts + 1] = s
+        turn:cancel()
+      end,
+    })
+  end)
+  local cres, cerr = cancel_task:wait()
+  assert(cres, cerr)
+  eq(cres.stop_reason, "cancelled")
+  eq(cres.text, "partial")
+  eq(c_texts[1], "partial")
+
+  -- 5. Clean close rejects new requests and marks client dead.
+  client:close()
+  eq(client.dead, true)
+  local _, dead_err = client:request("session/new", { cwd = core.cwd() })
+  assert(dead_err)
+
+  -- 6. Pool acquire reuses warm connection and close_all shuts it down.
+  worker.configure("fake-pool-acp", {
+    bin = "python3",
+    acp = argv,
+    command = function() return { argv = { "true" } } end,
+  })
+  local c1, e1 = acp.acquire("fake-pool-acp", core.cwd())
+  assert(c1, e1)
+  local c2, e2 = acp.acquire("fake-pool-acp", core.cwd())
+  assert(c2, e2)
+  assert(c1 == c2, "acquire should reuse warm pooled client")
+  acp.close_all()
+  eq(c1.dead, true)
 end)
 
 print(count .. " tests ok")

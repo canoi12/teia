@@ -84,7 +84,20 @@ local function parse_usage(body)
     end
   end
   if #windows == 0 and #metrics == 0 then return nil, "unrecognized claude usage response" end
-  return { label = "Claude", windows = windows, metrics = metrics }
+  local function extract_content(c)
+  if type(c) == "string" then return c end
+  if type(c) ~= "table" then return nil end
+  local parts = {}
+  for _, blk in ipairs(c) do
+    if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
+      parts[#parts + 1] = blk.text
+    end
+  end
+  if #parts > 0 then return table.concat(parts, "\n") end
+  return c
+end
+
+return { label = "Claude", windows = windows, metrics = metrics }
 end
 
 local function usage(opts)
@@ -101,6 +114,19 @@ local function usage(opts)
   if not status then return nil, err end
   if status ~= 200 then return nil, ("HTTP %d"):format(status) end
   return parse_usage(body)
+end
+
+local function extract_content(c)
+  if type(c) == "string" then return c end
+  if type(c) ~= "table" then return nil end
+  local parts = {}
+  for _, blk in ipairs(c) do
+    if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
+      parts[#parts + 1] = blk.text
+    end
+  end
+  if #parts > 0 then return table.concat(parts, "\n") end
+  return c
 end
 
 return {
@@ -121,31 +147,51 @@ return {
     if o.model then add("--model", o.model) end
     if o.session then add("--resume", o.session) end
     if o.max_cost_usd then add("--max-budget-usd", tostring(o.max_cost_usd)) end
-    return { argv = argv, stdin = o.prompt }
+    local function extract_content(c)
+  if type(c) == "string" then return c end
+  if type(c) ~= "table" then return nil end
+  local parts = {}
+  for _, blk in ipairs(c) do
+    if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
+      parts[#parts + 1] = blk.text
+    end
+  end
+  if #parts > 0 then return table.concat(parts, "\n") end
+  return c
+end
+
+return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)
     if type(ev) ~= "table" then return end
     if type(ev.session_id) == "string" then r.session_id = ev.session_id end
-    if emit and ev.type == "assistant" and type(ev.message) == "table" and type(ev.message.content) == "table" then
-      for _, b in ipairs(ev.message.content) do
-        if type(b) == "table" then
-          if b.type == "tool_use" then
-            local name = type(b.name) == "string" and b.name or "tool"
-            local kind = (name == "Edit" or name == "Write" or name == "MultiEdit" or name == "NotebookEdit") and "edit"
-              or name == "Bash" and "cmd" or "read"
-            local inp = type(b.input) == "table" and b.input or {}
-            local detail = inp.file_path or inp.path or inp.command or inp.pattern
-            emit({ id = b.id, kind = kind, title = name, detail = detail, status = "running" })
-          elseif b.type == "text" and type(b.text) == "string" and b.text ~= "" then
-            emit({ kind = "text", title = "response", detail = b.text, status = "done" })
+    if ev.type == "system" and ev.subtype == "init" and type(ev.model) == "string" and ev.model ~= "" then
+      r.model = ev.model
+    elseif ev.type == "assistant" and type(ev.message) == "table" then
+      if type(ev.message.model) == "string" and ev.message.model ~= "" then
+        r.model = ev.message.model
+      end
+      if emit and type(ev.message.content) == "table" then
+        for _, b in ipairs(ev.message.content) do
+          if type(b) == "table" then
+            if b.type == "tool_use" then
+              local name = type(b.name) == "string" and b.name or "tool"
+              local kind = (name == "Edit" or name == "Write" or name == "MultiEdit" or name == "NotebookEdit") and "edit"
+                or name == "Bash" and "cmd" or "read"
+              local inp = type(b.input) == "table" and b.input or {}
+              local detail = inp.file_path or inp.path or inp.command or inp.pattern
+              emit({ id = b.id, kind = kind, title = name, detail = detail, input = b.input, status = "running" })
+            elseif b.type == "text" and type(b.text) == "string" and b.text ~= "" then
+              emit({ kind = "text", title = "response", detail = b.text, input = b.text, status = "done" })
+            end
           end
         end
       end
     elseif emit and ev.type == "user" and type(ev.message) == "table" and type(ev.message.content) == "table" then
       for _, b in ipairs(ev.message.content) do
         if type(b) == "table" and b.type == "tool_result" and b.tool_use_id then
-          emit({ id = b.tool_use_id, status = b.is_error and "error" or "done" })
+          emit({ id = b.tool_use_id, output = extract_content(b.content), status = b.is_error and "error" or "done" })
         end
       end
     elseif ev.type == "result" then

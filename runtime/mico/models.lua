@@ -119,6 +119,7 @@ function M.overview()
       description = a.description,
       default = a.defaults and a.defaults.model,
       listable = p ~= nil and p.models ~= nil,
+      acp = p ~= nil and p.acp ~= nil,
     }
   end
   return { providers = config.providers(), agents = agents }

@@ -32,10 +32,11 @@ local commands = {}
 
 function commands.tasks(args)
   local rows = store.query("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", tonumber(args[2]) or 20)
-  print(("%5s  %-12s %-10s %8s %9s  %s"):format("id", "status", "agent", "time", "cost", "prompt"))
+  print(("%5s  %-12s %-10s %-24s %8s %9s  %s"):format("id", "status", "agent", "model", "time", "cost", "prompt"))
   for _, t in ipairs(rows) do
     local time = t.started_at and ("%.1fs"):format(((t.ended_at or core.now()) - t.started_at) / 1000) or "-"
-    print(("%5d  %-12s %-10s %8s %9s  %s"):format(t.id, t.status, t.agent, time,
+    local model = t.model and t.model ~= "" and util.oneline(t.model, 21) or "-"
+    print(("%5d  %-12s %-10s %-24s %8s %9s  %s"):format(t.id, t.status, t.agent, model, time,
       t.cost_usd and ("$%.4f"):format(t.cost_usd) or "-", util.oneline(t.prompt, 60)))
   end
 end
