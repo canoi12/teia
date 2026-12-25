@@ -289,9 +289,9 @@ function M.projects()
     LEFT JOIN messages m ON m.chat_id = c.id GROUP BY p.id ORDER BY max(p.created_at, ifnull(max(m.at), 0)) DESC]])
 end
 
--- cwd is the project or, for a conversation with a bot, the directory of the bot.
-function M.create_chat(cwd, model, workspace, bot, engine)
-  if not bot then M.add_project(cwd) end
+-- cwd is the project or worktree, or, for a conversation with a bot, the directory of the bot.
+function M.create_chat(cwd, model, workspace, bot, engine, project_cwd)
+  if not bot then M.add_project(project_cwd or cwd) end
   conn():query("INSERT INTO chats (cwd, model, workspace_id, bot_id, engine, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     cwd, model, workspace, bot, engine, core.now())
   return db:last_id()
@@ -311,13 +311,29 @@ end
 
 -- Latest conversations that have messages, with the first message of each.
 local function chats(where, a, b, limit)
-  return conn():query([[SELECT * FROM (SELECT id, model, engine,
+  return conn():query([[SELECT * FROM (SELECT id, cwd, model, engine,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
       (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c WHERE ]] .. where .. [[)
     WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], a, b, limit)
 end
 function M.chats(cwd, workspace, limit)
   return chats("bot_id IS NULL AND cwd = ?1 AND ifnull(workspace_id, ?2) = ?2", cwd, workspace, limit)
+end
+function M.chats_in(cwds, workspace, limit)
+  if #cwds == 0 then return {} end
+  local marks, args = {}, {}
+  for i, p in ipairs(cwds) do
+    marks[i] = "?"
+    args[i] = p
+  end
+  args[#args + 1] = workspace
+  args[#args + 1] = workspace
+  args[#args + 1] = limit
+  return conn():query([[SELECT * FROM (SELECT id, cwd, model, engine,
+      (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
+      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c
+      WHERE bot_id IS NULL AND cwd IN (]] .. table.concat(marks, ",") .. [[) AND ifnull(workspace_id, ?) = ?)
+    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?]], unpack(args))
 end
 function M.bot_chats(bot, limit) return chats("bot_id = ?1 AND ?2", bot, 1, limit) end
 

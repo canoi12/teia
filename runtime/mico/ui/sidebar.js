@@ -1,7 +1,7 @@
 // The sidebar: the workspaces, and the projects and conversations of the one on screen.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { Dot, Icon, nameOf, summary } from "./canvas.js";
+import { BranchIcon, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
 
 const LIST_MS = 4000;
 
@@ -49,7 +49,7 @@ function Ask({ open = true, field, placeholder, value, action, options, submit, 
 }
 
 // version changes when a conversation starts or ends, to reload without waiting.
-function Board({ workspace, board, path, name, title, active, version, isOpen, act }) {
+function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, act }) {
   const [expanded, setExpanded] = useState(localStorage.getItem("fold " + board) !== "1");
   const [chats, setChats] = useState([]);
   useEffect(() => {
@@ -67,6 +67,18 @@ function Board({ workspace, board, path, name, title, active, version, isOpen, a
   const fold = () => { localStorage.setItem("fold " + board, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;
   const go = what => act.go(workspace, { board, ...what });
+  const hasWorktrees = worktrees && worktrees.length > 0;
+  let groups;
+  if (expanded && hasWorktrees) {
+    let mainIdx = worktrees.findIndex(wt => wt.main);
+    if (mainIdx < 0) mainIdx = 0;
+    groups = worktrees.map(() => []);
+    for (const c of chats) {
+      let wi = c.cwd ? worktrees.findIndex(wt => wt.path === c.cwd) : -1;
+      if (wi < 0) wi = mainIdx;
+      groups[wi].push(c);
+    }
+  }
   return html`<section>
     <div class="row">
       <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} onClick=${fold}>
@@ -78,9 +90,24 @@ function Board({ workspace, board, path, name, title, active, version, isOpen, a
         <${PlusIcon} />
       </${Icon}>
     </div>
-    ${expanded && chats.map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
+    ${expanded && hasWorktrees && worktrees.map((wt, wi) => html`<div key=${wt.path} class="side-wt">
+      <div class="side-wt-head" title=${wtTitle(wt)}>
+        <${BranchIcon} />
+        <span class="side-wt-name">${wtLabel(wt)}</span>
+        ${wt.main && html`<span class="wt-main-tag">main</span>`}
+        <${Icon} cls="side-wt-add" label=${"New conversation in " + wtLabel(wt)} onClick=${() => go({ cwd: wt.path, create: true })}>
+          <${PlusIcon} />
+        </${Icon}>
+      </div>
+      <div class="side-wt-chats">
+        ${groups[wi].map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
+          onClick=${() => go({ chat: c.id, title: c.title, cwd: c.cwd || wt.path })}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
+        ${!groups[wi].length && html`<span class="item empty">no conversations yet</span>`}
+      </div>
+    </div>`)}
+    ${expanded && !hasWorktrees && chats.map(c => html`<button key=${c.id} class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
       onClick=${() => go({ chat: c.id, title: c.title })}><${Dot} activity=${state(c.id)} />${c.title || "(no text)"}</button>`)}
-    ${expanded && !chats.length && html`<span class="item">no conversations yet</span>`}
+    ${expanded && !hasWorktrees && !chats.length && html`<span class="item">no conversations yet</span>`}
   </section>`;
 }
 
@@ -158,7 +185,7 @@ function Workspace({ workspace, home, current, isOpen, act }) {
       ${projects.map(p => {
         const mine = active.filter(a => !a.bot && a.project === p.id);
         return html`<${Board} key=${"project:" + p.id} workspace=${id} board=${"project:" + p.id} path=${`/api/workspaces/${id}/projects/${p.id}/chats`}
-          name=${nameOf(p.path)} title=${p.path} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
+          name=${nameOf(p.path)} title=${p.path} worktrees=${p.worktrees} active=${mine} version=${mine.map(a => a.chat).join()} isOpen=${isOpen} act=${act} />`;
       })}`}
   </div>`;
 }

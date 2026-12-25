@@ -21,6 +21,8 @@ set(MICO_ASSETS
   "canvas.js=mico/ui/canvas.js"
   "layout.js=mico/ui/layout.js"
   "sidebar.js=mico/ui/sidebar.js"
+  "focus.js=mico/ui/focus.js"
+  "palette.js=mico/ui/palette.js"
   "bot.js=mico/ui/bot.js"
   "task.js=mico/ui/task.js"
   "usage.js=mico/ui/usage.js"

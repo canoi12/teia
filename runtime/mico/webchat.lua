@@ -3,6 +3,7 @@
 local acp = require("mico.acp")
 local agent = require("mico.agent")
 local bots = require("mico.bots")
+local changes = require("mico.changes")
 local config = require("mico.config")
 local core = require("mico.core")
 local delegation = require("mico.delegation")
@@ -57,6 +58,60 @@ local function title(id) return short(store.first_message(id)) end
 -- "waiting" (for an approval), "busy" or nil.
 local function activity(t) return t and t.busy and (t.approval and "waiting" or "busy") or nil end
 
+local function project_worktrees(path, refresh)
+  local list, loading = changes.worktrees_cached(path, refresh)
+  local out = core.json_array()
+  for i, wt in ipairs(list) do
+    local item = { path = util.utf8(wt.path or ""), main = wt.main == true }
+    if wt.head then item.head = wt.head end
+    if wt.branch then item.branch = util.utf8(wt.branch) end
+    if wt.detached then item.detached = true end
+    if wt.bare then item.bare = true end
+    if wt.locked then item.locked = true end
+    if wt.prunable then item.prunable = true end
+    out[i] = item
+  end
+  return out, loading
+end
+
+local function project_cwds(project_path)
+  local seen, out = { [project_path] = true }, { project_path }
+  for _, wt in ipairs((changes.worktrees_cached(project_path))) do
+    if wt.path and wt.path ~= "" and not seen[wt.path] then
+      seen[wt.path] = true
+      out[#out + 1] = wt.path
+    end
+  end
+  return out
+end
+
+local function project_id_for_cwd(cwd)
+  if not cwd then return nil end
+  for _, p in ipairs(store.projects()) do
+    if p.path == cwd then return p.id end
+    for _, wt in ipairs((changes.worktrees_cached(p.path))) do
+      if wt.path == cwd then return p.id end
+    end
+  end
+  return nil
+end
+
+M.project_for_cwd = project_id_for_cwd
+
+local function chat_project(c)
+  return c.project or (not c.bot and project_id_for_cwd(c.cwd)) or nil
+end
+
+local function is_project_worktree(proj_path, cwd)
+  if cwd == proj_path then return proj_path end
+  local real = core.realpath(cwd)
+  if real == proj_path then return proj_path end
+  for _, wt in ipairs((changes.worktrees_cached(proj_path))) do
+    if wt.path == cwd or (real and wt.path == real) then return wt.path end
+  end
+  return nil
+end
+
 -- Everything the sidebar shows, whatever the workspace.
 function M.home()
   local out, active = core.json_array(), core.json_array()
@@ -64,11 +119,11 @@ function M.home()
     local a = activity(t)
     if a then
       local c = chat(id)
-      active[#active + 1] = { chat = id, workspace = c.workspace, project = c.project, bot = c.bot, title = title(id), activity = a }
+      active[#active + 1] = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, title = title(id), activity = a }
     end
   end
   for i, p in ipairs(store.projects()) do
-    out[i] = { id = p.id, path = util.utf8(p.path) }
+    out[i] = { id = p.id, path = util.utf8(p.path), worktrees = (project_worktrees(p.path)) }
   end
   local spaces, by_id = core.json_array(), {}
   for i, w in ipairs(store.workspaces()) do
@@ -118,7 +173,7 @@ end
 function M.remove_project(workspace_id, project_id)
   placed(workspace_id, project_id)
   idle("a conversation of this project is still working",
-    function(c) return c.workspace == workspace_id and c.project == project_id end)
+    function(c) return c.workspace == workspace_id and chat_project(c) == project_id end)
   store.unplace_project(project_id, workspace_id)
   return { ok = true }
 end
@@ -211,7 +266,7 @@ function M.add_project(path, workspace_id)
 end
 
 -- The canvas of a workspace. Which conversations are open and where everything is, kept for every browser.
-local KINDS = { bot = true, project = true, chat = true, scripts = true, task = true }
+local KINDS = { bot = true, project = true, wt = true, chat = true, scripts = true, task = true }
 local FIELDS = { x = "number", y = "number", w = "number", h = "number", at = "number",
   min = "boolean", open = "boolean" }
 local MAX_ITEMS, MAX_NUMBER = 1000, 1e14
@@ -224,7 +279,9 @@ function M.layout(workspace_id)
     local c = id and store.chat(tonumber(id))
     if c and (c.workspace and c.workspace ~= workspace_id or c.bot and not store.bot(c.bot)) then c = nil end
     if not id or c then out[row.key] = item end
-    if c and item.open then chats[id] = { project = c.project, bot = c.bot, title = title(c.id) } end
+    if c and item.open then
+      chats[id] = { project = chat_project(c), bot = c.bot, title = title(c.id), cwd = c.cwd and util.utf8(c.cwd) or nil }
+    end
   end
   return { items = out, chats = chats }
 end
@@ -235,7 +292,7 @@ function M.save_layout(workspace_id, items)
   local out, n = {}, 0
   for key, item in pairs(items) do
     n = n + 1
-    local kind = type(key) == "string" and #key < 40 and key:match("^(%l+):%d+$")
+    local kind = type(key) == "string" and #key < 40 and key:match("^(%l+):%d[%d-]*$")
     if not KINDS[kind] or n > MAX_ITEMS then refuse(400, "invalid layout item") end
     if item == core.null then out[key] = false
     else
@@ -255,12 +312,13 @@ end
 local function list(rows)
   local out = core.json_array()
   for i, c in ipairs(rows) do
-    out[i] = { id = c.id, title = short(c.first), model = c.model, engine = c.engine, activity = activity(turns[c.id]) }
+    out[i] = { id = c.id, cwd = util.utf8(c.cwd), title = short(c.first), model = c.model, engine = c.engine, activity = activity(turns[c.id]) }
   end
   return { chats = out }
 end
 function M.list(workspace_id, project_id)
-  return list(store.chats(placed(workspace_id, project_id).path, workspace_id, MAX_CHATS))
+  local p = placed(workspace_id, project_id)
+  return list(store.chats_in(project_cwds(p.path), workspace_id, MAX_CHATS))
 end
 function M.bot_list(id)
   bot(id)
@@ -299,8 +357,8 @@ function M.view(id, rev)
   local u = (t and t.session and t.session.usage)
     or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out, cache_hit = c.tokens_cached })
     or nil
-  local out = { id = id, project = c.project, bot = c.bot, model = c.model,
-    engine = c.engine, ext_session_id = c.ext_session_id,
+  local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
+    model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now, busy = t ~= nil and t.busy }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
@@ -405,7 +463,7 @@ local function acp_permission_question(engine, params)
   return q
 end
 
-local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref)
+local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd)
   if not acp.supported(engine) then
     refuse(400, "agent " .. engine .. " does not support direct ACP chat")
   end
@@ -417,7 +475,7 @@ local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref)
   local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
   run = run or store.begin_run("ui")
   if not id then
-    id = store.create_chat(cwd, chosen_model, workspace_id, b and b.id or nil, engine)
+    id = store.create_chat(cwd, chosen_model, workspace_id, b and b.id or nil, engine, project_cwd)
   else
     if joins then store.set_chat_workspace(id, workspace_id) end
     if ref and ref ~= c.model then store.set_chat_model(id, ref) end
@@ -590,11 +648,14 @@ function M.send(id, place, text, ref, opts)
   if c and req_engine and req_engine ~= c.engine then
     refuse(400, "cannot change the engine of an existing conversation")
   end
+  local req_cwd = opts.cwd ~= core.null and opts.cwd or nil
+  if req_cwd ~= nil and type(req_cwd) ~= "string" then refuse(400, "cwd must be a string") end
+  if req_cwd ~= nil and (id or b) then refuse(400, "cwd can only be set for a new project conversation") end
   local engine = c and c.engine or req_engine
   local workspace_id = b and b.workspace or place.workspace
   local joins = c and not b and not c.workspace and workspace_id ~= nil
-  if joins then placed(type(workspace_id) == "number" and workspace_id or -1, c.project) end
-  local cwd = c and c.cwd
+  if joins then placed(type(workspace_id) == "number" and workspace_id or -1, chat_project(c)) end
+  local cwd, project_cwd = c and c.cwd, nil
   if not cwd then
     if b then
       local roots = engine and bots.roots(b)
@@ -602,12 +663,19 @@ function M.send(id, place, text, ref, opts)
       local st = first and core.stat(first)
       cwd = (st and st.type == "dir") and first or bots.dir(b)
     else
-      cwd = placed(workspace_id, place.project).path
+      local proj = placed(workspace_id, place.project)
+      project_cwd = proj.path
+      if req_cwd ~= nil then
+        cwd = is_project_worktree(proj.path, req_cwd)
+        if not cwd then refuse(400, "cwd is not a worktree of this project") end
+      else
+        cwd = proj.path
+      end
     end
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
-  if engine then return send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref) end
+  if engine then return send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd) end
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
@@ -630,7 +698,7 @@ function M.send(id, place, text, ref, opts)
   local provider = model(ref or c and c.model or b and b.model)
   run = run or store.begin_run("ui")
   local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b,
-    delegate_agent = da, delegate_model = dm })
+    delegate_agent = da, delegate_model = dm, project_cwd = project_cwd })
   if joins then store.set_chat_workspace(id, workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
   if da ~= (c and c.delegate_agent) or dm ~= (c and c.delegate_model) then session:set_delegate(da, dm) end
@@ -828,6 +896,12 @@ function M.usage(window, refresh)
     tracked = usage_mod.local_stats(window),
     quotas = usage_mod.quotas(refresh == true),
   }
+end
+
+function M.project_worktrees(project_id, refresh)
+  local p = project(project_id)
+  local list, loading = project_worktrees(p.path, refresh == true)
+  return { id = project_id, worktrees = list, loading = loading }
 end
 
 return M

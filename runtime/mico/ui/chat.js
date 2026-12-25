@@ -48,8 +48,14 @@ function formatDur(item) {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
-function Item({ item, busy }) {
-  if (item.role === "user") return html`<div class="user">${item.text}</div>`;
+function turnSnippet(text) {
+  const oneLine = String(text || "").replace(/\s+/g, " ").trim();
+  if (oneLine.length <= 48) return oneLine || "Message";
+  return oneLine.slice(0, 47).trimEnd() + "…";
+}
+
+function Item({ item, busy, turnIndex }) {
+  if (item.role === "user") return html`<div class="user" data-turn=${turnIndex}>${item.text}</div>`;
   if (item.role === "assistant") return html`<${Markdown} text=${item.text} />`;
   if (item.role === "summary") {
     return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
@@ -114,7 +120,7 @@ const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" f
 </svg>`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, isBot, workspace, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, onCreated, onTitle, onTask }) {
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
@@ -123,6 +129,7 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
   const [problem, setProblem] = useState("");
   const [round, setRound] = useState(0); // restarts polling right after an action
   const [sending, setSending] = useState(false);
+  const [activeTurn, setActiveTurn] = useState(0);
   const log = useRef(), pinned = useRef(true), known = useRef({});
   const input = useRef(), delegateDirty = useRef(false);
   const pickerAgent = chat.engine || delegateAgent;
@@ -167,8 +174,33 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
     return () => { stopped = true; clearTimeout(timer); };
   }, [id, round]);
 
+  const turns = [];
+  const turnOf = new Array(chat.items.length);
+  for (let i = 0; i < chat.items.length; i++) {
+    if (chat.items[i].role === "user") {
+      turnOf[i] = turns.length;
+      turns.push(chat.items[i].text || "");
+    }
+  }
+
+  const syncActiveTurn = () => {
+    const el = log.current;
+    if (!focus || !el || turns.length < 2) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
+      setActiveTurn(turns.length - 1);
+      return;
+    }
+    const cutoff = el.scrollTop + 80;
+    let found = 0;
+    for (const node of el.querySelectorAll("[data-turn]")) {
+      if (node.offsetTop <= cutoff) found = +node.dataset.turn;
+    }
+    setActiveTurn(found);
+  };
+
   // Follow new text only while the reader is at the end.
   useEffect(() => { if (pinned.current) log.current.scrollTop = log.current.scrollHeight; });
+  useEffect(() => { syncActiveTurn(); }, [focus, id, turns.length, chat.rev]);
   useEffect(() => { if (chat.lost && !drafts.get(key)) setDraft(chat.lost); }, [chat.lost, chat.busy]);
 
   const act = async (path, body) => {
@@ -187,6 +219,7 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
     pinned.current = true;
     known.current = {};
     const body = { text: draft, workspace };
+    if (!id && cwd) body.cwd = cwd;
     if (acpEngine) {
       if (!id) body.engine = acpEngine;
       if (delegateModel) body.model = delegateModel;
@@ -212,39 +245,66 @@ export function Chat({ window: key, id, isBot, workspace, start, defaults, catal
     option !== undefined ? { approval: chat.approval.id, allow, option } : { approval: chat.approval.id, allow });
   const current = chat.model || defaults.model;
   const effectiveModel = model || (chat.model && chat.model !== defaults.model ? chat.model : "");
+  const jumpToTurn = i => {
+    const el = log.current;
+    const target = el && el.querySelector(`[data-turn="${i}"]`);
+    if (!target) return;
+    pinned.current = false;
+    setActiveTurn(i);
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   // Progress of the current turn goes with its tool calls, before the answer that follows them.
   const cut = chat.items.findLastIndex(i => i.role !== "assistant") + 1;
-  const show = (item, i) => html`<${Item} key=${i} item=${item} busy=${chat.busy} />`;
+  const show = (item, i) => html`<${Item} key=${i} item=${item} busy=${chat.busy} turnIndex=${turnOf[i]} />`;
+  const showRail = focus && turns.length >= 2;
 
   return html`<section class="chat">
-    <div class="log" ref=${log} onScroll=${e => {
-      const el = e.currentTarget;
-      pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-    }}>
-      ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents.</p>`}
-      ${chat.items.slice(0, cut).map(show)}
-      ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
-      ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
-      ${chat.busy && (chat.live_tools || []).map((tl, i) => html`<${Item} key=${"lt" + (tl.id || i)}
-        item=${{ role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
-      ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
-      ${chat.live && html`<${Markdown} text=${chat.live} />`}
-      ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
-        <pre>${chat.approval.question}</pre>
-        <div class="approval-actions">
-          ${Array.isArray(chat.approval.options) && chat.approval.options.length > 0
-            ? chat.approval.options.map(opt => {
-                const kind = opt.kind || "";
-                const cls = kind.startsWith("allow") ? "allow" : kind.startsWith("reject") ? "danger-outline" : "";
-                return html`<button key=${opt.id} class=${cls}
-                  onClick=${() => answer(!kind.startsWith("reject"), opt.id)}>${opt.label}</button>`;
-              })
-            : html`<button class="allow" onClick=${() => answer(true)}>Allow</button>
-              <button onClick=${() => answer(false)}>Deny</button>`}
+    <div class="log-wrap">
+      <div class="log" ref=${log} onScroll=${e => {
+        const el = e.currentTarget;
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        syncActiveTurn();
+      }}>
+        <div class="log-inner">
+          ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents.</p>`}
+          ${chat.items.slice(0, cut).map(show)}
+          ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
+          ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
+          ${chat.busy && (chat.live_tools || []).map((tl, i) => html`<${Item} key=${"lt" + (tl.id || i)}
+            item=${{ role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
+          ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
+          ${chat.live && html`<${Markdown} text=${chat.live} />`}
+          ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
+            <pre>${chat.approval.question}</pre>
+            <div class="approval-actions">
+              ${Array.isArray(chat.approval.options) && chat.approval.options.length > 0
+                ? chat.approval.options.map(opt => {
+                    const kind = opt.kind || "";
+                    const cls = kind.startsWith("allow") ? "allow" : kind.startsWith("reject") ? "danger-outline" : "";
+                    return html`<button key=${opt.id} class=${cls}
+                      onClick=${() => answer(!kind.startsWith("reject"), opt.id)}>${opt.label}</button>`;
+                  })
+                : html`<button class="allow" onClick=${() => answer(true)}>Allow</button>
+                  <button onClick=${() => answer(false)}>Deny</button>`}
+            </div>
+          </div>`}
+          ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
+          ${chat.error && html`<div class="problem">${chat.error}</div>`}
         </div>
-      </div>`}
-      ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
-      ${chat.error && html`<div class="problem">${chat.error}</div>`}
+      </div>
+      ${showRail && html`<nav class="chat-rail" aria-label="Conversation sections">
+        ${turns.map((text, i) => {
+          const tip = turnSnippet(text);
+          return html`<button key=${i} type="button"
+            class=${"chat-tick" + (i === activeTurn ? " active" : "")}
+            aria-label=${tip}
+            aria-current=${i === activeTurn ? "true" : undefined}
+            onClick=${() => jumpToTurn(i)}>
+            <span class="tick-bar" />
+            <span class="tick-tip" aria-hidden="true">${tip}</span>
+          </button>`;
+        })}
+      </nav>`}
     </div>
     ${(problem || (!current && defaults.problem)) && html`<div class="problem notice">${problem || defaults.problem}</div>`}
     <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>

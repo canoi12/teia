@@ -14,7 +14,7 @@ local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
 local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
   ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js",
+  ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js",
   ["/picker.js"] = "picker.js", ["/markdown.js"] = "markdown.js", ["/vendor/preact.js"] = "preact.js" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
@@ -48,13 +48,14 @@ end
 
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
 
-local COLUMNS = "id, agent, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes"
+local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes"
 
 local function state()
   store.reap()
-  -- A task belongs to the project of its conversation, even when it works in a subdirectory.
+  -- A task belongs to the project of its conversation, even when it works in a subdirectory or worktree.
   local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
       WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
+      ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd) AS owner_cwd,
       CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
     FROM tasks ORDER BY id DESC LIMIT ?]],
     MAX_SUMMARY, MAX_TASKS)
@@ -62,6 +63,8 @@ local function state()
   local now = core.now()
   for i = #rows, 1, -1 do
     local t, w = clean(rows[i]), worker.live[rows[i].id]
+    if not t.project and t.owner_cwd then t.project = webchat.project_for_cwd(t.owner_cwd) end
+    t.owner_cwd = nil
     local limit = worker.QUIET
     if w then limit = w.opts.quiet end
     if t.heard_at and limit and now - t.heard_at >= limit * 1000 then t.quiet = now - t.heard_at end
@@ -72,9 +75,9 @@ local function state()
 end
 
 local function task(id)
-  local t = store.query("SELECT " .. COLUMNS .. [[, substr(cwd, 1, ?) AS cwd, substr(prompt, 1, ?) AS prompt,
+  local t = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt,
     substr(text, 1, ?) AS text, substr(error, 1, ?) AS error, diff FROM tasks WHERE id = ?]],
-    MAX_LINE, MAX_TEXT, MAX_TEXT, MAX_TEXT, id)[1]
+    MAX_TEXT, MAX_TEXT, MAX_TEXT, id)[1]
   if not t then return fail(404) end
   local rows = store.query("SELECT stream, substr(line, 1, ?) AS line FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
     MAX_LINE, id, MAX_EVENTS)
@@ -109,6 +112,15 @@ end
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
+  { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },
+  { "^/api/projects/(%d+)/worktrees%?(.+)$", function(_, id, qs)
+    local refresh = false
+    for part in qs:gmatch("[^&]+") do
+      local k, v = part:match("^([^=]+)=?(.*)$")
+      if k == "refresh" then refresh = (v == "1" or v == "true") end
+    end
+    return webchat.project_worktrees(tonumber(id), refresh)
+  end },
   { "^/api/workspaces/(%d+)/layout$", function(_, w) return webchat.layout(tonumber(w)) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/chats$", function(_, w, p) return webchat.list(tonumber(w), tonumber(p)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },

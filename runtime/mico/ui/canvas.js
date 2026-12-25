@@ -4,14 +4,14 @@ import { Chat } from "./chat.js";
 import { CHAT, HEAD, isBoard } from "./layout.js";
 
 const STATES = ["succeeded", "running", "queued", "failed"];
-const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
+export const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
 export const silent = t => { const s = Math.round(t.quiet / 1000); return "no output for " + (s < 120 ? s + " s" : Math.round(s / 60) + " min"); };
 export const nameOf = path => path.split("/").pop() || path || "other tasks";
 const ACTIVITY = { waiting: "waiting for your answer", busy: "working" };
 export const shortModel = id => (id ? id.split("/").pop() : "");
 const AGENTS = new Set(["claude", "codex", "opencode", "pi", "agy", "hermes"]);
-const agentClass = a => "agent-tag" + (AGENTS.has(a) ? " agent-" + a : "");
+export const agentClass = a => "agent-tag" + (AGENTS.has(a) ? " agent-" + a : "");
 
 const BOT_HUES = [210, 165, 275, 32, 335, 190, 145, 245];
 function botHue(id, name) {
@@ -20,22 +20,39 @@ function botHue(id, name) {
   return BOT_HUES[h % BOT_HUES.length];
 }
 
-const ChatPlusIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+export const ChatPlusIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M8.5 3H4a2 2 0 0 0-2 2v5.5a2 2 0 0 0 2 2h1.5v2l2.5-2h4a2 2 0 0 0 2-2V8.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
   <path d="M12.5 2v4M10.5 4h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
 </svg>`;
 
-const SlidersIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+export const SlidersIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M2.5 4.5h1.5M7 4.5h6.5M2.5 8h6.5M12 8h1.5M2.5 11.5h2.5M8 11.5h5.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
   <circle cx="5.5" cy="4.5" r="1.5" stroke="currentColor" stroke-width="1.4" />
   <circle cx="10.5" cy="8" r="1.5" stroke="currentColor" stroke-width="1.4" />
   <circle cx="6.5" cy="11.5" r="1.5" stroke="currentColor" stroke-width="1.4" />
 </svg>`;
 
-const FolderIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+export const FolderIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6c.4 0 .78.16 1.06.44L8.2 4.5h4.3A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"
     stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
 </svg>`;
+
+export const BranchIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.4" />
+  <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.4" />
+  <circle cx="11.5" cy="5.5" r="1.75" stroke="currentColor" stroke-width="1.4" />
+  <path d="M4.5 5.25v5.5M11.5 7.25A3.25 3.25 0 0 1 8.25 10.5H4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+</svg>`;
+
+export const wtLabel = wt => wt.branch || (wt.detached && wt.head ? "@" + wt.head : nameOf(wt.path));
+export const wtTitle = wt => [
+  wt.path,
+  wt.branch ? "branch: " + wt.branch : wt.detached ? "detached" : wt.bare ? "bare" : "",
+  wt.head ? "HEAD " + wt.head : "",
+  wt.main ? "main" : "",
+  wt.locked ? "locked" : "",
+  wt.prunable ? "prunable" : "",
+].filter(Boolean).join(" · ");
 
 const MinimizeIcon = ({ min }) => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   ${min
@@ -60,7 +77,7 @@ const ContinueIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" 
   <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`;
 
-function BotAvatar({ name, id }) {
+export function BotAvatar({ name, id }) {
   const hue = botHue(id, name);
   const letter = ((name || "").trim().match(/[a-zA-Z0-9]/) || [])[0];
   return html`<div class="bot-avatar" aria-hidden="true"
@@ -88,17 +105,33 @@ function taskSummary(tasks) {
 }
 
 function ProjectHead({ node, z, activity, act }) {
+  const wtCount = node.worktreesCount || 0;
   return html`<div class=${"head project-head" + (node.min ? " min" : "")} data-key=${node.key} style=${{ ...box(node, z), height: HEAD + "px" }}>
     <div class="proj-badge"><${FolderIcon} /></div>
     <div class="head-meta">
       <div class="head-title"><${Dot} activity=${node.min && activity} /><b title=${nameOf(node.path)}>${nameOf(node.path)}</b></div>
-      <small title=${node.path}>${node.path}</small>
+      <small title=${node.path}>${wtCount > 0 ? `${wtCount} worktree${wtCount === 1 ? "" : "s"}` : node.path}</small>
     </div>
     <div class="head-actions">
-      ${node.id > 0 && html`<${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>`}
+      ${node.id > 0 && wtCount === 0 && html`<${Icon} cls="head-btn" label="New chat" onClick=${() => act.newChat(node.key)}><${ChatPlusIcon} /></${Icon}>`}
       <${Icon} cls="head-btn" label=${node.min ? "Expand the project" : "Minimize the project"} onClick=${() => act.change({ [node.key]: { min: !node.min } })}><${MinimizeIcon} min=${node.min} /></${Icon}>
       ${node.id > 0 && html`<${Icon} cls="head-btn danger-hover" label="Take the project out of this workspace; everything in it is kept" onClick=${() => act.removeProject(node.id)}><${CloseIcon} /></${Icon}>`}
     </div>
+  </div>`;
+}
+
+function WorktreeCard({ node, z, act }) {
+  const wt = node.wt, label = wtLabel(wt);
+  return html`<div class="node wt-card" data-key=${node.key} style=${box(node, z)} title=${wtTitle(wt)}>
+    <div class="wt-card-top">
+      <span class="wt-card-who">
+        <${BranchIcon} />
+        <b title=${label}>${label}</b>
+        ${wt.main && html`<span class="wt-main-tag">main</span>`}
+      </span>
+      <${Icon} cls="head-btn wt-btn" label=${"New chat in " + label} onClick=${() => act.newChat(node.board, node.path)}><${ChatPlusIcon} /></${Icon}>
+    </div>
+    <small class="wt-path" title=${wt.path}>${wt.path}</small>
   </div>`;
 }
 
@@ -133,7 +166,7 @@ function ChatWindow({ node, z, focused, workspace, chat, activity, defaults, cat
         <${Icon} cls="head-btn danger-hover" label="Close the window; the conversation is kept" onClick=${() => act.closeChat(node.key)}><${CloseIcon} /></${Icon}>
       </div>
     </div>
-    ${!node.min && html`<${Chat} window=${node.key} id=${id} isBot=${kind === "bot"} workspace=${workspace} start=${start} defaults=${defaults}
+    ${!node.min && html`<${Chat} window=${node.key} id=${id} isBot=${kind === "bot"} workspace=${workspace} cwd=${chat.cwd} start=${start} defaults=${defaults}
       catalog=${catalog} refreshModels=${refreshModels}
       onCreated=${id => act.created(node.key, id)} onTitle=${act.title} onTask=${act.showTask} />
       <div class="grip" data-resize=${node.key} title="Resize"></div>`}
@@ -173,10 +206,12 @@ function Card({ node, z, now, selected, act }) {
   </div>`;
 }
 
-// Lines meet boards at the title.
-const exit = n => ({ x: n.x + n.w, y: n.y + (isBoard(n) ? HEAD / 2 : Math.min(n.h / 2, 60)) });
+// Lines meet boards at the title, worktrees at center, and chats near the top bar.
+const exit = n => ({ x: n.x + n.w, y: n.y + (isBoard(n) ? HEAD / 2 : n.kind === "wt" ? n.h / 2 : Math.min(n.h / 2, 60)) });
 function curve({ a, b }) {
-  const { x: x1, y: y1 } = exit(a), x2 = b.x, y2 = b.y + (isBoard(b) ? HEAD / 2 : b.h / 2), mid = (x1 + x2) / 2;
+  const { x: x1, y: y1 } = exit(a), x2 = b.x;
+  const y2 = b.y + (isBoard(b) ? HEAD / 2 : b.kind === "chat" ? Math.min(b.h / 2, 34) : b.h / 2);
+  const mid = (x1 + x2) / 2;
   return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
 }
 
@@ -285,6 +320,8 @@ export function Canvas({ view, nodes, links, now, selected, order, chats, worksp
         : n.kind === "bot"
         ? html`<${BotHead} key=${n.key} node=${n} z=${z(n.key)} act=${act} selected=${n.key === selected}
             activity=${summary(active.filter(a => a.bot === n.id))} />`
+        : n.kind === "wt"
+        ? html`<${WorktreeCard} key=${n.key} node=${n} z=${z(n.key)} act=${act} />`
         : n.kind === "chat"
         ? html`<${ChatWindow} key=${n.key} node=${n} z=${z(n.key)} focused=${topOrder > 0 && order[n.key] === topOrder} workspace=${workspace} chat=${chats[n.key]}
             defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} act=${act}

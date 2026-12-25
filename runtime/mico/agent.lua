@@ -96,7 +96,7 @@ function M.new(opts)
     end
     repair(self)
   else
-    self.chat_id = store.create_chat(opts.cwd, opts.provider.ref, opts.workspace, opts.bot and opts.bot.id)
+    self.chat_id = store.create_chat(opts.cwd, opts.provider.ref, opts.workspace, opts.bot and opts.bot.id, nil, opts.project_cwd)
     if self.delegate_agent then
       store.set_chat_delegate(self.chat_id, self.delegate_agent, self.delegate_model)
     end

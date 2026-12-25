@@ -94,4 +94,97 @@ function M.since(snap)
   return summary, patch
 end
 
+-- Parses `git worktree list --porcelain` output into an array of worktree descriptors.
+function M.parse_worktrees(text)
+  local out = {}
+  if type(text) ~= "string" or text == "" then return out end
+  local cur
+  local function flush()
+    if cur and cur.path then
+      cur.main = #out == 0
+      out[#out + 1] = cur
+    end
+    cur = nil
+  end
+  for line in (text:gsub("\r\n", "\n"):gsub("\r", "\n") .. "\n"):gmatch("([^\n]*)\n") do
+    if line == "" then
+      flush()
+    else
+      local path = line:match("^worktree (.+)$")
+      if path then
+        flush()
+        cur = { path = path }
+      elseif cur then
+        local sha = line:match("^HEAD (%x+)")
+        local ref = line:match("^branch (.+)$")
+        if sha then cur.head = sha:sub(1, 7)
+        elseif ref then cur.branch = ref:match("^refs/heads/(.+)$") or ref:match("^refs/(.+)$") or ref
+        elseif line == "detached" then cur.detached = true
+        elseif line == "bare" then cur.bare = true
+        elseif line == "locked" or line:match("^locked ") then cur.locked = true
+        elseif line == "prunable" or line:match("^prunable ") then cur.prunable = true
+        end
+      end
+    end
+  end
+  flush()
+  return out
+end
+
+local WT_TTL_MS = 15000
+local wt_cache = {} -- cwd -> { at, list, loading }
+
+local function wt_fresh(entry)
+  return entry and entry.at and (core.hrtime() - entry.at < WT_TTL_MS)
+end
+
+-- Lists git worktrees for `cwd`. Must run inside a future.go coroutine.
+function M.worktrees(cwd)
+  local out = {}
+  if type(cwd) == "string" and cwd ~= "" and util.which("git") then
+    local st = core.stat(cwd)
+    if st and st.type == "dir" then
+      local r = git(cwd, {}, { "worktree", "list", "--porcelain" }, 5)
+      if r.ok then out = M.parse_worktrees(r.stdout) end
+    end
+  end
+  if type(cwd) == "string" and cwd ~= "" then
+    wt_cache[cwd] = { at = core.hrtime(), list = out, loading = false }
+  end
+  return out
+end
+
+-- Non-blocking cached lookup; refreshes stale entries in the background.
+function M.worktrees_cached(cwd, refresh)
+  if type(cwd) ~= "string" or cwd == "" then return {}, false end
+  local entry = wt_cache[cwd]
+  if not entry then
+    entry = { at = nil, list = {}, loading = false }
+    wt_cache[cwd] = entry
+  end
+  if (not wt_fresh(entry) or refresh) and not entry.loading and not core.stopping() then
+    entry.loading = true
+    future.go(function()
+      local ok = pcall(M.worktrees, cwd)
+      if not ok and wt_cache[cwd] == entry then
+        entry.at = core.hrtime()
+        entry.loading = false
+      end
+    end)
+  end
+  local cur = wt_cache[cwd]
+  return cur.list or {}, cur.loading
+end
+
+-- Returns cached worktrees if fresh, or fetches them synchronously inside a coroutine.
+function M.worktrees_for(cwd)
+  if type(cwd) ~= "string" or cwd == "" then return {} end
+  local entry = wt_cache[cwd]
+  if wt_fresh(entry) then return entry.list end
+  if coroutine.running() ~= nil and not core.stopping() then
+    return M.worktrees(cwd)
+  end
+  return entry and entry.list or {}
+end
+
 return M

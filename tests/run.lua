@@ -562,6 +562,80 @@ test("changes: peek is non-destructive and since cleans up", function()
   rm(dir)
 end)
 
+test("changes: parse_worktrees and worktrees", function()
+  local changes = require("mico.changes")
+  local util = require("mico.util")
+
+  eq(#changes.parse_worktrees(""), 0)
+  eq(#changes.parse_worktrees("not a worktree\n\n"), 0)
+
+  local parsed = changes.parse_worktrees(table.concat({
+    "worktree /repo/main\r",
+    "HEAD 1234567890abcdef1234567890abcdef12345678\r",
+    "branch refs/heads/main\r",
+    "\r",
+    "worktree /repo/feat\r",
+    "HEAD abcdef1234567890\r",
+    "branch refs/heads/feat/ui\r",
+    "locked reason here\r",
+    "\r",
+    "worktree /repo/detached\r",
+    "HEAD 001122334455\r",
+    "detached\r",
+    "prunable gitdir missing\r",
+    "\r",
+    "worktree /repo/bare.git\r",
+    "bare\r",
+    "\r",
+    "worktree /repo/tag\r",
+    "HEAD fedcba987654\r",
+    "branch refs/tags/v1.0\r",
+  }, "\n"))
+  eq(#parsed, 5)
+  eq(parsed[1].path, "/repo/main"); eq(parsed[1].head, "1234567"); eq(parsed[1].branch, "main"); eq(parsed[1].main, true)
+  eq(parsed[2].path, "/repo/feat"); eq(parsed[2].head, "abcdef1"); eq(parsed[2].branch, "feat/ui"); eq(parsed[2].main, false); eq(parsed[2].locked, true)
+  eq(parsed[3].path, "/repo/detached"); eq(parsed[3].head, "0011223"); eq(parsed[3].detached, true); eq(parsed[3].prunable, true); eq(parsed[3].main, false)
+  eq(parsed[4].path, "/repo/bare.git"); eq(parsed[4].bare, true); eq(parsed[4].main, false)
+  eq(parsed[5].path, "/repo/tag"); eq(parsed[5].branch, "tags/v1.0"); eq(parsed[5].main, false)
+
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-wt-" .. util.random_hex()
+  local repo = tmp .. "/repo"
+  local wt2 = tmp .. "/wt-feat"
+  assert(core.mkdir(repo))
+  local function git(...)
+    local argv = { "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t" }
+    for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+    local r = mico.exec(argv)
+    assert(r.ok, r.stderr)
+    return r
+  end
+  git("init", "-q", "-b", "main")
+  util.write_file(repo .. "/a.txt", "hi\n")
+  git("add", "a.txt")
+  git("commit", "-qm", "init")
+  git("worktree", "add", "-q", "-b", "feat/wt", wt2)
+
+  local r_repo = assert(core.realpath(repo))
+  local r_wt2 = assert(core.realpath(wt2))
+  local wts = changes.worktrees(repo)
+  eq(#wts, 2)
+  eq(wts[1].path, r_repo); eq(wts[1].main, true); eq(wts[1].branch, "main"); assert(wts[1].head and #wts[1].head == 7)
+  eq(wts[2].path, r_wt2); eq(wts[2].main, false); eq(wts[2].branch, "feat/wt"); assert(wts[2].head and #wts[2].head == 7)
+
+  eq(#changes.worktrees(tmp .. "/does-not-exist"), 0)
+  local nongit = tmp .. "/nongit"
+  assert(core.mkdir(nongit))
+  eq(#changes.worktrees(nongit), 0)
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+end)
+
 test("parser activity: pi, claude, codex, opencode", function()
   local function collect(agent, lines)
     local p, r, evs = require("mico.agents." .. agent), {}, {}
@@ -1248,6 +1322,107 @@ test("bots: ensure_default_skills and acp_context", function()
     assert(os.execute(("ln -s %q %q"):format(outside, bots.dir(bot2) .. "/skills")))
     throws("is a link", bots.ensure_default_skills, bot2)
     eq(core.stat(outside .. "/bot-memory"), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("store: worktree chats stay under parent project", function()
+  local store = require("mico.store")
+  local util = require("mico.util")
+  local main = "/tmp/mico-wt-main-" .. util.random_hex()
+  local wt = "/tmp/mico-wt-sec-" .. util.random_hex()
+  local ws = store.workspaces()[1].id
+  local pid = store.add_project(main)
+  store.place_project(pid, ws)
+  local before = #store.projects()
+  local c1 = store.create_chat(main, "m", ws, nil, nil, main)
+  local c2 = store.create_chat(wt, "m", ws, nil, nil, main)
+  store.add_message(c1, core.json_encode({ role = "user", content = "in main" }))
+  store.add_message(c2, core.json_encode({ role = "user", content = "in wt" }))
+  eq(#store.projects(), before)
+  local rows = store.chats_in({ main, wt }, ws, 50)
+  eq(#rows, 2)
+  eq(rows[1].id, c2); eq(rows[1].cwd, wt)
+  eq(rows[2].id, c1); eq(rows[2].cwd, main)
+  local only_main = store.chats(main, ws, 50)
+  eq(#only_main, 1); eq(only_main[1].id, c1); eq(only_main[1].cwd, main)
+end)
+
+test("bots: roots, files.resolve, prompt and acp_context include linked worktrees", function()
+  local bots = require("mico.bots")
+  local config = require("mico.config")
+  local files = require("mico.files")
+  local util = require("mico.util")
+  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/mico-test-bot-wt-" .. util.random_hex()
+  local repo, wt2, outside = tmp .. "/repo", tmp .. "/wt-side", tmp .. "/outside"
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(repo))
+  assert(core.mkdir(outside))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local function git(...)
+      local argv = { "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t" }
+      for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+      local r = mico.exec(argv)
+      assert(r.ok, r.stderr)
+      return r
+    end
+    git("init", "-q", "-b", "main")
+    util.write_file(repo .. "/main.txt", "main\n")
+    git("add", "main.txt")
+    git("commit", "-qm", "init")
+    git("worktree", "add", "-q", "-b", "feat/bot-wt", wt2)
+    util.write_file(wt2 .. "/wt.txt", "wt\n")
+    util.write_file(outside .. "/secret.txt", "nope\n")
+
+    local real_repo = assert(core.realpath(repo))
+    local real_wt2 = assert(core.realpath(wt2))
+    local real_outside = assert(core.realpath(outside))
+
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "WorktreeBot")
+    local bot = store.bot(bid)
+    local pid = store.add_project(real_repo)
+    store.place_project(pid, ws)
+    store.link_bot(bid, pid, true)
+
+    local roots = bots.roots(bot)
+    eq(#roots, 2)
+    eq(roots[1].name, "repo"); eq(roots[1].path, real_repo)
+    eq(roots[2].name, "repo@feat-bot-wt"); eq(roots[2].path, real_wt2)
+    eq(roots[2].worktree, true); eq(roots[2].branch, "feat/bot-wt")
+
+    local ctx = {
+      bot = bot,
+      home = bots.dir(bot),
+      roots = function() return bots.roots(bot) end,
+      approve = function() return false end,
+    }
+    eq(files.resolve(real_wt2 .. "/wt.txt", ctx), real_wt2 .. "/wt.txt")
+    eq(files.resolve("repo@feat-bot-wt/wt.txt", ctx), real_wt2 .. "/wt.txt")
+    throws("is not in a project connected to you", files.resolve, real_outside .. "/secret.txt", ctx)
+
+    local p = bots.prompt(bot)
+    assert(p:find(real_repo, 1, true))
+    assert(p:find(real_wt2, 1, true))
+    assert(p:find("repo@feat-bot-wt", 1, true))
+
+    local acp = bots.acp_context(bot)
+    assert(acp:find(real_repo, 1, true))
+    assert(acp:find(real_wt2, 1, true))
+    assert(acp:find("repo@feat-bot-wt", 1, true))
   end, debug.traceback)
 
   config.dir = orig_dir

@@ -7,7 +7,28 @@ import { BotPanel } from "./bot.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
 import { Sidebar } from "./sidebar.js";
+import { FocusView } from "./focus.js";
+import { Palette } from "./palette.js";
 import { layout, pinNeighbours, bounds } from "./layout.js";
+
+const ChatModeIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.45" />
+  <path d="M5.75 2.5v11" stroke="currentColor" stroke-width="1.45" />
+</svg>`;
+
+const CanvasModeIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <rect x="2" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" />
+  <rect x="9.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" />
+  <rect x="5.75" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" />
+  <path d="M6.5 4.75h3M4.25 7v1.5a1 1 0 0 0 1 1h.5M11.75 7v1.5a1 1 0 0 1-1 1h-.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+</svg>`;
+
+const SearchIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5" />
+  <path d="M10.5 10.5L13.75 13.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+</svg>`;
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || "");
 
 const UsageIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M2.5 13h11M4.5 10.5V7.5M8 10.5V3.5M11.5 10.5V5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
@@ -72,7 +93,8 @@ function useLayout(workspace, onProblem) {
       if (stopped) return;
       const kept = fresh[workspace] || { items: {}, chats: {} };
       now.current = { ...r.items, ...kept.items };
-      setChats({ ...Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id, { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title }])), ...kept.chats });
+      setChats({ ...Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id,
+        { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title, cwd: c.cwd }])), ...kept.chats });
       setSaved(now.current);
     }, e => { if (!stopped) { onProblem(e.message); timer = setTimeout(load, 2000); } });
     load();
@@ -113,8 +135,8 @@ function storedCamera(key) {
 
 let windows = 0;
 
-// The canvas of one workspace. request is what the sidebar asked to see: { board, chat?, title?, create?, details? }.
-function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, reload, onProblem }) {
+// The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, focusKey?, action? }.
+function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, ask, reload, onProblem }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
@@ -122,7 +144,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const [again, setAgain] = useState(null); // what the panel of a task is asking about
   const [order, setOrder] = useState({});
   const [all, setAll] = useState({}); // windows that show every task
-  const view = useRef(), top = useRef(0), target = useRef(null), first = useRef(!storedCamera(cameraKey));
+  const view = useRef(), top = useRef(0), target = useRef(null), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
   const projects = home.projects.filter(p => workspace.projects.includes(p.id));
   const { nodes, links } = saved ? layout({ bots: workspace.bots, projects, tasks, chats, saved, all }) : { nodes: [], links: [] };
 
@@ -146,34 +168,66 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     if (!target.current) goTo("everything");
   }, [nodes.length > 0]);
   useEffect(() => { if (saved) onOpen(new Set(Object.keys(saved).filter(k => saved[k].open))); }, [saved]);
+  useEffect(() => {
+    if (!saved || syncedInitial.current) return;
+    syncedInitial.current = true;
+    const latest = Object.keys(saved)
+      .filter(k => saved[k] && saved[k].open && chats[k])
+      .sort((a, b) => (saved[b].at || 0) - (saved[a].at || 0))[0];
+    if (latest) {
+      const c = chats[latest];
+      onFocusChat(id, { key: latest, id: isNew(latest) ? null : +latest.slice(5), board: c.board, title: c.title || "", cwd: c.cwd }, true);
+    }
+  }, [saved]);
 
-  const raise = key => { if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current })); };
-  const openWindow = (key, board, title, patch) => {
-    setChats(c => ({ ...c, [key]: { board, title } }));
+  const raise = key => {
+    if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current }));
+    if ((key.startsWith("chat:") || isNew(key)) && chats[key]) {
+      const c = chats[key];
+      onFocusChat(id, { key, id: isNew(key) ? null : +key.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
+    }
+  };
+  const openWindow = (key, board, title, patch, cwd) => {
+    setChats(c => ({ ...c, [key]: { board, title, cwd } }));
     change({
       [key]: { open: true, min: false, at: Date.now(), ...patch },
       ...(current.current[board] || {}).min && { [board]: { min: false } },
     });
-    raise(key);
+    if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current }));
+    onFocusChat(id, { key, id: isNew(key) ? null : +key.slice(5), board, title: title || "", cwd });
   };
   const act = {
     change, save, raise, select: setSelected,
     pin: node => change(pinNeighbours(node, nodes, current.current), false),
     toggleAll: key => setAll(a => ({ ...a, [key]: !a[key] })),
-    title: (id, title) => setChats(c => (c["chat:" + id] || {}).title === title ? c : { ...c, ["chat:" + id]: { ...c["chat:" + id], title } }),
-    newChat: board => { const key = "new:" + ++windows; openWindow(key, board, ""); goTo(key); },
-    openChat: (board, id, title) => {
-      const key = "chat:" + id;
-      openWindow(key, board, title, (current.current[key] || {}).open && { at: current.current[key].at });
+    title: (chatId, title) => {
+      setChats(c => (c["chat:" + chatId] || {}).title === title ? c : { ...c, ["chat:" + chatId]: { ...c["chat:" + chatId], title } });
+      onChatTitle(chatId, title);
+    },
+    newChat: (board, cwd) => { const key = "new:" + ++windows; openWindow(key, board, "", undefined, cwd); goTo(key); },
+    openChat: (board, chatId, title, cwd) => {
+      const key = "chat:" + chatId;
+      openWindow(key, board, title, (current.current[key] || {}).open && { at: current.current[key].at }, cwd ?? (chats[key] || {}).cwd);
       goTo(key);
     },
-    created: (key, id) => {
-      const place = current.current[key];
-      openWindow("chat:" + id, chats[key].board, "", place);
+    created: (key, chatId) => {
+      const place = current.current[key], prev = chats[key] || {};
+      openWindow("chat:" + chatId, prev.board, "", place, prev.cwd);
       change({ [key]: null });
     },
-    closeChat: key => change({ [key]: isNew(key) ? null : { open: false } }),
-    showTask: id => { setSelected("task:" + id); if (nodes.some(n => n.key === "task:" + id)) goTo("task:" + id); },
+    closeChat: key => {
+      change({ [key]: isNew(key) ? null : { open: false } });
+      const remaining = Object.keys(current.current)
+        .filter(k => k !== key && current.current[k] && current.current[k].open && chats[k])
+        .sort((a, b) => (current.current[b].at || 0) - (current.current[a].at || 0))[0];
+      if (remaining) {
+        const c = chats[remaining];
+        onFocusChat(id, { key: remaining, id: isNew(remaining) ? null : +remaining.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
+      } else {
+        onFocusChat(id, null);
+      }
+    },
+    showTask: taskId => { setSelected("task:" + taskId); if (nodes.some(n => n.key === "task:" + taskId)) goTo("task:" + taskId); },
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
@@ -187,22 +241,17 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     again: (task, what) => { setSelected("task:" + task); setAgain(what && { id: task, what }); },
     started: task => { setAgain(null); setSelected("task:" + task); },
   };
-  const ask = async (path, body) => {
-    try {
-      await api(path, body);
-      onProblem("");
-      await reload();
-      return true;
-    } catch (e) {
-      onProblem(e.message);
-      return false;
-    }
-  };
   useEffect(() => {
-    if (!request || !saved || !nodes.some(n => n.key === request.board)) return;
+    if (!request || !saved) return;
+    if (request.action === "fit") { onDone(); show(bounds(nodes), 1); return; }
+    if (request.action === "tidy") { onDone(); tidy(); return; }
+    if (!nodes.some(n => n.key === request.board)) return;
     onDone();
-    if (request.create) act.newChat(request.board);
-    else if (request.chat) act.openChat(request.board, request.chat, request.title || "");
+    if (request.focusKey && nodes.some(n => n.key === request.focusKey)) {
+      raise(request.focusKey);
+      goTo(request.focusKey);
+    } else if (request.create) act.newChat(request.board, request.cwd);
+    else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
     else goTo(request.board);
     if (request.details) setSelected(request.board);
   });
@@ -241,8 +290,16 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.
 function tasksOf(tasks, home, workspace) {
   const somewhere = new Set(home.workspaces.flatMap(w => w.projects));
-  return tasks.flatMap(t => t.chat_id || somewhere.has(t.project) ? [t]
-    : workspace.id === home.workspaces[0].id ? [{ ...t, project: 0 }] : []);
+  const projectForCwd = cwd => {
+    if (!cwd) return 0;
+    const p = home.projects.find(q => q.path === cwd || (q.worktrees || []).some(wt => wt.path === cwd));
+    return p ? p.id : 0;
+  };
+  return tasks.flatMap(t => {
+    const proj = t.project || (!t.chat_id && projectForCwd(t.cwd)) || 0;
+    return t.chat_id || somewhere.has(proj) ? [proj !== t.project ? { ...t, project: proj } : t]
+      : workspace.id === home.workspaces[0].id ? [{ ...t, project: 0 }] : [];
+  });
 }
 
 function App() {
@@ -251,11 +308,43 @@ function App() {
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));
+  const [mode, setMode] = useState(() => localStorage.getItem("mico view") === "chat" ? "chat" : "canvas");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [focusByWs, setFocusByWs] = useState({});
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
   const [showUsage, setShowUsage] = useState(false);
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
+  const focusChat = workspace ? focusByWs[workspace.id] || null : null;
+
+  const setFocusChat = (wsId, chatObj, onlyIfEmpty = false) => {
+    setFocusByWs(prev => {
+      if (onlyIfEmpty && prev[wsId]) return prev;
+      if (chatObj === null) {
+        if (!prev[wsId]) return prev;
+        const next = { ...prev };
+        delete next[wsId];
+        return next;
+      }
+      return { ...prev, [wsId]: chatObj };
+    });
+  };
+  const updateChatTitle = (chatId, title) => {
+    setFocusByWs(prev => {
+      let changed = false;
+      const next = {};
+      for (const [wsId, fc] of Object.entries(prev)) {
+        if (fc && fc.id === chatId && fc.title !== title) {
+          next[wsId] = { ...fc, title };
+          changed = true;
+        } else {
+          next[wsId] = fc;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
 
   const loadModels = (refresh = false) => {
     clearTimeout(modelsTimer.current);
@@ -268,6 +357,38 @@ function App() {
     loadModels(false);
     return () => clearTimeout(modelsTimer.current);
   }, []);
+  useEffect(() => {
+    const onKey = e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen(v => !v);
+      } else if (e.key === "Escape" && paletteOpen) {
+        e.preventDefault();
+        setPaletteOpen(false);
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [paletteOpen]);
+
+  const switchMode = next => {
+    if (next === mode) return;
+    localStorage.setItem("mico view", next);
+    if (next === "canvas" && workspace && focusChat) {
+      if (focusChat.id) {
+        setRequest({ workspace: workspace.id, board: focusChat.board, chat: focusChat.id, title: focusChat.title, cwd: focusChat.cwd });
+      } else if (isNew(focusChat.key)) {
+        const kept = fresh[workspace.id] || { items: {}, chats: {} };
+        fresh[workspace.id] = {
+          items: { ...kept.items, [focusChat.key]: { open: true, min: false, at: Date.now() } },
+          chats: { ...kept.chats, [focusChat.key]: { board: focusChat.board, title: "", cwd: focusChat.cwd } },
+        };
+        setRequest({ workspace: workspace.id, board: focusChat.board, focusKey: focusChat.key });
+      }
+    }
+    setMode(next);
+  };
+
   const act = {
     problem: setProblem,
     reload: async () => {
@@ -275,9 +396,32 @@ function App() {
       setHome(h);
       setState(s);
     },
+    ask: async (path, body) => {
+      try {
+        await api(path, body);
+        setProblem("");
+        await act.reload();
+        return true;
+      } catch (e) {
+        setProblem(e.message);
+        return false;
+      }
+    },
     go: (id, what) => {
       localStorage.setItem("workspace", id);
       setChosen(id);
+      if (mode === "chat" && what) {
+        if (what.chat) {
+          setFocusChat(id, { key: "chat:" + what.chat, id: what.chat, board: what.board, title: what.title || "", cwd: what.cwd });
+          setRequest(what.details ? { ...what, workspace: id } : null);
+          return;
+        }
+        if (what.create) {
+          setFocusChat(id, { key: "new:" + ++windows, id: null, board: what.board, title: "", cwd: what.cwd });
+          setRequest(what.details ? { ...what, workspace: id } : null);
+          return;
+        }
+      }
       setRequest(what ? { ...what, workspace: id } : null);
     },
   };
@@ -297,21 +441,62 @@ function App() {
   return html`
     <header>
       <strong>mico</strong>
+      <div class="mode-switch" role="group" aria-label="View mode">
+        <button type="button" class=${mode === "chat" ? "active" : ""} aria-pressed=${mode === "chat"}
+          title="Chat focus mode" onClick=${() => switchMode("chat")}>
+          <${ChatModeIcon} /><span>Chat</span>
+        </button>
+        <button type="button" class=${mode === "canvas" ? "active" : ""} aria-pressed=${mode === "canvas"}
+          title="Canvas mode" onClick=${() => switchMode("canvas")}>
+          <${CanvasModeIcon} /><span>Canvas</span>
+        </button>
+      </div>
       ${home.active.filter(a => a.activity === "waiting").map(a => html`<button key=${a.chat} class="waiting" title=${a.title}
         onClick=${() => act.go(a.workspace, { board: a.bot ? "bot:" + a.bot : "project:" + a.project, chat: a.chat, title: a.title })}>${label(a)} needs your answer</button>`)}
       ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
+      <button type="button" class="cmd-btn" aria-label="Command palette" title="Command palette (Ctrl+K)"
+        onClick=${() => setPaletteOpen(true)}>
+        <${SearchIcon} />
+        <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
+      </button>
       <button type="button" class=${showUsage ? "usage-btn active" : "usage-btn"}
         aria-label="Usage & Quotas" title="Usage & Quotas" onClick=${() => setShowUsage(v => !v)}><${UsageIcon} /></button>
     </header>
     <main>
-      ${workspace && html`
-        <${Sidebar} home=${home} current=${workspace.id} act=${act} isOpen=${id => open.has("chat:" + id)} />
+      ${workspace && mode === "chat" && html`
+        <${Sidebar} home=${home} current=${workspace.id} act=${act} isOpen=${id => focusChat?.id === id} />
+        <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)} now=${now}
+          catalog=${catalog} refreshModels=${() => loadModels(true)}
+          activeChat=${focusChat}
+          request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
+          onFocusChat=${chatObj => setFocusChat(workspace.id, chatObj)}
+          onNewChat=${(board, cwd) => setFocusChat(workspace.id, { key: "new:" + ++windows, id: null, board, title: "", cwd })}
+          onCreated=${(key, chatId) => {
+            setFocusByWs(prev => {
+              const cur = prev[workspace.id];
+              if (!cur || cur.key !== key) return prev;
+              return { ...prev, [workspace.id]: { ...cur, key: "chat:" + chatId, id: chatId, title: "" } };
+            });
+            act.reload();
+          }}
+          onTitle=${updateChatTitle}
+          ask=${act.ask} reload=${act.reload} />`}
+      ${workspace && mode === "canvas" && html`
         <${Workspace} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)} now=${now}
           catalog=${catalog} refreshModels=${() => loadModels(true)}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
-          onOpen=${setOpen} reload=${act.reload} onProblem=${setProblem} />`}
+          onOpen=${setOpen} onFocusChat=${setFocusChat} onChatTitle=${updateChatTitle}
+          ask=${act.ask} reload=${act.reload} onProblem=${setProblem} />`}
       ${showUsage && html`<${UsagePanel} onClose=${() => setShowUsage(false)} />`}
     </main>
+    <${Palette} open=${paletteOpen} onClose=${() => setPaletteOpen(false)} home=${home} workspace=${workspace} mode=${mode}
+      onSwitchMode=${switchMode}
+      onSelectChat=${c => workspace && act.go(workspace.id, c)}
+      onNewChat=${(board, cwd) => workspace && act.go(workspace.id, { board, create: true, cwd })}
+      onSelectBoard=${(board, extra) => workspace && act.go(workspace.id, { board, ...extra })}
+      onSelectWorkspace=${wsId => act.go(wsId)}
+      onOpenUsage=${() => setShowUsage(true)}
+      onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 

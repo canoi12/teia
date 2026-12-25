@@ -4,6 +4,7 @@
 --   skills/              instructions of its own; only their names and descriptions are in every request
 --   docs/                what it writes down; history/ old notes of the memory. Read when needed.
 -- The rest is in the store.
+local changes = require("mico.changes")
 local config = require("mico.config")
 local core = require("mico.core")
 local store = require("mico.store")
@@ -148,15 +149,36 @@ function M.ensure_default_skills(bot)
   end
 end
 
--- What the bot reaches: { { name, path } }. Asked again on every use, so cutting a line takes effect at once.
+local function unique_root(base, used)
+  local name, n = base, 1
+  while used[name] do n = n + 1; name = base .. "-" .. n end
+  used[name] = true
+  return name
+end
+
+-- What the bot reaches: { { name, path, worktree?, branch? } }. Asked again on every use, so cutting a line takes effect at once.
 function M.roots(bot)
-  local out, used = {}, {}
-  for i, p in ipairs(store.bot_projects(bot.id)) do
+  local out, used, seen_paths = {}, {}, {}
+  for _, p in ipairs(store.bot_projects(bot.id)) do
     local base = p.path:match("[^/]+$") or "root"
-    local name, n = base, 1
-    while used[name] do n = n + 1; name = base .. "-" .. n end
-    used[name] = true
-    out[i] = { name = name, path = p.path }
+    local name = unique_root(base, used)
+    out[#out + 1] = { name = name, path = p.path }
+    seen_paths[core.realpath(p.path) or p.path] = true
+    local ok, wts = pcall(changes.worktrees_for, p.path)
+    if ok and type(wts) == "table" then
+      for _, wt in ipairs(wts) do
+        if type(wt.path) == "string" and wt.path ~= "" then
+          local real = core.realpath(wt.path) or wt.path
+          if not seen_paths[real] and core.stat(wt.path) then
+            seen_paths[real] = true
+            local suffix = wt.branch and wt.branch:gsub("[^%w._-]+", "-") or (wt.path:match("[^/]+$") or "wt")
+            if suffix == "" then suffix = "wt" end
+            local wt_name = unique_root(base .. "@" .. suffix, used)
+            out[#out + 1] = { name = wt_name, path = wt.path, worktree = true, branch = wt.branch }
+          end
+        end
+      end
+    end
   end
   return out
 end

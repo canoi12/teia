@@ -355,7 +355,7 @@ try:
         check(save({"chat:%d" % id: chat, "project:1": {"min": True}, "task:1": {"x": 1, "y": 2}}) == 200, "save")
         l = req("/api/workspaces/1/layout")[1]
         check(l["items"]["chat:%d" % id] == chat and l["items"]["project:1"] == {"min": True}, l)
-        check(l["chats"] == {str(id): {"project": 1, "title": "keep me"}}, l)
+        check(l["chats"] == {str(id): {"project": 1, "title": "keep me", "cwd": P}}, l)
         check(save({"task:1": None}) == 200 and "task:1" not in req("/api/workspaces/1/layout")[1]["items"], "forget")
         for bad in ({"x:1": {}}, {"chat:x": {}}, {"chat:1; DROP": {}}, {"chat:1": 3}, {"chat:1": {"x": "1"}}, {"chat:1": {"html": "x"}},
                     {"chat:1": {"x": 1e300}}, {"chat:1": {"open": 1}}, 3, {"task:%d" % i: {} for i in range(1001)}):
@@ -531,7 +531,7 @@ try:
         check("hello" not in [x["title"] for x in req("/api/workspaces/1/projects/%d/chats" % one)[1]["chats"]], "not of the project")
         req("/api/workspaces/1/layout", {"items": {"chat:%d" % c: {"open": True}, "bot:%d" % a: {"x": 1}}})
         l = req("/api/workspaces/1/layout")[1]
-        check(l["chats"][str(c)] == {"bot": a, "title": "hello"} and l["items"]["bot:%d" % a] == {"x": 1}, l)
+        check(l["chats"][str(c)] == {"bot": a, "title": "hello", "cwd": conf + "/bots/ana-silva"} and l["items"]["bot:%d" % a] == {"x": 1}, l)
         w = req("/api/home")[1]["workspaces"][0]
         check([(x["id"], x["name"], x["projects"]) for x in w["bots"]] == [(a, "Ana Silva", [one]), (b, "../Ana silva", [two])], w)
         # Taking a project out of the workspace cuts its lines; a workspace with bots stays.
@@ -868,6 +868,44 @@ try:
               and "file content" in (tool_ev.get("output") or ""), act)
         resp_ev = next((e for e in act if e.get("kind") == "text"), None)
         check(resp_ev and "inspect via acp" in (resp_ev.get("input") or ""), act)
+
+    @test
+    def worktrees():
+        check(req("/api/projects/9999/worktrees")[0] == 404, "unknown project")
+        repo_proj = next(p for p in req("/api/home")[1]["projects"] if p["path"] == P + "/repo")
+        wt_path = P + "/repo-wt"
+        subprocess.run(["git", "-C", P + "/repo", "worktree", "add", "-q", "-b", "wt-branch", wt_path], check=True)
+        main_branch = subprocess.run(["git", "-C", P + "/repo", "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
+        r = req("/api/projects/%d/worktrees?refresh=1" % repo_proj["id"])[1]
+        for _ in range(100):
+            if not r.get("loading"): break
+            time.sleep(0.03)
+            r = req("/api/projects/%d/worktrees" % repo_proj["id"])[1]
+        check(not r.get("loading") and r["id"] == repo_proj["id"], r)
+        wts = r["worktrees"]
+        check(len(wts) == 2, wts)
+        check(wts[0]["path"] == P + "/repo" and wts[0]["main"] is True and wts[0]["branch"] == main_branch and len(wts[0]["head"]) == 7, wts)
+        check(wts[1]["path"] == wt_path and wts[1]["main"] is False and wts[1]["branch"] == "wt-branch" and len(wts[1]["head"]) == 7, wts)
+        h_proj = next(p for p in req("/api/home")[1]["projects"] if p["id"] == repo_proj["id"])
+        check(h_proj["worktrees"] == wts, h_proj)
+
+        # Starting a chat inside a secondary worktree keeps it under the parent project without duplicating projects.
+        check(req("/api/workspaces/1/projects/%d/chats" % repo_proj["id"], {"text": "bad", "cwd": "/tmp"})[0] == 400, "reject unrelated cwd")
+        st, wr = req("/api/workspaces/1/projects/%d/chats" % repo_proj["id"], {"text": "hi wt", "cwd": wt_path})
+        check(st == 200, wr)
+        wc = wr["id"]
+        wv = finish(wc)
+        check(wv["cwd"] == wt_path and wv["project"] == repo_proj["id"], wv)
+        all_paths = [p["path"] for p in req("/api/home")[1]["projects"]]
+        check(wt_path not in all_paths, all_paths)
+        listed = req("/api/workspaces/1/projects/%d/chats" % repo_proj["id"])[1]["chats"]
+        w_item = next((x for x in listed if x["id"] == wc), None)
+        check(w_item and w_item["cwd"] == wt_path, listed)
+        wt_key = "wt:%d-1" % repo_proj["id"]
+        check(req("/api/workspaces/1/layout", {"items": {"chat:%d" % wc: {"open": True}, wt_key: {"x": 10, "y": 20}}})[0] == 200, "save wt layout")
+        wl = req("/api/workspaces/1/layout")[1]
+        check(wl["items"].get(wt_key) == {"x": 10, "y": 20}, wl["items"])
+        check(wl["chats"][str(wc)]["cwd"] == wt_path and wl["chats"][str(wc)]["project"] == repo_proj["id"], wl["chats"])
 
     @test
     def ctrl_c_stops_the_workers():
