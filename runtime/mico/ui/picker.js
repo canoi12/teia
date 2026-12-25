@@ -102,18 +102,19 @@ export function useAgentModels(agent) {
   return { entry: null, loading: true, error: "", refresh };
 }
 
-export function AgentSelect({ value, agents, directAcp, locked, down, onSelect }) {
+export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down, onSelect }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
 
   usePopoverClose(open, setOpen, rootRef);
 
   if (locked) {
+    const tag = lockedTag || "ACP";
     return html`<div class="picker">
-      <span class="pill active locked" title=${"Direct ACP chat: " + value}>
+      <span class="pill active locked" title=${`Direct ${tag} chat: ${value}`}>
         <${AgentIcon} />
         <span class="pill-text">${value}</span>
-        <span class="acp-tag">ACP</span>
+        <span class=${tag === "ACP" ? "acp-tag" : "cli-tag"}>${tag}</span>
       </span>
     </div>`;
   }
@@ -125,8 +126,9 @@ export function AgentSelect({ value, agents, directAcp, locked, down, onSelect }
 
   const selected = (agents || []).find(a => a.name === value);
   const isAcp = !!(directAcp && selected && selected.acp);
+  const isCli = !!(directAcp && selected && selected.direct && !selected.acp);
   const title = value
-    ? (isAcp ? `Direct ACP chat: ${value}` : `Agent: ${value}`)
+    ? (isAcp ? `Direct ACP chat: ${value}` : isCli ? `Direct CLI chat: ${value}` : `Agent: ${value}`)
     : "Agent: mico (orchestrator, auto-delegation)";
 
   return html`<div class="picker" ref=${rootRef}>
@@ -135,6 +137,7 @@ export function AgentSelect({ value, agents, directAcp, locked, down, onSelect }
       <${AgentIcon} />
       <span class="pill-text">${value || "mico"}</span>
       ${isAcp && html`<span class="acp-tag">ACP</span>`}
+      ${isCli && html`<span class="cli-tag">CLI</span>`}
       <${ChevronIcon} />
     </button>
     ${open && html`<div class=${"popover popover-narrow" + (down ? " down" : "")} role="dialog" aria-label="Choose agent">
@@ -151,6 +154,7 @@ export function AgentSelect({ value, agents, directAcp, locked, down, onSelect }
           <div class="agent-item-head">
             <b>${a.name}</b>
             ${directAcp && a.acp && html`<span class="acp-tag">ACP</span>`}
+            ${directAcp && a.direct && !a.acp && html`<span class="cli-tag">CLI</span>`}
           </div>
           ${a.description && html`<small>${a.description}</small>`}
         </button>`)}

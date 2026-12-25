@@ -190,7 +190,9 @@ function Session:run(input, turn, ui)
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
     chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
     delegate_agent = self.delegate_agent, delegate_model = self.delegate_model }
-  for _ = 1, MAX_STEPS do
+  local step, limit = 0, MAX_STEPS
+  while true do
+    step = step + 1
     local messages = { { role = "system", content = system_prompt(self) } }
     for _, m in ipairs(M.prune_messages(self.messages)) do messages[#messages + 1] = outgoing(m, self.provider.name) end
     local msg, info, partial = llm.complete(self.provider, messages, tools.specs(ctx),
@@ -230,9 +232,17 @@ function Session:run(input, turn, ui)
       append(self, { role = "assistant", content = "[interrupted by the user]" })
       return nil, "cancelled"
     end
+    if step >= limit then
+      local more = ui.approve(("Reached %d steps in this turn. Continue for %d more steps?"):format(step, MAX_STEPS), "steps")
+      if turn.cancelled then
+        append(self, { role = "assistant", content = "[interrupted by the user]" })
+        return nil, "cancelled"
+      end
+      if more then limit = limit + MAX_STEPS else break end
+    end
   end
   append(self, { role = "assistant", content = "[stopped: turn step limit]" })
-  return nil, ("limit of %d steps in this turn; type \"continue\" to go on"):format(MAX_STEPS)
+  return nil, ("limit of %d steps in this turn; type \"continue\" to go on"):format(step)
 end
 
 local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the work later. Preserve: the user's goal, key decisions, important file paths and symbols, relevant delegated task IDs and outcomes, what is done, and what remains. Write in the same language as the conversation. Output only the summary."

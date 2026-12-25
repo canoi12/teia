@@ -190,8 +190,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const input = useRef(), delegateDirty = useRef(false);
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
-  const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === delegateAgent);
-  const acpEngine = chat.engine || (!id && selectedAgentObj && selectedAgentObj.acp ? delegateAgent : "");
+  const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
+  const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
   const setDraft = text => { drafts.set(key, text); setText(text); };
@@ -283,8 +283,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     const body = { text: draft, workspace };
     if (!id && cwd) body.cwd = cwd;
     if (approvalMode) body.approval_mode = approvalMode;
-    if (acpEngine) {
-      if (!id) body.engine = acpEngine;
+    if (directEngine) {
+      if (!id) body.engine = directEngine;
       if (delegateModel) body.model = delegateModel;
     } else {
       if (model) body.model = model;
@@ -394,6 +394,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         <div class="composer-left">
           <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
             directAcp=${!id} locked=${!!chat.engine}
+            lockedTag=${selectedAgentObj && selectedAgentObj.acp ? "ACP" : "CLI"}
             onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); }} />
           ${!pickerAgent
             ? html`<${ModelPicker} key="mico" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}

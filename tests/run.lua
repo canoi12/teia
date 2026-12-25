@@ -2822,4 +2822,79 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
   if not ok then error(err, 0) end
 end)
 
+test("agent.Session:run step limit asks before continuing", function()
+  local agent = require("mico.agent")
+  local llm = require("mico.llm")
+  local Turn = require("mico.turn")
+  local orig_complete = llm.complete
+  local calls = 0
+  local ok, err = xpcall(function()
+    llm.complete = function()
+      calls = calls + 1
+      if calls <= 41 then
+        return {
+          role = "assistant",
+          tool_calls = { { id = "tc" .. calls, type = "function", ["function"] = { name = "list_dir", arguments = "{}" } } },
+        }, { finish = "tool_calls" }
+      end
+      return { role = "assistant", content = "done after 42" }, { finish = "stop" }
+    end
+
+    local asked = {}
+    local ui_deny = {
+      text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end,
+      approve = function(q, k) asked[#asked + 1] = { q = q, k = k }; return false end,
+    }
+    local s1 = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+    local r1, e1 = s1:run("loop", Turn.new(), ui_deny)
+    eq(r1, nil)
+    assert(e1 and e1:find("limit of 40 steps", 1, true), tostring(e1))
+    eq(calls, 40)
+    eq(#asked, 1)
+    eq(asked[1].k, "steps")
+    assert(asked[1].q:find("Reached 40 steps in this turn", 1, true), asked[1].q)
+
+    calls = 0
+    asked = {}
+    local ui_allow = {
+      text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end,
+      approve = function(q, k) asked[#asked + 1] = { q = q, k = k }; return k == "steps" end,
+    }
+    local s2 = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+    local r2, e2 = s2:run("loop", Turn.new(), ui_allow)
+    eq(e2, nil)
+    eq(r2, "done after 42")
+    eq(calls, 42)
+    eq(#asked, 1)
+    eq(asked[1].k, "steps")
+  end, debug.traceback)
+  llm.complete = orig_complete
+  if not ok then error(err, 0) end
+end)
+
+test("webchat_cli.supported validates profile fields and binary", function()
+  local webchat_cli = require("mico.webchat_cli")
+  local worker = require("mico.worker")
+  worker.configure("cli-ok", {
+    bin = "sh",
+    command = function() return { argv = { "sh", "-c", "true" } } end,
+    on_line = function() end,
+  })
+  worker.configure("cli-no-online", {
+    bin = "sh",
+    command = function() return { argv = { "sh", "-c", "true" } } end,
+  })
+  worker.configure("cli-missing-bin", {
+    bin = "definitely-not-installed-binary-xyz",
+    command = function() return { argv = { "true" } } end,
+    on_line = function() end,
+  })
+  eq(webchat_cli.supported("cli-ok"), true)
+  eq(webchat_cli.supported("cli-no-online"), false)
+  eq(webchat_cli.supported("cli-missing-bin"), false)
+  eq(webchat_cli.supported("no-such-agent"), false)
+end)
+
 print(count .. " tests ok")

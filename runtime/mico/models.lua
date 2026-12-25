@@ -114,12 +114,15 @@ function M.overview()
   local agents = {}
   for _, a in ipairs(worker.available()) do
     local p = worker.profile(a.name)
+    local has_acp = p ~= nil and p.acp ~= nil
+    local has_cli = p ~= nil and type(p.command) == "function" and type(p.on_line) == "function"
     agents[#agents + 1] = {
       name = a.name,
       description = a.description,
       default = a.defaults and a.defaults.model,
       listable = p ~= nil and p.models ~= nil,
-      acp = p ~= nil and p.acp ~= nil,
+      acp = has_acp,
+      direct = has_acp or has_cli,
     }
   end
   return { providers = config.providers(), agents = agents }

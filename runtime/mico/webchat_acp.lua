@@ -168,7 +168,6 @@ return function(deps)
         on_permission = function(params)
           if should_auto_approve_acp(t.approval_mode, params) then
             if t.turn.cancelled then return false end
-            ui.notify("auto-approved (" .. engine .. "): " .. util.oneline(acp_permission_question(engine, params), 100))
             return true
           end
           local perm_options = {}

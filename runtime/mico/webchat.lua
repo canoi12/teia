@@ -1,5 +1,6 @@
 -- Conversations for `mico ui`: starts turns, keeps what is in progress and answers for the page.
 -- Finished messages always come from the database, so `mico chat -c` and the page see the same ones.
+local acp = require("mico.acp")
 local agent = require("mico.agent")
 local bots = require("mico.bots")
 local changes = require("mico.changes")
@@ -15,6 +16,7 @@ local Turn = require("mico.turn")
 local usage_mod = require("mico.usage")
 local util = require("mico.util")
 local webchat_acp = require("mico.webchat_acp")
+local webchat_cli = require("mico.webchat_cli")
 local webchat_plans = require("mico.webchat_plans")
 local worker = require("mico.worker")
 
@@ -441,7 +443,7 @@ function M.view(id, rev)
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
-    if t.acp then
+    if t.acp or t.cli then
       out.live = t.busy and util.utf8(table.concat(t.text)) or nil
       out.live_thought = t.busy and t.thought and #t.thought > 0 and util.utf8(util.cut(table.concat(t.thought), MAX_TEXT)) or nil
       out.live_tools = core.json_array(t.live_tools or {})
@@ -475,7 +477,6 @@ local function make_ui(t)
   function ui.approve(question, kind_or_options)
     if type(kind_or_options) == "string" and should_auto_approve(t.approval_mode, kind_or_options) then
       if t.turn.cancelled then return false end
-      ui.notify("auto-approved (" .. kind_or_options .. "): " .. util.oneline(question, 100))
       return true
     end
     local mine, before = future.new(), last
@@ -505,6 +506,16 @@ local acp_chat = webchat_acp({
   refuse = refuse,
   MAX_ARGS = MAX_ARGS,
   MAX_RESULT = MAX_RESULT,
+})
+
+local cli_chat = webchat_cli.new({
+  turns = turns,
+  make_ui = make_ui,
+  ensure_run = ensure_run,
+  refuse = refuse,
+  MAX_ARGS = MAX_ARGS,
+  MAX_RESULT = MAX_RESULT,
+  MAX_TEXT = MAX_TEXT,
 })
 
 -- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
@@ -561,7 +572,14 @@ function M.send(id, place, text, ref, opts)
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
-  if engine then return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode) end
+  if engine then
+    if acp.supported(engine) then
+      return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
+    elseif webchat_cli.supported(engine) then
+      return cli_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
+    end
+    refuse(400, "agent " .. engine .. " is not available for direct chat")
+  end
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil

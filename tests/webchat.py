@@ -166,6 +166,50 @@ case "$p" in
 esac
 echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
 """, 0o755)
+put(P + "/bin/claude", """#!/usr/bin/env python3
+import json, os, sys, time
+
+args = sys.argv[1:]
+resume = args[args.index("--resume") + 1] if "--resume" in args else None
+model = args[args.index("--model") + 1] if "--model" in args else "claude-sonnet-test"
+prompt = sys.stdin.read()
+
+seq_file = os.path.join(os.path.dirname(__file__), "claude_seq")
+if resume:
+    sid = resume
+else:
+    n = int(open(seq_file).read()) + 1 if os.path.exists(seq_file) else 1
+    with open(seq_file, "w") as f:
+        f.write(str(n))
+    sid = "cli-s%d" % n
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+emit({"type": "system", "subtype": "init", "session_id": sid, "model": model})
+emit({"type": "assistant", "message": {"model": model, "content": [
+    {"type": "tool_use", "id": "tu1", "name": "Read", "input": {"file_path": "a.txt"}}
+]}})
+if "SLOW" in prompt:
+    emit({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": "partial "}]}})
+    time.sleep(10)
+    sys.exit(0)
+emit({"type": "user", "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "tu1", "content": "file content\\n"}
+]}})
+reply = "cli(%s,resume=%s,%s): %s" % (sid, resume or "none", model, prompt)
+emit({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": reply}]}})
+emit({
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "result": reply,
+    "session_id": sid,
+    "total_cost_usd": 0.01,
+    "usage": {"input_tokens": 100, "cache_read_input_tokens": 50, "output_tokens": 25},
+})
+""", 0o755)
 
 requests, stall = [], threading.Event()
 class H(http.server.BaseHTTPRequestHandler):
@@ -692,6 +736,7 @@ try:
         check("fake/m1" in r["models"] and "fake/m2" in r["models"], r)
         check(any(p["name"] == "fake" for p in r["providers"]), r)
         check(any(a["name"] == "opencode" and a.get("acp") is True for a in r["agents"]), r)
+        check(any(a["name"] == "claude" and a.get("direct") is True and a.get("acp") is False for a in r["agents"]), r)
         for _ in range(100):
             ar = req("/api/agents/opencode/models")[1]
             if not ar.get("loading"): break
@@ -857,6 +902,71 @@ try:
 
         req("/api/bots/%d/remove" % b_acp, {})
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "nope"})[0] == 400, "unsupported acp engine")
+
+    @test
+    def direct_cli_chat():
+        id = send("hello cli", engine="claude")
+        v = finish(id)
+        sid = v.get("ext_session_id")
+        check(v["engine"] == "claude" and sid == "cli-s1" and v["model"] == "claude-sonnet-test", v)
+        check(v["usage"] == {"input": 150, "output": 25}, v)
+        check([(i["role"], i.get("name"), i.get("text") or i.get("result")) for i in v["items"]] == [
+            ("user", None, "hello cli"),
+            ("tool", "Read", "file content\n"),
+            ("assistant", None, "cli(cli-s1,resume=none,claude-sonnet-test): hello cli"),
+        ], v["items"])
+        chats = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
+        check(any(c["id"] == id and c.get("engine") == "claude" for c in chats), chats)
+
+        # Turn 2 passes --resume <session_id> and reuses the session
+        send("follow up cli", id)
+        v2 = finish(id)
+        check(v2["ext_session_id"] == sid, v2)
+        check(v2["items"][-1]["text"] == "cli(cli-s1,resume=cli-s1,claude-sonnet-test): follow up cli", v2["items"])
+
+        # Stop kills the CLI subprocess cleanly and saves partial text
+        send("SLOW", id)
+        v_live = until(id, lambda x: x.get("live") == "partial " and x.get("live_tools"), "cli live stream")
+        check(v_live["live_tools"][0]["name"] == "Read", v_live["live_tools"])
+        req("/api/chats/%d/cancel" % id, {})
+        vc = finish(id)
+        check(vc["error"] == "interrupted" and "interrupted by the user" in vc["items"][-1]["text"], vc)
+
+        # Bot chat with engine="claude" injects bot context on turn 1 only while keeping stored user message clean
+        b_cli = req("/api/workspaces/1/bots", {"name": "CliBot"})[1]["id"]
+        check(req("/api/bots/%d/projects" % b_cli, {"project": 1, "connected": True})[0] == 200, "link cli bot")
+        b_info = req("/api/bots/%d" % b_cli)[1]
+        check(req("/api/bots/%d" % b_cli, {
+            "soul": "Be concise.",
+            "memory": "- prefers cli",
+            "was": {"soul": b_info["soul"], "memory": b_info["memory"]},
+        })[0] == 200, "set cli bot soul/memory")
+        b_dir = b_info["dir"]
+        os.makedirs(b_dir + "/docs", exist_ok=True)
+        os.makedirs(b_dir + "/history", exist_ok=True)
+        put(b_dir + "/docs/secret-note.md", "top-secret-doc-body")
+        put(b_dir + "/history/old-note.md", "archived-secret-history")
+
+        s_cli, r_cli = req("/api/bots/%d/chats" % b_cli, {
+            "text": "hello bot cli", "engine": "claude", "model": "claude-opus-test",
+        })
+        check(s_cli == 200, r_cli)
+        b_cid = r_cli["id"]
+        vb = finish(b_cid)
+        bsid = vb.get("ext_session_id")
+        check(vb["bot"] == b_cli and vb["engine"] == "claude" and vb["model"] == "claude-opus-test" and bsid and bsid != sid, vb)
+        check(vb["items"][0]["role"] == "user" and vb["items"][0]["text"] == "hello bot cli", vb["items"])
+        reply1 = vb["items"][-1]["text"]
+        check("CliBot" in reply1 and "Be concise." in reply1 and "- prefers cli" in reply1 and P in reply1, reply1)
+        check("skills/bot-memory/SKILL.md" in reply1 and "skills/bot-soul/SKILL.md" in reply1, reply1)
+        check("secret-note.md" not in reply1 and "top-secret-doc-body" not in reply1, reply1)
+        check("old-note.md" not in reply1 and "archived-secret-history" not in reply1, reply1)
+
+        send("follow up bot cli", b_cid)
+        vb2 = finish(b_cid)
+        check(vb2["ext_session_id"] == bsid, vb2)
+        check(vb2["items"][-1]["text"] == "cli(%s,resume=%s,claude-opus-test): follow up bot cli" % (bsid, bsid), vb2["items"])
+        req("/api/bots/%d/remove" % b_cli, {})
 
     @test
     def delegate_acp_worker():
@@ -1302,7 +1412,7 @@ try:
         ve = finish(id_edits)
         check("edited perm.txt" in last_tool(ve)["result"], ve)
         check(open(P + "/perm.txt").read() == "after\n", "edit_file auto-approved in edits mode")
-        check(any("auto-approved (edit):" in l for l in ve["log"]), ve["log"])
+        check(not any("auto-approved" in l for l in ve["log"]), ve["log"])
 
         send(tool("run_command", command="echo cmd-check"), id=id_edits, approval_mode="edits")
         vc_ask = until(id_edits, lambda x: x.get("approval"), "run_command still asks in edits mode")
@@ -1322,7 +1432,7 @@ try:
             send(tool("run_command", command="echo cmd-ok"), id=id_cmd)
             vc2 = finish(id_cmd)
             check("cmd-ok" in last_tool(vc2)["result"], vc2["items"])
-            check(any("auto-approved (cmd):" in l for l in vc2["log"]), vc2["log"])
+            check(not any("auto-approved" in l for l in vc2["log"]), vc2["log"])
 
             # Bot memory STILL asks for explicit approval even in commands / full mode
             bid = req("/api/workspaces/1/bots", {"name": "PermBot"})[1]["id"]
@@ -1354,7 +1464,7 @@ try:
         check(r_acp[0] == 200, r_acp)
         va = finish(r_acp[1]["id"])
         check(va["items"][-1]["text"].endswith("[perm:allow_once]"), va["items"])
-        check(any("auto-approved (opencode):" in l for l in va["log"]), va["log"])
+        check(not any("auto-approved" in l for l in va["log"]), va["log"])
 
     @test
     def ctrl_c_stops_the_workers():
