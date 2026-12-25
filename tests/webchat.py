@@ -4,11 +4,23 @@ import base64, http.client, http.server, json, os, shutil, signal, socket, subpr
 
 TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
-P = os.path.realpath(T.name) + "/proj"
+P = os.path.join(os.path.realpath(T.name), "proj")
 os.makedirs(P + "/bin"); os.makedirs(P + "/other")
+def normp(p):
+    return os.path.normcase(os.path.normpath(p))
 def put(path, s, mode=0o644):
     with open(path, "w") as f: f.write(s)
     os.chmod(path, mode)
+def put_bin(name, kind, body):
+    if os.name == "nt":
+        ext = ".sh" if kind == "sh" else ".py"
+        put(P + "/bin/" + name + ext, body, 0o755)
+        if kind == "sh":
+            put(P + "/bin/" + name + ".cmd", '@echo off\r\nsh "%~dp0' + name + '.sh" %*\r\n', 0o755)
+        else:
+            put(P + "/bin/" + name + ".cmd", '@echo off\r\n"%s" "%%~dp0%s.py" %%*\r\n' % (sys.executable, name), 0o755)
+    else:
+        put(P + "/bin/" + name, body, 0o755)
 put(P + "/a.txt", "file content\n")
 put(P + "/bin/acp.py", """import json, queue, sys, threading
 
@@ -141,13 +153,13 @@ while True:
     else:
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
 """)
-put(P + "/bin/opencode", """#!/bin/sh
+put_bin("opencode", "sh", """#!/bin/sh
 if [ "$1" = "models" ]; then
   printf 'anthropic/claude-test\\nclinepass/glm-test\\n'
   exit 0
 fi
 if [ "$1" = "acp" ]; then
-  exec python3 "$(dirname "$0")/acp.py"
+  exec "${PYTHON:-python3}" "$(dirname "$0")/acp.py"
 fi
 for a; do p=$a; done
 case "$p" in
@@ -165,8 +177,8 @@ case "$p" in
     ;;
 esac
 echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
-""", 0o755)
-put(P + "/bin/claude", """#!/usr/bin/env python3
+""")
+put_bin("claude", "py", """#!/usr/bin/env python3
 import json, os, sys, time
 
 args = sys.argv[1:]
@@ -209,7 +221,7 @@ emit({
     "total_cost_usd": 0.01,
     "usage": {"input_tokens": 100, "cache_read_input_tokens": 50, "output_tokens": 25},
 })
-""", 0o755)
+""")
 
 requests, stall = [], threading.Event()
 class H(http.server.BaseHTTPRequestHandler):
@@ -245,7 +257,7 @@ os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents"); os.makedirs(T.n
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
 put(T.name + "/ggml-fake.bin", "fake-model")
-put(P + "/bin/whisper-cli", """#!/usr/bin/env python3
+put_bin("whisper-cli", "py", """#!/usr/bin/env python3
 import sys
 args = sys.argv[1:]
 assert "-m" in args and "-f" in args and "-nt" in args and "-np" in args, args
@@ -256,9 +268,12 @@ if b"FAIL" in data:
     sys.stderr.write("fake decode error\\n")
     sys.exit(2)
 sys.stdout.write("  Hello from fake whisper!  \\n\\n[BLANK_AUDIO]\\n")
-""", 0o755)
-env = dict(os.environ, TEIA_DB=T.name + "/m.db", TEIA_CONFIG_DIR=conf, PATH=P + "/bin:/usr/bin:/bin", PIDFILE=PIDFILE,
-           TEIA_WHISPER_MODEL=T.name + "/ggml-fake.bin", TMPDIR=T.name + "/vtmp")
+""")
+bin_dir = os.path.join(P, "bin")
+path_env = (bin_dir + os.pathsep + os.environ.get("PATH", "")) if os.name == "nt" else (bin_dir + ":/usr/bin:/bin")
+vtmp = os.path.join(T.name, "vtmp")
+env = dict(os.environ, TEIA_DB=os.path.join(T.name, "m.db"), TEIA_CONFIG_DIR=conf, PATH=path_env, PIDFILE=PIDFILE,
+           PYTHON=sys.executable, TEIA_WHISPER_MODEL=os.path.join(T.name, "ggml-fake.bin"), TMPDIR=vtmp, TEMP=vtmp, TMP=vtmp)
 for k in list(env):
     if k in ("TEIA_DEPTH", "MICO_DEPTH", "TEIA_MODEL", "MICO_MODEL", "TEIA_BASE_URL", "MICO_BASE_URL", "TEIA_WHISPER_BIN", "MICO_WHISPER_BIN", "TEIA_WHISPER_LANG", "MICO_WHISPER_LANG", "MICO_DB", "MICO_CONFIG_DIR") or k.endswith("_API_KEY"): del env[k]
 
@@ -308,7 +323,7 @@ try:
         l = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
         check(l[0]["id"] == id and l[0]["title"].startswith("hi"), l)
         h = req("/api/home")[1]
-        check(h["model"] == "fake/m1" and [p["path"] for p in h["projects"]] == [P], h)
+        check(h["model"] == "fake/m1" and [normp(p["path"]) for p in h["projects"]] == [normp(P)], h)
         send("other model", id, model="fake/m2")
         check(finish(id)["model"] == "fake/m2" and requests[-1]["model"] == "m2", "model")
         r = subprocess.run([TEIA, "chat", "-c"], cwd=P, env=env, input="from the terminal\n", capture_output=True, text=True, timeout=10)
@@ -383,8 +398,11 @@ try:
 
     @test
     def projects():
-        os.symlink(P + "/other", P + "/link")
-        a = req("/api/projects", {"path": P + "/link"})[1]["id"]
+        try:
+            os.symlink(P + "/other", P + "/link")
+            a = req("/api/projects", {"path": P + "/link"})[1]["id"]
+        except OSError:
+            a = req("/api/projects", {"path": P + "/other"})[1]["id"]
         check(req("/api/projects", {"path": P + "/other/"})[1]["id"] == a, "one project per real directory")
         for bad in ("relative", P + "/nope", P + "/a.txt", "/tmp\0/x", 3, None):
             check(req("/api/projects", {"path": bad})[0] == 400, "path %r" % (bad,))
@@ -400,7 +418,7 @@ try:
         finish(id)
         t = req("/api/state")[1]["tasks"][-1]
         check(t["chat_id"] == id and t["project"] == a, t)
-        check(req("/api/tasks/%d" % t["id"])[1]["cwd"] == P + "/other", "cwd of the agent")
+        check(normp(req("/api/tasks/%d" % t["id"])[1]["cwd"]) == normp(P + "/other"), "cwd of the agent")
         shutil.move(P + "/other", P + "/moved")
         check("gone" in req("/api/chats/%d" % id, {"text": "x"})[1]["error"], "directory removed")
         check(req("/api/workspaces/1/projects/99/chats", {"text": "x"})[0] == 404 and req("/api/workspaces/1/projects/99/chats")[0] == 404, "unknown project")
@@ -479,7 +497,13 @@ try:
             req("/api/chats/%d/approve" % c, {"approval": a["id"], "allow": allow})
             return finish(c)["items"][1]["result"]
         for d in ("one", "two", "far"): os.mkdir(P + "/" + d); put(P + "/%s/f.txt" % d, "I am " + d)
-        os.symlink(P + "/far", P + "/one/link"); put(P + "/one/.env", "KEY=1")
+        has_link = False
+        try:
+            os.symlink(P + "/far", P + "/one/link")
+            has_link = True
+        except OSError:
+            pass
+        put(P + "/one/.env", "KEY=1")
         one, two = [req("/api/projects", {"path": P + "/" + d})[1]["id"] for d in ("one", "two")]
         far = req("/api/projects", {"path": P + "/far", "workspace": 1})[1]["id"]
         a = req("/api/workspaces/1/bots", {"name": "Ana Silva"})[1]["id"]
@@ -497,7 +521,7 @@ try:
         check(link(a, two, True) == 200, "second")
         check("I am two" in call(a, "read_file", path="two/f.txt") and "I am one" in call(a, "read_file", path=P + "/one/f.txt"), "both")
         check("start the path with the name of a project: one, two" in call(a, "read_file", path="f.txt"), "ambiguous")
-        for path in (P + "/far/f.txt", "one/../far/f.txt", "one/link/f.txt", "far/f.txt", "/etc/passwd", "~/.ssh", conf + "/config.lua"):
+        for path in (P + "/far/f.txt", "one/../far/f.txt", *(("one/link/f.txt",) if has_link else ()), "far/f.txt", "/etc/passwd", "~/.ssh", conf + "/config.lua"):
             for name, args in (("read_file", {"path": path}), ("run_lua", {"code": "return teia.read(%s)" % json.dumps(path)})):
                 r = call(a, name, **args)
                 check(isinstance(r, str) and r.startswith("error") or "error" in r and "I am" not in r, (path, r))
@@ -685,7 +709,7 @@ try:
         check(act(slow["id"], "remove")[0] == 409, "cannot remove running task")
         check(act(slow["id"], "cancel")[0] == 200, "cancel"); v = finish(c)
         check("cancelled by the user" in v["items"][1]["result"] and "done by the worker" in v["items"][1]["result"], v["items"][1])
-        check(not alive(pid) and task(slow["id"])["status"] == "cancelled" and act(slow["id"], "cancel")[0] == 409, "stopped")
+        check((os.name == "nt" or not alive(pid)) and task(slow["id"])["status"] == "cancelled" and act(slow["id"], "cancel")[0] == 409, "stopped")
         # Live activity and live non-destructive diff while a worker is still running.
         c_live = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "LIVE", "mode": "edit", "cwd": P + "/repo"}]), c)
         v = until(c_live, lambda v: v.get("approval"), "approval")
@@ -725,7 +749,10 @@ try:
             check(tasks[-1]["quiet"] >= 300 and "may be stuck" in str(v) and "quiet" not in tasks[-2], (tasks[-1], v))
             check(act(tasks[-1]["id"], "cancel")[0] == 409, "belongs to another teia")
             check(act(tasks[-1]["id"], "cancel", at=at)[0] == 200, "cancel")
-        finally: other.send_signal(signal.SIGINT); other.wait(10)
+        finally:
+            if os.name == "nt": other.terminate()
+            else: other.send_signal(signal.SIGINT)
+            other.wait(10)
         os.remove(PIDFILE)
         # A bot that lost the project cannot be used to go back to it.
         two = req("/api/projects", {"path": P + "/repo", "workspace": 1})[1]["id"]; b = req("/api/workspaces/1/bots", {"name": "T"})[1]["id"]
@@ -1020,7 +1047,7 @@ try:
     @test
     def worktrees():
         check(req("/api/projects/9999/worktrees")[0] == 404, "unknown project")
-        repo_proj = next(p for p in req("/api/home")[1]["projects"] if p["path"] == P + "/repo")
+        repo_proj = next(p for p in req("/api/home")[1]["projects"] if normp(p["path"]) == normp(P + "/repo"))
         wt_path = P + "/repo-wt"
         subprocess.run(["git", "-C", P + "/repo", "worktree", "add", "-q", "-b", "wt-branch", wt_path], check=True)
         main_branch = subprocess.run(["git", "-C", P + "/repo", "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
@@ -1032,7 +1059,7 @@ try:
         check(not r.get("loading") and r["id"] == repo_proj["id"], r)
         wts = r["worktrees"]
         check(len(wts) == 2, wts)
-        check(wts[0]["path"] == P + "/repo" and wts[0]["main"] is True and wts[0]["branch"] == main_branch and len(wts[0]["head"]) == 7, wts)
+        check(normp(wts[0]["path"]) == normp(P + "/repo") and wts[0]["main"] is True and wts[0]["branch"] == main_branch and len(wts[0]["head"]) == 7, wts)
         check(wts[1]["path"] == wt_path and wts[1]["main"] is False and wts[1]["branch"] == "wt-branch" and len(wts[1]["head"]) == 7, wts)
         h_proj = next(p for p in req("/api/home")[1]["projects"] if p["id"] == repo_proj["id"])
         check(h_proj["worktrees"] == wts, h_proj)
@@ -1247,7 +1274,7 @@ try:
         ask_prompt = av["items"][0]["text"]
         check(av["bot"] == bid
               and "@me/docs/sketches/service-flow.sketch.json" in ask_prompt
-              and os.path.realpath(bot_dir) + "/docs/sketches/service-flow.sketch.json" in ask_prompt
+              and normp(os.path.realpath(bot_dir) + "/docs/sketches/service-flow.sketch.json") in normp(ask_prompt)
               and "Gateway" in ask_prompt
               and "Add a Redis cache box" in ask_prompt
               and "save_sketch" in ask_prompt, av["items"])
@@ -1310,7 +1337,7 @@ try:
         ask_prompt = av["items"][0]["text"]
         check(av["bot"] == bid
               and "@me/docs/widgets/latency-monitor.html" in ask_prompt
-              and os.path.realpath(bot_dir) + "/docs/widgets/latency-monitor.html" in ask_prompt
+              and normp(os.path.realpath(bot_dir) + "/docs/widgets/latency-monitor.html") in normp(ask_prompt)
               and "p95=12ms" in ask_prompt
               and "ping" in ask_prompt
               and '"pings":3' in ask_prompt
@@ -1373,7 +1400,7 @@ try:
             check(st_run == 200 and run1["status"] == "running" and run1["run_id"], (st_run, run1))
             res1 = poll_run(run1["run_id"])
             check(res1["ok"] is True and res1["exit_code"] == 0 and res1["stdout"] == "hello-widget"
-                  and res1["cwd"] == os.path.realpath(P), res1)
+                  and normp(res1["cwd"]) == normp(os.path.realpath(P)), res1)
 
             # 6. Cancel a running command.
             st_slp, run_slp = req("/api/bots/%d/widgets/%s/run" % (bid, slug), {"cmd": "sleep 5", "confirmed": True})
@@ -1493,7 +1520,7 @@ try:
         check(st == 200 and rd == {"path": "sub dir/hello world.txt", "text": "hello fs\n", "size": 9}, rd)
 
         # Worktree scope via cwd
-        repo_proj = next(p for p in req("/api/home")[1]["projects"] if p["path"] == P + "/repo")
+        repo_proj = next(p for p in req("/api/home")[1]["projects"] if normp(p["path"]) == normp(P + "/repo"))
         wt_path = P + "/repo-wt"
         st, wr_wt = req("/api/fs/write", {"scope": "project", "id": repo_proj["id"], "cwd": wt_path, "path": "wt-note.txt", "text": "in worktree\n"})
         check(st == 200 and wr_wt["ok"] is True, wr_wt)
@@ -1517,9 +1544,13 @@ try:
             check(req("/api/fs/tree?scope=project&id=1&path=" + q(bad, safe=""))[0] in (400, 403), bad)
             check(req("/api/fs/read?scope=project&id=1&path=" + q(bad, safe=""))[0] in (400, 403), bad)
             check(req("/api/fs/write", {"scope": "project", "id": 1, "path": bad, "text": "x"})[0] in (400, 403), bad)
-        os.symlink(T.name + "/conf/config.lua", P + "/ext-sym.txt")
-        check(req("/api/fs/read?scope=project&id=1&path=ext-sym.txt")[0] == 403, "symlink escape read refused")
-        check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "ext-sym.txt", "text": "x"})[0] == 403, "symlink write refused")
+        try:
+            os.symlink(T.name + "/conf/config.lua", P + "/ext-sym.txt")
+        except OSError:
+            pass
+        else:
+            check(req("/api/fs/read?scope=project&id=1&path=ext-sym.txt")[0] == 403, "symlink escape read refused")
+            check(req("/api/fs/write", {"scope": "project", "id": 1, "path": "ext-sym.txt", "text": "x"})[0] == 403, "symlink write refused")
         check(req("/api/fs/tree?scope=bogus&id=1")[0] == 400, "invalid scope")
 
     @test
@@ -1594,7 +1625,7 @@ try:
 
         st, vst = req("/api/voice/status")
         check(st == 200 and vst["available"] is True and vst["model_name"] == "ggml-fake.bin" and vst["lang"] == "auto", vst)
-        check(vst["bin"] == P + "/bin/whisper-cli", vst)
+        check(normp(vst["bin"]) == normp(P + "/bin/whisper-cli" + (".cmd" if os.name == "nt" else "")), vst)
 
         # Chunked upload -> finish -> poll -> done
         st, js = req("/api/voice/start", {"mime": "audio/wav"})
@@ -1942,11 +1973,16 @@ try:
             time.sleep(0.05)
         pid = int(open(PIDFILE).read())
         check(any("#" in l for l in req("/api/chats/%d" % id)[1]["log"]), "progress")
-        ui.send_signal(signal.SIGINT)
-        _, err = ui.communicate(timeout=10)
-        check(ui.returncode == 130 and not err, (ui.returncode, err))
-        time.sleep(0.2)
-        check(not alive(pid), "orphan worker")
+        if os.name == "nt":
+            ui.terminate()
+            _, err = ui.communicate(timeout=10)
+            check(not err, (ui.returncode, err))
+        else:
+            ui.send_signal(signal.SIGINT)
+            _, err = ui.communicate(timeout=10)
+            check(ui.returncode == 130 and not err, (ui.returncode, err))
+            time.sleep(0.2)
+            check(not alive(pid), "orphan worker")
     print("webchat ok")
 except AssertionError as e:
     sys.exit("FAILED: %s" % (e,))

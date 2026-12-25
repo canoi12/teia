@@ -1,6 +1,8 @@
 -- Runtime tests with fake agents (sh). Run: teia tests/run.lua
 local store = require("teia.store")
 local core = require("teia.core")
+local util = require("teia.util")
+local tmp_root = (util.is_windows and (os.getenv("TEMP") or os.getenv("TMP")) or os.getenv("TMPDIR") or "/tmp"):gsub("\\", "/"):gsub("/+$", "")
 local count = 0
 local function test(name, fn)
   local t0 = core.hrtime()
@@ -104,6 +106,7 @@ test("wait with timeout does not kill the worker", function()
   eq(w:wait().text, "end")
 end)
 
+if not util.is_windows then
 test("timeout stops the whole tree", function()
   local pidfile = os.tmpname()
   local r = sh("sleep 30 & echo $! > " .. pidfile .. "; wait", { timeout = 0.2 }):wait()
@@ -117,6 +120,7 @@ test("process that ignores SIGTERM gets SIGKILL", function()
   local r = sh("trap '' TERM; while :; do sleep 0.1; done", { timeout = 0.1 }):wait()
   eq(r.status, "timeout"); assert(r.duration < 4)
 end)
+end
 
 test("inactivity stops, activity renews", function()
   eq(sh("sleep 5", { idle_timeout = 0.2 }):wait().status, "idle_timeout")
@@ -162,7 +166,6 @@ test("environment: depth and override", function()
   eq(teia.exec({ "sh", "-c", "echo $TEIA_DEPTH$FOO" }, { env = { FOO = "x" } }).stdout, (core.depth + 1) .. "x\n")
 end)
 
-local util = require("teia.util")
 local runlua = require("teia.runlua")
 local Turn = require("teia.turn")
 local function lua(code, o)
@@ -521,7 +524,7 @@ end)
 test("changes: peek is non-destructive and since cleans up", function()
   local changes = require("teia.changes")
   local util = require("teia.util")
-  local dir = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-peek-" .. util.random_hex()
+  local dir = tmp_root .. "/teia-test-peek-" .. util.random_hex()
   assert(core.mkdir(dir))
   local function git(...)
     local argv = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t" }
@@ -601,7 +604,7 @@ test("changes: parse_worktrees and worktrees", function()
   eq(parsed[4].path, "/repo/bare.git"); eq(parsed[4].bare, true); eq(parsed[4].main, false)
   eq(parsed[5].path, "/repo/tag"); eq(parsed[5].branch, "tags/v1.0"); eq(parsed[5].main, false)
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-wt-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-wt-" .. util.random_hex()
   local repo = tmp .. "/repo"
   local wt2 = tmp .. "/wt-feat"
   assert(core.mkdir(repo))
@@ -1261,7 +1264,7 @@ test("bots: ensure_default_skills and acp_context", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
   local util = require("teia.util")
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-bots-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-bots-" .. util.random_hex()
   local proj = tmp .. "/proj"
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(proj))
@@ -1324,26 +1327,28 @@ test("bots: ensure_default_skills and acp_context", function()
     eq(ctx:find("2025-01.md", 1, true), nil)
     eq(ctx:find("SECRET_HISTORY_CONTENT", 1, true), nil)
 
-    -- Symlink protection: refuse writing default skills through a symlinked skills dir.
-    local bid2 = bots.create(ws, "LinkBot")
-    local bot2 = store.bot(bid2)
-    local outside = tmp .. "/outside"
-    assert(core.mkdir(outside))
-    assert(os.execute(("ln -s %q %q"):format(outside, bots.dir(bot2) .. "/skills")))
-    throws("is a link", bots.ensure_default_skills, bot2)
-    eq(core.stat(outside .. "/bot-memory"), nil)
+    if not util.is_windows then
+      -- Symlink protection: refuse writing default skills through a symlinked skills dir.
+      local bid2 = bots.create(ws, "LinkBot")
+      local bot2 = store.bot(bid2)
+      local outside = tmp .. "/outside"
+      assert(core.mkdir(outside))
+      assert(os.execute(("ln -s %q %q"):format(outside, bots.dir(bot2) .. "/skills")))
+      throws("is a link", bots.ensure_default_skills, bot2)
+      eq(core.stat(outside .. "/bot-memory"), nil)
 
-    -- Symlink protection: refuse writing soul.md, memory.md, or history/YYYY-MM.md through symlinks.
-    local outside_file = outside .. "/target.md"
-    util.write_file(outside_file, "KEEP_ME")
-    assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/soul.md")))
-    assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/memory.md")))
-    assert(core.mkdir(bots.dir(bot2) .. "/history"))
-    assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/history/2026-01.md")))
-    throws("is a link", bots.write, bot2, "soul", "OVERWRITE")
-    throws("is a link", bots.write, bot2, "memory", "OVERWRITE")
-    throws("is a link", bots.save_doc, bot2, "history/2026-01.md", "OVERWRITE")
-    eq(util.read_file(outside_file, 1024), "KEEP_ME")
+      -- Symlink protection: refuse writing soul.md, memory.md, or history/YYYY-MM.md through symlinks.
+      local outside_file = outside .. "/target.md"
+      util.write_file(outside_file, "KEEP_ME")
+      assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/soul.md")))
+      assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/memory.md")))
+      assert(core.mkdir(bots.dir(bot2) .. "/history"))
+      assert(os.execute(("ln -s %q %q"):format(outside_file, bots.dir(bot2) .. "/history/2026-01.md")))
+      throws("is a link", bots.write, bot2, "soul", "OVERWRITE")
+      throws("is a link", bots.write, bot2, "memory", "OVERWRITE")
+      throws("is a link", bots.save_doc, bot2, "history/2026-01.md", "OVERWRITE")
+      eq(util.read_file(outside_file, 1024), "KEEP_ME")
+    end
   end, debug.traceback)
 
   config.dir = orig_dir
@@ -1378,7 +1383,7 @@ test("bots: roots, files.resolve, prompt and acp_context include linked worktree
   local config = require("teia.config")
   local files = require("teia.files")
   local util = require("teia.util")
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-bot-wt-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-bot-wt-" .. util.random_hex()
   local repo, wt2, outside = tmp .. "/repo", tmp .. "/wt-side", tmp .. "/outside"
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(repo))
@@ -1467,7 +1472,7 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
   eq(bots.plan_title("## Not H1\nBody text", "my-release-plan"), "my release plan")
   eq(bots.plan_title("# " .. string.rep("x", 150), "fallback"), string.rep("x", 120) .. "...")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-plans-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-plans-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(tmp .. "/outside"))
   local orig_dir = config.dir
@@ -1516,7 +1521,9 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
     -- Hidden and symlinked plans are ignored by bots.plans and refused by read/save/remove.
     util.write_file(bdir .. "/docs/plans/.hidden.md", "# Hidden\n")
     util.write_file(tmp .. "/outside/leak.md", "# Leak\nSECRET_OUTSIDE\n")
-    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.md", bdir .. "/docs/plans/sym-plan.md")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.md", bdir .. "/docs/plans/sym-plan.md")))
+    end
 
     local list = bots.plans(bot)
     eq(#list, 2)
@@ -1525,10 +1532,12 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
     assert(type(list[1].size) == "number" and list[1].size > 0)
     assert(type(list[1].mtime) == "number")
 
-    throws("is a link", bots.read_plan, bot, "sym-plan")
-    throws("is a link", bots.save_plan, bot, "sym-plan", "# Overwrite")
-    throws("is a link", bots.remove_plan, bot, "sym-plan")
-    assert(util.read_file(tmp .. "/outside/leak.md", 1024):find("SECRET_OUTSIDE", 1, true))
+    if not util.is_windows then
+      throws("is a link", bots.read_plan, bot, "sym-plan")
+      throws("is a link", bots.save_plan, bot, "sym-plan", "# Overwrite")
+      throws("is a link", bots.remove_plan, bot, "sym-plan")
+      assert(util.read_file(tmp .. "/outside/leak.md", 1024):find("SECRET_OUTSIDE", 1, true))
+    end
 
     -- Security invariant: plans never leak into bots.prompt or bots.acp_context.
     local prompt = bots.prompt(bot)
@@ -1546,13 +1555,15 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
     throws("no such file", bots.remove_plan, bot, "auth-refactor-2")
 
     -- Symlinked docs/plans directory is refused.
-    local bid2 = bots.create(ws, "LinkPlanBot")
-    local bot2 = store.bot(bid2)
-    assert(core.mkdir(bots.dir(bot2) .. "/docs"))
-    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/plans")))
-    throws("is a link", bots.save_plan, bot2, "bad", "# Bad")
-    throws("is a link", bots.read_plan, bot2, "leak")
-    eq(core.stat(tmp .. "/outside/bad.md"), nil)
+    if not util.is_windows then
+      local bid2 = bots.create(ws, "LinkPlanBot")
+      local bot2 = store.bot(bid2)
+      assert(core.mkdir(bots.dir(bot2) .. "/docs"))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/plans")))
+      throws("is a link", bots.save_plan, bot2, "bad", "# Bad")
+      throws("is a link", bots.read_plan, bot2, "leak")
+      eq(core.stat(tmp .. "/outside/bad.md"), nil)
+    end
   end, debug.traceback)
 
   config.dir = orig_dir
@@ -1566,7 +1577,7 @@ test("bots: save_plan tool registration, execution, and prompt isolation", funct
   local tools = require("teia.tools")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-save-plan-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-save-plan-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   local orig_dir = config.dir
   config.dir = function() return tmp .. "/conf" end
@@ -1688,7 +1699,7 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
   local config = require("teia.config")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-sketches-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-sketches-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(tmp .. "/outside"))
   local orig_dir = config.dir
@@ -1756,7 +1767,9 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
 
     util.write_file(bdir .. "/docs/sketches/.hidden.sketch.json", '{"title":"Hidden","elements":[]}')
     util.write_file(tmp .. "/outside/leak.sketch.json", '{"title":"SECRET_OUTSIDE_SKETCH","elements":[]}')
-    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.sketch.json", bdir .. "/docs/sketches/sym-sketch.sketch.json")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.sketch.json", bdir .. "/docs/sketches/sym-sketch.sketch.json")))
+    end
 
     local list = bot_assets.sketches(bot)
     eq(#list, 2)
@@ -1765,10 +1778,12 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
     eq(list[2].slug, "auth-flow-2")
     eq(list[2].count, 1)
 
-    throws("is a link", bot_assets.read_sketch, bot, "sym-sketch")
-    throws("is a link", bot_assets.save_sketch, bot, "sym-sketch", { title = "X", elements = {} })
-    throws("is a link", bot_assets.remove_sketch, bot, "sym-sketch")
-    assert(util.read_file(tmp .. "/outside/leak.sketch.json", 1024):find("SECRET_OUTSIDE_SKETCH", 1, true))
+    if not util.is_windows then
+      throws("is a link", bot_assets.read_sketch, bot, "sym-sketch")
+      throws("is a link", bot_assets.save_sketch, bot, "sym-sketch", { title = "X", elements = {} })
+      throws("is a link", bot_assets.remove_sketch, bot, "sym-sketch")
+      assert(util.read_file(tmp .. "/outside/leak.sketch.json", 1024):find("SECRET_OUTSIDE_SKETCH", 1, true))
+    end
 
     -- Security invariant: docs/sketches/ never leaks into bots.prompt or bots.acp_context.
     local prompt = bots.prompt(bot)
@@ -1785,13 +1800,15 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
     eq(#bot_assets.sketches(bot), 1)
     throws("no such file", bot_assets.remove_sketch, bot, "auth-flow-2")
 
-    local bid2 = bots.create(ws, "LinkSketchBot")
-    local bot2 = store.bot(bid2)
-    assert(core.mkdir(bots.dir(bot2) .. "/docs"))
-    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/sketches")))
-    throws("is a link", bot_assets.save_sketch, bot2, "bad", { title = "Bad", elements = {} })
-    throws("is a link", bot_assets.read_sketch, bot2, "leak")
-    eq(core.stat(tmp .. "/outside/bad.sketch.json"), nil)
+    if not util.is_windows then
+      local bid2 = bots.create(ws, "LinkSketchBot")
+      local bot2 = store.bot(bid2)
+      assert(core.mkdir(bots.dir(bot2) .. "/docs"))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/sketches")))
+      throws("is a link", bot_assets.save_sketch, bot2, "bad", { title = "Bad", elements = {} })
+      throws("is a link", bot_assets.read_sketch, bot2, "leak")
+      eq(core.stat(tmp .. "/outside/bad.sketch.json"), nil)
+    end
   end, debug.traceback)
 
   config.dir = orig_dir
@@ -1806,7 +1823,7 @@ test("bots: save_sketch tool registration, execution, and prompt isolation", fun
   local tools = require("teia.tools")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-save-sketch-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-save-sketch-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   local orig_dir = config.dir
   config.dir = function() return tmp .. "/conf" end
@@ -1880,7 +1897,7 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
   local config = require("teia.config")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-widgets-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-widgets-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(tmp .. "/outside"))
   local orig_dir = config.dir
@@ -1930,17 +1947,21 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
 
     util.write_file(bdir .. "/docs/widgets/.hidden.html", "<title>Hidden</title>")
     util.write_file(tmp .. "/outside/leak.html", "<title>SECRET_OUTSIDE_WIDGET</title>")
-    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.html", bdir .. "/docs/widgets/sym-widget.html")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.html", bdir .. "/docs/widgets/sym-widget.html")))
+    end
 
     local list = bot_assets.widgets(bot)
     eq(#list, 2)
     eq(list[1].slug, "metrics-board")
     eq(list[2].slug, "metrics-board-2")
 
-    throws("is a link", bot_assets.read_widget, bot, "sym-widget")
-    throws("is a link", bot_assets.save_widget, bot, "sym-widget", "<h1>X</h1>")
-    throws("is a link", bot_assets.remove_widget, bot, "sym-widget")
-    assert(util.read_file(tmp .. "/outside/leak.html", 1024):find("SECRET_OUTSIDE_WIDGET", 1, true))
+    if not util.is_windows then
+      throws("is a link", bot_assets.read_widget, bot, "sym-widget")
+      throws("is a link", bot_assets.save_widget, bot, "sym-widget", "<h1>X</h1>")
+      throws("is a link", bot_assets.remove_widget, bot, "sym-widget")
+      assert(util.read_file(tmp .. "/outside/leak.html", 1024):find("SECRET_OUTSIDE_WIDGET", 1, true))
+    end
 
     -- Security invariant: docs/widgets/ never leaks into bots.prompt or bots.acp_context.
     local prompt = bots.prompt(bot)
@@ -1957,13 +1978,15 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
     eq(#bot_assets.widgets(bot), 1)
     throws("no such file", bot_assets.remove_widget, bot, "metrics-board-2")
 
-    local bid2 = bots.create(ws, "LinkWidgetBot")
-    local bot2 = store.bot(bid2)
-    assert(core.mkdir(bots.dir(bot2) .. "/docs"))
-    assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/widgets")))
-    throws("is a link", bot_assets.save_widget, bot2, "bad", "<h1>Bad</h1>")
-    throws("is a link", bot_assets.read_widget, bot2, "leak")
-    eq(core.stat(tmp .. "/outside/bad.html"), nil)
+    if not util.is_windows then
+      local bid2 = bots.create(ws, "LinkWidgetBot")
+      local bot2 = store.bot(bid2)
+      assert(core.mkdir(bots.dir(bot2) .. "/docs"))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside", bots.dir(bot2) .. "/docs/widgets")))
+      throws("is a link", bot_assets.save_widget, bot2, "bad", "<h1>Bad</h1>")
+      throws("is a link", bot_assets.read_widget, bot2, "leak")
+      eq(core.stat(tmp .. "/outside/bad.html"), nil)
+    end
   end, debug.traceback)
 
   config.dir = orig_dir
@@ -1978,7 +2001,7 @@ test("bots: save_widget tool registration, execution, and prompt isolation", fun
   local tools = require("teia.tools")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-save-widget-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-save-widget-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
   local orig_dir = config.dir
   config.dir = function() return tmp .. "/conf" end
@@ -2069,7 +2092,7 @@ test("tools_code: edit_file, write_file, run_command", function()
   local util = require("teia.util")
   require("teia.tools_code")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-code-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-code-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local outside = tmp .. "/outside"
   assert(core.mkdir(proj))
@@ -2126,13 +2149,15 @@ test("tools_code: edit_file, write_file, run_command", function()
     assert(last_q:find("Overwrite ", 1, true) and last_q:find("-two\n+TWO", 1, true), last_q)
     eq(util.read_file(proj .. "/sub/a.txt", 1024), "one\nTWO\n")
 
-    assert(os.execute(("ln -s %q %q"):format(proj .. "/sub/a.txt", proj .. "/sym.txt")))
-    assert(os.execute(("ln -s %q %q"):format(proj .. "/missing.txt", proj .. "/dangling.txt")))
-    assert(os.execute(("ln -s %q %q"):format(proj .. "/sub", proj .. "/symdir")))
-    for _, bad in ipairs({ "sym.txt", "dangling.txt", "symdir/c.txt" }) do
-      res, call_ok = tools.call("write_file", core.json_encode({ path = bad, content = "x" }), ctx)
-      eq(call_ok, false)
-      assert(res:find("symlink", 1, true), bad .. ": " .. res)
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(proj .. "/sub/a.txt", proj .. "/sym.txt")))
+      assert(os.execute(("ln -s %q %q"):format(proj .. "/missing.txt", proj .. "/dangling.txt")))
+      assert(os.execute(("ln -s %q %q"):format(proj .. "/sub", proj .. "/symdir")))
+      for _, bad in ipairs({ "sym.txt", "dangling.txt", "symdir/c.txt" }) do
+        res, call_ok = tools.call("write_file", core.json_encode({ path = bad, content = "x" }), ctx)
+        eq(call_ok, false)
+        assert(res:find("symlink", 1, true), bad .. ": " .. res)
+      end
     end
 
     res, call_ok = tools.call("write_file", core.json_encode({ path = "@me/note.md", content = "x" }), bot_ctx)
@@ -2222,7 +2247,7 @@ test("files_api: tree, read, write, scopes and confinement", function()
   local files_api = require("teia.web.files_api")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-fapi-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-fapi-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local wt = tmp .. "/proj-wt"
   local outside = tmp .. "/outside"
@@ -2261,10 +2286,12 @@ test("files_api: tree, read, write, scopes and confinement", function()
     util.write_file(proj .. "/bin.dat", "abc\0def")
     util.write_file(proj .. "/big.txt", ("x"):rep(256 * 1024 + 1))
     util.write_file(outside .. "/secret.txt", "top-secret\n")
-    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.txt", proj .. "/esc-file")))
-    assert(os.execute(("ln -s %q %q"):format(outside, proj .. "/esc-dir")))
-    assert(os.execute(("ln -s %q %q"):format(proj .. "/A.txt", proj .. "/in-link.txt")))
-    assert(os.execute(("ln -s %q %q"):format(proj .. "/missing.txt", proj .. "/dangling.txt")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.txt", proj .. "/esc-file")))
+      assert(os.execute(("ln -s %q %q"):format(outside, proj .. "/esc-dir")))
+      assert(os.execute(("ln -s %q %q"):format(proj .. "/A.txt", proj .. "/in-link.txt")))
+      assert(os.execute(("ln -s %q %q"):format(proj .. "/missing.txt", proj .. "/dangling.txt")))
+    end
 
     local pid = store.add_project(assert(core.realpath(proj)))
     local ws = store.workspaces()[1].id
@@ -2276,8 +2303,9 @@ test("files_api: tree, read, write, scopes and confinement", function()
     eq(tr.path, "")
     local names = {}
     for i, e in ipairs(tr.entries) do names[i] = e.type .. ":" .. e.name end
-    eq(table.concat(names, ","),
-      "dir:.agents,dir:adir,dir:Bdir,file:.env.example,file:.gitignore,file:A.txt,file:b.txt,file:big.txt,file:bin.dat,file:in-link.txt")
+    local expected_names = "dir:.agents,dir:adir,dir:Bdir,file:.env.example,file:.gitignore,file:A.txt,file:b.txt,file:big.txt,file:bin.dat"
+    if not util.is_windows then expected_names = expected_names .. ",file:in-link.txt" end
+    eq(table.concat(names, ","), expected_names)
     eq(tr.entries[1].path, ".agents")
     eq(tr.entries[1].size, nil)
     eq(tr.entries[6].size, 2)
@@ -2312,15 +2340,17 @@ test("files_api: tree, read, write, scopes and confinement", function()
       refuses(400, "", files_api.read, "project", pid, nil, bad)
       refuses(400, "", files_api.write, "project", pid, nil, bad, "x")
     end
-    refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-file")
-    refuses(403, "escapes root", files_api.tree, "project", pid, nil, "esc-dir")
-    refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-dir/secret.txt")
-    refuses(403, "symlink", files_api.write, "project", pid, nil, "in-link.txt", "x")
-    refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-file", "x")
-    refuses(403, "symlink", files_api.write, "project", pid, nil, "dangling.txt", "x")
-    refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-dir/pwn.txt", "x")
-    assert(os.execute(("ln -s %q %q"):format(proj .. "/adir", proj .. "/in-dir")))
-    refuses(403, "symlink", files_api.write, "project", pid, nil, "in-dir/pwn.txt", "x")
+    if not util.is_windows then
+      refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-file")
+      refuses(403, "escapes root", files_api.tree, "project", pid, nil, "esc-dir")
+      refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-dir/secret.txt")
+      refuses(403, "symlink", files_api.write, "project", pid, nil, "in-link.txt", "x")
+      refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-file", "x")
+      refuses(403, "symlink", files_api.write, "project", pid, nil, "dangling.txt", "x")
+      refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-dir/pwn.txt", "x")
+      assert(os.execute(("ln -s %q %q"):format(proj .. "/adir", proj .. "/in-dir")))
+      refuses(403, "symlink", files_api.write, "project", pid, nil, "in-dir/pwn.txt", "x")
+    end
 
     -- Worktree cwd validation
     assert(os.execute(("git -C %q init -q && git -C %q config user.email t@t && git -C %q config user.name t && git -C %q add .gitignore && git -C %q commit -q -m init"):format(proj, proj, proj, proj, proj)))
@@ -2365,7 +2395,7 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
   require("teia.tools_fs")
   require("teia.tools_code")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-skills-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-skills-" .. util.random_hex()
   local conf = tmp .. "/conf"
   local proj = tmp .. "/proj"
   local outside = tmp .. "/outside"
@@ -2456,9 +2486,11 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     -- 4. Security: traversal, absolute paths, NUL, and symlinks escaping skills/
     util.write_file(conf .. "/config.lua", "return {}\n")
     util.write_file(outside .. "/secret.md", "TOP_SECRET\n")
-    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.md", conf .. "/skills/escape.md")))
-    assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/skills/escape-dir")))
-    assert(os.execute(("ln -s %q %q"):format(outside .. "/missing.md", conf .. "/skills/dangling.md")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.md", conf .. "/skills/escape.md")))
+      assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/skills/escape-dir")))
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/missing.md", conf .. "/skills/dangling.md")))
+    end
 
     for _, bad in ipairs({
       "@skills/../config.lua",
@@ -2527,14 +2559,16 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     eq(pcall(skills.remove, "missing.md"), false, "remove missing fails")
 
     -- Symlinked skills/ directory must be refused
-    assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/skills-sym")))
-    local sym_conf = tmp .. "/symconf"
-    assert(core.mkdir(sym_conf))
-    assert(os.execute(("ln -s %q %q"):format(outside, sym_conf .. "/skills")))
-    config.dir = function() return sym_conf end
-    eq(pcall(skills.save, "x.md", "x"), false, "save refuses symlinked skills dir")
-    eq(pcall(skills.remove, "x.md"), false, "remove refuses symlinked skills dir")
-    config.dir = function() return conf end
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/skills-sym")))
+      local sym_conf = tmp .. "/symconf"
+      assert(core.mkdir(sym_conf))
+      assert(os.execute(("ln -s %q %q"):format(outside, sym_conf .. "/skills")))
+      config.dir = function() return sym_conf end
+      eq(pcall(skills.save, "x.md", "x"), false, "save refuses symlinked skills dir")
+      eq(pcall(skills.remove, "x.md"), false, "remove refuses symlinked skills dir")
+      config.dir = function() return conf end
+    end
   end, debug.traceback)
 
   config.dir = orig_dir
@@ -2548,7 +2582,7 @@ test("tools_user: list_ui, read_source, remove, and symlink security", function(
   local tools_user = require("teia.tools_user")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-tools-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-tools-" .. util.random_hex()
   local conf = tmp .. "/conf"
   local outside = tmp .. "/outside"
   assert(core.mkdir(conf .. "/tools/my_tool"))
@@ -2592,10 +2626,15 @@ test("tools_user: list_ui, read_source, remove, and symlink security", function(
 
     -- Security: traversal, missing, symlinks
     util.write_file(outside .. "/secret.lua", "return 'secret'\n")
-    assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/tools/sym_tool")))
-    assert(core.mkdir(conf .. "/tools/bad_file_tool"))
-    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.lua", conf .. "/tools/bad_file_tool/run.lua")))
-    for _, bad in ipairs({ "../x", "a/b", ".git", "missing", "sym_tool", "bad_file_tool" }) do
+    local bad_tools = { "../x", "a/b", ".git", "missing" }
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(outside, conf .. "/tools/sym_tool")))
+      assert(core.mkdir(conf .. "/tools/bad_file_tool"))
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.lua", conf .. "/tools/bad_file_tool/run.lua")))
+      bad_tools[#bad_tools + 1] = "sym_tool"
+      bad_tools[#bad_tools + 1] = "bad_file_tool"
+    end
+    for _, bad in ipairs(bad_tools) do
       eq(pcall(tools_user.read_source, bad), false, "read_source refuses: " .. bad)
       eq(pcall(tools_user.remove, bad), false, "remove refuses: " .. bad)
     end
@@ -2727,7 +2766,7 @@ test("outline_file tool: valid file, binary, @skills, and outside-project refusa
   local util = require("teia.util")
   require("teia.tools_fs")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-outline-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-outline-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local outside = tmp .. "/outside"
   assert(core.mkdir(tmp))
@@ -2829,7 +2868,7 @@ test("search.search_roots: ranking, chunking, filters, symlinks, and cache", fun
   local util = require("teia.util")
   search.clear_cache()
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-search-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-search-" .. util.random_hex()
   local root1, root2, outside = tmp .. "/r1", tmp .. "/r2", tmp .. "/outside"
   assert(core.mkdir(root1 .. "/src"))
   assert(core.mkdir(root1 .. "/.git"))
@@ -2874,8 +2913,10 @@ test("search.search_roots: ranking, chunking, filters, symlinks, and cache", fun
     util.write_file(root1 .. "/bin.dat", "oauth\0binary\0payload")
     util.write_file(root1 .. "/huge.txt", ("oauth token\n"):rep(30000))
     util.write_file(outside .. "/secret.lua", "oauth token outside leak\n")
-    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.lua", root1 .. "/leak.lua")))
-    assert(os.execute(("ln -s %q %q"):format(outside, root1 .. "/leak_dir")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.lua", root1 .. "/leak.lua")))
+      assert(os.execute(("ln -s %q %q"):format(outside, root1 .. "/leak_dir")))
+    end
 
     -- Second root for multi-root prefixing and OR fallback
     util.write_file(root2 .. "/notes.md", "# Session\nFallback hit for session only.\n")
@@ -2949,7 +2990,7 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
   require("teia.tools_search")
   search.clear_cache()
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-search-tool-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-search-tool-" .. util.random_hex()
   local proj, outside = tmp .. "/proj", tmp .. "/outside"
   assert(core.mkdir(tmp .. "/conf"))
   assert(core.mkdir(proj))
@@ -2990,7 +3031,9 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
     util.write_file(bdir .. "/history/2026-01.md", "## Archived\nHistorical calibrate_flux incident.\n")
     util.write_file(bdir .. "/skills/custom/SKILL.md", "# Calibration\nSteps for calibrate_flux.\n")
     -- Symlink escaping bots.dir(bot) must be refused/skipped
-    assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.md", bdir .. "/docs/escape.md")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.md", bdir .. "/docs/escape.md")))
+    end
 
     local real_proj = assert(core.realpath(proj))
     local pid = store.add_project(real_proj)
@@ -3048,7 +3091,7 @@ test("voice: base64_decode and pick_model priority", function()
   end
   throws("invalid base64", voice.base64_decode, 123)
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-voice-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-voice-" .. util.random_hex()
   local d1, d2 = tmp .. "/d1", tmp .. "/d2"
   assert(core.mkdir(tmp))
   assert(core.mkdir(d1))
@@ -3092,7 +3135,7 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
   local voice = require("teia.web.voice")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-prefs-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-prefs-" .. util.random_hex()
   local conf = tmp .. "/conf"
   local mdir = tmp .. "/models"
   local mdir2 = tmp .. "/models2"
@@ -3166,7 +3209,9 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
     util.write_file(mdir .. "/ggml-tiny.bin", "t")
     util.write_file(mdir .. "/ggml-small-q5_1.bin", "sq5")
     util.write_file(mdir2 .. "/ggml-base.bin", "b")
-    assert(os.execute(("ln -s %q %q"):format(mdir .. "/ggml-tiny.bin", mdir2 .. "/ggml-tiny.bin")))
+    if not util.is_windows then
+      assert(os.execute(("ln -s %q %q"):format(mdir .. "/ggml-tiny.bin", mdir2 .. "/ggml-tiny.bin")))
+    end
 
     prefs.save({ voice = { models_dir = mdir2 } })
     local models = voice.list_models(mdir)
@@ -3300,7 +3345,7 @@ end)
 test("config.dir falls back to legacy ~/.config/mico when ~/.config/teia is absent", function()
   local config = require("teia.config")
   local util = require("teia.util")
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-cfgdir-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-cfgdir-" .. util.random_hex()
   local home = tmp .. "/home"
   local dotcfg = home .. "/.config"
   assert(core.mkdir(dotcfg))
@@ -3343,7 +3388,7 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
   local tools = require("teia.tools")
   local util = require("teia.util")
 
-  local tmp = (os.getenv("TMPDIR") or "/tmp") .. "/teia-test-mcp-" .. util.random_hex()
+  local tmp = tmp_root .. "/teia-test-mcp-" .. util.random_hex()
   local proj = tmp .. "/proj"
   local cfg = tmp .. "/cfg"
   assert(core.mkdir(proj))

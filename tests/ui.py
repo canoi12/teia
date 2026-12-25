@@ -8,7 +8,7 @@ env = dict(os.environ, TEIA_DB=os.path.join(tmp.name, "ui.db"), TEIA_CONFIG_DIR=
 
 SEED = r'''
 teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt } } end })
-teia.spawn("sh", { prompt = "printf 'ok \255\n'; # </script><img src=x>" }):wait()
+teia.spawn("sh", { prompt = "printf 'ok \\377\n'; # </script><img src=x>" }):wait()
 '''
 subprocess.run([TEIA, "-e", SEED], env=env, check=True, capture_output=True)
 
@@ -127,10 +127,15 @@ try:
     # Ctrl-C with a client connected.
     held = socket.create_connection(("127.0.0.1", port))
     time.sleep(0.2)
-    ui.send_signal(signal.SIGINT)
-    _, err = ui.communicate(timeout=10)
-    check(ui.returncode == 130, "exit code %s on Ctrl-C: %s" % (ui.returncode, err))
-    check(not err, "stderr: " + err)
+    if os.name == "nt":
+        ui.terminate()
+        _, err = ui.communicate(timeout=10)
+        check(not err, "stderr: " + err)
+    else:
+        ui.send_signal(signal.SIGINT)
+        _, err = ui.communicate(timeout=10)
+        check(ui.returncode == 130, "exit code %s on Ctrl-C: %s" % (ui.returncode, err))
+        check(not err, "stderr: " + err)
     held.close()
     print("ui ok")
 finally:
