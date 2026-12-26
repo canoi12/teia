@@ -20,7 +20,7 @@ another item and creates a new one. `enabled = false` hides the item.
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
-`ollama`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, and `cline` are built in; just set
+`ollama`, `lmstudio`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, and `cline` are built in; just set
 the key's environment variable (`teia providers` shows its name).
 
 ```lua
