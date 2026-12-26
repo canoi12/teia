@@ -166,6 +166,18 @@ return function(deps)
         store.set_chat_ext_session(id, sid)
         fresh_session = true
       end
+      -- On every turn, as the level may differ from the last one; before the model, so that the
+      -- user's choice wins over one the mode brings.
+      local mode_id = worker.mode_id(prof, t.approval_mode)
+      if mode_id then
+        local ok_mode, moerr = client:set_mode(sid, mode_id)
+        local offered = client.session_modes[sid]
+        if ok_mode then
+          client.session_models[sid] = nil
+        elseif offered and #offered.ids > 0 then
+          ui.notify(("! agent mode %s not applied: %s"):format(mode_id, util.oneline(tostring(moerr), 300)))
+        end
+      end
       if chosen_model and client.session_models[sid] ~= chosen_model then
         local ok_m, merr = client:set_model(sid, chosen_model)
         if ok_m then

@@ -194,6 +194,7 @@ function M.connect(argv, opts)
     next_id = 0,
     pending = {},
     handlers = {},
+    session_modes = {}, -- session id -> { ids, current }, as reported when it was opened
     dead = false,
     initialized = false,
     capabilities = nil,
@@ -293,6 +294,39 @@ function Client:initialize()
   return res, nil
 end
 
+-- The modes of its own that an agent advertises in a session/new or session/load result: `modes`,
+-- or else the config option "mode". Returns their ids, empty if it has neither, and the current one.
+function M.native_modes(res)
+  local ids, current = {}, nil
+  if type(res) ~= "table" then return ids, current end
+  local function collect(list, key)
+    if type(list) ~= "table" then return end
+    for _, m in ipairs(list) do
+      if type(m) == "table" and type(m[key]) == "string" and m[key] ~= "" then ids[#ids + 1] = m[key] end
+    end
+  end
+  if type(res.modes) == "table" then
+    collect(res.modes.availableModes, "id")
+    current = res.modes.currentModeId
+  end
+  if #ids == 0 and type(res.configOptions) == "table" then
+    for _, o in ipairs(res.configOptions) do
+      if type(o) == "table" and o.id == "mode" then
+        collect(o.options, "value")
+        current = o.currentValue
+        break
+      end
+    end
+  end
+  if #ids == 0 or type(current) ~= "string" then current = nil end
+  return ids, current
+end
+
+local function keep_modes(client, session_id, res)
+  local ids, current = M.native_modes(res)
+  client.session_modes[session_id] = { ids = ids, current = current }
+end
+
 function Client:new_session(cwd, mcp_servers)
   local res, err = self:request("session/new", {
     cwd = cwd or self.cwd or core.cwd(),
@@ -302,15 +336,18 @@ function Client:new_session(cwd, mcp_servers)
   if type(res) ~= "table" or type(res.sessionId) ~= "string" or res.sessionId == "" then
     return nil, "ACP session/new returned no sessionId"
   end
+  keep_modes(self, res.sessionId, res)
   return res.sessionId, res
 end
 
 function Client:load_session(session_id, cwd, mcp_servers)
-  return self:request("session/load", {
+  local res, err = self:request("session/load", {
     sessionId = session_id,
     cwd = cwd or self.cwd or core.cwd(),
     mcpServers = type(mcp_servers) == "table" and core.json_array(mcp_servers) or core.json_array(),
   })
+  if res then keep_modes(self, session_id, res) end
+  return res, err
 end
 
 -- The model a `configOptions` array (or a `config_option_update` update) reports: the entry
@@ -348,6 +385,14 @@ function Client:set_model(session_id, model_id)
 end
 
 function Client:set_mode(session_id, mode_id)
+  local known = self.session_modes[session_id]
+  if known and #known.ids > 0 then
+    local offered = false
+    for _, id in ipairs(known.ids) do offered = offered or id == mode_id end
+    if not offered then
+      return nil, ("the agent does not offer mode %s (it offers: %s)"):format(tostring(mode_id), table.concat(known.ids, ", "))
+    end
+  end
   return set_or_config(self, "session/set_mode", { sessionId = session_id, modeId = mode_id }, "mode", mode_id)
 end
 

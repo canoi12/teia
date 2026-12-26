@@ -37,6 +37,27 @@ end
 
 function M.profile(name) return profiles[name] end
 
+-- The keys of a profile's `modes` that answer for an approval level of the page or a mode of spawn,
+-- best first. "read" has no other: an agent that names no read-only mode is not given one.
+local MODE_KEYS = {
+  ask = { "ask", "read" },
+  edits = { "edits", "edit" },
+  commands = { "commands", "edit" },
+  full = { "full", "edit" },
+  read = { "read" },
+  edit = { "edit", "edits" },
+}
+
+-- The agent's own ACP mode id for level, or nil if its profile names none.
+function M.mode_id(profile, level)
+  local modes = profile and profile.modes
+  if type(modes) ~= "table" then return nil end
+  for _, key in ipairs(MODE_KEYS[level] or {}) do
+    if type(modes[key]) == "string" then return modes[key] end
+  end
+  return nil
+end
+
 -- Seconds, or false for no forced end; nil leaves the ACP client's default.
 local function valid_grace(v)
   return v == nil or v == false or (type(v) == "number" and v >= 0)
@@ -438,7 +459,7 @@ local function launch_acp(w)
     -- Applied on every run, since a resumed session keeps the mode it was left in; before the
     -- model, so that an explicit model wins over one the mode brings. An agent that refuses still
     -- runs, with READ_ONLY_KINDS answering whatever it asks permission for.
-    local mode_id = type(w.profile.modes) == "table" and w.profile.modes[opts.mode]
+    local mode_id = M.mode_id(w.profile, opts.mode)
     if mode_id then
       if w.turn.cancelled then return nil, "cancelled" end
       local ok_mode, moerr = client:set_mode(sid, mode_id)

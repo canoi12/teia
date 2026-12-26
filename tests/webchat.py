@@ -35,6 +35,21 @@ sessions = {}
 next_sid = 0
 next_srv_id = 0
 
+# argv[1], if any, says which modes the agent advertises. The reply then names the mode in force and
+# the requests to set the mode or the model that arrived since the previous prompt.
+kind = sys.argv[1] if len(sys.argv) > 1 else ""
+calls = []
+
+def opened(sid):
+    res = {"sessionId": sid}
+    if kind == "option":  # like opencode: only the config option, and no session/set_mode
+        res["configOptions"] = [{"id": "mode", "currentValue": "build",
+                                 "options": [{"value": "build"}, {"value": "plan"}]}]
+    elif kind:
+        ids = ["default", "plan"] if kind == "narrow" else ["default", "accept-edits", "auto", "plan"]
+        res["modes"] = {"currentModeId": "default", "availableModes": [{"id": i} for i in ids]}
+    return res
+
 def send(obj):
     with out_lock:
         sys.stdout.write(json.dumps(obj) + "\\n")
@@ -77,15 +92,24 @@ while True:
         next_sid += 1
         sid = "acp-s%d" % next_sid
         sessions[sid] = {"model": None}
-        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
+        send({"jsonrpc": "2.0", "id": rid, "result": opened(sid)})
     elif method == "session/load":
         sid = params.get("sessionId")
         sessions.setdefault(sid, {"model": None})
-        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
+        send({"jsonrpc": "2.0", "id": rid, "result": opened(sid)})
     elif method == "session/set_model":
         sid = params.get("sessionId")
         sessions.setdefault(sid, {"model": None})["model"] = params.get("modelId")
+        calls.append("model")
         send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif method == "session/set_mode" and kind and kind != "option":
+        sessions[params["sessionId"]]["mode"] = params.get("modeId")
+        calls.append("set_mode")
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif method == "session/set_config_option" and kind == "option":
+        sessions[params["sessionId"]][params.get("configId")] = params.get("value")
+        calls.append("config:" + params.get("configId"))
+        send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
     elif method == "session/prompt":
         sid = params.get("sessionId")
         prompt = params.get("prompt") or []
@@ -247,6 +271,9 @@ while True:
         }})
         model_name = sessions.get(sid, {}).get("model")
         reply = "acp(%s,%s): %s%s" % (sid, model_name, text, perm_note)
+        if kind:
+            reply = "mode=%s calls=%s" % (sessions[sid].get("mode"), ",".join(calls))
+            calls.clear()
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": sid,
             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}},
@@ -847,7 +874,11 @@ put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false 
 for name, limits in (("watch", "quiet = 0.4, idle_timeout = 0.8"), ("watch-noend", "quiet = 0.2, idle_timeout = false"),
                      ("watch-noquiet", "quiet = false, idle_timeout = 0.5")):
     put(conf + "/agents/%s.lua" % name, 'return { base = "opencode", cancel_grace = 0.2, %s }' % limits)
-put(conf + "/agents/claude-mute.lua", 'return { base = "claude", approvals = false }')
+# Agents that advertise modes of their own, with the mappings of the built-ins they come from.
+for name, base, offer in (("modes-option", "opencode", "option"), ("modes-list", "agy", "list"),
+                          ("modes-narrow", "agy", "narrow")):
+    put(conf + "/agents/%s.lua" % name, 'return { base = "%s", acp = { "%s", "acp", "%s" } }' % (base, base, offer))
+put(conf + "/agents/claude-mute.lua",'return { base = "claude", approvals = false }')
 put(conf + "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }')
 put(conf + "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }')
 put(conf + "/agents/claude-old.lua", '''return { base = "claude", command = function(o)
@@ -1642,6 +1673,50 @@ try:
         v = finish(id)
         check(v["items"][-1]["text"] == "acp(%s,anthropic/claude-test): after the switch" % v["ext_session_id"], v["items"])
         check(v["model"] == "anthropic/claude-test", v["model"])
+
+    def mode_log(v):
+        return [l for l in v.get("log", []) if "agent mode" in l]
+
+    def turn_mode(engine, id=None, **kw):
+        id = send("who", id, engine=engine, **kw)
+        v = finish(id)
+        check(v.get("error") is None, v)
+        return id, v["items"][-1]["text"], mode_log(v)
+
+    @test
+    def acp_approval_level_sets_the_agents_mode():
+        # One request per turn, in force when the prompt arrives.
+        for engine, how, ask, edits, commands in (("modes-option", "config:mode", "plan", "build", "build"),
+                                                  ("modes-list", "set_mode", "default", "accept-edits", "auto")):
+            id = None
+            for level, mode in (("edits", edits), ("ask", ask), ("commands", commands), ("full", commands),
+                                ("", ask), (None, ask)):
+                kw = {} if level is None else {"approval_mode": level}
+                id, text, log = turn_mode(engine, id, **kw)
+                check(text == "mode=%s calls=%s" % (mode, how) and not log, (engine, level, text, log))
+        # Without a level of its own, the turn takes the one of the settings.
+        check(req("/api/settings", {"permissions": {"approval_mode": "edits"}})[0] == 200, "set global edits")
+        try:
+            _, text, _ = turn_mode("modes-list")
+            check(text == "mode=accept-edits calls=set_mode", text)
+        finally:
+            check(req("/api/settings", {"permissions": {"approval_mode": "ask"}})[0] == 200, "restore global ask mode")
+        # The model is set after the mode, again on each turn, so that the mode cannot replace it.
+        id, text, _ = turn_mode("modes-list", model="anthropic/claude-test")
+        check(text == "mode=default calls=set_mode,model", text)
+        _, text, _ = turn_mode("modes-list", id, approval_mode="edits")
+        check(text == "mode=accept-edits calls=set_mode,model", text)
+
+    @test
+    def acp_mode_the_agent_does_not_offer():
+        id, text, log = turn_mode("modes-narrow", approval_mode="edits")
+        check(text == "mode=None calls=", text)
+        check(len(log) == 1 and "agent mode accept-edits not applied" in log[0] and "default, plan" in log[0], log)
+        _, text, log = turn_mode("modes-narrow", id, approval_mode="ask")
+        check(text == "mode=default calls=set_mode" and not log, (text, log))
+        # An agent that advertises no modes says nothing about them.
+        v = finish(send("no modes", engine="agy", approval_mode="edits"))
+        check(v.get("error") is None and not mode_log(v) and v["items"][-1]["text"].endswith("no modes"), v)
 
     @test
     def agy_subagent_viewer():

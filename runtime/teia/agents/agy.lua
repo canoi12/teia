@@ -334,6 +334,7 @@ end
 return {
   bin = "agy",
   acp = { "agy", "acp" },
+  modes = { read = "plan", ask = "default", edits = "accept-edits", commands = "auto", full = "auto" }, -- its own ACP mode ids
   description = "Antigravity; good at complex coding, planning, review and research",
   parse_models = parse_models,
   models = models,

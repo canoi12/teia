@@ -2005,6 +2005,7 @@ do
 import json, sys
 
 kind = sys.argv[1]
+offer = sys.argv[2] if len(sys.argv) > 2 else ""
 modes = {}
 asked = 0
 sessions = 0
@@ -2015,6 +2016,18 @@ def send(obj):
 
 def fail(mid, code, message):
     send({"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}})
+
+# argv[2] says how the modes are advertised: "modes", "option" (the "mode" config option), "both" or not.
+def opened(sid):
+    res = {"sessionId": sid}
+    if offer in ("modes", "both"):
+        res["modes"] = {"currentModeId": "build", "availableModes": [{"id": "build"}, {"id": "plan"}]}
+    if offer in ("option", "both"):
+        value = "plan" if offer == "option" else "other"
+        res["configOptions"] = [
+            {"id": "model", "currentValue": "m", "options": [{"value": "m"}]},
+            {"id": "mode", "currentValue": value, "options": [{"value": value}, {"value": "build"}]}]
+    return res
 
 def say(sid, text):
     send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -2036,10 +2049,10 @@ for line in sys.stdin:
         sessions += 1
         sid = "mode-%d" % sessions
         modes[sid] = "initial"
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+        send({"jsonrpc": "2.0", "id": mid, "result": opened(sid)})
     elif method == "session/load":
         modes[sid] = "plan"
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+        send({"jsonrpc": "2.0", "id": mid, "result": opened(sid)})
     elif method == "session/set_mode":
         asked += 1
         if kind == "method":
@@ -2111,8 +2124,8 @@ for line in sys.stdin:
     eq(logged(w), "teia: agent mode: plan")
     eq(run(name, "edit").text, "mode=build asked=1")
     local opencode = require("teia.config").agents().opencode
-    eq(opencode.modes.read, "plan")
-    eq(opencode.modes.edit, "build")
+    eq(worker.mode_id(opencode, "read"), "plan")
+    eq(worker.mode_id(opencode, "edit"), "build")
     acp.close_all()
   end)
 
@@ -2175,6 +2188,82 @@ for line in sys.stdin:
       eq(worker.validate(a, { prompt = "x", acp = true, mode = "edit" }).mode, "edit")
     end
     eq(run(name, "edit").text, "mode=initial asked=0")
+    acp.close_all()
+  end)
+
+  local function open(kind, offer)
+    local client = assert(acp.connect({ "python3", "-u", "-c", server_py, kind, offer }, { cwd = core.cwd() }))
+    assert(client:initialize())
+    local sid, res = client:new_session(core.cwd())
+    assert(sid, res)
+    return client, sid, res
+  end
+  local function listed(ids, current) return table.concat(ids, ",") .. " " .. tostring(current) end
+
+  test("acp: the agent's modes are discovered", function()
+    for offer, want in pairs({ modes = "build,plan build", option = "plan,build plan", both = "build,plan build", [""] = " nil" }) do
+      local client, sid, res = open("method", offer)
+      eq(listed(acp.native_modes(res)), want)
+      local kept = client.session_modes[sid]
+      eq(listed(kept.ids, kept.current), want)
+      assert(client:load_session("earlier", core.cwd()))
+      kept = client.session_modes.earlier
+      eq(listed(kept.ids, kept.current), want)
+      client:close()
+    end
+    eq(listed(acp.native_modes(true)), " nil")
+    eq(listed(acp.native_modes({ modes = core.null, configOptions = core.null })), " nil")
+  end)
+
+  test("acp: set_mode refuses a mode the agent does not offer", function()
+    for _, c in ipairs({ { "method", "modes", 1 }, { "config", "option", 2 } }) do
+      local client, sid = open(c[1], c[2])
+      local res, err = client:set_mode(sid, "nope")
+      eq(res, nil)
+      assert(err:find("does not offer mode nope", 1, true) and err:find("plan", 1, true), err)
+      eq(client:prompt(sid, "who").text, "mode=initial asked=0") -- nothing was sent
+      assert(client:set_mode(sid, "plan"))
+      eq(client:prompt(sid, "who").text, "mode=plan asked=" .. c[3])
+      client:close()
+    end
+    -- Nothing advertised: there is nothing to check against, so the agent decides.
+    local client, sid = open("method", "")
+    assert(client:set_mode(sid, "nope"))
+    eq(client:prompt(sid, "who").text, "mode=nope asked=1")
+    client:close()
+  end)
+
+  test("acp: modes map teia's levels and the old read/edit keys", function()
+    local agents = require("teia.config").agents()
+    local function ids(profile)
+      local out = {}
+      for i, level in ipairs({ "read", "edit", "ask", "edits", "commands", "full" }) do
+        out[i] = tostring(worker.mode_id(profile, level))
+      end
+      return table.concat(out, " ")
+    end
+    eq(ids({ modes = MODES }), "plan build plan build build build")
+    eq(ids(agents.opencode), "plan build plan build build build")
+    eq(ids(agents.agy), "plan accept-edits default accept-edits auto auto")
+    eq(ids(agents.hermes), "nil accept_edits default accept_edits dont_ask dont_ask")
+    eq(ids({ modes = { read = "r", edit = "e", ask = "a", full = "f" } }), "r e a e e f") -- a level key wins
+    eq(ids({}), "nil nil nil nil nil nil")
+    eq(worker.mode_id({ modes = MODES }, "bogus"), nil)
+  end)
+
+  test("acp: the worker maps read and edit through a table of levels", function()
+    local modes = require("teia.config").agents().opencode.modes
+    local name = agent("mode-levels-acp", "method", { modes = modes })
+    local r, w = run(name, "read")
+    eq(r.text, "mode=plan asked=1")
+    eq(logged(w), "teia: agent mode: plan")
+    eq(run(name, "edit").text, "mode=build asked=1")
+    -- An advertised list without the mapped id: logged, not sent, and the task still runs.
+    local odd = agent("mode-unoffered-acp", "method", { modes = { read = "nope" },
+      acp = { "python3", "-u", "-c", server_py, "method", "modes" } })
+    r, w = run(odd, "read")
+    eq(r.text, "mode=initial asked=0")
+    assert(logged(w):find("agent mode nope not applied: the agent does not offer mode nope", 1, true), logged(w))
     acp.close_all()
   end)
 end
