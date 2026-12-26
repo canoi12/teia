@@ -5,6 +5,8 @@
 #include <string.h>
 #ifdef _WIN32
 #include <io.h>
+#include <windows.h>
+#include <wincrypt.h>
 #else
 #include <unistd.h>
 #endif
@@ -178,6 +180,57 @@ static const char *ca_bundle(void) {
   return cached;
 }
 
+#ifdef _WIN32
+static char *win_ca_pem;
+static struct curl_blob win_ca;
+static int win_ca_probed;
+
+/* libcurl's mbedTLS backend ignores CURLSSLOPT_NATIVE_CA; feed it the system Root CAs as PEM. */
+static const struct curl_blob *win_ca_blob(void) {
+  if (win_ca_probed) return win_ca_pem ? &win_ca : NULL;
+  win_ca_probed = 1;
+  HCERTSTORE store = CertOpenSystemStoreA(0, "ROOT");
+  if (!store) return NULL;
+  char *buf = NULL;
+  size_t len = 0, cap = 0;
+  for (PCCERT_CONTEXT c = CertEnumCertificatesInStore(store, NULL); c;
+       c = CertEnumCertificatesInStore(store, c)) {
+    if (!(c->dwCertEncodingType & X509_ASN_ENCODING) || !c->pbCertEncoded || !c->cbCertEncoded)
+      continue;
+    DWORD need = 0;
+    if (!CryptBinaryToStringA(c->pbCertEncoded, c->cbCertEncoded,
+                              CRYPT_STRING_BASE64HEADER | CRYPT_STRING_NOCR, NULL, &need) || !need)
+      continue;
+    if (len + need + 1 > cap) {
+      size_t ncap = cap ? cap * 2 : 65536;
+      while (ncap < len + need + 1) ncap *= 2;
+      char *nb = realloc(buf, ncap);
+      if (!nb) {
+        CertFreeCertificateContext(c);
+        free(buf);
+        CertCloseStore(store, 0);
+        return NULL;
+      }
+      buf = nb;
+      cap = ncap;
+    }
+    DWORD wrote = need;
+    if (!CryptBinaryToStringA(c->pbCertEncoded, c->cbCertEncoded,
+                              CRYPT_STRING_BASE64HEADER | CRYPT_STRING_NOCR, buf + len, &wrote))
+      continue;
+    if (wrote > 0) len += wrote;
+  }
+  CertCloseStore(store, 0);
+  if (!len) { free(buf); return NULL; }
+  buf[len] = '\0';
+  win_ca_pem = buf;
+  win_ca.data = win_ca_pem;
+  win_ca.len = len + 1; /* include trailing NUL for curl's mbedtls_x509_crt_parse */
+  win_ca.flags = CURL_BLOB_NOCOPY;
+  return &win_ca;
+}
+#endif
+
 static int l_cancel(lua_State *L) {
   req_ud *u = luaL_checkudata(L, 1, HTTP_MT);
   if (u->r) drop(u->r);
@@ -246,7 +299,10 @@ static int l_http(lua_State *L) {
   const char *ca = ca_bundle();
   if (ca) curl_easy_setopt(r->e, CURLOPT_CAINFO, ca);
 #ifdef _WIN32
-  curl_easy_setopt(r->e, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+  else {
+    const struct curl_blob *blob = win_ca_blob();
+    if (blob) curl_easy_setopt(r->e, CURLOPT_CAINFO_BLOB, blob);
+  }
 #endif
 
   req_ud *u = lua_newuserdata(L, sizeof *u); /* 10 */
@@ -281,4 +337,10 @@ void teia_http_close(void) {
   }
   if (multi) { curl_multi_cleanup(multi); curl_global_cleanup(); }
   multi = NULL;
+#ifdef _WIN32
+  free(win_ca_pem);
+  win_ca_pem = NULL;
+  memset(&win_ca, 0, sizeof win_ca);
+  win_ca_probed = 0;
+#endif
 }
