@@ -11,7 +11,7 @@ local BINARY_PROBE = 8192
 
 local M = {}
 
-local function refuse(status, message) error({ status = status, message = message }, 0) end
+local refuse = util.raise
 local function join(dir, name) return dir == "/" and ("/" .. name) or (dir .. "/" .. name) end
 
 local inside = util.inside

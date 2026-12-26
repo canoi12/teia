@@ -3,62 +3,52 @@ local bots = require("teia.bots")
 local core = require("teia.core")
 local store = require("teia.store")
 local util = require("teia.util")
+local webchat_assets = require("teia.web.webchat_assets")
 
 return function(deps)
   local turns = deps.turns
   local bot = deps.bot
-  local refuse = deps.refuse
-  local send = deps.send
 
   local plan_runs = {} -- "bot_id:slug" -> { bot, slug, title, section, chat_id, started_at }
   local P = {}
 
-  local function plan_call(fn, ...)
-    local ok, res = pcall(fn, ...)
-    if ok then return res end
-    local msg = tostring(res)
-    if msg:find("invalid", 1, true) or msg:find("up to", 1, true) or msg:find("must be", 1, true) then
-      refuse(400, msg)
-    elseif msg:find("no such file", 1, true) then
-      refuse(404, msg)
-    else
-      refuse(409, msg)
-    end
-  end
+  local base = webchat_assets.crud(deps, {
+    list_key = "plans",
+    not_found = "plan not found",
+    fallback = "plan",
+    list = bots.plans,
+    read = bots.read_plan,
+    remove = bots.remove_plan,
+    unique_slug = bots.unique_plan_slug,
+    on_remove = function(bot_id, slug)
+      plan_runs[bot_id .. ":" .. slug] = nil
+    end,
+  })
 
   local function plan_target(bot_row, slug, engine)
-    local is_acp = type(engine) == "string" and engine ~= "" and engine ~= "teia" and engine ~= "mico" and engine ~= "aranha"
+    local is_acp = webchat_assets.is_external_engine(engine)
     local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
-    local target = is_acp
+    return is_acp
       and (bot_dir .. "/docs/plans/" .. slug .. ".md")
       or (("@me/docs/plans/%s.md by calling `save_plan(slug=%q, content=...)`"):format(slug, slug))
-    return target, is_acp
   end
 
-  function P.list_plans(bot_id)
-    return { plans = core.json_array(bots.plans(bot(bot_id))) }
-  end
-
-  function P.get_plan(bot_id, slug)
-    return plan_call(bots.read_plan, bot(bot_id), slug)
-  end
+  P.list_plans = base.list
+  P.get_plan = base.get
+  P.remove_plan = base.remove
 
   function P.create_plan(bot_id, b)
+    b = type(b) == "table" and b or {}
     local bot_row = bot(bot_id)
     if type(b.content) == "string" then
-      if b.slug ~= nil and type(b.slug) ~= "string" then refuse(400, "slug must be a string") end
-      if b.title ~= nil and type(b.title) ~= "string" then refuse(400, "title must be a string") end
-      local slug = (b.slug and b.slug ~= "") and bots.slugify(b.slug)
-        or bots.unique_plan_slug(bot_row, b.title or b.content:match("[^\n]+") or "plan")
-      return plan_call(bots.save_plan, bot_row, slug, b.content)
+      webchat_assets.check_strings(b, { "slug", "title" })
+      local slug = base.resolve_slug(bot_row, b.slug, b.title or b.content:match("[^\n]+") or "plan")
+      return bots.save_plan(bot_row, slug, b.content)
     end
     if type(b.goal) == "string" and b.goal:match("%S") then
-      if b.title ~= nil and type(b.title) ~= "string" then refuse(400, "title must be a string") end
-      if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-      if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
+      webchat_assets.check_strings(b, { "title", "model", "engine" })
       local slug = bots.unique_plan_slug(bot_row, b.title or b.goal)
-      local target, is_acp = plan_target(bot_row, slug, b.engine)
-      local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
+      local target = plan_target(bot_row, slug, b.engine)
       local prompt = table.concat({
         "Create a clear, structured Markdown implementation plan for the following goal:",
         "",
@@ -68,7 +58,7 @@ return function(deps)
         "Start with a `# <Title>` heading and organize the plan into clear `##` sections (such as `## Goal`, `## Approach`, `## Steps`, and `## Verification`).",
         "After saving the plan file, reply with a short summary.",
       }, "\n")
-      local res = send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
+      local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, prompt)
       return {
         slug = slug,
         path = "docs/plans/" .. slug .. ".md",
@@ -76,21 +66,15 @@ return function(deps)
         chat_id = res.id,
       }
     end
-    refuse(400, "provide a goal or content for the plan")
+    util.raise(400, "provide a goal or content for the plan")
   end
 
   function P.revise_plan(bot_id, slug, b)
-    local bot_row = bot(bot_id)
-    if type(b.instruction) ~= "string" or not b.instruction:match("%S") then
-      refuse(400, "provide a revision instruction")
-    end
-    if b.section ~= nil and type(b.section) ~= "string" then refuse(400, "section must be a string") end
-    if b.selection ~= nil and type(b.selection) ~= "string" then refuse(400, "selection must be a string") end
-    if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-    if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
-    local plan = plan_call(bots.read_plan, bot_row, slug)
-    if not plan.exists then refuse(404, "plan not found") end
-    local target, is_acp = plan_target(bot_row, slug, b.engine)
+    b = type(b) == "table" and b or {}
+    webchat_assets.require_nonempty_string(b.instruction, "provide a revision instruction")
+    webchat_assets.check_strings(b, { "section", "selection", "model", "engine" })
+    local bot_row, plan = base.read_existing(bot_id, slug)
+    local target = plan_target(bot_row, slug, b.engine)
     local parts = {
       ("Revise the existing Markdown plan `@me/docs/plans/%s.md` (%s)."):format(slug, plan.title),
       "",
@@ -118,21 +102,14 @@ return function(deps)
     parts[#parts + 1] = pf .. "markdown"
     parts[#parts + 1] = plan.text
     parts[#parts + 1] = pf
-    local prompt = table.concat(parts, "\n")
-    local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-    local res = send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
+    local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"))
     return { slug = slug, chat_id = res.id }
   end
 
   function P.execute_plan(bot_id, slug, b)
     b = type(b) == "table" and b or {}
-    local bot_row = bot(bot_id)
-    local p = plan_call(bots.read_plan, bot_row, slug)
-    if not p.exists then refuse(404, "plan not found") end
-    if b.notes ~= nil and type(b.notes) ~= "string" then refuse(400, "notes must be a string") end
-    if b.section ~= nil and type(b.section) ~= "string" then refuse(400, "section must be a string") end
-    if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-    if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
+    local bot_row, p = base.read_existing(bot_id, slug)
+    webchat_assets.check_strings(b, { "notes", "section", "model", "engine" })
     local section = b.section and b.section:match("^%s*(.-)%s*$") or nil
     if section == "" then section = nil end
     local target = plan_target(bot_row, slug, b.engine)
@@ -170,10 +147,7 @@ return function(deps)
     parts[#parts + 1] = pf .. "markdown"
     parts[#parts + 1] = p.text
     parts[#parts + 1] = pf
-    local prompt = table.concat(parts, "\n")
-    local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico" and b.engine ~= "aranha"
-    local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-    local res = send(nil, { bot = bot_id }, prompt, ref, { engine = b.engine })
+    local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"))
     plan_runs[bot_id .. ":" .. slug] = {
       bot = bot_id,
       slug = slug,
@@ -187,14 +161,8 @@ return function(deps)
 
   function P.update_plan(bot_id, slug, text)
     local bot_row = bot(bot_id)
-    if type(text) ~= "string" then refuse(400, "text must be a string") end
-    return plan_call(bots.save_plan, bot_row, slug, text)
-  end
-
-  function P.remove_plan(bot_id, slug)
-    plan_call(bots.remove_plan, bot(bot_id), slug)
-    plan_runs[bot_id .. ":" .. slug] = nil
-    return { ok = true }
+    if type(text) ~= "string" then util.raise(400, "text must be a string") end
+    return bots.save_plan(bot_row, slug, text)
   end
 
   function P.home_plan_runs(bot_rows)

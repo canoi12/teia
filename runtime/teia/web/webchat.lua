@@ -19,23 +19,28 @@ local Turn = require("teia.turn")
 local usage_mod = require("teia.usage")
 local util = require("teia.util")
 local webchat_acp = require("teia.web.webchat_acp")
+local webchat_assets = require("teia.web.webchat_assets")
 local webchat_cli = require("teia.web.webchat_cli")
 local webchat_plans = require("teia.web.webchat_plans")
 local webchat_sketches = require("teia.web.webchat_sketches")
+local webchat_subagents = require("teia.web.webchat_subagents")
 local webchat_widgets = require("teia.web.webchat_widgets")
 local worker = require("teia.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
 local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
 local MAX_QUEUE = 20
+local MAX_HOME_BOT_CACHE = 100
 
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
 local queues = {} -- chat id -> { items = { { id, place, text, ref, opts }, ... }, steer = nil }
 local queue_seq = 0
 local approvals, run = 0, nil
+local home_cache = {} -- bot id -> { dir, files, docs, seq }
+local home_cache_seq = 0
 
-local function refuse(status, message) error({ status = status, message = message }, 0) end
+local refuse = util.raise
 
 local function ensure_run()
   run = run or store.begin_run("ui")
@@ -60,7 +65,6 @@ local function bot(id) return store.bot(id) or refuse(404, "bot not found") end
 local plans = webchat_plans({
   turns = turns,
   bot = bot,
-  refuse = refuse,
   send = function(...) return M.send(...) end,
 })
 M.list_plans = plans.list_plans
@@ -73,7 +77,6 @@ M.remove_plan = plans.remove_plan
 
 local sketches = webchat_sketches({
   bot = bot,
-  refuse = refuse,
   send = function(...) return M.send(...) end,
 })
 M.list_sketches = sketches.list_sketches
@@ -85,7 +88,6 @@ M.remove_sketch = sketches.remove_sketch
 
 local widgets = webchat_widgets.new({
   bot = bot,
-  refuse = refuse,
   send = function(...) return M.send(...) end,
 })
 M.list_widgets = widgets.list_widgets
@@ -190,6 +192,53 @@ local function is_project_worktree(proj_path, cwd)
   return nil
 end
 
+local function bot_home_cache(b)
+  local dir = bots.dir(b)
+  home_cache_seq = home_cache_seq + 1
+  local entry = home_cache[b.id]
+  if not entry or entry.dir ~= dir then
+    entry = { dir = dir, files = {}, docs = {}, seq = home_cache_seq }
+    home_cache[b.id] = entry
+  else
+    entry.seq = home_cache_seq
+  end
+  return entry
+end
+
+local function cached_stat_doc(docs_cache, key, path, read_fn)
+  local st = core.stat(path)
+  if not st then
+    docs_cache[key] = nil
+    return read_fn(nil)
+  end
+  local c = docs_cache[key]
+  if c and c.mtime == st.mtime and c.size == st.size then return c.val end
+  local val = read_fn(st)
+  docs_cache[key] = { mtime = st.mtime, size = st.size, val = val }
+  return val
+end
+
+local function prune_home_cache(bot_rows)
+  local count = 0
+  for id in pairs(home_cache) do
+    if not bot_rows[id] then home_cache[id] = nil else count = count + 1 end
+  end
+  while count > MAX_HOME_BOT_CACHE do
+    local oldest_id, oldest_seq
+    for id, e in pairs(home_cache) do
+      if not oldest_seq or e.seq < oldest_seq then oldest_id, oldest_seq = id, e.seq end
+    end
+    if not oldest_id then break end
+    home_cache[oldest_id] = nil
+    count = count - 1
+  end
+end
+
+function M.clear_home_cache()
+  home_cache = {}
+  home_cache_seq = 0
+end
+
 -- Everything the sidebar shows, whatever the workspace.
 function M.home()
   local out, active = core.json_array(), core.json_array()
@@ -210,27 +259,48 @@ function M.home()
     by_id[w.id] = spaces[i]
   end
   for _, p in ipairs(store.placements()) do table.insert(by_id[p.workspace_id].projects, p.project_id) end
-  local function has_doc(b, what)
-    local ok, text = pcall(bots.read, b, what)
-    return ok and type(text) == "string" and text:match("%S") ~= nil
+  local function has_doc(b, what, entry)
+    return cached_stat_doc(entry.docs, what, entry.dir .. "/" .. what .. ".md", function(st)
+      if not st then return false end
+      local ok, text = pcall(bots.read, b, what)
+      return ok and type(text) == "string" and text:match("%S") ~= nil
+    end)
   end
   local links, bot_rows = {}, {}
   for _, b in ipairs(store.bots()) do
     links[b.id] = core.json_array()
     bot_rows[b.id] = b
     local flist = bots.files(b)
+    local entry = bot_home_cache(b)
+    local seen_files = {}
+    for _, f in ipairs(flist) do seen_files[entry.dir .. "/" .. f.path] = true end
+    local avatar_url
+    if b.avatar == "image" then
+      avatar_url = cached_stat_doc(entry.docs, "avatar", entry.dir .. "/avatar.data", function(st)
+        return st and bot_assets.read_avatar(b) or nil
+      end)
+    else
+      entry.docs.avatar = nil
+    end
+    local bot_plans = core.json_array(bots.plans(b, flist, entry.files))
+    local bot_sketches = core.json_array(bot_assets.sketches(b, flist, entry.files))
+    local bot_widgets = core.json_array(bot_assets.widgets(b, flist, entry.files))
+    for k in pairs(entry.files) do
+      if not seen_files[k] then entry.files[k] = nil end
+    end
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, color = b.color,
       avatar = b.avatar, style = b.style,
-      avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
+      avatar_url = avatar_url,
       projects = links[b.id],
-      plans = core.json_array(bots.plans(b, flist)),
-      sketches = core.json_array(bot_assets.sketches(b, flist)),
-      widgets = core.json_array(bot_assets.widgets(b, flist)),
-      has_soul = has_doc(b, "soul"),
-      has_memory = has_doc(b, "memory"),
+      plans = bot_plans,
+      sketches = bot_sketches,
+      widgets = bot_widgets,
+      has_soul = has_doc(b, "soul", entry),
+      has_memory = has_doc(b, "memory", entry),
     })
   end
+  prune_home_cache(bot_rows)
   for _, l in ipairs(store.bot_links()) do table.insert(links[l.bot_id], l.project_id) end
   local runs = plans.home_plan_runs(bot_rows)
   local ok, p = pcall(config.model)
@@ -291,7 +361,10 @@ function M.bot(id)
   }
   for _, what in ipairs({ "soul", "memory" }) do
     local ok, text = pcall(bots.read, b, what)
-    if not ok then refuse(409, text) end
+    if not ok then
+      if util.is_status_error(text) then error(text, 0) end
+      refuse(409, tostring(text))
+    end
     out[what] = text
   end
   out.files = core.json_array(bots.files(b))
@@ -305,7 +378,10 @@ end
 local function bot_file(id, path)
   if type(path) ~= "string" then refuse(400, "path must be text") end
   local ok, full = pcall(bots.file, bot(id), path)
-  if not ok then refuse(404, full) end
+  if not ok then
+    if util.is_status_error(full) then error(full, 0) end
+    refuse(409, tostring(full))
+  end
   return full
 end
 function M.read_bot_file(id, path)
@@ -390,6 +466,7 @@ function M.update_bot(id, b)
   if avatar_write then bot_assets.write_avatar(old, avatar_write)
   elseif avatar_clear then bot_assets.remove_avatar(old) end
   store.update_bot(id, name, ref, color, avatar, style)
+  if home_cache[id] then home_cache[id].docs = {} end
   return M.bot(id)
 end
 
@@ -399,6 +476,7 @@ function M.remove_bot(id)
   idle("this bot is still working", function(c) return c.bot == id end)
   store.remove_bot(id)
   plans.clear_bot_runs(id)
+  home_cache[id] = nil
   return { ok = true }
 end
 
@@ -594,105 +672,16 @@ function M.view(id, rev)
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
   if rev ~= now then out.items, out.title = items(id), title(id) end
-  local subagents, subagents_by_id = {}, {}
-  local prof = c.engine and worker.profile(c.engine)
-  if prof and type(prof.read_subagent) == "function"
-    and (type(prof.parse_subagent_call) == "function" or type(prof.discover_subagents) == "function") then
-    local entries, seen = {}, {}
-    local function merge_entry(entry)
-      if type(entry) ~= "table" or not entry.id then return end
-      local idx = seen[entry.id] or (entry.call_id and seen[entry.call_id])
-      if idx then
-        local existing = entries[idx]
-        if entry.id and existing.id ~= entry.id and existing.call_id == entry.id then
-          existing.id = entry.id
-          seen[entry.id] = idx
-        end
-        if not existing.call_id and entry.call_id then
-          existing.call_id = entry.call_id
-          seen[entry.call_id] = idx
-        end
-        if not existing.role and entry.role then existing.role = entry.role end
-        if not existing.model and entry.model then existing.model = entry.model end
-        if not existing.type_name and entry.type_name then existing.type_name = entry.type_name end
-        if not existing.log_path and entry.log_path then existing.log_path = entry.log_path end
-        if entry.status then existing.status = entry.status end
-        if entry.summary then existing.summary = entry.summary end
-      else
-        entries[#entries + 1] = entry
-        seen[entry.id] = #entries
-        if entry.call_id then seen[entry.call_id] = #entries end
-      end
-    end
-    if type(prof.parse_subagent_call) == "function" then
-      local saved = out.items or items(id)
-      local function add_subagent(name, args, result, call_id, status)
-        merge_entry(prof.parse_subagent_call(name, args, result, call_id, status))
-      end
-      for _, it in ipairs(saved) do
-        if it.role == "tool" then
-          local st = it.status or (it.result == nil and not (t and t.busy) and "error" or nil)
-          add_subagent(it.name, it.args, it.result, it.id, st)
-        end
-      end
-      if t and t.busy and type(t.live_tools) == "table" then
-        for _, tl in ipairs(t.live_tools) do
-          add_subagent(tl.name, tl.args, tl.result, tl.id, tl.status)
-        end
-      end
-    end
-    if c.ext_session_id and type(prof.discover_subagents) == "function" then
-      local ok, discovered = pcall(prof.discover_subagents, c.ext_session_id)
-      if ok and type(discovered) == "table" then
-        for _, entry in ipairs(discovered) do
-          merge_entry(entry)
-        end
-      end
-    end
-    for _, entry in ipairs(entries) do
-      local ok, info = pcall(prof.read_subagent, entry)
-      if ok and type(info) == "table" then
-        subagents[#subagents + 1] = info
-        if info.id then subagents_by_id[info.id] = info end
-        if info.call_id then subagents_by_id[info.call_id] = info end
-      end
-    end
-  end
-  if t and t.busy and type(t.live_subagents) == "table" then
-    for _, lsa in ipairs(t.live_subagents) do
-      if type(lsa) == "table" and lsa.id then
-        local existing = subagents_by_id[lsa.id] or (lsa.subagent_id and subagents_by_id[lsa.subagent_id])
-        if existing then
-          if type(lsa.model) == "string" and lsa.model ~= "" then existing.model = lsa.model end
-          if (lsa.steps or 0) > 0 then existing.steps = lsa.steps end
-          if type(lsa.actions) == "table" and #lsa.actions > 0 then
-            existing.actions = core.json_array(lsa.actions)
-          end
-          if (lsa.tokens_in or 0) > 0 then existing.tokens_in = lsa.tokens_in end
-          if (lsa.tokens_out or 0) > 0 then existing.tokens_out = lsa.tokens_out end
-          if type(lsa.last_action) == "string" and lsa.last_action ~= "" then existing.last_action = lsa.last_action end
-          if type(lsa.summary) == "string" and lsa.summary ~= "" and not existing.summary then existing.summary = lsa.summary end
-          if lsa.status and lsa.status ~= "running" then existing.status = lsa.status end
-        else
-          local copy = {
-            id = lsa.id,
-            role = lsa.role,
-            model = lsa.model,
-            status = lsa.status or "running",
-            steps = lsa.steps or 0,
-            tokens_in = lsa.tokens_in or 0,
-            tokens_out = lsa.tokens_out or 0,
-            last_action = lsa.last_action,
-            actions = core.json_array(lsa.actions or {}),
-            summary = lsa.summary,
-          }
-          subagents[#subagents + 1] = copy
-          subagents_by_id[copy.id] = copy
-        end
-      end
-    end
-  end
-  if #subagents > 0 then out.subagents = core.json_array(subagents) end
+  local subagents = webchat_subagents.collect({
+    chat_id = id,
+    rev = now,
+    engine = c.engine,
+    ext_session_id = c.ext_session_id,
+    turn = t,
+    items = out.items,
+    load_items = function() return items(id) end,
+  })
+  if subagents then out.subagents = subagents end
   if t then
     if t.acp or t.cli then
       out.live = t.busy and util.utf8(table.concat(t.text)) or nil
@@ -725,7 +714,8 @@ local function make_ui(t)
   -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
   last:resolve(true)
-  function ui.approve(question, kind_or_options)
+  -- ask (optional): whoever asks can take the question back: ask.withdrawn = true, and resolve ask.future if set.
+  function ui.approve(question, kind_or_options, ask)
     if type(kind_or_options) == "string" and should_auto_approve(t.approval_mode, kind_or_options) then
       if t.turn.cancelled then return false end
       return true
@@ -734,9 +724,10 @@ local function make_ui(t)
     last = mine
     before:wait_done()
     local answer = false
-    if not t.turn.cancelled then
+    if not t.turn.cancelled and not (ask and ask.withdrawn) then
       approvals = approvals + 1
       local f = future.new()
+      if ask then ask.future = f end
       local opts = type(kind_or_options) == "table" and #kind_or_options > 0 and kind_or_options or nil
       t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, future = f }
       local off = t.turn:on_cancel(function() f:resolve(false) end)
@@ -774,12 +765,82 @@ local function drain_queue(id, t)
   end
 end
 
+local function finish_turn(id, t, opts)
+  if opts.is_cancel then
+    t.error = "interrupted"
+  elseif opts.err then
+    t.error = util.utf8(util.printable(opts.err))
+  end
+  if opts.lost then t.lost = util.utf8(opts.lost) end
+  t.busy, t.approval = false, nil
+  t.session, t.text, t.thought = nil, nil, nil
+  t.live_tools, t.live_tools_by_id = nil, nil
+  t.live_subagents, t.live_subagents_by_id = nil, nil
+  drain_queue(id, t)
+end
+
+local function finish_direct_turn(id, t, f, opts)
+  local ok, res, err = f.value[1], f.value[2], f.value[3]
+  if not ok then res, err = nil, res end
+  local is_cancel = t.turn.cancelled or err == "cancelled" or (type(res) == "table" and res.stop_reason == "cancelled")
+  local answer = (type(res) == "table" and res.text) or table.concat(t.text)
+  if #answer > MAX_TEXT then answer = util.cut(answer, MAX_TEXT) end
+  local live_tools = t.live_tools or {}
+  local has_tools = #live_tools > 0
+  if has_tools then
+    local calls = {}
+    local prefix = opts.call_prefix or "tool_"
+    for i, tl in ipairs(live_tools) do
+      local call_id = tl.id or (prefix .. i)
+      calls[i] = {
+        id = call_id,
+        type = "function",
+        ["function"] = {
+          name = util.utf8(tl.name or "tool"),
+          arguments = tl.args or "{}",
+        },
+      }
+    end
+    store.add_message(id, core.json_encode({ role = "assistant", tool_calls = calls }))
+    for i, tl in ipairs(live_tools) do
+      local result = tl.result
+      if result == nil and not err and not is_cancel then result = "" end
+      if result ~= nil then
+        store.add_message(id, core.json_encode({
+          role = "tool",
+          tool_call_id = calls[i].id,
+          content = util.utf8(result),
+        }))
+      end
+    end
+  end
+  local lost
+  if is_cancel then
+    store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer .. "[interrupted by the user]") }))
+  elseif answer ~= "" then
+    store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer) }))
+  elseif err and not has_tools then
+    store.delete_message(opts.user_row)
+    lost = opts.text
+  end
+  if type(res) == "table" and type(res.usage) == "table" then
+    local u = res.usage
+    local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
+    local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
+    local tcached = tonumber(u.cachedReadTokens or u.cacheReadTokens or u.cached_tokens or u.cache_hit or u.prompt_cache_hit_tokens)
+    if tin or tout or tcached then
+      store.set_chat_usage(id, tin, tout, tcached)
+    end
+  end
+  finish_turn(id, t, { is_cancel = is_cancel, err = err, lost = lost })
+end
+
 local acp_chat = webchat_acp({
   turns = turns,
   make_ui = make_ui,
   ensure_run = ensure_run,
   refuse = refuse,
-  on_turn_done = drain_queue,
+  finish_direct_turn = finish_direct_turn,
   MAX_ARGS = MAX_ARGS,
   MAX_RESULT = MAX_RESULT,
 })
@@ -789,16 +850,12 @@ local cli_chat = webchat_cli.new({
   make_ui = make_ui,
   ensure_run = ensure_run,
   refuse = refuse,
-  on_turn_done = drain_queue,
+  finish_direct_turn = finish_direct_turn,
   MAX_ARGS = MAX_ARGS,
   MAX_RESULT = MAX_RESULT,
-  MAX_TEXT = MAX_TEXT,
 })
 
--- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
--- A conversation without a workspace joins the one it is used from.
--- place = { workspace, project } or { bot }
-function M.send(id, place, text, ref, opts)
+local function parse_send(text, ref, opts)
   opts = opts or {}
   local req_mode = opts.mode ~= core.null and opts.mode or nil
   if req_mode ~= nil then
@@ -810,8 +867,7 @@ function M.send(id, place, text, ref, opts)
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
   if opts.engine ~= nil and type(opts.engine) ~= "string" then refuse(400, "engine must be a string") end
-  local req_engine = opts.engine
-  if req_engine == "" or req_engine == "teia" or req_engine == "mico" or req_engine == "aranha" then req_engine = nil end
+  local req_engine = webchat_assets.is_external_engine(opts.engine) and opts.engine or nil
   if opts.delegate_agent ~= nil and type(opts.delegate_agent) ~= "string" then refuse(400, "delegate_agent must be a string") end
   if opts.delegate_model ~= nil and type(opts.delegate_model) ~= "string" then refuse(400, "delegate_model must be a string") end
   local tool_groups_set, tool_groups = false, nil
@@ -834,18 +890,29 @@ function M.send(id, place, text, ref, opts)
     end
   end
   local req_approval = (type(opts.approval_mode) == "string" and opts.approval_mode ~= "") and opts.approval_mode or nil
-  local approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask"
+  return {
+    opts = opts,
+    mode = req_mode,
+    ref = ref,
+    engine = req_engine,
+    tool_groups_set = tool_groups_set,
+    tool_groups = tool_groups,
+    approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask",
+  }
+end
+
+local function resolve_send_target(id, place, req)
   local c = id and chat(id)
   local b = place.bot and bot(place.bot)
   if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
-  if c and req_engine and req_engine ~= c.engine then
+  if c and req.engine and req.engine ~= c.engine then
     refuse(400, "cannot change the engine of an existing conversation")
   end
-  local req_cwd = opts.cwd ~= core.null and opts.cwd or nil
+  local req_cwd = req.opts.cwd ~= core.null and req.opts.cwd or nil
   if req_cwd ~= nil and type(req_cwd) ~= "string" then refuse(400, "cwd must be a string") end
   if req_cwd ~= nil and (id or b) then refuse(400, "cwd can only be set for a new project conversation") end
-  local engine = c and c.engine or req_engine
-  if engine and tool_groups ~= nil then
+  local engine = c and c.engine or req.engine
+  if engine and req.tool_groups ~= nil then
     refuse(400, "tool_groups is only supported for native chats")
   end
   local workspace_id = b and b.workspace or place.workspace
@@ -870,37 +937,42 @@ function M.send(id, place, text, ref, opts)
     end
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
-  if id and turns[id] and turns[id].busy then
-    if not req_mode then refuse(409, "this conversation is still working") end
-    local clean_opts = {}
-    for k, v in pairs(opts) do
-      if k ~= "mode" then clean_opts[k] = v end
-    end
-    local q = queues[id]
-    if not q then q = { items = {}, steer = nil }; queues[id] = q end
-    if req_mode == "queue" then
-      if #q.items >= MAX_QUEUE then refuse(409, "queue is full") end
-      queue_seq = queue_seq + 1
-      q.items[#q.items + 1] = { id = queue_seq, place = place, text = text, ref = ref, opts = clean_opts }
-      return { id = id, queued = true, queue_id = queue_seq }
-    end
-    -- req_mode == "steer"
+  return {
+    chat = c,
+    bot = b,
+    engine = engine,
+    workspace_id = workspace_id,
+    joins = joins,
+    cwd = cwd,
+    project_cwd = project_cwd,
+  }
+end
+
+local function enqueue_send(id, place, text, req)
+  if not req.mode then refuse(409, "this conversation is still working") end
+  local clean_opts = {}
+  for k, v in pairs(req.opts) do
+    if k ~= "mode" then clean_opts[k] = v end
+  end
+  local q = queues[id]
+  if not q then q = { items = {}, steer = nil }; queues[id] = q end
+  if req.mode == "queue" then
+    if #q.items >= MAX_QUEUE then refuse(409, "queue is full") end
     queue_seq = queue_seq + 1
-    local item = { id = queue_seq, place = place, text = text, ref = ref, opts = clean_opts }
-    if q.steer then table.insert(q.items, 1, q.steer) end
-    q.steer = item
-    turns[id].steering = true
-    turns[id].turn:cancel()
-    return { id = id, steered = true, queue_id = queue_seq }
+    q.items[#q.items + 1] = { id = queue_seq, place = place, text = text, ref = req.ref, opts = clean_opts }
+    return { id = id, queued = true, queue_id = queue_seq }
   end
-  if engine then
-    if acp.supported(engine) then
-      return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
-    elseif webchat_cli.supported(engine) then
-      return cli_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
-    end
-    refuse(400, "agent " .. engine .. " is not available for direct chat")
-  end
+  -- req.mode == "steer"
+  queue_seq = queue_seq + 1
+  local item = { id = queue_seq, place = place, text = text, ref = req.ref, opts = clean_opts }
+  if q.steer then table.insert(q.items, 1, q.steer) end
+  q.steer = item
+  turns[id].steering = true
+  turns[id].turn:cancel()
+  return { id = id, steered = true, queue_id = queue_seq }
+end
+
+local function resolve_delegation(c, opts)
   local da, dm
   if opts.delegate_agent ~= nil then
     da = opts.delegate_agent ~= "" and opts.delegate_agent or nil
@@ -920,34 +992,76 @@ function M.send(id, place, text, ref, opts)
   end
   if da and not worker.profile(da) then refuse(400, "unknown agent: " .. da) end
   if dm and not da then refuse(400, "choose an agent before setting a delegation model") end
-  local provider = model(ref or c and c.model or b and b.model)
+  return da, dm
+end
+
+local function start_native_turn(id, target, text, req)
+  local c, b = target.chat, target.bot
+  local da, dm = resolve_delegation(c, req.opts)
+  local provider = model(req.ref or c and c.model or b and b.model)
   ensure_run()
-  local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b,
-    delegate_agent = da, delegate_model = dm, tool_groups = tool_groups_set and tool_groups or nil, project_cwd = project_cwd })
-  if joins then store.set_chat_workspace(id, workspace_id) end
+  local session = agent.new({
+    provider = provider,
+    cwd = target.cwd,
+    resume = id,
+    workspace = target.workspace_id,
+    bot = b,
+    delegate_agent = da,
+    delegate_model = dm,
+    tool_groups = req.tool_groups_set and req.tool_groups or nil,
+    project_cwd = target.project_cwd,
+  })
+  if target.joins then store.set_chat_workspace(id, target.workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
   if da ~= (c and c.delegate_agent) or dm ~= (c and c.delegate_model) then session:set_delegate(da, dm) end
-  if c and tool_groups_set then
+  if c and req.tool_groups_set then
     local prev = c.tool_groups or ""
-    local next_str = tool_groups and table.concat(tool_groups, ",") or ""
-    if next_str ~= prev then session:set_tool_groups(tool_groups) end
+    local next_str = req.tool_groups and table.concat(req.tool_groups, ",") or ""
+    if next_str ~= prev then session:set_tool_groups(req.tool_groups) end
   end
   id = session.chat_id
   local before = #session.messages
-  local t = { turn = Turn.new(), session = session, cwd = cwd, busy = true, text = {}, log = {}, at = -1,
-    approval_mode = approval_mode }
+  local t = {
+    turn = Turn.new(),
+    session = session,
+    cwd = target.cwd,
+    busy = true,
+    text = {},
+    log = {},
+    at = -1,
+    approval_mode = req.approval_mode,
+  }
   turns[id] = t
   future.go(session.run, session, text, t.turn, make_ui(t)):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
-    t.busy, t.approval = false, nil
     if not ok then answer, err = nil, answer end
-    if err then t.error = err == "cancelled" and "interrupted" or util.utf8(util.printable(err)) end
     -- A question that got nowhere left the history; give it back so it can be sent again.
-    if #session.messages == before then t.lost = util.utf8(text) end
-    t.session, t.text = nil, nil -- a finished turn only keeps what the page shows
-    drain_queue(id, t)
+    local lost = #session.messages == before and text or nil
+    finish_turn(id, t, { is_cancel = err == "cancelled", err = err, lost = lost })
   end)
   return { id = id }
+end
+
+-- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
+-- A conversation without a workspace joins the one it is used from.
+-- place = { workspace, project } or { bot }
+function M.send(id, place, text, ref, opts)
+  local req = parse_send(text, ref, opts)
+  local target = resolve_send_target(id, place, req)
+  if id and turns[id] and turns[id].busy then
+    return enqueue_send(id, place, text, req)
+  end
+  if target.engine then
+    if acp.supported(target.engine) then
+      return acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode)
+    elseif webchat_cli.supported(target.engine) then
+      return cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode)
+    end
+    refuse(400, "agent " .. target.engine .. " is not available for direct chat")
+  end
+  return start_native_turn(id, target, text, req)
 end
 
 function M.cancel(id)
@@ -1023,12 +1137,9 @@ function M.compact(id, focus)
   turns[id] = t
   future.go(session.compact, session, t.turn, make_ui(t), focus):on_done(function(f)
     local ok, summary, err, before = f.value[1], f.value[2], f.value[3], f.value[4]
-    t.busy, t.approval = false, nil
     if not ok then err = summary end
-    if err then t.error = err == "cancelled" and "interrupted" or util.utf8(util.printable(err))
-    else t.log[#t.log + 1] = ("compacted %d messages into a summary"):format(before) end
-    t.session, t.text = nil, nil
-    drain_queue(id, t)
+    if not err then t.log[#t.log + 1] = ("compacted %d messages into a summary"):format(before) end
+    finish_turn(id, t, { is_cancel = err == "cancelled", err = err })
   end)
   return { id = id }
 end
@@ -1087,7 +1198,10 @@ local function start_task(t, request)
     o.by_user = true
     return delegation.start(o, ctx)
   end)
-  if not ok then refuse(409, tostring(w)) end
+  if not ok then
+    if util.is_status_error(w) then error(w, 0) end
+    refuse(409, tostring(w))
+  end
   return { id = w.id }
 end
 
@@ -1120,6 +1234,7 @@ function M.remove_chat(id)
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   turns[id] = nil
   queues[id] = nil
+  webchat_subagents.forget(id)
   store.delete_chat(id)
   return { ok = true }
 end

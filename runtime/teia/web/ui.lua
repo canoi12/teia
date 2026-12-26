@@ -71,8 +71,8 @@ local function purge_frames()
 end
 
 local function new_frame(html)
-  if type(html) ~= "string" or html == "" then error({ status = 400, message = "html must be a string" }, 0) end
-  if #html > FRAME_MAX then error({ status = 413, message = "the widget document is too large to show" }, 0) end
+  if type(html) ~= "string" or html == "" then util.raise(400, "html must be a string") end
+  if #html > FRAME_MAX then util.raise(413, "the widget document is too large to show") end
   purge_frames()
   local id = util.random_hex()
   frames[id] = { html = html, expires = core.hrtime() + FRAME_MS }
@@ -157,23 +157,14 @@ end
 local function call_api(fn, ...)
   local ok, res = pcall(fn, ...)
   if ok then return res end
-  if type(res) == "table" then error(res, 0) end
+  if util.is_status_error(res) then error(res, 0) end
   local msg = tostring(res)
   local status = (msg:find("no such", 1, true) or msg:find("not found", 1, true)) and 404
     or (msg:find("is a link", 1, true) or msg:find("escape", 1, true)) and 403
     or 400
-  error({ status = status, message = msg }, 0)
+  util.raise(status, msg)
 end
 
-local TOOL_ACCESS = {
-  read_file = "read", list_dir = "read", search_text = "read", find_files = "read",
-  outline_file = "read", search_knowledge = "read", list_tasks = "read", read_task = "read",
-  list_models = "read",
-  edit_file = "write", write_file = "write", run_command = "write", delete_task = "write",
-  cancel_task = "write", manage_agents = "write", update_memory = "write", write_own_file = "write",
-  delete_own_file = "write", save_plan = "write", save_sketch = "write", save_widget = "write", save_tool = "write",
-  delegate = "orchestrate", run_lua = "orchestrate",
-}
 local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
 
 local function settings_payload()
@@ -203,7 +194,7 @@ local function settings_payload()
     local f = spec["function"]
     local t = tools.get(f.name)
     local is_user = t and t.user == true
-    local access = is_user and "user" or (TOOL_ACCESS[f.name] or "read")
+    local access = is_user and "user" or (t and t.access or "write")
     if is_user then user_tool_names[#user_tool_names + 1] = f.name end
     native_tools_list[#native_tools_list + 1] = {
       name = f.name,
@@ -230,7 +221,18 @@ local function settings_payload()
     local spec = mcp.GROUPS[g]
     if not spec or seen_groups[g] then return end
     seen_groups[g] = true
-    local gtools = spec == true and user_tool_names or spec
+    local gtools
+    if spec == true then
+      gtools = user_tool_names
+    else
+      gtools = {}
+      for _, name in ipairs(spec) do
+        local t = tools.get(name)
+        if not (t and (t.web == true or t.user == true)) then
+          gtools[#gtools + 1] = name
+        end
+      end
+    end
     mcp_groups[#mcp_groups + 1] = {
       name = g,
       enabled = enabled_mcp[g] == true,
@@ -395,14 +397,14 @@ local POST = {
   { "^/api/settings$", function(b)
     local patch = {}
     if b.voice ~= nil then
-      if type(b.voice) ~= "table" then error({ status = 400, message = "voice settings must be an object" }, 0) end
+      if type(b.voice) ~= "table" then util.raise(400, "voice settings must be an object") end
       patch.voice = b.voice
     end
     if b.permissions ~= nil then
-      if type(b.permissions) ~= "table" then error({ status = 400, message = "permissions settings must be an object" }, 0) end
+      if type(b.permissions) ~= "table" then util.raise(400, "permissions settings must be an object") end
       patch.permissions = b.permissions
     end
-    if next(patch) == nil then error({ status = 400, message = "voice or permissions settings must be provided" }, 0) end
+    if next(patch) == nil then util.raise(400, "voice or permissions settings must be provided") end
     call_api(prefs.save, patch)
     return settings_payload()
   end },
@@ -417,7 +419,7 @@ local function route(routes, path, body)
     if found[1] then
       local ok, res = pcall(r[2], body, unpack(found))
       if ok then return json(res) end
-      if type(res) ~= "table" then error(res, 0) end -- a bug, not a refusal
+      if not util.is_status_error(res) then error(res, 0) end -- a bug, not a refusal
       return response(res.status, "json", core.json_encode({ error = util.utf8(res.message) }))
     end
   end

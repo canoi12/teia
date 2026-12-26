@@ -10,6 +10,7 @@ local prefs = require("teia.prefs")
 local store = require("teia.store")
 local Turn = require("teia.turn")
 local util = require("teia.util")
+local webchat_assets = require("teia.web.webchat_assets")
 
 local M = {}
 
@@ -102,67 +103,51 @@ local function starter_html(title)
 end
 
 function M.new(deps)
-  local bot, refuse, send = deps.bot, deps.refuse, deps.send
+  local bot = deps.bot
   local W = {}
 
-  local function widget_call(fn, ...)
-    local ok, res = pcall(fn, ...)
-    if ok then return res end
-    local msg = tostring(res)
-    if msg:find("invalid", 1, true) or msg:find("up to", 1, true) or msg:find("must be", 1, true) then
-      refuse(400, msg)
-    elseif msg:find("no such file", 1, true) then
-      refuse(404, msg)
-    elseif msg:find("is a link", 1, true) then
-      refuse(403, msg)
-    else
-      refuse(409, msg)
-    end
-  end
+  local base = webchat_assets.crud(deps, {
+    list_key = "widgets",
+    not_found = "widget not found",
+    fallback = "widget",
+    list = bot_assets.widgets,
+    read = bot_assets.read_widget,
+    remove = bot_assets.remove_widget,
+    unique_slug = bot_assets.unique_widget_slug,
+  })
 
-  function W.list_widgets(bot_id)
-    return { widgets = core.json_array(bot_assets.widgets(bot(bot_id))) }
-  end
-
-  function W.get_widget(bot_id, slug)
-    return widget_call(bot_assets.read_widget, bot(bot_id), slug)
-  end
+  W.list_widgets = base.list
+  W.get_widget = base.get
+  W.remove_widget = base.remove
 
   function W.create_widget(bot_id, b)
     b = type(b) == "table" and b or {}
     local bot_row = bot(bot_id)
-    if b.slug ~= nil and type(b.slug) ~= "string" then refuse(400, "slug must be a string") end
-    if b.title ~= nil and type(b.title) ~= "string" then refuse(400, "title must be a string") end
-    if b.html ~= nil and type(b.html) ~= "string" then refuse(400, "html must be a string") end
+    webchat_assets.check_strings(b, { "slug", "title", "html" })
     local title = (b.title and b.title:match("%S"))
       and util.oneline(b.title, 117):match("^%s*(.-)%s*$") or "Untitled widget"
-    local slug = (b.slug and b.slug ~= "") and bots.slugify(b.slug, "widget")
-      or bot_assets.unique_widget_slug(bot_row, title)
+    local slug = base.resolve_slug(bot_row, b.slug, title)
     local html = (b.html and b.html ~= "") and b.html or starter_html(title)
-    local saved = widget_call(bot_assets.save_widget, bot_row, slug, html)
-    local full = widget_call(bot_assets.read_widget, bot_row, saved.slug)
+    local saved = bot_assets.save_widget(bot_row, slug, html)
+    local full = bot_assets.read_widget(bot_row, saved.slug)
     return { slug = saved.slug, path = saved.path, title = saved.title, html = full.html }
   end
 
   function W.update_widget(bot_id, slug, html)
     local bot_row = bot(bot_id)
-    if type(html) ~= "string" then refuse(400, "widget html must be a string") end
-    return widget_call(bot_assets.save_widget, bot_row, slug, html)
+    if type(html) ~= "string" then util.raise(400, "widget html must be a string") end
+    return bot_assets.save_widget(bot_row, slug, html)
   end
 
   function W.ask_widget(bot_id, slug, b)
     b = type(b) == "table" and b or {}
     local bot_row = bot(bot_id)
-    if type(b.instruction) ~= "string" or not b.instruction:match("%S") then
-      refuse(400, "provide an instruction")
-    end
-    if b.model ~= nil and type(b.model) ~= "string" then refuse(400, "model must be a string") end
-    if b.engine ~= nil and type(b.engine) ~= "string" then refuse(400, "engine must be a string") end
+    webchat_assets.require_nonempty_string(b.instruction, "provide an instruction")
+    webchat_assets.check_strings(b, { "model", "engine" })
     if b.action ~= nil and (type(b.action) ~= "table" or type(b.action.name) ~= "string" or not b.action.name:match("%S")) then
-      refuse(400, "action must be an object with a non-empty name")
+      util.raise(400, "action must be an object with a non-empty name")
     end
-    local w = widget_call(bot_assets.read_widget, bot_row, slug)
-    if not w.exists then refuse(404, "widget not found") end
+    local _, w = base.read_existing(bot_id, slug)
 
     local bot_dir = core.realpath(bots.dir(bot_row)) or bots.dir(bot_row)
     local me_path = "@me/docs/widgets/" .. slug .. ".html"
@@ -188,47 +173,32 @@ function M.new(deps)
     parts[#parts + 1] = ""
     parts[#parts + 1] = ("If you update the widget, save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.tasks()` -> bot tasks array (no approval), `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`, `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`, `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, me_path, real_path)
 
-    local is_acp = type(b.engine) == "string" and b.engine ~= "" and b.engine ~= "teia" and b.engine ~= "mico" and b.engine ~= "aranha"
-    local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-    local res = send(nil, { bot = bot_id }, table.concat(parts, "\n"), ref, {
-      engine = b.engine,
-      approval_mode = b.approval_mode,
-      delegate_agent = b.delegate_agent,
-      delegate_model = b.delegate_model,
-    })
+    local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"), true)
     return { slug = slug, chat_id = res.id, id = res.id }
   end
 
-  function W.remove_widget(bot_id, slug)
-    widget_call(bot_assets.remove_widget, bot(bot_id), slug)
-    return { ok = true }
-  end
-
   local function existing_widget(bot_id, slug)
-    local bot_row = bot(bot_id)
-    local w = widget_call(bot_assets.read_widget, bot_row, slug)
-    if not w.exists then refuse(404, "widget not found") end
-    return bot_row
+    return (base.read_existing(bot_id, slug))
   end
 
   local function resolve_widget_project(bot_row, proj_sel)
     local bot_projs = store.bot_projects(bot_row.id)
     if #bot_projs == 0 then
-      refuse(403, "bot has no connected projects")
+      util.raise(403, "bot has no connected projects")
     end
     if proj_sel ~= nil and proj_sel ~= core.null and proj_sel ~= "" then
       if type(proj_sel) ~= "string" and type(proj_sel) ~= "number" then
-        refuse(400, "project must be a string or number")
+        util.raise(400, "project must be a string or number")
       end
       local pid = tonumber(proj_sel)
       local ps = tostring(proj_sel)
       for _, p in ipairs(bot_projs) do
-        local base = util.basename(p.path)
-        if (pid and p.id == pid) or util.same_path(p.path, ps) or util.same_path(core.realpath(p.path), ps) or base == ps then
+        local base_name = util.basename(p.path)
+        if (pid and p.id == pid) or util.same_path(p.path, ps) or util.same_path(core.realpath(p.path), ps) or base_name == ps then
           return p
         end
       end
-      refuse(403, "project is not connected to this bot")
+      util.raise(403, "project is not connected to this bot")
     end
     return bot_projs[1]
   end
@@ -238,7 +208,7 @@ function M.new(deps)
     local bot_row = existing_widget(bot_id, slug)
     local proj = resolve_widget_project(bot_row, b.project)
     local rel = (b.path ~= nil and b.path ~= core.null) and b.path or nil
-    if rel ~= nil and type(rel) ~= "string" then refuse(400, "path must be a string") end
+    if rel ~= nil and type(rel) ~= "string" then util.raise(400, "path must be a string") end
     local res = files_api.tree("project", proj.id, proj.path, rel)
     res.project = { id = proj.id, path = util.utf8(proj.path) }
     return res
@@ -248,7 +218,7 @@ function M.new(deps)
     b = type(b) == "table" and b or {}
     local bot_row = existing_widget(bot_id, slug)
     local proj = resolve_widget_project(bot_row, b.project)
-    if type(b.path) ~= "string" or b.path == "" then refuse(400, "path is required") end
+    if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
     return files_api.read("project", proj.id, proj.path, b.path)
   end
 
@@ -256,11 +226,11 @@ function M.new(deps)
     b = type(b) == "table" and b or {}
     local bot_row = existing_widget(bot_id, slug)
     local proj = resolve_widget_project(bot_row, b.project)
-    if type(b.path) ~= "string" or b.path == "" then refuse(400, "path is required") end
-    if type(b.text) ~= "string" then refuse(400, "text must be a string") end
+    if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
+    if type(b.text) ~= "string" then util.raise(400, "text must be a string") end
     local mode = (prefs.get("permissions").approval_mode) or "ask"
     if mode ~= "edits" and mode ~= "commands" and mode ~= "full" and b.confirmed ~= true then
-      refuse(403, "confirmation required")
+      util.raise(403, "confirmation required")
     end
     return files_api.write("project", proj.id, proj.path, b.path, b.text)
   end
@@ -290,9 +260,9 @@ function M.new(deps)
 
   local function widget_block_owned(parent_key, id)
     local bid = tonumber(id)
-    if not bid then refuse(400, "block id is required") end
-    local blk = store.block(bid) or refuse(404, "block not found")
-    if blk.parent_key ~= parent_key then refuse(403, "block does not belong to this widget") end
+    if not bid then util.raise(400, "block id is required") end
+    local blk = store.block(bid) or util.raise(404, "block not found")
+    if blk.parent_key ~= parent_key then util.raise(403, "block does not belong to this widget") end
     return bid
   end
 
@@ -325,23 +295,21 @@ function M.new(deps)
     elseif action == "clear" then
       return blocks_mod.clear_parent(workspace_id, parent_key)
     end
-    refuse(400, "invalid action")
+    util.raise(400, "invalid action")
   end
 
   function W.run_widget_cmd(bot_id, slug, b)
     b = type(b) == "table" and b or {}
-    local bot_row = bot(bot_id)
-    local w = widget_call(bot_assets.read_widget, bot_row, slug)
-    if not w.exists then refuse(404, "widget not found") end
+    local bot_row = existing_widget(bot_id, slug)
 
     if type(b.cmd) ~= "string" or not b.cmd:match("%S") or #b.cmd > 4000 or b.cmd:find("\0", 1, true) then
-      refuse(400, "cmd must be a non-empty string up to 4000 bytes")
+      util.raise(400, "cmd must be a non-empty string up to 4000 bytes")
     end
 
     local timeout = 30
     if b.timeout ~= nil and b.timeout ~= core.null then
       if type(b.timeout) ~= "number" or b.timeout ~= b.timeout or math.abs(b.timeout) == math.huge then
-        refuse(400, "timeout must be a number")
+        util.raise(400, "timeout must be a number")
       end
       timeout = math.max(1, math.min(120, b.timeout))
     end
@@ -350,7 +318,7 @@ function M.new(deps)
     local roots = bots.roots(bot_row)
     local bot_projs = store.bot_projects(bot_row.id)
     if #roots == 0 or #bot_projs == 0 then
-      refuse(403, "bot has no connected projects")
+      util.raise(403, "bot has no connected projects")
     end
     local bot_dir = core.realpath(bots.dir(bot_row))
     local real_roots = {}
@@ -362,7 +330,7 @@ function M.new(deps)
       end
     end
     if #real_roots == 0 then
-      refuse(403, "bot has no connected projects")
+      util.raise(403, "bot has no connected projects")
     end
 
     local function inside_roots(candidate)
@@ -387,28 +355,28 @@ function M.new(deps)
     local matched_proj = nil
     if has_proj then
       if type(b.project) ~= "string" and type(b.project) ~= "number" then
-        refuse(400, "project must be a string or number")
+        util.raise(400, "project must be a string or number")
       end
       local pid = tonumber(b.project)
       local ps = tostring(b.project)
       for _, p in ipairs(bot_projs) do
         local preal = core.realpath(p.path) or p.path
-        local base = util.basename(p.path)
-        if base == "" then base = p.path end
-        if (pid and p.id == pid) or util.same_path(p.path, ps) or util.same_path(preal, ps) or base == ps then
+        local base_name = util.basename(p.path)
+        if base_name == "" then base_name = p.path end
+        if (pid and p.id == pid) or util.same_path(p.path, ps) or util.same_path(preal, ps) or base_name == ps then
           matched_proj = p
           break
         end
       end
       if not matched_proj or not inside_roots(matched_proj.path) then
-        refuse(403, "project is not connected to this bot")
+        util.raise(403, "project is not connected to this bot")
       end
     end
 
     local target_cwd
     if has_cwd then
       if type(b.cwd) ~= "string" or b.cwd:find("\0", 1, true) then
-        refuse(400, "invalid cwd")
+        util.raise(400, "invalid cwd")
       end
       local candidate = b.cwd
       if candidate:sub(1, 1) ~= "/" and not candidate:match("^[A-Za-z]:[/\\]") then
@@ -417,23 +385,23 @@ function M.new(deps)
       end
       target_cwd = inside_roots(candidate)
       if not target_cwd then
-        refuse(403, "cwd is outside connected projects")
+        util.raise(403, "cwd is outside connected projects")
       end
     elseif matched_proj then
       target_cwd = inside_roots(matched_proj.path)
       if not target_cwd then
-        refuse(403, "project is not connected to this bot")
+        util.raise(403, "project is not connected to this bot")
       end
     else
       target_cwd = inside_roots(real_roots[1])
       if not target_cwd then
-        refuse(403, "bot has no connected projects")
+        util.raise(403, "bot has no connected projects")
       end
     end
 
     local mode = (prefs.get("permissions").approval_mode) or "ask"
     if mode ~= "commands" and mode ~= "full" and b.confirmed ~= true then
-      refuse(403, "confirmation required")
+      util.raise(403, "confirmation required")
     end
 
     prune_runs()
@@ -477,7 +445,7 @@ function M.new(deps)
 
   function W.get_widget_run(run_id)
     local job = type(run_id) == "string" and runs[run_id] or nil
-    if not job then refuse(404, "widget run not found") end
+    if not job then util.raise(404, "widget run not found") end
     return {
       id = job.id,
       status = job.status,
@@ -493,7 +461,7 @@ function M.new(deps)
 
   function W.cancel_widget_run(run_id)
     local job = type(run_id) == "string" and runs[run_id] or nil
-    if not job then refuse(404, "widget run not found") end
+    if not job then util.raise(404, "widget run not found") end
     if job.status == "running" and job.cancel_handle then
       job.cancel_handle:cancel()
     end

@@ -13,7 +13,7 @@ return function(deps)
   local make_ui = deps.make_ui
   local ensure_run = deps.ensure_run
   local refuse = deps.refuse
-  local on_turn_done = deps.on_turn_done
+  local finish_direct_turn = deps.finish_direct_turn
   local MAX_ARGS = deps.MAX_ARGS
   local MAX_RESULT = deps.MAX_RESULT
 
@@ -83,7 +83,10 @@ return function(deps)
     end
     if b then
       local ok_s, serr = pcall(bots.ensure_default_skills, b)
-      if not ok_s then refuse(409, tostring(serr)) end
+      if not ok_s then
+        if util.is_status_error(serr) then error(serr, 0) end
+        refuse(409, tostring(serr))
+      end
     end
     local prof = worker.profile(engine)
     local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
@@ -189,61 +192,11 @@ return function(deps)
       if not res then return nil, perr end
       return res
     end):on_done(function(f)
-      local ok, res, err = f.value[1], f.value[2], f.value[3]
-      if not ok then res, err = nil, res end
-      local is_cancel = t.turn.cancelled or err == "cancelled" or (res and res.stop_reason == "cancelled")
-      local answer = res and res.text or table.concat(t.text)
-      local has_tools = #t.live_tools > 0
-      if is_cancel then
-        t.error = "interrupted"
-      elseif err then
-        t.error = util.utf8(util.printable(err))
-      end
-      if has_tools then
-        local calls = {}
-        for i, tl in ipairs(t.live_tools) do
-          local call_id = tl.id or ("acp_" .. i)
-          calls[i] = {
-            id = call_id,
-            type = "function",
-            ["function"] = {
-              name = util.utf8(tl.name or "tool"),
-              arguments = tl.args or "{}",
-            },
-          }
-        end
-        store.add_message(id, core.json_encode({ role = "assistant", tool_calls = calls }))
-        for i, tl in ipairs(t.live_tools) do
-          local result = tl.result
-          if result == nil and not err and not is_cancel then result = "" end
-          if result ~= nil then
-            store.add_message(id, core.json_encode({
-              role = "tool",
-              tool_call_id = calls[i].id,
-              content = util.utf8(result),
-            }))
-          end
-        end
-      end
-      if is_cancel then
-        store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer .. "[interrupted by the user]") }))
-      elseif answer ~= "" then
-        store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer) }))
-      elseif err and not has_tools then
-        store.delete_message(user_row)
-        t.lost = util.utf8(text)
-      end
-      if res and type(res.usage) == "table" then
-        local u = res.usage
-        local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
-        local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
-        local tcached = tonumber(u.cachedReadTokens or u.cacheReadTokens or u.cached_tokens or u.cache_hit or u.prompt_cache_hit_tokens)
-        if tin or tout or tcached then
-          store.set_chat_usage(id, tin, tout, tcached)
-        end
-      end
-      t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil
-      if on_turn_done then on_turn_done(id, t) end
+      finish_direct_turn(id, t, f, {
+        call_prefix = "acp_",
+        user_row = user_row,
+        text = text,
+      })
     end)
     return { id = id }
   end

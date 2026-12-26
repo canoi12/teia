@@ -14,7 +14,7 @@ local MAX_META = 8000
 local KINDS = { card = true, note = true, link = true, media = true, checklist = true }
 local PARENT_KINDS = { bot = true, project = true, widget = true, sketch = true, block = true, workspace = true }
 
-local function refuse(status, message) error({ status = status, message = message }, 0) end
+local refuse = util.raise
 
 local function workspace(id) return store.workspace(id) or refuse(404, "workspace not found") end
 
@@ -125,7 +125,7 @@ local function call_or_error(fn, ...)
 end
 
 tools.register({
-  name = "list_blocks", bot = true,
+  name = "list_blocks", access = "read", bot = true, web = true,
   description = "Lists dynamic canvas blocks (cards, notes, links, media, checklists) in the bot's workspace, optionally filtered by parent_key.",
   parameters = {
     parent_key = { type = "string", description = "Optional parent_key filter, e.g. \"bot:1\" or \"project:2\"" },
@@ -151,7 +151,7 @@ tools.register({
 })
 
 tools.register({
-  name = "save_block", bot = true,
+  name = "save_block", access = "write", bot = true, web = true,
   description = "Creates or updates a dynamic block (card, note, link, media, or checklist) on the workspace canvas.",
   parameters = {
     id = { type = "integer", description = "Existing block ID to update; omit to create a new block" },

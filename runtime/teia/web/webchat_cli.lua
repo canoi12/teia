@@ -22,12 +22,12 @@ end
 
 function M.new(deps)
   local turns = deps.turns
+  local make_ui = deps.make_ui
   local ensure_run = deps.ensure_run
   local refuse = deps.refuse
-  local on_turn_done = deps.on_turn_done
+  local finish_direct_turn = deps.finish_direct_turn
   local MAX_ARGS = deps.MAX_ARGS
   local MAX_RESULT = deps.MAX_RESULT
-  local MAX_TEXT = deps.MAX_TEXT
 
   local function cli_args(input, detail)
     local s
@@ -62,22 +62,38 @@ function M.new(deps)
     end
     if b then
       local ok_s, serr = pcall(bots.ensure_default_skills, b)
-      if not ok_s then refuse(409, tostring(serr)) end
+      if not ok_s then
+        if util.is_status_error(serr) then error(serr, 0) end
+        refuse(409, tostring(serr))
+      end
     end
     local prof = worker.profile(engine)
     local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
     local sid = c and c.ext_session_id or nil
     local fresh_session = sid == nil
     local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
-    local mode = approval_mode == "read" and "read" or "edit"
-    local ok_cmd, cmd = pcall(prof.command, {
-      prompt = prompt_text,
-      cwd = cwd,
-      mode = mode,
-      model = chosen_model,
-      session = sid,
-    })
-    if not ok_cmd then refuse(400, tostring(cmd)) end
+    local edits = approval_mode == "edits" or approval_mode == "commands" or approval_mode == "full"
+    local function command(mode, ask)
+      local ok_cmd, cmd = pcall(prof.command, {
+        prompt = prompt_text,
+        cwd = cwd,
+        mode = mode,
+        ask = ask,
+        model = chosen_model,
+        session = sid,
+      })
+      if not ok_cmd then refuse(400, tostring(cmd)) end
+      return cmd
+    end
+    local cmd
+    if type(prof.approvals) == "table" and (edits or approval_mode == "ask") then
+      cmd = command("edit", edits and "edits" or "ask")
+      -- A command replaced in the configuration may not know about questions.
+      if not cmd.approvals then cmd = nil end
+    end
+    local asks = cmd ~= nil
+    -- Without questions, "ask" is read-only; so is anything unknown (fail safe).
+    cmd = cmd or command(edits and "edit" or "read")
 
     ensure_run()
     if not id then
@@ -102,6 +118,7 @@ function M.new(deps)
       approval_mode = approval_mode,
     }
     turns[id] = t
+    local ui = make_ui(t)
 
     future.go(function()
       local done = future.new()
@@ -293,11 +310,46 @@ function M.new(deps)
         end
       end
 
+      local proc, perr
+      local open = {} -- questions of the agent without an answer yet, by its id
+
+      local function withdraw(rid)
+        local a = open[rid]
+        if not a then return end
+        open[rid], a.withdrawn = nil, true
+        if a.future then a.future:resolve(false) end
+      end
+
+      local function on_request(q)
+        if q.finished then return proc:close_stdin() end
+        if q.withdrawn then return withdraw(q.withdrawn) end
+        if q.refuse then return proc:write(prof.approvals.answer(q, false, q.refuse)) end
+        -- What the agent still asks with its edits accepted is outside the project or protected: only
+        -- "full" allows that without a question.
+        if not t.turn.cancelled and (approval_mode == "full" or approval_mode == "commands" and q.kind == "cmd") then
+          return proc:write(prof.approvals.answer(q, true))
+        end
+        local a = {}
+        open[q.id] = a
+        future.go(function()
+          return ui.approve(("Allow %s to use %s?\n%s"):format(engine, util.oneline(q.name, 120), q.text), nil, a)
+        end):on_done(function(f)
+          if a.withdrawn then return end
+          open[q.id] = nil
+          proc:write(prof.approvals.answer(q, f.value[1] and f.value[2] == true))
+        end)
+      end
+
       local on_out, flush_out = util.line_splitter(function(line)
         if parse_error then return end
-        local ok, perr = pcall(prof.on_line, line, result, emit)
+        local ok, lerr = pcall(function()
+          prof.on_line(line, result, emit)
+          local q = asks and prof.approvals.read(line)
+          if q then on_request(q) end
+        end)
         if not ok then
-          parse_error = "cannot parse the output: " .. tostring(perr)
+          parse_error = "cannot parse the output: " .. tostring(lerr)
+          if asks then proc:kill() end -- it would wait for input forever
           return
         end
         if type(result.session_id) == "string" and result.session_id ~= "" and result.session_id ~= seen_sid then
@@ -313,9 +365,9 @@ function M.new(deps)
         errtail = (errtail .. line .. "\n"):sub(-STDERR_TAIL)
       end)
 
-      local proc, perr = core.process({
+      proc, perr = core.process({
         argv = util.resolve_argv(cmd.argv),
-        stdin = cmd.stdin,
+        stdin = asks or cmd.stdin,
         env = cmd.env,
         cwd = cwd,
         on_stdout = on_out,
@@ -327,20 +379,25 @@ function M.new(deps)
         end,
       })
       if not proc then return nil, perr end
+      if asks and not proc:write(cmd.stdin) then
+        parse_error = "cannot send the message to the agent"
+        proc:kill()
+      end
       local off = t.turn:on_cancel(function() proc:kill() end)
       if t.turn.cancelled then proc:kill() end
       done:wait_done()
       off()
+      while next(open) do withdraw((next(open))) end
 
       local ex = done.value
-      if ex.reason then
+      if parse_error and not t.turn.cancelled then
+        result.error = parse_error
+      elseif ex.reason then
         result.error = ex.reason == "cancelled" and "cancelled" or ("stopped by teia: " .. tostring(ex.reason))
       elseif t.turn.cancelled then
         result.error = "cancelled"
       elseif ex.signal ~= 0 then
         result.error = "process killed by signal " .. tostring(ex.signal)
-      elseif parse_error then
-        result.error = parse_error
       elseif not result.error and ex.code ~= 0 then
         result.error = errtail ~= "" and util.oneline(errtail, 200) or ("exited with code " .. tostring(ex.code))
       elseif not result.error and result.text == nil and #t.live_tools == 0 then
@@ -349,60 +406,11 @@ function M.new(deps)
       if result.error then return result, result.error end
       return result
     end):on_done(function(f)
-      local ok, res, err = f.value[1], f.value[2], f.value[3]
-      if not ok then res, err = nil, res end
-      local is_cancel = t.turn.cancelled or err == "cancelled"
-      local answer = res and res.text or table.concat(t.text)
-      if MAX_TEXT and #answer > MAX_TEXT then answer = util.cut(answer, MAX_TEXT) end
-      local has_tools = #t.live_tools > 0
-      if is_cancel then
-        t.error = "interrupted"
-      elseif err then
-        t.error = util.utf8(util.printable(err))
-      end
-      if has_tools then
-        local calls = {}
-        for i, tl in ipairs(t.live_tools) do
-          local call_id = tl.id or ("cli_" .. i)
-          calls[i] = {
-            id = call_id,
-            type = "function",
-            ["function"] = {
-              name = util.utf8(tl.name or "tool"),
-              arguments = tl.args or "{}",
-            },
-          }
-        end
-        store.add_message(id, core.json_encode({ role = "assistant", tool_calls = calls }))
-        for i, tl in ipairs(t.live_tools) do
-          local r = tl.result
-          if r == nil and not err and not is_cancel then r = "" end
-          if r ~= nil then
-            store.add_message(id, core.json_encode({
-              role = "tool",
-              tool_call_id = calls[i].id,
-              content = util.utf8(r),
-            }))
-          end
-        end
-      end
-      if is_cancel then
-        store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer .. "[interrupted by the user]") }))
-      elseif answer ~= "" then
-        store.add_message(id, core.json_encode({ role = "assistant", content = util.utf8(answer) }))
-      elseif err and not has_tools then
-        store.delete_message(user_row)
-        t.lost = util.utf8(text)
-      end
-      if res and type(res.usage) == "table" then
-        local u = res.usage
-        local tin, tout = tonumber(u.input), tonumber(u.output)
-        if tin or tout then
-          store.set_chat_usage(id, tin, tout, nil)
-        end
-      end
-      t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.live_subagents, t.live_subagents_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil, nil, nil
-      if on_turn_done then on_turn_done(id, t) end
+      finish_direct_turn(id, t, f, {
+        call_prefix = "cli_",
+        user_row = user_row,
+        text = text,
+      })
     end)
 
     return { id = id }

@@ -25,11 +25,11 @@ end
 
 function M.write_avatar(bot, data_url)
   if not M.valid_avatar_url(data_url) then
-    error("avatar image must be a PNG, JPEG or WebP data URL up to 128 KB", 0)
+    util.raise(400, "avatar image must be a PNG, JPEG or WebP data URL up to 128 KB")
   end
   assert(core.mkdir(bots.dir(bot)))
   local base = bots.dir(bot)
-  if util.is_link(base, "avatar.data") then error("avatar.data is a link", 0) end
+  if util.is_link(base, "avatar.data") then util.raise(403, "avatar.data is a link") end
   util.write_file(base .. "/avatar.data", data_url)
 end
 
@@ -52,52 +52,52 @@ local function sketch_title(doc, fallback_slug)
 end
 
 local function validate_sketch(slug, data)
-  if type(data) ~= "table" then error("sketch data must be an object", 0) end
-  if data.title ~= nil and type(data.title) ~= "string" then error("sketch title must be a string", 0) end
-  if type(data.elements) ~= "table" then error("sketch elements must be an array", 0) end
+  if type(data) ~= "table" then util.raise(400, "sketch data must be an object") end
+  if data.title ~= nil and type(data.title) ~= "string" then util.raise(400, "sketch title must be a string") end
+  if type(data.elements) ~= "table" then util.raise(400, "sketch elements must be an array") end
   local n, count = #data.elements, 0
   for _ in pairs(data.elements) do count = count + 1 end
-  if count ~= n then error("sketch elements must be an array", 0) end
-  if n > MAX_SKETCH_ELEMENTS then error(("sketch can have up to %d elements"):format(MAX_SKETCH_ELEMENTS), 0) end
+  if count ~= n then util.raise(400, "sketch elements must be an array") end
+  if n > MAX_SKETCH_ELEMENTS then util.raise(400, ("sketch can have up to %d elements"):format(MAX_SKETCH_ELEMENTS)) end
 
   local clean = {}
   for i, el in ipairs(data.elements) do
-    if type(el) ~= "table" then error("each sketch element must be an object", 0) end
+    if type(el) ~= "table" then util.raise(400, "each sketch element must be an object") end
     if type(el.id) ~= "string" or not el.id:match("%S") then
-      error("each sketch element must have a string id", 0)
+      util.raise(400, "each sketch element must have a string id")
     end
     if type(el.type) ~= "string" or not SKETCH_TYPES[el.type] then
-      error("invalid sketch element type: must be box, text, or arrow", 0)
+      util.raise(400, "invalid sketch element type: must be box, text, or arrow")
     end
     if el.color ~= nil and type(el.color) ~= "string" then
-      error("sketch element color must be a string", 0)
+      util.raise(400, "sketch element color must be a string")
     end
     if el.label ~= nil and type(el.label) ~= "string" then
-      error("sketch element label must be a string", 0)
+      util.raise(400, "sketch element label must be a string")
     end
     local item = { id = util.utf8(el.id), type = el.type }
     if el.color and el.color ~= "" then item.color = util.utf8(el.color) end
     if el.type == "arrow" then
       if type(el.from) ~= "string" or not el.from:match("%S") or type(el.to) ~= "string" or not el.to:match("%S") then
-        error("arrow element must have from and to ids", 0)
+        util.raise(400, "arrow element must have from and to ids")
       end
       item.from = util.utf8(el.from)
       item.to = util.utf8(el.to)
       if el.label ~= nil and el.label ~= "" then item.label = util.utf8(el.label) end
     else
       if not is_finite(el.x) or not is_finite(el.y) then
-        error(el.type .. " element must have numeric x and y", 0)
+        util.raise(400, el.type .. " element must have numeric x and y")
       end
       item.x = el.x
       item.y = el.y
       if el.w ~= nil then
-        if not is_finite(el.w) or el.w <= 0 then error("invalid element dimensions", 0) end
+        if not is_finite(el.w) or el.w <= 0 then util.raise(400, "invalid element dimensions") end
         item.w = el.w
       elseif el.type == "box" then
         item.w = 180
       end
       if el.h ~= nil then
-        if not is_finite(el.h) or el.h <= 0 then error("invalid element dimensions", 0) end
+        if not is_finite(el.h) or el.h <= 0 then util.raise(400, "invalid element dimensions") end
         item.h = el.h
       elseif el.type == "box" then
         item.h = 96
@@ -114,31 +114,20 @@ local function validate_sketch(slug, data)
   return { version = 1, title = title, elements = core.json_array(clean) }, title
 end
 
-function M.sketches(bot, files_list)
-  local out = {}
-  for _, f in ipairs(files_list or bots.files(bot)) do
-    local slug = f.path:match("^docs/sketches/([%w_-]+)%.sketch%.json$")
-    if slug and #slug <= 60 then
-      local full = bots.dir(bot) .. "/" .. f.path
-      local st = core.stat(full)
-      local raw = util.read_file(full, bots.max_file)
-      local ok, doc = pcall(core.json_decode, raw or "")
-      doc = ok and type(doc) == "table" and doc or nil
-      out[#out + 1] = {
-        slug = slug,
-        path = f.path,
-        title = sketch_title(doc, slug),
-        size = (st and st.size) or f.size or 0,
-        count = doc and type(doc.elements) == "table" and #doc.elements or 0,
-        mtime = (st and st.mtime) or 0,
-      }
-    end
-  end
-  table.sort(out, function(a, b)
-    if a.mtime ~= b.mtime then return a.mtime > b.mtime end
-    return a.slug < b.slug
-  end)
-  return out
+function M.sketches(bot, files_list, cache)
+  return bots.scan_docs(bot, files_list, "^docs/sketches/([%w_-]+)%.sketch%.json$", function(full, f, slug, st)
+    local raw = util.read_file(full, bots.max_file)
+    local ok, doc = pcall(core.json_decode, raw or "")
+    doc = ok and type(doc) == "table" and doc or nil
+    return {
+      slug = slug,
+      path = f.path,
+      title = sketch_title(doc, slug),
+      size = (st and st.size) or f.size or 0,
+      count = doc and type(doc.elements) == "table" and #doc.elements or 0,
+      mtime = (st and st.mtime) or 0,
+    }
+  end, cache)
 end
 
 function M.unique_sketch_slug(bot, text)
@@ -160,9 +149,9 @@ function M.read_sketch(bot, slug)
       exists = false,
     }
   end
-  local raw = util.read_file(full, bots.max_file) or error("cannot use " .. rel .. " (not a file, or too large)", 0)
+  local raw = util.read_file(full, bots.max_file) or util.raise(409, "cannot use " .. rel .. " (not a file, or too large)")
   local doc, err = core.json_decode(raw)
-  if type(doc) ~= "table" then error("invalid sketch JSON: " .. tostring(err or "expected object"), 0) end
+  if type(doc) ~= "table" then util.raise(409, "invalid sketch JSON: " .. tostring(err or "expected object")) end
   local title = sketch_title(doc, slug)
   local elements = type(doc.elements) == "table" and doc.elements or {}
   return {
@@ -182,7 +171,7 @@ function M.save_sketch(bot, slug, data)
   bots.check_doc_slug(slug, "sketch")
   local out_data, title = validate_sketch(slug, data)
   local raw = assert(core.json_encode(out_data, true)) .. "\n"
-  if #raw > bots.max_file then error(("a file can have up to %d bytes"):format(bots.max_file), 0) end
+  if #raw > bots.max_file then util.raise(400, ("a file can have up to %d bytes"):format(bots.max_file)) end
   assert(core.mkdir(bots.dir(bot)))
   bots.check_doc_links(bot, "sketches", ".sketch.json", slug)
   local rel = "docs/sketches/" .. slug .. ".sketch.json"
@@ -212,28 +201,17 @@ function M.widget_title(html, fallback_slug)
   return fb ~= "" and fb or "widget"
 end
 
-function M.widgets(bot, files_list)
-  local out = {}
-  for _, f in ipairs(files_list or bots.files(bot)) do
-    local slug = f.path:match("^docs/widgets/([%w_-]+)%.html$")
-    if slug and #slug <= 60 then
-      local full = bots.dir(bot) .. "/" .. f.path
-      local st = core.stat(full)
-      local raw = util.utf8(util.read_file(full, bots.max_file) or "")
-      out[#out + 1] = {
-        slug = slug,
-        path = f.path,
-        title = M.widget_title(raw, slug),
-        size = (st and st.size) or f.size or 0,
-        mtime = (st and st.mtime) or 0,
-      }
-    end
-  end
-  table.sort(out, function(a, b)
-    if a.mtime ~= b.mtime then return a.mtime > b.mtime end
-    return a.slug < b.slug
-  end)
-  return out
+function M.widgets(bot, files_list, cache)
+  return bots.scan_docs(bot, files_list, "^docs/widgets/([%w_-]+)%.html$", function(full, f, slug, st)
+    local raw = util.utf8(util.read_file(full, bots.max_file) or "")
+    return {
+      slug = slug,
+      path = f.path,
+      title = M.widget_title(raw, slug),
+      size = (st and st.size) or f.size or 0,
+      mtime = (st and st.mtime) or 0,
+    }
+  end, cache)
 end
 
 function M.unique_widget_slug(bot, text)
@@ -248,15 +226,15 @@ function M.read_widget(bot, slug)
   if not core.stat(full) then
     return { slug = slug, path = rel, title = M.widget_title("", slug), html = "", exists = false }
   end
-  local html = util.utf8(util.read_file(full, bots.max_file) or error("cannot use " .. rel .. " (not a file, or too large)", 0))
+  local html = util.utf8(util.read_file(full, bots.max_file) or util.raise(409, "cannot use " .. rel .. " (not a file, or too large)"))
   return { slug = slug, path = rel, title = M.widget_title(html, slug), html = html, exists = true }
 end
 
 function M.save_widget(bot, slug, html)
   bots.check_doc_slug(slug, "widget")
-  if type(html) ~= "string" then error("widget html must be a string", 0) end
+  if type(html) ~= "string" then util.raise(400, "widget html must be a string") end
   local utf8_html = util.utf8(html)
-  if #utf8_html > bots.max_file then error(("a file can have up to %d bytes"):format(bots.max_file), 0) end
+  if #utf8_html > bots.max_file then util.raise(400, ("a file can have up to %d bytes"):format(bots.max_file)) end
   assert(core.mkdir(bots.dir(bot)))
   bots.check_doc_links(bot, "widgets", ".html", slug)
   local rel = "docs/widgets/" .. slug .. ".html"
@@ -282,7 +260,7 @@ bots.register_prompt_hook("web_assets", function()
 end)
 
 tools.register({
-  name = "list_sketches", bot = true,
+  name = "list_sketches", access = "read", bot = true, web = true,
   description = "Lists your existing wireframe/diagram sketches in @me/docs/sketches/ (slug, title, path).",
   parameters = {},
   run = function(_, ctx)
@@ -298,7 +276,7 @@ tools.register({
 })
 
 tools.register({
-  name = "read_sketch", bot = true,
+  name = "read_sketch", access = "read", bot = true, web = true,
   description = "Reads the JSON content of a sketch in @me/docs/sketches/<slug>.sketch.json.",
   parameters = {
     slug = { type = "string", description = "Sketch slug, e.g. \"auth-flow\"" },
@@ -313,7 +291,7 @@ tools.register({
 })
 
 tools.register({
-  name = "save_sketch", bot = true,
+  name = "save_sketch", access = "write", bot = true, web = true,
   description = "REQUIRED to create or update a JSON wireframe/diagram sketch on the canvas (@me/docs/sketches/<slug>.sketch.json). Always call this tool instead of pasting JSON in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"auth-flow\"" },
@@ -341,7 +319,7 @@ tools.register({
 })
 
 tools.register({
-  name = "list_widgets", bot = true,
+  name = "list_widgets", access = "read", bot = true, web = true,
   description = "Lists your existing HTML/CSS/JS widgets in @me/docs/widgets/ (slug, title, path).",
   parameters = {},
   run = function(_, ctx)
@@ -357,7 +335,7 @@ tools.register({
 })
 
 tools.register({
-  name = "read_widget", bot = true,
+  name = "read_widget", access = "read", bot = true, web = true,
   description = "Reads the HTML content of a widget in @me/docs/widgets/<slug>.html.",
   parameters = {
     slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },
@@ -372,7 +350,7 @@ tools.register({
 })
 
 tools.register({
-  name = "save_widget", bot = true,
+  name = "save_widget", access = "write", bot = true, web = true,
   description = "REQUIRED to create or update an interactive HTML/CSS/JS widget on the canvas (@me/docs/widgets/<slug>.html). Always call this tool with the complete standalone HTML instead of pasting HTML in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"metrics-dashboard\"" },

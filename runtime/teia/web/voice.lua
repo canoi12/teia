@@ -21,7 +21,7 @@ do
   B64[string.byte("=")] = 64
 end
 
-local function refuse(status, message) error({ status = status, message = message }, 0) end
+local refuse = util.raise
 
 local function env(name)
   local v = os.getenv(name)
