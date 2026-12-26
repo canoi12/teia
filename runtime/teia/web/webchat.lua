@@ -90,10 +90,11 @@ M.update_sketch = sketches.update_sketch
 M.ask_sketch = sketches.ask_sketch
 M.remove_sketch = sketches.remove_sketch
 
--- Attach write_home policy gating to save_sketch/save_widget (registered in bot_assets.lua).
+-- Attach write_home policy gating to the sketch and widget writers (registered in bot_assets.lua).
 for _, spec in ipairs({
   { name = "save_sketch", label = "sketch", path = function(slug) return "docs/sketches/" .. slug .. ".sketch.json" end },
   { name = "save_widget", label = "widget", path = function(slug) return "docs/widgets/" .. slug .. ".html" end },
+  { name = "edit_widget", label = "widget", path = function(slug) return "docs/widgets/" .. slug .. ".html" end },
 }) do
   local t = tools.get(spec.name)
   if t and not t.capability then
@@ -105,7 +106,8 @@ for _, spec in ipairs({
         error("policy denies write_home: cannot save " .. spec.label, 0)
       end
       if decision == "ask" then
-        local slug = type(a.slug) == "string" and bots.slugify(a.slug, spec.label) or spec.label
+        local slug = t.preflight and t.preflight(a, ctx)
+          or type(a.slug) == "string" and bots.slugify(a.slug, spec.label) or spec.label
         if not ctx.approve(("Save %s of %s?"):format(spec.path(slug), ctx.bot and ctx.bot.name or "bot"), "write") then
           error("the user did not authorize it; nothing was written", 0)
         end

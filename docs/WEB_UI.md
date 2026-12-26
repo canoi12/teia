@@ -99,7 +99,8 @@ any conversation, bot, project, worktree, workspace, or action.
   / `MEMORY.md` in floating or modal doc windows). Plans support interactive task checkboxes, inline
   section or excerpt revision, and live execution tracking with section targeting.
 - **Sketches:** visual diagrams or mockups saved via `save_sketch` to `@me/docs/sketches/`.
-- **Widgets:** interactive sandboxed HTML/CSS/JS iframes saved via `save_widget` to
+- **Widgets:** interactive sandboxed HTML/CSS/JS iframes saved via `save_widget` (changed in part
+  with `edit_widget`) to
   `@me/docs/widgets/<slug>.html` (with inline CSS/JS, no external network requests). Widgets can be
   docked inline or popped into a detached floating side-chat, and communicate with teia through the
   `window.teia` bridge:
@@ -124,7 +125,9 @@ the canvas.
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. Native conversations have a step limit per turn (Settings, or per
   conversation in the approval menu); teia asks before going on past it. Their **Tools** menu chooses the
-  tool groups and shows about what each costs in context. **Auto** follows the default set in Settings
+  tool groups and shows about what each costs in context: presets on top (bot chats also have
+  **Interface**, for widgets, sketches and blocks) and single groups in the sections **Code**,
+  **Orchestration**, **Interface** and **Extras** below. **Auto** follows the default set in Settings
   (Aranha tab), which by default offers fewer tools when the context is small. New project or bot chats can also run directly against an ACP-capable
   agent (`agy`, `opencode`, `hermes`) or direct CLI agent (`claude`, `codex`, `pi`) via its
   own model and persistent session with live tool calls. ACP agents, `claude`, `codex`, and `pi`

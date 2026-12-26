@@ -504,6 +504,7 @@ export function SettingsPanel({ onClose, onSaved }) {
                 <b>${t.name}</b>
                 <span class=${"settings-pill " + (t.access || "read")}>${t.access || "read"}</span>
                 ${t.bot_only && html`<span class="settings-pill muted">bot</span>`}
+                ${(t.groups || []).filter(g => g !== "bot").map(g => html`<span key=${g} class="settings-pill muted" title="Tool group">${g}</span>`)}
               </div>
               ${t.description && html`<div class="settings-item-desc single" title=${t.description}>${t.description}</div>`}
             </div>`)}

@@ -315,6 +315,32 @@ end
 
 function M.lines(s) return (s == "" or s:sub(-1) == "\n") and s:gmatch("([^\n]*)\n") or (s .. "\n"):gmatch("([^\n]*)\n") end
 
+-- s as numbered lines from line offset: at most limit lines (nil: no limit) and max bytes, each
+-- line cut at width. Says where to go on.
+function M.numbered(s, offset, limit, max, width)
+  local first = math.max(1, offset or 1)
+  limit = limit and math.max(1, limit) or math.huge
+  local out, size, n, more = {}, 0, 0, nil
+  for l in M.lines(s) do
+    n = n + 1
+    if n >= first and not more then
+      local text, was_cut = util.cut(l, width)
+      local row = n .. "\t" .. text .. (was_cut and " [line cut]" or "")
+      -- The first line always goes, or the next call would ask for it forever.
+      if n >= first + limit or #out > 0 and size + #row > max then
+        more = n
+      else
+        out[#out + 1] = row
+        size = size + #row + 1
+      end
+    end
+  end
+  if n == 0 then return "(empty file)" end
+  if #out == 0 then return ("(the file has only %d lines)"):format(n) end
+  if more then out[#out + 1] = ("[continues: use offset=%d; the file has %d lines]"):format(more, n) end
+  return table.concat(out, "\n")
+end
+
 -- The functions below take paths already approved by M.resolve.
 function M.read(path)
   local s, err = slurp(path)

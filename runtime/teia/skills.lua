@@ -145,7 +145,7 @@ description: Create, read, and update interactive sandboxed HTML/CSS/JS widgets 
 
 ## File Location & Saving
 - Widgets live at `@me/docs/widgets/<slug>.html` inside the bot's directory (max 64 KB).
-- As the native `Aranha` bot agent, use `save_widget(slug=..., html=...)` to create or update a widget cleanly.
+- As the native `Aranha` bot agent, use `edit_widget(slug=..., old_text=..., new_text=...)` to change a widget, and `save_widget(slug=..., html=...)` for a new one or a rewrite. `read_widget` shows numbered lines (`offset`, `limit`).
 - As an external ACP/CLI agent, read and write `<bot_dir>/docs/widgets/<slug>.html` directly as standalone HTML.
 - The Widget window auto-refreshes every ~2.5s when the side-chat is open and there are no unsaved local edits, so your saved updates render live.
 

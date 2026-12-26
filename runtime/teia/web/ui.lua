@@ -220,12 +220,17 @@ local function settings_payload()
     local t = tools.get(f.name)
     local is_user = t and t.user == true
     local access = is_user and "user" or (t and t.access or "write")
+    local groups = core.json_array()
+    for _, g in ipairs(tools.GROUP_ORDER) do
+      if g ~= "basic" and tools.allowed(t, tools.resolve_groups({ g })) then groups[#groups + 1] = g end
+    end
     if is_user then user_tool_names[#user_tool_names + 1] = f.name end
     native_tools_list[#native_tools_list + 1] = {
       name = f.name,
       description = util.utf8(f.description or ""),
       access = access,
       bot_only = (t and t.bot == true) or false,
+      groups = groups,
     }
   end
   table.sort(user_tool_names)

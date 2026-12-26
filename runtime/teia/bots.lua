@@ -403,7 +403,6 @@ function M.prompt(bot, allowed)
   local can_write_own = allowed == nil or allowed.names.write_own_file
   local can_memory = allowed == nil or allowed.names.update_memory
   local can_plan = allowed == nil or allowed.names.save_plan
-  local can_hooks = allowed == nil or allowed.names.save_plan or allowed.names.save_sketch or allowed.names.save_widget
   local out = {
     "Your name is " .. bot.name .. ".",
     "",
@@ -435,13 +434,11 @@ function M.prompt(bot, allowed)
     out[#out + 1] = "Your memory, kept between conversations:"
     out[#out + 1] = memory .. (cut and "\n[cut: the file is too long]" or "")
   end
-  if can_hooks then
-    for _, name in ipairs(prompt_hook_order) do
-      local extra = prompt_hooks[name](bot)
-      if type(extra) == "string" and extra:match("%S") then
-        out[#out + 1] = ""
-        out[#out + 1] = extra
-      end
+  for _, name in ipairs(prompt_hook_order) do
+    local extra = prompt_hooks[name](bot, allowed)
+    if type(extra) == "string" and extra:match("%S") then
+      out[#out + 1] = ""
+      out[#out + 1] = extra
     end
   end
   return table.concat(out, "\n")

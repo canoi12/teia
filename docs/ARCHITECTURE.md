@@ -18,7 +18,7 @@ Everything required to run teia as a standalone terminal agent, script runner, o
 - Storage & git: `store.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`
 - Agent loop & providers: `agent.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`, `providers/`
 - Delegation & external agents: `worker.lua`, `acp.lua`, `delegation.lua`, `agents/`
-- Tools & isolation: `files.lua`, `tools.lua`, `tools_*.lua`, `runlua.lua`, `sandbox.lua`, `skills.lua`, `mcp.lua`
+- Tools & isolation: `files.lua`, `tools.lua`, `tools_*.lua`, `edit.lua`, `runlua.lua`, `sandbox.lua`, `skills.lua`, `mcp.lua`
 - Bots & orchestration: `bots.lua` (identity, soul, memory, project roots, skills, and orchestration plans)
 
 **Dependency rule:** Core modules MUST NEVER `require("teia.web.*")`. Running `teia chat`,
@@ -31,7 +31,7 @@ Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 - `daemon.lua` — systemd user service management and `teia open`
 - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua` — browser-facing conversation turns and workspace state
 - `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua` — interactive IDE block backends
-- `bot_assets.lua` — UI-only bot asset storage (avatar, sketches, widgets) and `save_sketch`/`save_widget` tools
+- `bot_assets.lua` — UI-only bot asset storage (avatar, sketches, widgets) and the sketch and widget tools
 - `blocks.lua` — generic workspace/project/bot/widget canvas block store
 - `files_api.lua` — scoped file tree/read/write endpoints for the UI explorer and widgets
 - `voice.lua` — local Whisper speech-to-text endpoint
@@ -50,7 +50,7 @@ Browser UI served directly from embedded assets (no build step).
      widgets, voice dictation) belong in `web/` and `ui/`.
 
 2. **Decoupled UI-only block storage from `bots.lua`**
-   - Purely visual/interactive block persistence (`sketches`, `widgets`, `avatar`) and `save_sketch`/`save_widget` tools live in `runtime/teia/web/bot_assets.lua` (and generic canvas blocks in `runtime/teia/web/blocks.lua`), keeping `bots.lua` focused on agent orchestration.
+   - Purely visual/interactive block persistence (`sketches`, `widgets`, `avatar`) and the sketch and widget tools live in `runtime/teia/web/bot_assets.lua` (and generic canvas blocks in `runtime/teia/web/blocks.lua`), keeping `bots.lua` focused on agent orchestration.
 
 3. **Next: Dynamic Canvas Blocks (workspace / project / widget-spawnable blocks)**
    - Introduce a generic block registry (`runtime/teia/web/blocks/` + `runtime/teia/ui/blocks/`)

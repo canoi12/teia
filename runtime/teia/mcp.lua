@@ -15,13 +15,16 @@ local M = {}
 local PROTOCOL_VERSION = "2024-11-05"
 local EOF_GRACE_MS = 2000
 
-M.GROUPS = tools.GROUPS
+M.GROUPS = {}
+for name, spec in pairs(tools.GROUPS) do
+  if not tools.WEB_GROUPS[name] then M.GROUPS[name] = spec end
+end
 
 M.DEFAULT_GROUPS = { "orchestration", "plans", "search", "user" }
 
 local function split_groups(raw)
   if type(raw) ~= "string" or not raw:match("%S") then
-    error("--groups requires a comma-separated list (" .. tools.group_names() .. ")", 0)
+    error("--groups requires a comma-separated list (" .. tools.group_names(M.GROUPS) .. ")", 0)
   end
   local out = {}
   for part in (raw .. ","):gmatch("([^,]*),") do
@@ -37,7 +40,7 @@ local function resolve_groups(groups)
     local cfg = config.general().mcp
     groups = (type(cfg) == "table" and cfg.groups ~= nil) and cfg.groups or M.DEFAULT_GROUPS
   end
-  local ok, res = pcall(tools.resolve_groups, groups)
+  local ok, res = pcall(tools.resolve_groups, groups, M.GROUPS)
   if not ok then
     local msg = tostring(res)
     if msg:find("must be a list", 1, true) then

@@ -20,9 +20,10 @@ local TOOL_CAPABILITY = {
 M.GROUPS = {
   dispatch = { "delegate", "read_task", "list_tasks" },
   orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
-  -- The sketch, widget and block tools exist only where the web modules are loaded.
-  plans = { "save_plan", "list_plans", "read_plan", "list_sketches", "read_sketch", "save_sketch",
-    "list_widgets", "read_widget", "save_widget", "list_blocks", "save_block" },
+  plans = { "save_plan", "list_plans", "read_plan" },
+  widgets = { "list_widgets", "read_widget", "save_widget", "edit_widget" },
+  sketches = { "list_sketches", "read_sketch", "save_sketch" },
+  blocks = { "list_blocks", "save_block" },
   search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
   code = { "edit_file", "write_file", "run_command" },
   bot = { "update_memory", "write_own_file", "delete_own_file" },
@@ -31,11 +32,15 @@ M.GROUPS = {
   user = true,
 }
 
-M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "basic", "plans", "bot", "lua", "user" }
+M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "basic", "plans", "widgets", "sketches",
+  "blocks", "bot", "lua", "user" }
 
-function M.group_names()
+-- Every tool of these comes from the web modules: headless surfaces do not offer the groups.
+M.WEB_GROUPS = { widgets = true, sketches = true, blocks = true }
+
+function M.group_names(groups)
   local out = {}
-  for k in pairs(M.GROUPS) do out[#out + 1] = k end
+  for k in pairs(groups or M.GROUPS) do out[#out + 1] = k end
   table.sort(out)
   return table.concat(out, ", ")
 end
@@ -50,7 +55,9 @@ function M.parse_groups(raw)
   return #out > 0 and out or nil
 end
 
-function M.resolve_groups(groups)
+-- offered: the groups a surface has, when not all of them.
+function M.resolve_groups(groups, offered)
+  offered = offered or M.GROUPS
   if groups == nil then return nil end
   if type(groups) ~= "table" then
     error("tool groups must be a list of group names", 0)
@@ -62,9 +69,9 @@ function M.resolve_groups(groups)
   end
   local names, include_user, list, seen = {}, false, {}, {}
   for _, g in ipairs(groups) do
-    local spec = type(g) == "string" and M.GROUPS[g]
+    local spec = type(g) == "string" and offered[g]
     if not spec then
-      error(("unknown tool group: %s (available: %s)"):format(tostring(g), M.group_names()), 0)
+      error(("unknown tool group: %s (available: %s)"):format(tostring(g), M.group_names(offered)), 0)
     end
     if not seen[g] then
       seen[g] = true

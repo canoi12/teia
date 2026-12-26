@@ -2,12 +2,15 @@
 -- Core modules must never require this module.
 local bots = require("teia.bots")
 local core = require("teia.core")
+local edit = require("teia.edit")
+local files = require("teia.files")
 local tools = require("teia.tools")
 local util = require("teia.util")
 
 local M = {}
 M.max_avatar = 128 * 1024
 local MAX_SKETCH_ELEMENTS = 200
+local MAX_READ = 24000 -- a read_widget result, unless the model's context asks for less
 local SKETCH_TYPES = { box = true, text = true, arrow = true }
 
 function M.valid_avatar_url(url)
@@ -250,13 +253,20 @@ function M.remove_widget(bot, slug)
   return true
 end
 
-bots.register_prompt_hook("web_assets", function()
-  return table.concat({
-    "Canvas tools available in this Web IDE:",
-    "- Widgets: use list_widgets / read_widget to inspect existing widgets, and ALWAYS call save_widget(slug, html) to create or update a widget — never just paste raw HTML in your reply. Read @skills/widgets/SKILL.md before building a widget.",
-    "- Sketches: use list_sketches / read_sketch to inspect existing sketches, and ALWAYS call save_sketch(slug, title, elements) to create or update a sketch. Read @skills/sketches/SKILL.md before editing sketches.",
-    "- Canvas blocks: use list_blocks / save_block to inspect or spawn dynamic cards, notes, links, or checklists on the canvas.",
-  }, "\n")
+bots.register_prompt_hook("web_assets", function(_, allowed)
+  local function has(name) return allowed == nil or allowed.names[name] == true end
+  local lines = {}
+  if has("save_widget") then
+    lines[#lines + 1] = "- Widgets: use list_widgets / read_widget to inspect existing widgets. ALWAYS change one with edit_widget(slug, old_text, new_text), or create or rewrite it with save_widget(slug, html) — never just paste raw HTML in your reply. Read @skills/widgets/SKILL.md before building a widget."
+  end
+  if has("save_sketch") then
+    lines[#lines + 1] = "- Sketches: use list_sketches / read_sketch to inspect existing sketches, and ALWAYS call save_sketch(slug, title, elements) to create or update a sketch. Read @skills/sketches/SKILL.md before editing sketches."
+  end
+  if has("save_block") then
+    lines[#lines + 1] = "- Canvas blocks: use list_blocks / save_block to inspect or spawn dynamic cards, notes, links, or checklists on the canvas."
+  end
+  if #lines == 0 then return end
+  return "Canvas tools available in this Web IDE:\n" .. table.concat(lines, "\n")
 end)
 
 tools.register({
@@ -336,16 +346,20 @@ tools.register({
 
 tools.register({
   name = "read_widget", access = "read", bot = true, web = true,
-  description = "Reads the HTML content of a widget in @me/docs/widgets/<slug>.html.",
+  description = "Reads the HTML of a widget in @me/docs/widgets/<slug>.html as numbered lines.",
   parameters = {
     slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },
+    offset = { type = "integer", description = "First line (default 1)" },
+    limit = { type = "integer", description = "Number of lines (default: what fits)" },
   },
   required = { "slug" },
   run = function(a, ctx)
     if not ctx.bot then error("read_widget is only available to bots", 0) end
     local w = M.read_widget(ctx.bot, a.slug)
     if not w.exists then error("widget not found: " .. a.slug, 0) end
-    return w.html
+    local max = ctx.max_output or MAX_READ
+    -- Widgets often have very long lines: cut one only when it alone does not fit.
+    return files.numbered(w.html, a.offset, a.limit, max, max)
   end,
 })
 
@@ -365,6 +379,48 @@ tools.register({
     local slug = bots.slugify(a.slug, "widget")
     M.save_widget(ctx.bot, slug, a.html)
     return "saved widget @me/docs/widgets/" .. slug .. ".html"
+  end,
+})
+
+-- The widget an edit is about and its new HTML; writes nothing.
+local function edited_widget(a, ctx)
+  if not ctx.bot then error("edit_widget is only available to bots", 0) end
+  if a.old_text == "" then error("old_text cannot be empty", 0) end
+  if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
+  if not a.slug:match("[a-zA-Z0-9]") then error("invalid widget slug: provide a non-empty kebab-case name", 0) end
+  -- The name as given may be a file save_widget would not have chosen; else as save_widget names it.
+  local w = a.slug:match("^[%w_-]+$") and M.read_widget(ctx.bot, a.slug)
+  if not (w and w.exists) then w = M.read_widget(ctx.bot, bots.slugify(a.slug, "widget")) end
+  if not w.exists then
+    local slugs = {}
+    for i, other in ipairs(M.widgets(ctx.bot)) do
+      if i > 5 then break end
+      slugs[i] = other.slug
+    end
+    error("widget not found: " .. a.slug .. (#slugs > 0 and "; existing widgets: " .. table.concat(slugs, ", ") or "")
+      .. "; create a new one with save_widget", 0)
+  end
+  local html, n = edit.replace(w.html, a.old_text, a.new_text, a.replace_all, "@me/" .. w.path, true)
+  if #html > bots.max_file then util.raise(400, ("a file can have up to %d bytes"):format(bots.max_file)) end
+  return w.slug, html, n
+end
+
+tools.register({
+  name = "edit_widget", access = "write", bot = true, web = true,
+  description = "Replaces exact literal text in an existing widget (@me/docs/widgets/<slug>.html), so the whole HTML need not be sent again.",
+  parameters = {
+    slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },
+    old_text = { type = "string", description = "Exact literal text to find and replace" },
+    new_text = { type = "string", description = "Replacement text" },
+    replace_all = { type = "boolean", description = "Replace every occurrence instead of requiring a unique match" },
+  },
+  required = { "slug", "old_text", "new_text" },
+  -- Run before asking the user, so that an edit that cannot work is not put to them.
+  preflight = function(a, ctx) return (edited_widget(a, ctx)) end,
+  run = function(a, ctx)
+    local slug, html, n = edited_widget(a, ctx)
+    M.save_widget(ctx.bot, slug, html)
+    return ("edited widget @me/docs/widgets/%s.html (%d replacement%s)"):format(slug, n, n == 1 and "" or "s")
   end,
 })
 

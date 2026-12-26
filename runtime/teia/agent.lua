@@ -24,8 +24,11 @@ local PRUNE_SHARE, COMPACT_SHARE, PRUNE_GAIN = 0.6, 0.75, 0.2
 local AUTO_SHARE = 0.25
 local AUTO_SETS = {
   project = { { "search", "code", "user" }, { "search", "code" }, { "basic" } },
-  bot = { { "dispatch", "search", "bot", "plans" }, { "dispatch", "search", "bot" }, { "search", "bot" } },
+  bot = { { "dispatch", "search", "bot", "plans", "widgets" }, { "dispatch", "search", "bot", "plans" },
+    { "dispatch", "search", "bot" }, { "search", "bot" } },
 }
+-- With a model that is not loaded the window is unknown: bots go without the costly widget tools.
+local UNLOADED = { project = AUTO_SETS.project[1], bot = AUTO_SETS.bot[2] }
 -- Notes a tool adds around a result that already fits its budget.
 local CUT_SLACK = 1000
 -- What outlives a turn, by conversation: the page makes a new session for each message, and a
@@ -51,8 +54,21 @@ local function system_prompt(self, allowed)
       and "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval; for larger work and long investigations, use delegate."
       or "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval."
   end
-  if has("save_plan") or has("save_widget") or has("save_sketch") then
-    lines[#lines + 1] = "When a task requires creating or updating a file, plan, widget, sketch, or block, call the corresponding tool directly instead of only pasting code in your reply. Read the relevant @skills/... skill before using specialized features."
+  -- Only what this turn offers is named: small models read every word of a small prompt.
+  local function offers(name)
+    local t = tools.get(name)
+    return t ~= nil and (self.bot ~= nil or not t.bot) and has(name)
+  end
+  local made = {}
+  if offers("write_file") or offers("edit_file") or offers("write_own_file") then made[1] = "file" end
+  local files = #made
+  for _, what in ipairs({ "plan", "widget", "sketch", "block" }) do
+    if offers("save_" .. what) then made[#made + 1] = what end
+  end
+  if #made > files or allowed == nil and files > 0 then
+    local last = table.remove(made)
+    local names = #made == 0 and last or table.concat(made, ", ") .. (#made > 1 and ", or " or " or ") .. last
+    lines[#lines + 1] = "When a task requires creating or updating a " .. names .. ", call the corresponding tool directly instead of only pasting code in your reply. Read the relevant @skills/... skill before using specialized features."
   end
   if has("delegate") then
     lines[#lines + 1] = "When delegating, write a complete prompt with paths and the expected result; the agent cannot see this conversation."
@@ -143,7 +159,8 @@ local function auto_groups(self, ctx, unloaded)
     else keep = not unloaded or auto.window ~= nil or auto.unloaded end
   end
   if not keep then
-    local sets = AUTO_SETS[self.bot and "bot" or "project"]
+    local kind = self.bot and "bot" or "project"
+    local sets = AUTO_SETS[kind]
     local function fits(groups)
       local allowed = tools.choose(groups)
       ctx.allowed_tools = allowed
@@ -156,7 +173,7 @@ local function auto_groups(self, ctx, unloaded)
         if fits(set) then break end
       end
     elseif unloaded then
-      groups = sets[1]
+      groups = UNLOADED[kind]
     end
     auto = { key = key, window = window, unloaded = unloaded, groups = groups }
     state.auto = auto

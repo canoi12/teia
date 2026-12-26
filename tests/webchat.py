@@ -3014,15 +3014,17 @@ try:
                   and isinstance(g.get("tools"), list) for g in mgroups), mgroups)
         by_group = {g["name"]: g for g in mgroups}
         check(by_group.get("plans", {}).get("tools") == ["save_plan", "list_plans", "read_plan"], by_group.get("plans"))
-        web_only = {"list_sketches", "read_sketch", "save_sketch", "list_widgets", "read_widget", "save_widget", "list_blocks", "save_block"}
+        web_only = {"list_sketches", "read_sketch", "save_sketch", "list_widgets", "read_widget", "save_widget", "edit_widget", "list_blocks", "save_block"}
         for g in mgroups:
             check(not (web_only & set(g.get("tools", []))), g)
+        check(not ({"widgets", "sketches", "blocks"} & set(by_group)), by_group)
         ntools = sres.get("native_tools")
         check(isinstance(ntools, list) and len(ntools) > 0, ntools)
         by_tool = {t.get("name"): t for t in ntools if isinstance(t, dict)}
         check(by_tool.get("read_file", {}).get("access") == "read", ntools)
         check(by_tool.get("edit_file", {}).get("access") == "write", ntools)
         check("save_sketch" in by_tool and "save_widget" in by_tool and "save_block" in by_tool, ntools)
+        check(by_tool["edit_widget"]["groups"] == ["widgets"] and by_tool["read_file"]["groups"] == ["search"], ntools)
 
         # Validation errors return 400
         check(req("/api/settings", {})[0] == 400, "empty settings refused")
@@ -3530,6 +3532,12 @@ try:
         check(st == 200 and g["default"] == "auto", g)
         groups = {x["name"]: x["tools"] for x in g["groups"]}
         check("all" not in groups, groups)
+        names = lambda g: {t["name"] for t in groups[g]}
+        check(names("plans") == {"save_plan", "list_plans", "read_plan"}, groups["plans"])
+        check(names("widgets") == {"list_widgets", "read_widget", "save_widget", "edit_widget"}, groups["widgets"])
+        check(names("sketches") == {"list_sketches", "read_sketch", "save_sketch"}, groups["sketches"])
+        check(names("blocks") == {"list_blocks", "save_block"}, groups["blocks"])
+        check(all(t["bot_only"] for g in ("plans", "widgets", "sketches", "blocks", "bot") for t in groups[g]), groups)
         check({t["name"] for t in groups["basic"]} == {"read_file", "search_text", "find_files", "edit_file", "write_file", "run_command"}, groups["basic"])
         check(all(t["tokens"] > 0 and t["bot_only"] == (t["name"] == "update_memory") for t in groups["basic"] + groups["bot"][:1]), groups)
         check("save_tool" in [t["name"] for t in g["other"]], g["other"])

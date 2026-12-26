@@ -5597,6 +5597,8 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
       local t_shadow = tools.get("save_sketch")
       eq(tools.allowed(t_shadow, tools.resolve_groups({ "plans" })), false)
       eq(tools.allowed(t_shadow, tools.resolve_groups({ "plans", "user" })), true)
+      -- A group of web tools does not take the user's tool of the same name with it.
+      eq(tools.allowed(t_shadow, tools.resolve_groups({ "sketches" })), false)
 
       local shadow_sent = {}
       local srv_plans = mcp.new({
@@ -5969,9 +5971,7 @@ test("tools: resolve_groups, specs filtering, and call rejection", function()
   plan_names = {}
   for _, s in ipairs(tools.specs({ bot = bot, allowed_tools = plans_filter })) do plan_names[s["function"].name] = true end
   for _, name in ipairs(tools.GROUPS.plans) do assert(plan_names[name], name) end
-  for _, name in ipairs({ "list_widgets", "read_widget", "list_sketches", "read_sketch", "list_blocks", "save_block" }) do
-    assert(plan_names[name], name)
-  end
+  for _, name in ipairs({ "save_widget", "save_sketch", "save_block" }) do eq(plan_names[name], nil) end
   eq(plan_names.read_file, nil)
   eq(plan_names.update_memory, nil)
 
@@ -8410,7 +8410,7 @@ test("agent: auto picks the tools by the window", function()
   with_auto(function(run, bot)
     local want = {
       project = { [4096] = "basic", [8192] = "search,code,user", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
-      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot", [32768] = "all", [0] = "all" },
+      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot,plans", [32768] = "all", [0] = "all" },
     }
     for kind, windows in pairs(want) do
       for window, groups in pairs(windows) do
@@ -8494,7 +8494,7 @@ test("agent: a tool auto left out is refused", function()
 end)
 
 test("agent: auto with a model Ollama has not loaded", function()
-  with_auto(function(run)
+  with_auto(function(run, bot)
     local context = require("teia.context")
     local provider = { name = "o", ref = "o/m", model = "m", base_url = "http://127.0.0.1:9/v1" }
     local ps = { models = {} }
@@ -8507,6 +8507,8 @@ test("agent: auto with a model Ollama has not loaded", function()
       local s, offered, _, notes = run({ provider = provider })
       eq(used(s), "search,code,user"); eq(offered.run_lua, nil)
       assert(notes[1]:find("model not loaded", 1, true), notes[1])
+      -- A bot goes without the widget tools, the costly ones, while the window is unknown.
+      eq(used(run({ provider = provider, bot = bot })), "dispatch,search,bot,plans")
       -- An answer loads the model: what was cached before it does not last.
       context.forget()
       context.window(provider)
@@ -8526,6 +8528,165 @@ test("agent: auto with a model Ollama has not loaded", function()
       eq(used(run({ provider = provider })), "all")
     end)
   end)
+end)
+
+test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuses the web ones", function()
+  local tools, mcp = require("teia.tools"), require("teia.mcp")
+  eq(table.concat(tools.GROUPS.plans, ","), "save_plan,list_plans,read_plan")
+  eq(table.concat(tools.GROUPS.widgets, ","), "list_widgets,read_widget,save_widget,edit_widget")
+  eq(table.concat(tools.GROUPS.sketches, ","), "list_sketches,read_sketch,save_sketch")
+  eq(table.concat(tools.GROUPS.blocks, ","), "list_blocks,save_block")
+  eq(tools.resolve_groups({ "widgets" }).names.save_widget, true)
+  assert(mcp.GROUPS.plans)
+  for _, g in ipairs({ "widgets", "sketches", "blocks" }) do
+    assert(tools.GROUP_ORDER and tools.GROUPS[g])
+    eq(mcp.GROUPS[g], nil)
+    throws("unknown MCP group: " .. g, mcp.resolve_groups, { g })
+    throws("unknown MCP group: " .. g, mcp.parse_args, { "mcp", "--groups", "plans," .. g })
+  end
+  local ok, err = pcall(mcp.resolve_groups, { "nope" })
+  eq(ok, false)
+  eq(err:find("widgets", 1, true), nil)
+end)
+
+test("agent: the prompt names only the families whose tools are offered", function()
+  require("teia.web.bot_assets")
+  require("teia.web.blocks")
+  with_auto(function(run, bot)
+    local function prompt(groups, who)
+      local _, _, system = run({ groups = groups, bot = who })
+      return system
+    end
+    local function lacks(system, ...)
+      for _, word in ipairs({ ... }) do eq(word .. ":" .. tostring(system:find(word, 1, true)), word .. ":nil") end
+    end
+    local plans = prompt({ "bot", "plans" }, bot)
+    assert(plans:find("creating or updating a file or plan, call", 1, true), plans)
+    lacks(plans, "widget", "sketch", "Canvas tools", "block")
+    local blocks = prompt({ "blocks" }, bot)
+    assert(blocks:find("creating or updating a block, call", 1, true), blocks)
+    assert(blocks:find("list_blocks / save_block", 1, true), blocks)
+    lacks(blocks, "save_widget", "save_sketch")
+    local widgets = prompt({ "widgets" }, bot)
+    assert(widgets:find("edit_widget", 1, true) and widgets:find("save_widget", 1, true), widgets)
+    lacks(widgets, "save_sketch", "save_block")
+    local all = prompt({ "all" }, bot)
+    assert(all:find("a file, plan, widget, sketch, or block", 1, true), all)
+    local project = prompt({ "all" })
+    assert(project:find("creating or updating a file, call", 1, true), project)
+    lacks(project, "widget, sketch")
+    lacks(prompt({ "search", "widgets" }), "When a task requires")
+  end)
+end)
+
+test("agent: auto gives a bot the widget tools when they fit", function()
+  require("teia.web.bot_assets")
+  with_auto(function(run, bot)
+    local seen = {}
+    for window = 8000, 40000, 500 do
+      local s = run({ window = window, bot = bot })
+      if seen[#seen] ~= used(s) then seen[#seen + 1] = used(s) end
+    end
+    eq(table.concat(seen, " | "),
+      "search,bot | dispatch,search,bot | dispatch,search,bot,plans | dispatch,search,bot,plans,widgets | all")
+  end)
+end)
+
+test("bots: edit_widget changes part of a widget; read_widget pages it", function()
+  local bot_assets = require("teia.web.bot_assets")
+  require("teia.web.webchat")
+  local bots, config, policy = require("teia.bots"), require("teia.config"), require("teia.policy")
+  local tools, Turn = require("teia.tools"), require("teia.turn")
+  local tmp = tmp_root .. "/teia-test-edit-widget-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local orig_dir = config.dir
+  config.dir = function() return tmp end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function()
+    local bot = store.bot(bots.create(store.workspaces()[1].id, "EditWidgetBot"))
+    local asked, allow = 0, true
+    local ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(),
+      approve = function() asked = asked + 1; return allow end }
+    local function call(name, args) return tools.call(name, core.json_encode(args), ctx) end
+    local function edit(old, new, extra)
+      local args = { slug = "panel", old_text = old, new_text = new }
+      for k, v in pairs(extra or {}) do args[k] = v end
+      return call("edit_widget", args)
+    end
+    local function html() return bot_assets.read_widget(bot, "panel").html end
+
+    local res, done = edit("a", "b")
+    eq(done, false); assert(res:find("widget not found: panel; create a new one with save_widget", 1, true), res)
+    local original = "<title>Panel</title>\n<h1>Old heading</h1>\n<p>x</p>\n<p>x</p>\n"
+    bot_assets.save_widget(bot, "panel", original)
+    for i = 1, 6 do bot_assets.save_widget(bot, "other" .. i, "<p></p>") end
+    res, done = call("edit_widget", { slug = "nope", old_text = "a", new_text = "b" })
+    eq(done, false); assert(res:find("existing widgets: ", 1, true), res)
+    eq(select(2, res:match("existing widgets: ([^;]*)"):gsub(",", "")), 4)
+
+    res, done = edit("<h1>Old heading</h1>", "<h1>New 100% %1</h1>")
+    eq(done, true); eq(res, "edited widget @me/docs/widgets/panel.html (1 replacement)")
+    eq(html(), (original:gsub("<h1>Old heading</h1>", function() return "<h1>New 100% %1</h1>" end)))
+    res, done = edit("<h1>New heading</h1>", "y")
+    eq(done, false); assert(res:find("old_text not found in @me/docs/widgets/panel.html", 1, true), res)
+    assert(res:find("most similar place", 1, true) and res:find("2\t<h1>New 100%", 1, true), res)
+    res, done = edit("<p>x</p>", "<p>y</p>")
+    eq(done, false); assert(res:find("old_text appears 2 times (lines 3, 4)", 1, true), res)
+    res, done = edit("<p>x</p>", "<p>y</p>", { replace_all = true })
+    eq(done, true); assert(res:find("2 replacements", 1, true), res)
+    eq(select(2, html():gsub("<p>y</p>", "")), 2)
+    res, done = edit("", "z"); eq(done, false); assert(res:find("old_text cannot be empty", 1, true), res)
+    local before = html()
+    res, done = edit("<p>y</p>", ("a"):rep(bots.max_file), { replace_all = true })
+    eq(done, false); assert(res:find("up to", 1, true), res); eq(html(), before)
+
+    ctx.policy = { write_home = "deny", write_prompt_state = "ask" }
+    res, done = edit("<title>Panel</title>", "<title>P</title>")
+    eq(done, false); assert(res:find("write_home", 1, true), res); eq(html(), before); eq(asked, 0)
+    for _, s in ipairs(tools.specs(ctx)) do assert(s["function"].name ~= "edit_widget") end
+    ctx.policy = { write_home = "ask", write_prompt_state = "ask" }
+    allow = false
+    res, done = edit("<title>Panel</title>", "<title>P</title>")
+    eq(done, false); eq(asked, 1); assert(res:find("did not authorize", 1, true), res); eq(html(), before)
+    -- An edit that cannot work is not put to the user.
+    res, done = edit("nowhere at all", "z")
+    eq(done, false); eq(asked, 1); assert(res:find("old_text not found", 1, true), res)
+    allow = true
+    res, done = edit("<title>Panel</title>", "<title>P</title>")
+    eq(done, true); eq(asked, 2); assert(html():find("<title>P</title>", 1, true))
+    ctx.policy = nil
+
+    if not util.is_windows then
+      util.write_file(tmp .. "/outside.html", "SECRET")
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside.html", bots.dir(bot) .. "/docs/widgets/sym.html")))
+      res, done = call("edit_widget", { slug = "sym", old_text = "SECRET", new_text = "x" })
+      eq(done, false); assert(res:find("is a link", 1, true), res)
+      eq(util.read_file(tmp .. "/outside.html", 100), "SECRET")
+    end
+
+    local lines = {}
+    for i = 1, 50 do lines[i] = "<p>row " .. i .. "</p>" end
+    bot_assets.save_widget(bot, "long", table.concat(lines, "\n") .. "\n")
+    res = call("read_widget", { slug = "long" })
+    assert(res:find("^1\t<p>row 1</p>\n") and res:find("50\t<p>row 50</p>$"), res)
+    res = call("read_widget", { slug = "long", offset = 10, limit = 2 })
+    eq(res, "10\t<p>row 10</p>\n11\t<p>row 11</p>\n[continues: use offset=12; the file has 50 lines]")
+    ctx.max_output = 100
+    res = call("read_widget", { slug = "long" })
+    assert(#res < 200 and res:find("[continues: use offset=", 1, true), res)
+    -- One very long line is not cut at read_file's width.
+    ctx.max_output = nil
+    bot_assets.save_widget(bot, "wide", "<p>" .. ("w"):rep(5000) .. "</p>")
+    eq(#call("read_widget", { slug = "wide" }), 5009)
+  end, debug.traceback)
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
 end)
 
 print(count .. " tests ok")

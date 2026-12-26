@@ -259,22 +259,36 @@ export const TOOL_PRESETS = [
   { id: "auto", label: "Auto", desc: "Follows Settings", groups: [] },
   { id: "all", label: "All tools", desc: "All available tools", groups: ["all"] },
   { id: "basic", label: "Basic", desc: "Read, search, edit & run: the least to code", groups: ["basic"] },
-  { id: "dispatch", label: "Dispatch", desc: "Delegate & read task results only", groups: ["dispatch"] },
-  { id: "orchestrator", label: "Orchestrator", desc: "Read, memory & delegate", groups: ["orchestration", "search", "bot"] },
   { id: "coder", label: "Coder", desc: "Read, edit & run commands", groups: ["search", "code", "bot"] },
+  { id: "orchestrator", label: "Orchestrator", desc: "Read, memory & delegate", groups: ["orchestration", "search", "bot"] },
+  { id: "dispatch", label: "Dispatch", desc: "Delegate & read task results only", groups: ["dispatch"] },
   { id: "readonly", label: "Read-only", desc: "Inspect files & search only", groups: ["search"] },
+  // botOnly: these tools exist only for bots.
+  { id: "interface", label: "Interface", desc: "Build widgets, sketches & canvas blocks", groups: ["widgets", "sketches", "blocks", "search", "bot"], botOnly: true },
 ];
 
+// botOnly: every tool of the group exists only for bots. extra: a preset, with a box only while it is
+// part of a stored list.
 const TOOL_GROUPS = [
   { id: "dispatch", label: "dispatch", desc: "delegate, read_task, list_tasks" },
   { id: "orchestration", label: "orchestration", desc: "delegate, list_tasks, read_task, cancel_task, delete_task, list_models, manage_agents" },
   { id: "search", label: "search", desc: "search_knowledge, outline_file, read_file, list_dir, search_text, find_files" },
   { id: "code", label: "code", desc: "edit_file, write_file, run_command" },
-  { id: "basic", label: "basic", desc: "read_file, search_text, find_files, edit_file, write_file, run_command" },
-  { id: "plans", label: "plans", desc: "list, read & save plans, sketches, widgets & canvas blocks" },
-  { id: "bot", label: "bot", desc: "update_memory, write_own_file, delete_own_file" },
+  { id: "basic", label: "basic", desc: "read_file, search_text, find_files, edit_file, write_file, run_command", extra: true },
+  { id: "plans", label: "plans", desc: "save_plan, list_plans, read_plan", botOnly: true },
+  { id: "widgets", label: "widgets", desc: "list_widgets, read_widget, save_widget, edit_widget", botOnly: true },
+  { id: "sketches", label: "sketches", desc: "list_sketches, read_sketch, save_sketch", botOnly: true },
+  { id: "blocks", label: "blocks", desc: "list_blocks, save_block: cards on the canvas", botOnly: true },
+  { id: "bot", label: "bot memory & files", wide: true, desc: "update_memory, write_own_file, delete_own_file", botOnly: true },
   { id: "lua", label: "lua", desc: "run_lua" },
   { id: "user", label: "user", desc: "custom saved tools" },
+];
+
+const TOOL_SECTIONS = [
+  { label: "Code", groups: ["search", "code", "basic"] },
+  { label: "Orchestration", groups: ["dispatch", "orchestration", "plans"] },
+  { label: "Interface", groups: ["widgets", "sketches", "blocks"] },
+  { label: "Extras", groups: ["bot", "lua", "user"] },
 ];
 
 const GROUP_IDS = TOOL_GROUPS.map(g => g.id);
@@ -316,7 +330,9 @@ function ToolsSelect({ value, active, context, isBot, onChange }) {
   const rootRef = useRef();
   const popRef = useRef();
   usePopoverClose(open, setOpen, rootRef);
-  const effectiveDown = usePopoverPos(open, popRef, false);
+  const effectiveDown = usePopoverPos(open, popRef, false, true);
+  const [expanded, setExpanded] = useState({});
+  const [hint, setHint] = useState(""); // the preset under the pointer or the focus
 
   const selected = normalizeGroups(value);
   const preset = TOOL_PRESETS.find(p => sameGroups(p.groups, selected));
@@ -348,37 +364,68 @@ function ToolsSelect({ value, active, context, isBot, onChange }) {
     onChange(normalizeGroups([...set]));
   };
 
+  // Sections with something chosen start open; checking boxes afterwards moves nothing.
+  const openPopover = () => {
+    setExpanded(Object.fromEntries(TOOL_SECTIONS.map(s => [s.label, s.groups.some(id => selected.includes(id))])));
+    setHint("");
+    setOpen(o => !o);
+  };
+  const presets = TOOL_PRESETS.filter(p => isBot || !p.botOnly);
+  const describe = p => !p ? "Custom: " + names(selected)
+    : p.id === "auto" && inUse ? `${p.desc} · in use: ${names(inUse)}` : p.desc;
+  const shown = presets.find(p => p.id === hint) || (selected.length === 0 ? TOOL_PRESETS[0] : preset);
+
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill tools-pill" + (selected.length > 0 ? " active" : "")}
       aria-label="Tool groups" aria-expanded=${open}
       title=${"Tool groups: " + title}
-      onClick=${() => setOpen(o => !o)}>
+      onClick=${openPopover}>
       <${ToolsIcon} />
       <span class="pill-text">${label}</span>
       <${ChevronIcon} />
     </button>
     ${open && html`<div ref=${popRef} class=${"popover popover-tools" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose tool groups">
-      <div class="popover-list">
-        ${TOOL_PRESETS.map(p => {
-          const desc = p.id === "auto" && inUse ? `${p.desc} · in use: ${names(inUse)}` : p.desc;
-          const price = cost(p.id === "auto" ? inUse : p.groups);
-          return html`<button type="button" key=${p.id}
-            class=${"popover-item agent-item" + (preset && preset.id === p.id ? " active" : "")}
-            title=${p.label + " — " + desc}
-            onClick=${() => choosePreset(p.groups)}>
-            <span class="agent-item-head"><b>${p.label}</b>
-              ${price && html`<small class="tools-cost">${price}</small>`}</span>
-            <small>${desc}</small>
-          </button>`;
+      <div class="tools-scroll">
+        <div class="tools-presets" role="group" aria-label="Presets" onPointerLeave=${() => setHint("")}>
+          ${presets.map(p => {
+            const groups = p.id === "auto" ? inUse : p.groups;
+            const price = tokens(groups);
+            return html`<button type="button" key=${p.id}
+              class=${"tools-preset" + (preset && preset.id === p.id ? " active" : "")}
+              aria-pressed=${!!preset && preset.id === p.id}
+              title=${p.label + " — " + describe(p) + (price == null ? "" : ` (${cost(groups)})`)}
+              onPointerEnter=${() => setHint(p.id)} onFocus=${() => setHint(p.id)} onBlur=${() => setHint("")}
+              onClick=${() => choosePreset(p.groups)}>
+              <b>${p.label}</b>
+              ${price != null && html`<small class="tools-cost">~${formatTokens(price)}</small>`}
+            </button>`;
+          })}
+        </div>
+        <div class="tools-desc" title=${describe(shown)}>${describe(shown)}</div>
+        <div class="popover-sep" />
+        ${TOOL_SECTIONS.map(section => {
+          const groups = TOOL_GROUPS.filter(g => section.groups.includes(g.id)
+            && (selected.includes(g.id) || !g.extra && (isBot || !g.botOnly)));
+          if (!groups.length) return null;
+          const chosen = groups.filter(g => selected.includes(g.id)).map(g => g.id);
+          const isOpen = !!expanded[section.label];
+          return html`<div class="tools-section" key=${section.label}>
+            <button type="button" class="tools-section-head" aria-expanded=${isOpen}
+              onClick=${() => setExpanded(e => ({ ...e, [section.label]: !isOpen }))}>
+              <${ChevronIcon} />
+              <span>${section.label}</span>
+              ${chosen.length > 0 && html`<small class="tools-count">${chosen.length} selected</small>`}
+              ${chosen.length > 0 && tokens(chosen) > 0 && html`<small class="tools-cost">~${formatTokens(tokens(chosen))}</small>`}
+            </button>
+            ${isOpen && html`<div class="tools-checks" role="group" aria-label=${section.label + " tool groups"}>
+              ${groups.map(g => html`<label class=${"tools-check" + (g.wide ? " wide" : "") + (selected.includes(g.id) ? " active" : "")} key=${g.id} title=${g.desc}>
+                <input type="checkbox" checked=${selected.includes(g.id)} onChange=${() => toggle(g.id)} />
+                <span>${g.label}</span>
+                ${tokens([g.id]) > 0 && html`<small class="tools-cost">${formatTokens(tokens([g.id]))}</small>`}
+              </label>`)}
+            </div>`}
+          </div>`;
         })}
-      </div>
-      <div class="popover-sep" />
-      <div class="tools-checks" role="group" aria-label="Individual tool groups">
-        ${TOOL_GROUPS.map(g => html`<label class=${"tools-check" + (selected.includes(g.id) ? " active" : "")} key=${g.id} title=${g.desc}>
-          <input type="checkbox" checked=${selected.includes(g.id)} onChange=${() => toggle(g.id)} />
-          <span>${g.label}</span>
-          ${tokens([g.id]) > 0 && html`<small class="tools-cost">${formatTokens(tokens([g.id]))}</small>`}
-        </label>`)}
       </div>
       ${context && tokens(current) != null && html`<div class="popover-note">
         ~${formatTokens(tokens(current))} of ${formatTokens(context)} context tokens (${Math.round(tokens(current) * 100 / context)}%)

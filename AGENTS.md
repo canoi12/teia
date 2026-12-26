@@ -78,6 +78,7 @@ the real CLI and say so in your report.
 | `runtime/teia/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
 | `runtime/teia/policy.lua` | Capability presets and permission decisions (`allow`, `ask`, `deny`) |
 | `runtime/teia/tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua` | Model tools: FS/outline, direct code edits/commands, delegation/agents, models, FTS5 search, `run_lua` |
+| `runtime/teia/edit.lua` | Literal replacement and its guiding errors, shared by `edit_file` and `edit_widget` |
 | `runtime/teia/tools_user.lua` | Self-made tools: `save_tool`, loading, `teia tools` |
 | `runtime/teia/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` and self-made tools |
 | `runtime/teia/agents/`, `providers/` | One file per built-in |

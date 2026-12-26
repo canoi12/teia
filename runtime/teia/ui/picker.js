@@ -48,8 +48,9 @@ export function usePopoverClose(open, setOpen, rootRef) {
 }
 
 // Clamp an open .popover horizontally inside the viewport and any clipping ancestor,
-// and flip vertically if it would overflow the top/bottom edge.
-export function usePopoverPos(open, popRef, down = false) {
+// and flip vertically if it would overflow the top/bottom edge. fit: also cap the height to the room
+// on that side, for a popover that scrolls inside.
+export function usePopoverPos(open, popRef, down = false, fit = false) {
   const [flipped, setFlipped] = useState(false);
 
   useLayoutEffect(() => {
@@ -59,6 +60,7 @@ export function usePopoverPos(open, popRef, down = false) {
 
     const place = () => {
       el.style.transform = "";
+      if (fit) el.style.maxHeight = "";
       const rect = el.getBoundingClientRect();
       if (!rect.width && !rect.height) return;
 
@@ -99,6 +101,13 @@ export function usePopoverPos(open, popRef, down = false) {
             setFlipped(true);
           }
         }
+      }
+
+      const anchor = fit && el.parentElement && el.parentElement.getBoundingClientRect();
+      if (anchor) {
+        const room = (down !== flipped ? maxBottom - anchor.bottom : anchor.top - minTop) - 6;
+        const scale = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
+        el.style.maxHeight = Math.max(160, room / scale).toFixed(0) + "px";
       }
     };
 
