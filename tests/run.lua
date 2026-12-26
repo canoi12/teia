@@ -3955,6 +3955,45 @@ test("util.write_file keeps the mode and leaves other files alone", function()
   util.rmdir(dir); os.remove(out)
 end)
 
+if not util.is_windows then
+test("exec: keep holds only the start and the end of each stream", function()
+  local exec = require("teia.exec")
+  local r = exec({ "sh", "-c", "printf HEAD; i=0; while [ $i -lt 200 ]; do printf 0123456789; i=$((i+1)); done; printf TAIL; printf short >&2" },
+    { keep = { head = 8, tail = 16 } })
+  eq(r.stdout, "HEAD0123" .. "890123456789TAIL"); eq(r.stdout_total, 2008)
+  eq(r.stderr, "short"); eq(r.stderr_total, 5)
+  -- everything fits: nothing is lost or repeated between head and tail
+  r = exec({ "sh", "-c", "printf abcd; sleep 0.05; printf efgh; sleep 0.05; printf ij" }, { keep = { head = 3, tail = 16 } })
+  eq(r.stdout, "abcdefghij"); eq(r.stdout_total, 10)
+end)
+
+test("tools_code: run_command keeps the end of long output", function()
+  local tools = require("teia.tools")
+  require("teia.tools_code")
+  local ctx = { cwd = tmp_root, turn = Turn.new(), approve = function() return true end }
+  local function run(cmd)
+    local res, ok = tools.call("run_command", core.json_encode({ command = cmd }), ctx)
+    eq(ok, true)
+    return res
+  end
+  local res = run("echo FIRST; head -c 400000 /dev/zero | tr '\\0' x; echo; echo FINAL; exit 1")
+  assert(res:find("^exit 1\nFIRST\n"), res:sub(1, 100))
+  assert(res:sub(-7) == "\nFINAL\n", res:sub(-100))
+  local omitted = tonumber(res:match("\n%.%.%. %((%d+) bytes omitted%) %.%.%.\n"))
+  eq(omitted, 400013 - 24000)
+  assert(#res < 24000 + 60, #res)
+  -- no character is split at either cut, whatever the alignment
+  for pad = 0, 2 do
+    res = run(("printf '%s'; yes '€' | head -n 20000 | tr -d '\\n'; printf '%s' >&2"):format(("a"):rep(pad), "err"))
+    eq(util.utf8(res), res)
+    assert(res:find("omitted", 1, true) and res:find("[stderr]\nerr", 1, true))
+  end
+  -- output that fits is untouched, also when one stream needs more than half
+  res = run("head -c 20000 /dev/zero | tr '\\0' y; echo oops >&2")
+  eq(res, "exit 0\n" .. ("y"):rep(20000) .. "\n[stderr]\noops\n")
+end)
+end
+
 test("files_api: tree, read, write, scopes and confinement", function()
   local bots = require("teia.bots")
   local config = require("teia.config")

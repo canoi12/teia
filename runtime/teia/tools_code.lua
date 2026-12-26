@@ -8,6 +8,9 @@ local tools = require("teia.tools")
 local util = require("teia.util")
 
 local MAX_FILE, MAX_OUT = 1024 * 1024, 24000
+-- The end of a command's output says why it failed, so it gets the larger share. The 4 spare bytes
+-- keep a character split by exec out of what is shown.
+local KEEP = { head = MAX_OUT / 3 + 4, tail = MAX_OUT * 2 / 3 + 4 }
 local OWN_MSG = "use write_own_file, save_plan or update_memory for your own directory"
 local SKILLS_MSG = "@skills/ is read-only; read skills with read_file"
 
@@ -110,6 +113,29 @@ local function cap_text(s, limit)
   s = util.utf8(s or "")
   local c, cut = util.cut(s, limit)
   return cut and (c .. "\n... (truncated)") or c
+end
+
+-- At most n bytes from the end, without splitting a character.
+local function suffix(s, n)
+  if #s <= n then return s end
+  local i = #s - n + 1
+  while i <= #s and s:byte(i) >= 0x80 and s:byte(i) < 0xC0 do i = i + 1 end
+  return s:sub(i)
+end
+
+-- s is a stream as exec kept it with KEEP, total its real size; limit <= MAX_OUT.
+local function head_and_tail(s, total, limit)
+  local head, tail
+  if total == #s then
+    s = util.utf8(s)
+    if #s <= limit then return s end
+    head, tail, total = s, s, #s
+  else
+    head, tail = util.utf8(s:sub(1, KEEP.head)), util.utf8(s:sub(-KEEP.tail))
+  end
+  head = util.cut(head, math.floor(limit / 3))
+  tail = suffix(tail, limit - math.floor(limit / 3))
+  return ("%s\n... (%d bytes omitted) ...\n%s"):format(head, total - #head - #tail, tail)
 end
 
 tools.register({
@@ -231,20 +257,24 @@ tools.register({
     if ctx.turn.cancelled then error("cancelled", 0) end
 
     local argv = util.is_windows and { "cmd.exe", "/C", a.command } or { "/bin/sh", "-c", a.command }
-    local r = exec(argv, { cwd = dir, timeout = timeout, max_output = 256 * 1024, turn = ctx.turn })
+    local r = exec(argv, { cwd = dir, timeout = timeout, keep = KEEP, turn = ctx.turn })
     if ctx.turn.cancelled then error("cancelled", 0) end
     if r.error then error(r.error, 0) end
 
     local head = r.reason and ("stopped: " .. r.reason)
       or (r.signal and r.signal ~= 0) and ("signal " .. r.signal)
       or ("exit " .. (r.code or 0))
-    local out, err = r.stdout or "", r.stderr or ""
+    local out, err = r.stdout, r.stderr
+    -- Each stream may use half; what one leaves unused goes to the other.
+    local function need(text, total) return total <= MAX_OUT / 2 and math.min(#util.utf8(text), MAX_OUT / 2) or MAX_OUT / 2 end
+    local out_limit, err_limit = MAX_OUT - need(err, r.stderr_total), MAX_OUT - need(out, r.stdout_total)
     if out ~= "" and err ~= "" then
-      return head .. "\n" .. cap_text(out, MAX_OUT / 2) .. "\n[stderr]\n" .. cap_text(err, MAX_OUT / 2)
+      return head .. "\n" .. head_and_tail(out, r.stdout_total, out_limit)
+        .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit)
     elseif out ~= "" then
-      return head .. "\n" .. cap_text(out, MAX_OUT)
+      return head .. "\n" .. head_and_tail(out, r.stdout_total, out_limit)
     elseif err ~= "" then
-      return head .. "\n[stderr]\n" .. cap_text(err, MAX_OUT)
+      return head .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit)
     end
     return head .. "\n(no output)"
   end,
