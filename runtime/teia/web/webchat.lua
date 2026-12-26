@@ -981,10 +981,17 @@ local function resolve_send_target(id, place, req)
   local cwd, project_cwd = c and c.cwd, nil
   if not cwd then
     if b then
-      local roots = engine and bots.roots(b)
-      local first = roots and roots[1] and roots[1].path
-      local st = first and core.stat(first)
-      cwd = (st and st.type == "dir") and first or bots.dir(b)
+      if engine then
+        local usable
+        for _, r in ipairs(bots.roots(b)) do
+          local st = r.path and core.stat(r.path)
+          if st and st.type == "dir" then usable = r.path; break end
+        end
+        if not usable then refuse(400, "the bot has no connected project for an external agent") end
+        cwd = usable
+      else
+        cwd = bots.dir(b)
+      end
     else
       local proj = placed(workspace_id, place.project)
       project_cwd = proj.path

@@ -1548,6 +1548,10 @@ try:
         native_id = send("native"); finish(native_id)
         check(req("/api/chats/%d" % native_id, {"text": "x", "engine": "opencode"})[0] == 400, "cannot switch native chat to acp")
         b_acp = req("/api/workspaces/1/bots", {"name": "AcpBot"})[1]["id"]
+        s_unlinked, r_unlinked = req("/api/bots/%d/chats" % b_acp, {
+            "text": "hello bot acp", "engine": "opencode", "model": "anthropic/claude-test",
+        })
+        check(s_unlinked == 400 and "connected project" in r_unlinked.get("error", ""), (s_unlinked, r_unlinked))
         check(req("/api/bots/%d/projects" % b_acp, {"project": 1, "connected": True})[0] == 200, "link acp bot")
         b_info = req("/api/bots/%d" % b_acp)[1]
         check(req("/api/bots/%d" % b_acp, {
@@ -1812,6 +1816,10 @@ try:
 
         # Bot chat with engine="claude" injects bot context on turn 1 only while keeping stored user message clean
         b_cli = req("/api/workspaces/1/bots", {"name": "CliBot"})[1]["id"]
+        s_cli_unlinked, r_cli_unlinked = req("/api/bots/%d/chats" % b_cli, {
+            "text": "hello bot cli", "engine": "claude", "model": "claude-opus-test",
+        })
+        check(s_cli_unlinked == 400 and "connected project" in r_cli_unlinked.get("error", ""), (s_cli_unlinked, r_cli_unlinked))
         check(req("/api/bots/%d/projects" % b_cli, {"project": 1, "connected": True})[0] == 200, "link cli bot")
         b_info = req("/api/bots/%d" % b_cli)[1]
         check(req("/api/bots/%d" % b_cli, {

@@ -5,7 +5,6 @@ local delegation = require("teia.delegation")
 local files = require("teia.files")
 local future = require("teia.future")
 local models = require("teia.models")
-local policy = require("teia.policy")
 local util = require("teia.util")
 local worker = require("teia.worker")
 
@@ -81,25 +80,8 @@ function M.run(job, ctx)
     if spawned >= MAX_SPAWNS then error(("limit of %d workers per script"):format(MAX_SPAWNS), 0) end
     spawned = spawned + 1
     local o = delegation.plan(a, ctx)
-    local cap = o.mode == "edit" and "delegate_edit" or "delegate_read"
-    local decision = policy.decide_for(ctx, cap, o.mode == "edit" and "ask" or "allow")
-    if decision == "deny" then
-      error(("policy denies %s: cannot spawn %s in %s mode"):format(cap, o.agent, o.mode), 0)
-    end
-    if ctx.policy == nil then
-      if not delegation.authorize(o, ctx) then error("the user did not authorize the edit", 0) end
-    elseif decision == "ask" then
-      if o.mode == "edit" then
-        if not delegation.authorize(o, ctx) then error("the user did not authorize the edit", 0) end
-      else
-        delegation.authorize(o, ctx)
-        if not ctx.approve(("Allow %s to read in %s?\n%s"):format(o.agent, o.cwd, o.prompt), "read") then
-          error("the user did not authorize the delegation", 0)
-        end
-      end
-    else
-      o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
-      if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
+    if not delegation.authorize(o, ctx) then
+      error(o.mode == "edit" and "the user did not authorize the edit" or "the user did not authorize the delegation", 0)
     end
     if closed then error("the script has ended", 0) end
     local w = delegation.start(o, ctx)

@@ -7129,8 +7129,29 @@ test("policy: run_lua enforces caller policy on read, outside read, and spawn", 
     local r4 = run('teia.spawn("sh", { prompt = "true", mode = "edit" })', { delegate_read = "allow", delegate_edit = "deny" })
     eq(r4.ok, nil); eq(asked, 0); assert(r4.error:find("delegate_edit", 1, true), r4.error)
 
-    local r5 = run('return teia.spawn("sh", { prompt = "echo ok", mode = "edit" }):wait().text', { delegate_edit = "allow", read_outside = "ask" })
-    eq(r5.ok, true); eq(asked, 0); eq(r5.value, "ok")
+    local r5 = run('return teia.spawn("sh", { prompt = "echo ok", mode = "edit" }):wait().text', { delegate_edit = "allow", read_outside = "ask" }, true)
+    eq(r5.ok, true); eq(asked, 1); eq(r5.value, "ok")
+
+    local r6 = run('return teia.spawn("sh", { prompt = "echo ok", mode = "edit" }):wait().text', { delegate_edit = "allow", delegate_command = "allow", read_outside = "ask" })
+    eq(r6.ok, true); eq(asked, 0); eq(r6.value, "ok")
+
+    local r7 = run('teia.spawn("sh", { prompt = "true", mode = "edit" })', { delegate_edit = "allow", delegate_command = "deny" })
+    eq(r7.ok, nil); eq(asked, 0)
+    assert(r7.error:find("delegate_command", 1, true), r7.error)
+    assert(r7.error:find("sh", 1, true), r7.error)
+
+    local t_pol = Turn.new()
+    t_pol.policy = { delegate_edit = "allow", delegate_command = "deny" }
+    asked = 0
+    local r8 = runlua.run('teia.spawn("sh", { prompt = "true", mode = "edit" })', {
+      cwd = proj,
+      turn = t_pol,
+      notify = function() end,
+      approve = function() asked = asked + 1; return true end,
+    })
+    eq(r8.ok, nil); eq(asked, 0)
+    assert(r8.error:find("delegate_command", 1, true), r8.error)
+    assert(r8.error:find("sh", 1, true), r8.error)
   end)
 end)
 end
@@ -7272,6 +7293,27 @@ test("policy: bots.lua preserves nil-policy behaviour and enforces orchestrator/
     eq(call_ok, false); eq(asked, 0); assert(res:find("write_prompt_state", 1, true), res)
     res, call_ok = tools.call("save_plan", core.json_encode({ slug = "p4", content = "# Ask" }), no_prompt)
     eq(call_ok, true); eq(asked, 1); eq(kinds[1], "write")
+    res, call_ok = tools.call("delete_own_file", core.json_encode({ path = "@me/skills/s2.md" }), no_prompt)
+    eq(call_ok, false); eq(asked, 1); assert(res:find("write_prompt_state", 1, true), res)
+
+    -- delete_own_file routes skills/ to write_prompt_state (ask) and docs/ to write_home (allow)
+    local del_pol = { write_home = "allow", write_prompt_state = "ask" }
+    local del_ctx = make_ctx(del_pol)
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/docs/n.md", content = "note\n" }), del_ctx)
+    eq(call_ok, true); eq(asked, 0)
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/skills/x.md", content = "skill\n" }), del_ctx)
+    eq(call_ok, true); eq(asked, 1); eq(kinds[1], "write")
+
+    allow = false
+    local del_deny_ctx = make_ctx(del_pol)
+    res, call_ok = tools.call("delete_own_file", core.json_encode({ path = "@me/skills/x.md" }), del_deny_ctx)
+    eq(call_ok, false); eq(asked, 1); eq(kinds[1], "delete")
+    assert(core.stat(bots.dir(bot) .. "/skills/x.md") ~= nil)
+    allow = true
+
+    res, call_ok = tools.call("delete_own_file", core.json_encode({ path = "@me/docs/n.md" }), del_deny_ctx)
+    eq(call_ok, true); eq(asked, 1)
+    eq(core.stat(bots.dir(bot) .. "/docs/n.md"), nil)
   end, debug.traceback)
   config.dir = orig_dir
   rm(tmp)
@@ -7309,6 +7351,10 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
     acp = { "echo" },
     command = function(o) return { argv = { "echo", o.mode .. ":" .. o.prompt } } end,
   })
+  eq(worker.profile("claude").separates_shell, true)
+  eq(worker.profile("claude").defaults.separates_shell, nil)
+  eq(worker.profile("sh-sep").separates_shell, true)
+  eq(worker.profile("sh-sep").defaults.separates_shell, nil)
 
   with_policy_tmp(function(proj)
     local ok, err = xpcall(function()
@@ -7502,9 +7548,13 @@ test("policy: webchat_widgets gates preserve nil-policy behaviour and enforce po
 
     -- Explicit deny refuses even with confirmed = true and names capability
     local ok3, e3 = pcall(wmod.widget_fs_write, bid, "w1", {
-      path = "x.txt", text = "1", confirmed = true, policy = { write_home = "deny" },
+      path = "x.txt", text = "1", confirmed = true, policy = { write_project = "deny" },
     })
-    eq(ok3, false); eq(e3.status, 403); assert(tostring(e3):find("write_home", 1, true), tostring(e3))
+    eq(ok3, false); eq(e3.status, 403); assert(tostring(e3):find("write_project", 1, true), tostring(e3))
+    local ok_orch, e_orch = pcall(wmod.widget_fs_write, bid, "w1", {
+      path = "x.txt", text = "1", confirmed = true, policy = require("teia.policy").BOT_ORCHESTRATOR,
+    })
+    eq(ok_orch, false); eq(e_orch.status, 403); assert(tostring(e_orch):find("write_project", 1, true), tostring(e_orch))
     local ok4, e4 = pcall(wmod.run_widget_cmd, bid, "w1", {
       cmd = "echo hi", confirmed = true, policy = { run_command = "deny" },
     })
@@ -7512,7 +7562,7 @@ test("policy: webchat_widgets gates preserve nil-policy behaviour and enforce po
 
     -- Explicit allow runs without confirmed = true even under global "ask"
     local res_w = wmod.widget_fs_write(bid, "w1", {
-      path = "x.txt", text = "ok\n", policy = { write_home = "allow" },
+      path = "x.txt", text = "ok\n", policy = { write_project = "allow" },
     })
     eq(res_w.ok, true)
     eq(util.read_file(tmp .. "/proj/x.txt", 1024), "ok\n")

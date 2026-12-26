@@ -684,11 +684,13 @@ tools.register({
   parameters = { path = { type = "string", description = "e.g. @me/history/2026-01.md" } },
   required = { "path" },
   run = function(a, ctx)
-    local decision = policy.decide_for(ctx, "write_home", "ask")
-    if decision == "deny" then
-      error("policy denies write_home: cannot delete own file", 0)
-    end
     local full, path = M.file(ctx.bot, a.path)
+    local kind = path:match("^(%a+)/")
+    local cap = kind == "skills" and "write_prompt_state" or "write_home"
+    local decision = policy.decide_for(ctx, cap, "ask")
+    if decision == "deny" then
+      error(("policy denies %s: cannot delete own file"):format(cap), 0)
+    end
     if decision == "ask" and not ctx.approve(("Delete %s of %s for good?"):format(path, ctx.bot.name), "delete") then
       error("the user did not authorize it; the file is still there", 0)
     end

@@ -245,8 +245,8 @@ function M.new(deps)
     if type(b.text) ~= "string" then util.raise(400, "text must be a string") end
     local pol = resolve_widget_policy(b)
     if pol ~= nil then
-      local decision = policy.decide(pol, "write_home")
-      if decision == "deny" then util.raise(403, "policy denies write_home") end
+      local decision = policy.decide(pol, "write_project")
+      if decision == "deny" then util.raise(403, "policy denies write_project") end
       if decision == "ask" and b.confirmed ~= true then util.raise(403, "confirmation required") end
     else
       local mode = (prefs.get("permissions").approval_mode) or "ask"

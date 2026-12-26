@@ -65,7 +65,7 @@ end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
-  usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true,
+  usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
   discover_subagents = true }
 local META = { name = true, enabled = true }
