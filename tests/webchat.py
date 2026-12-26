@@ -938,6 +938,7 @@ try:
     def tools_and_approval():
         v = finish(send(tool("read_file", path="a.txt")))
         check(v["items"][1]["name"] == "read_file" and "file content" in v["items"][1]["result"], v)
+        check(isinstance(v["items"][1].get("duration_ms"), (int, float)) and v["items"][1]["duration_ms"] >= 0, v["items"][1])
         edit = tool("delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit"}])
         id = send(edit)
         a = until(id, lambda v: v.get("approval"), "approval")["approval"]
@@ -1460,6 +1461,7 @@ try:
             ("tool", "read_file", "file content\n"),
             ("assistant", None, "acp(acp-s1,anthropic/claude-test): hello acp"),
         ], v["items"])
+        check(isinstance(v["items"][1].get("duration_ms"), (int, float)) and v["items"][1]["duration_ms"] >= 0, v["items"][1])
         chats = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
         check(any(c["id"] == id and c.get("engine") == "opencode" for c in chats), chats)
 

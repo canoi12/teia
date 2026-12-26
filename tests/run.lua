@@ -6064,6 +6064,94 @@ test("webchat.home: mtime cache avoids re-reading unchanged bot files and invali
   if not ok then error(err, 0) end
 end)
 
+test("agent: records teia_duration_ms, strips it from outgoing, and webchat.view exposes duration_ms", function()
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local Turn = require("teia.turn")
+  local webchat = require("teia.web.webchat")
+  local orig_complete = llm.complete
+  local seen_outgoing = {}
+  local calls = 0
+  local ok, err = xpcall(function()
+    llm.complete = function(_, messages)
+      calls = calls + 1
+      seen_outgoing[calls] = messages
+      if calls == 1 then
+        return {
+          role = "assistant",
+          tool_calls = { { id = "tc_dur_1", type = "function", ["function"] = { name = "list_dir", arguments = "{}" } } },
+        }, { finish = "tool_calls" }
+      elseif calls == 2 then
+        return { role = "assistant", content = "done" }, { finish = "stop" }
+      elseif calls == 3 then
+        return {
+          role = "assistant",
+          tool_calls = { { id = "tc_dur_trunc", type = "function", ["function"] = { name = "list_dir", arguments = "{}" } } },
+        }, { finish = "length" }
+      end
+      return { role = "assistant", content = "done after trunc" }, { finish = "stop" }
+    end
+
+    local ui = {
+      text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end,
+      approve = function() return false end,
+    }
+    local s = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+    local res, rerr = s:run("check duration", Turn.new(), ui)
+    eq(rerr, nil)
+    eq(res, "done")
+    eq(calls, 2)
+
+    local persisted_dur
+    for _, row in ipairs(store.messages(s.chat_id)) do
+      local m = assert(core.json_decode(row.json))
+      if m.role == "tool" and m.tool_call_id == "tc_dur_1" then
+        persisted_dur = m.teia_duration_ms
+      end
+    end
+    assert(type(persisted_dur) == "number" and persisted_dur >= 0, "expected numeric teia_duration_ms >= 0, got " .. tostring(persisted_dur))
+
+    local found_outgoing = false
+    for _, m in ipairs(seen_outgoing[2]) do
+      if m.role == "tool" and m.tool_call_id == "tc_dur_1" then
+        found_outgoing = true
+        eq(m.teia_duration_ms, nil)
+      end
+    end
+    assert(found_outgoing, "expected tool message on subsequent LLM call")
+
+    local view = webchat.view(s.chat_id)
+    local found_item
+    for _, item in ipairs(view.items or {}) do
+      if item.role == "tool" and item.id == "tc_dur_1" then
+        found_item = item
+      end
+    end
+    assert(found_item, "expected tool item in webchat.view")
+    eq(found_item.duration_ms, persisted_dur)
+
+    local s2 = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+    local res2, rerr2 = s2:run("truncated", Turn.new(), ui)
+    eq(rerr2, nil)
+    eq(res2, "done after trunc")
+    for _, row in ipairs(store.messages(s2.chat_id)) do
+      local m = assert(core.json_decode(row.json))
+      if m.role == "tool" and m.tool_call_id == "tc_dur_trunc" then
+        eq(m.teia_duration_ms, nil)
+      end
+    end
+    local view2 = webchat.view(s2.chat_id)
+    for _, item in ipairs(view2.items or {}) do
+      if item.role == "tool" and item.id == "tc_dur_trunc" then
+        eq(item.duration_ms, nil)
+      end
+    end
+  end, debug.traceback)
+  llm.complete = orig_complete
+  if not ok then error(err, 0) end
+end)
+
 test("core.http: invalid option types error without leaking", function()
   local noop = function() end
   throws("number expected", core.http, {

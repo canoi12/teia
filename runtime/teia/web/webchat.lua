@@ -618,7 +618,10 @@ local function items(id)
       -- synthetic ack for provider role alternation; hidden in the UI
     elseif m.role == "tool" then
       local call = calls[m.tool_call_id]
-      if call then call.result = util.cut(tostring(m.content), MAX_RESULT) end
+      if call then
+        call.result = util.cut(tostring(m.content), MAX_RESULT)
+        if type(m.teia_duration_ms) == "number" then call.duration_ms = m.teia_duration_ms end
+      end
     else
       if type(m.content) == "string" and m.content ~= "" then
         out[#out + 1] = { role = (m.teia_compacted or m.mico_compacted) and "summary" or m.role, text = (util.cut(m.content, MAX_TEXT)) }
@@ -807,10 +810,12 @@ local function finish_direct_turn(id, t, f, opts)
       local result = tl.result
       if result == nil and not err and not is_cancel then result = "" end
       if result ~= nil then
+        local dur_ms = (tl.started_at and tl.at and tl.at >= tl.started_at) and math.floor(tl.at - tl.started_at) or nil
         store.add_message(id, core.json_encode({
           role = "tool",
           tool_call_id = calls[i].id,
           content = util.utf8(result),
+          teia_duration_ms = dur_ms,
         }))
       end
     end

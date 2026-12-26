@@ -149,7 +149,7 @@ end
 
 -- Strip internal teia (and legacy mico) keys; reasoning only goes back to the provider that produced it.
 local function outgoing(m, provider)
-  if not (m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack) then
+  if not (m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms) then
     return m
   end
   local out = {}
@@ -158,6 +158,7 @@ local function outgoing(m, provider)
   out.teia_provider = nil
   out.teia_compacted = nil
   out.teia_compacted_ack = nil
+  out.teia_duration_ms = nil
   out.mico_provider = nil
   out.mico_compacted = nil
   out.mico_compacted_ack = nil
@@ -216,17 +217,24 @@ local function run_tools(self, calls, ctx, truncated)
       if ctx.turn.cancelled then return "error: cancelled by the user" end
       local f = call["function"]
       ctx.ui.tool(f.name, f.arguments)
+      local t0 = core.hrtime()
       local text, ok = tools.call(f.name, f.arguments, ctx)
+      local dur_ms = math.max(0, math.floor(core.hrtime() - t0))
       if not ok then ctx.ui.tool_error(f.name, text) end
-      return text
+      return text, dur_ms
     end)
   end
   for i, call in ipairs(calls) do
     pending[i]:wait_done()
-    local ok, text = pending[i].value[1], pending[i].value[2]
+    local ok, text, dur_ms = pending[i].value[1], pending[i].value[2], pending[i].value[3]
     -- Invalid arguments go back as {}: some servers parse them from the history.
     if type(core.json_decode(call["function"].arguments)) ~= "table" then call["function"].arguments = "{}" end
-    pending[i] = { role = "tool", tool_call_id = call.id, content = util.utf8(ok and text or "internal error: " .. tostring(text)) }
+    pending[i] = {
+      role = "tool",
+      tool_call_id = call.id,
+      content = util.utf8(ok and text or "internal error: " .. tostring(text)),
+      teia_duration_ms = ok and dur_ms or nil,
+    }
   end
   return pending
 end

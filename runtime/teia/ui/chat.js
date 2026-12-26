@@ -63,6 +63,10 @@ function formatJson(s) {
 }
 
 function formatDur(item) {
+  if (typeof item.duration_ms === "number" && Number.isFinite(item.duration_ms) && item.duration_ms >= 0) {
+    const ms = item.duration_ms;
+    return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+  }
   if (!item.started_at || !item.at || item.at <= item.started_at) return null;
   const ms = item.at - item.started_at;
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
