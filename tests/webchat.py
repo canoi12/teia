@@ -155,30 +155,37 @@ while True:
     else:
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
 """)
-put_bin("opencode", "sh", """#!/bin/sh
-if [ "$1" = "models" ]; then
-  printf 'anthropic/claude-test\\nclinepass/glm-test\\n'
-  exit 0
-fi
-if [ "$1" = "acp" ]; then
-  exec "${PYTHON:-python3}" "$(dirname "$0")/acp.py"
-fi
-for a; do p=$a; done
-case "$p" in
-  *SLEEP*) echo $$ > "$PIDFILE"; exec sleep 30;;
-  *LIVE*)
-    echo '{"type":"step_start","sessionID":"s1","part":{"providerID":"anthropic","modelID":"claude-live"}}'
-    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"running","input":{"filePath":"edited.txt"}}}}'
-    echo live-edit > edited.txt
-    while [ ! -f "$PIDFILE.go" ]; do sleep 0.05; done
-    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"},"output":"live output"}}}'
-    ;;
-  *EDIT*)
-    echo '{"type":"tool_use","sessionID":"s1","part":{"callID":"e1","tool":"edit","state":{"status":"completed","input":{"filePath":"edited.txt"},"output":"updated edited.txt"}}}'
-    echo ok > edited.txt
-    ;;
-esac
-echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
+put_bin("opencode", "py", """#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+
+args = sys.argv[1:]
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+if args and args[0] == "models":
+    sys.stdout.write("anthropic/claude-test\\nclinepass/glm-test\\n")
+    sys.stdout.flush()
+    sys.exit(0)
+if args and args[0] == "acp":
+    acp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.py")
+    sys.exit(subprocess.call([sys.executable, acp] + args[1:]))
+p = args[-1] if args else ""
+pidfile = os.environ.get("PIDFILE", "")
+if "SLEEP" in p:
+    open(pidfile, "w").write(str(os.getpid()))
+    time.sleep(30)
+    sys.exit(0)
+if "LIVE" in p:
+    emit({"type": "step_start", "sessionID": "s1", "part": {"providerID": "anthropic", "modelID": "claude-live"}})
+    emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "t1", "tool": "edit", "state": {"status": "running", "input": {"filePath": "edited.txt"}}}})
+    open("edited.txt", "w").write("live-edit\\n")
+    while not os.path.exists(pidfile + ".go"): time.sleep(0.05)
+    emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "t1", "tool": "edit", "state": {"status": "completed", "input": {"filePath": "edited.txt"}, "output": "live output"}}})
+elif "EDIT" in p:
+    emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "e1", "tool": "edit", "state": {"status": "completed", "input": {"filePath": "edited.txt"}, "output": "updated edited.txt"}}})
+    open("edited.txt", "w").write("ok\\n")
+emit({"type": "text", "sessionID": "s1", "part": {"text": "done by the worker"}})
 """)
 put_bin("claude", "py", """#!/usr/bin/env python3
 import json, os, sys, time
@@ -275,7 +282,7 @@ bin_dir = os.path.join(P, "bin")
 path_env = (bin_dir + os.pathsep + os.environ.get("PATH", "")) if os.name == "nt" else (bin_dir + ":/usr/bin:/bin")
 vtmp = os.path.join(T.name, "vtmp")
 env = dict(os.environ, TEIA_DB=os.path.join(T.name, "m.db"), TEIA_CONFIG_DIR=conf, PATH=path_env, PIDFILE=PIDFILE,
-           PYTHON=sys.executable, TEIA_WHISPER_MODEL=os.path.join(T.name, "ggml-fake.bin"), TMPDIR=vtmp, TEMP=vtmp, TMP=vtmp)
+           TEIA_WHISPER_MODEL=os.path.join(T.name, "ggml-fake.bin"), TMPDIR=vtmp, TEMP=vtmp, TMP=vtmp)
 for k in list(env):
     if k in ("TEIA_DEPTH", "MICO_DEPTH", "TEIA_MODEL", "MICO_MODEL", "TEIA_BASE_URL", "MICO_BASE_URL", "TEIA_WHISPER_BIN", "MICO_WHISPER_BIN", "TEIA_WHISPER_LANG", "MICO_WHISPER_LANG", "MICO_DB", "MICO_CONFIG_DIR") or k.endswith("_API_KEY"): del env[k]
 
@@ -677,7 +684,7 @@ try:
         def git(*a): return subprocess.run(["git", "-C", P + "/repo", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout
         os.makedirs(P + "/repo/sub"); git("init", "-q")
         put(P + "/repo/edited.txt", "before\n"); put(P + "/repo/.gitignore", "skip\n"); put(P + "/repo/skip", "x"); git("add", "."); git("commit", "-qm", "x")
-        put(P + "/repo/new <b>.txt", "not committed\n"); put(P + "/repo/staged", "s"); git("add", "staged")
+        put(P + "/repo/" + ("new.txt" if os.name == "nt" else "new <b>.txt"), "not committed\n"); put(P + "/repo/staged", "s"); git("add", "staged")
         before = (git("status", "--porcelain"), git("count-objects"))
         temporary = lambda: [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("teia-")]
         left = temporary()
@@ -1068,7 +1075,7 @@ try:
         wts = r["worktrees"]
         check(len(wts) == 2, wts)
         check(normp(wts[0]["path"]) == normp(P + "/repo") and wts[0]["main"] is True and wts[0]["branch"] == main_branch and len(wts[0]["head"]) == 7, wts)
-        check(wts[1]["path"] == wt_path and wts[1]["main"] is False and wts[1]["branch"] == "wt-branch" and len(wts[1]["head"]) == 7, wts)
+        check(normp(wts[1]["path"]) == normp(wt_path) and wts[1]["main"] is False and wts[1]["branch"] == "wt-branch" and len(wts[1]["head"]) == 7, wts)
         h_proj = next(p for p in req("/api/home")[1]["projects"] if p["id"] == repo_proj["id"])
         check(h_proj["worktrees"] == wts, h_proj)
 
@@ -1078,17 +1085,17 @@ try:
         check(st == 200, wr)
         wc = wr["id"]
         wv = finish(wc)
-        check(wv["cwd"] == wt_path and wv["project"] == repo_proj["id"], wv)
-        all_paths = [p["path"] for p in req("/api/home")[1]["projects"]]
-        check(wt_path not in all_paths, all_paths)
+        check(normp(wv["cwd"]) == normp(wt_path) and wv["project"] == repo_proj["id"], wv)
+        all_paths = [normp(p["path"]) for p in req("/api/home")[1]["projects"]]
+        check(normp(wt_path) not in all_paths, all_paths)
         listed = req("/api/workspaces/1/projects/%d/chats" % repo_proj["id"])[1]["chats"]
         w_item = next((x for x in listed if x["id"] == wc), None)
-        check(w_item and w_item["cwd"] == wt_path, listed)
+        check(w_item and normp(w_item["cwd"]) == normp(wt_path), listed)
         wt_key = "wt:%d-1" % repo_proj["id"]
         check(req("/api/workspaces/1/layout", {"items": {"chat:%d" % wc: {"open": True}, wt_key: {"x": 10, "y": 20}}})[0] == 200, "save wt layout")
         wl = req("/api/workspaces/1/layout")[1]
         check(wl["items"].get(wt_key) == {"x": 10, "y": 20}, wl["items"])
-        check(wl["chats"][str(wc)]["cwd"] == wt_path and wl["chats"][str(wc)]["project"] == repo_proj["id"], wl["chats"])
+        check(normp(wl["chats"][str(wc)]["cwd"]) == normp(wt_path) and wl["chats"][str(wc)]["project"] == repo_proj["id"], wl["chats"])
 
     @test
     def bot_plans():
@@ -1996,4 +2003,7 @@ except AssertionError as e:
     sys.exit("FAILED: %s" % (e,))
 finally:
     stall.set()
-    if ui.poll() is None: ui.kill(); print(ui.stderr.read(), file=sys.stderr)
+    if ui.poll() is None:
+        ui.kill()
+        ui.wait(timeout=5)
+        print(ui.stderr.read(), file=sys.stderr)

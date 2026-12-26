@@ -64,6 +64,35 @@ function M.fence_for(s)
   return string.rep("`", max_run + 1)
 end
 
+-- Last part of a path, whichever separator the platform uses.
+function M.basename(path)
+  return tostring(path or ""):match("([^/\\]+)$") or ""
+end
+
+-- path is root or inside it, with the separators and case the platform resolves.
+function M.inside(path, root)
+  if type(path) ~= "string" or type(root) ~= "string" then return false end
+  if M.is_windows then path, root = path:gsub("\\", "/"):lower(), root:gsub("\\", "/"):lower() end
+  if path == root or root == "/" then return true end
+  if M.is_windows then
+    if root:match("^[a-z]:/$") then return path:sub(1, #root) == root end
+    return path:sub(1, #root + 1) == root .. "/"
+  end
+  return path:sub(1, #root + 1) == root .. "/"
+end
+
+-- Paths are compared as the platform resolves them: realpath() uses \ and ignores case on Windows.
+function M.same_path(a, b)
+  if type(a) ~= "string" or type(b) ~= "string" then return false end
+  if M.is_windows then return a:gsub("/", "\\"):lower() == b:gsub("/", "\\"):lower() end
+  return a == b
+end
+
+function M.path_key(p)
+  if type(p) ~= "string" then return p end
+  return M.is_windows and p:gsub("/", "\\"):lower() or p
+end
+
 function M.is_link(dir, name)
   for _, e in ipairs(core.scandir(dir) or {}) do
     if e.name == name then return e.type == "link" end
@@ -106,7 +135,8 @@ function M.which(bin)
       for _, ext in ipairs(exts) do
         local p = dir .. "/" .. bin .. ext
         local st = core.stat(p)
-        if st and st.type == "file" then return p end
+        -- cmd.exe fails when its own path has /: hand out a Windows path.
+        if st and st.type == "file" then return (p:gsub("/", "\\")) end
       end
     end
     return nil
@@ -130,7 +160,7 @@ function M.resolve_argv(argv)
     return out
   end
   if resolved ~= bin then
-    local out = { resolved }
+    local out = { (resolved:gsub("/", "\\")) }
     for i = 2, #argv do out[#out + 1] = argv[i] end
     return out
   end
@@ -165,6 +195,11 @@ function M.write_file(path, s)
     ok, err = os.rename(tmp, path)
   end
   assert(ok, err)
+end
+
+-- Removes an empty directory; os.remove cannot do it on Windows.
+function M.rmdir(path)
+  return core.rmdir(path) and true or false
 end
 
 function M.fmt_tokens(n)

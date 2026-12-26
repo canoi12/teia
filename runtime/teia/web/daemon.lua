@@ -122,7 +122,7 @@ function M.open(dir)
   local d = M.running()
   if not d then error("the daemon is not running; use `teia daemon install`, or `teia ui` for a page that lasts while the terminal does", 0) end
   local fragment = ""
-  if dir or core.cwd() ~= util.home() then
+  if dir or not util.same_path(core.cwd(), util.home()) then
     local path, err = core.realpath(dir or core.cwd())
     if not path then error(err, 0) end
     fragment = "&project=" .. post(d, "/api/projects", { path = path }).id
@@ -131,7 +131,7 @@ function M.open(dir)
   local url = ("http://127.0.0.1:%d/#code=%s%s"):format(d.port, post(d, "/api/codes", {}).code, fragment)
   print(url .. "\n(works once, for one minute)")
   local open_cmd = util.is_macos and { "open", url }
-    or util.is_windows and { "cmd.exe", "/c", "start", "", url }
+    or util.is_windows and { "rundll32.exe", "url.dll,FileProtocolHandler", url }
     or { "xdg-open", url }
   teia.exec(open_cmd, { timeout = 10 })
 end

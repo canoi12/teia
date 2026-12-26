@@ -1,20 +1,17 @@
 /* teia core: event loop + mechanisms. All policy lives in runtime/ (Lua). */
 #include "teia.h"
 #include "embed.h"
-#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #ifdef _WIN32
-#include <direct.h>
-#include <io.h>
-#define mkdir_p(d) _mkdir(d)
+#include <windows.h>
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
 #define is_sep(c) ((c) == '/' || (c) == '\\')
 #else
-#include <unistd.h>
-#define mkdir_p(d) mkdir((d), 0700)
 #define is_sep(c) ((c) == '/')
 #endif
 
@@ -151,12 +148,28 @@ static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
     if (c > p && is_sep(c[-1])) { if (!*c) break; continue; }
     char old = *c;
     *c = 0;
-    if (mkdir_p(p) && errno != EEXIST) {
+    uv_fs_t q;
+    int rc = uv_fs_mkdir(NULL, &q, p, 0700, NULL);
+    uv_fs_req_cleanup(&q);
+    if (rc && rc != UV_EEXIST) {
       lua_pushnil(L);
-      lua_pushfstring(L, "%s: %s", p, strerror(errno));
+      lua_pushfstring(L, "%s: %s", p, uv_strerror(rc));
       return 2;
     }
     if (!(*c = old)) break;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+static int l_rmdir(lua_State *L) { /* empty directory: os.remove only does this on POSIX */
+  const char *p = luaL_checkstring(L, 1);
+  uv_fs_t q;
+  int rc = uv_fs_rmdir(NULL, &q, p, NULL);
+  uv_fs_req_cleanup(&q);
+  if (rc) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "%s: %s", p, uv_strerror(rc));
+    return 2;
   }
   lua_pushboolean(L, 1);
   return 1;
@@ -198,7 +211,7 @@ static int l_asset(lua_State *L) {
 static const luaL_Reg core[] = {
   {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
   {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd}, {"exepath", l_exepath},
-  {"random", l_random}, {"mkdir", l_mkdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
+  {"random", l_random}, {"mkdir", l_mkdir}, {"rmdir", l_rmdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);
@@ -275,10 +288,23 @@ int main(int argc, char **argv) {
 #ifdef SIGHUP
     SIGHUP,
 #endif
+#ifdef SIGBREAK
+    SIGBREAK,
+#endif
   };
   static uv_signal_t sigs[sizeof signums / sizeof *signums];
   if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return teia_sandbox_main();
   argv = uv_setup_args(argc, argv);
+#ifdef _WIN32
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
+  for (int i = 0; i < 2; i++) {
+    HANDLE h = GetStdHandle(i == 0 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    DWORD mode;
+    if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode))
+      SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+  }
+#endif
 #ifdef SIGPIPE
   signal(SIGPIPE, SIG_IGN);
 #endif

@@ -223,8 +223,8 @@ function M.new(deps)
       local pid = tonumber(proj_sel)
       local ps = tostring(proj_sel)
       for _, p in ipairs(bot_projs) do
-        local base = p.path:match("([^/]+)$")
-        if (pid and p.id == pid) or p.path == ps or (core.realpath(p.path) == ps) or base == ps then
+        local base = util.basename(p.path)
+        if (pid and p.id == pid) or util.same_path(p.path, ps) or util.same_path(core.realpath(p.path), ps) or base == ps then
           return p
         end
       end
@@ -371,11 +371,11 @@ function M.new(deps)
       if not real then return nil end
       local st = core.stat(real)
       if not st or st.type ~= "dir" then return nil end
-      if bot_dir and (real == bot_dir or real:sub(1, #bot_dir + 1) == bot_dir .. "/") then
+      if bot_dir and util.inside(real, bot_dir) then
         return nil
       end
       for _, root in ipairs(real_roots) do
-        if real == root or root == "/" or real:sub(1, #root + 1) == root .. "/" then
+        if util.inside(real, root) then
           return real
         end
       end
@@ -393,8 +393,9 @@ function M.new(deps)
       local ps = tostring(b.project)
       for _, p in ipairs(bot_projs) do
         local preal = core.realpath(p.path) or p.path
-        local base = p.path:match("[^/]+$") or p.path
-        if (pid and p.id == pid) or p.path == ps or preal == ps or base == ps then
+        local base = util.basename(p.path)
+        if base == "" then base = p.path end
+        if (pid and p.id == pid) or util.same_path(p.path, ps) or util.same_path(preal, ps) or base == ps then
           matched_proj = p
           break
         end
@@ -410,7 +411,7 @@ function M.new(deps)
         refuse(400, "invalid cwd")
       end
       local candidate = b.cwd
-      if candidate:sub(1, 1) ~= "/" then
+      if candidate:sub(1, 1) ~= "/" and not candidate:match("^[A-Za-z]:[/\\]") then
         local base_root = matched_proj and (core.realpath(matched_proj.path) or matched_proj.path) or real_roots[1]
         candidate = base_root .. "/" .. candidate
       end

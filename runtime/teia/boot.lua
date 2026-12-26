@@ -221,7 +221,7 @@ return function(args)
     chunk, err = loadstring(args[2] or "", "=-e")
   else
     name = first
-    local dir = first:match("^(.*)/[^/]*$") or "."
+    local dir = first:match("^(.*)[/\\][^/\\]*$") or "."
     -- Project modules come from beside the script, never from the current directory.
     package.path = dir .. "/?.lua;" .. dir .. "/?/init.lua"
     package.cpath = ""

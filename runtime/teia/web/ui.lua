@@ -258,7 +258,7 @@ local function settings_payload()
     agents = agents,
     mcp = {
       transport = "stdio",
-      command = core.realpath("/proc/self/exe") or "teia",
+      command = core.exepath() or "teia",
       default_groups = core.json_array(resolved_mcp.list),
       groups = core.json_array(mcp_groups),
     },
@@ -434,6 +434,11 @@ local function handle(request, hosts, token, codes)
     name = name:lower()
     if headers[name] then return fail(400) end
     headers[name] = value
+  end
+  -- Refusing before the body arrives closes the socket with unread bytes: Windows resets it and the answer is lost.
+  if method == "POST" then
+    local size = (headers["content-length"] or ""):match("^%d+$")
+    if size and start - 1 + tonumber(size) < core.max_request and #request - start + 1 < tonumber(size) then return nil end
   end
   -- A foreign name resolving to 127.0.0.1 (DNS rebinding) or a foreign page is refused.
   if not hosts[headers.host or ""] then return fail(403) end

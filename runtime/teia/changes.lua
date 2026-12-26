@@ -28,7 +28,7 @@ local function remove_tree(path)
   for _, e in ipairs(core.scandir(path) or {}) do
     if e.type == "dir" then remove_tree(path .. "/" .. e.name) else os.remove(path .. "/" .. e.name) end
   end
-  os.remove(path)
+  util.rmdir(path)
 end
 
 -- Every file that is not ignored, as a tree. Too slow or impossible: nil.
@@ -151,8 +151,14 @@ function M.worktrees(cwd)
   if type(cwd) == "string" and cwd ~= "" and util.which("git") then
     local st = core.stat(cwd)
     if st and st.type == "dir" then
-      local r = git(cwd, {}, { "worktree", "list", "--porcelain" }, 5)
-      if r.ok then out = M.parse_worktrees(r.stdout) end
+      local r = git(cwd, {}, { "worktree", "list", "--porcelain" }, 15)
+      if r.ok then
+        out = M.parse_worktrees(r.stdout)
+        -- git prints Windows paths with /; callers compare them with realpath().
+        if util.is_windows then
+          for _, w in ipairs(out) do w.path = w.path:gsub("/", "\\") end
+        end
+      end
     end
   end
   if type(cwd) == "string" and cwd ~= "" then

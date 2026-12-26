@@ -15,6 +15,7 @@ end
 -- What is read goes to the provider; anything that looks secret needs approval first.
 local function secret(path)
   path = norm(path)
+  if util.is_windows then path = path:lower() end
   local name = path:match("[^/]*$"):lower()
   if name:match("^%.env") and not name:match("example$") and not name:match("sample$") then return true end
   return name:match("%.pem$") or name:match("%.key$") or name:match("^id_%w+$") or name:match("credentials")
@@ -22,12 +23,7 @@ local function secret(path)
     or path:find("/.ssh/", 1, true) or path:find("/.gnupg/", 1, true) or path:find("/.aws/", 1, true)
 end
 
-local function inside(path, root)
-  path, root = norm(path), norm(root)
-  if path == root or root == "/" then return true end
-  if util.is_windows and root:match("^[A-Za-z]:/$") then return path:sub(1, #root):lower() == root:lower() end
-  return path:sub(1, #root + 1) == root .. "/"
-end
+local inside = util.inside
 
 -- A relative path is relative to the project. With several (a bot), it starts with the name of one;
 -- "@me/" is the directory of the bot.

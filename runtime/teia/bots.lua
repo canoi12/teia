@@ -35,7 +35,7 @@ function M.write(bot, what, text)
   if util.is_link(base, name) then error(name .. " is a link", 0) end
   local path = base .. "/" .. name
   local home, real = core.realpath(base), core.realpath(path)
-  if real and (not home or real ~= home .. "/" .. name) then error(name .. " is a link", 0) end
+  if real and (not home or not util.same_path(real, home .. "/" .. name)) then error(name .. " is a link", 0) end
   util.write_file(path, text)
 end
 
@@ -92,7 +92,7 @@ local function save(bot, path, text)
     if util.is_link(at, part) then error(dir .. " is a link; the bot does not write through links", 0) end
     at = at .. "/" .. part
     local real = core.realpath(at)
-    if real and real ~= at then error(dir .. " is a link; the bot does not write through links", 0) end
+    if real and not util.same_path(real, at) then error(dir .. " is a link; the bot does not write through links", 0) end
   end
   assert(core.mkdir(dir))
   local parent = home .. "/" .. dir_rel
@@ -101,7 +101,7 @@ local function save(bot, path, text)
     error(path .. " is a link; the bot does not write through links", 0)
   end
   local real_full = core.realpath(full)
-  if real_full and real_full ~= full then error(path .. " is a link; the bot does not write through links", 0) end
+  if real_full and not util.same_path(real_full, full) then error(path .. " is a link; the bot does not write through links", 0) end
   util.write_file(full, text)
 end
 
@@ -128,7 +128,7 @@ function M.check_doc_links(bot, subroot, ext, slug)
   local checks = slug and { "docs", dir_rel, dir_rel .. "/" .. slug .. ext } or { "docs", dir_rel }
   for _, sub in ipairs(checks) do
     local full = base .. "/" .. sub
-    if core.stat(full) and core.realpath(full) ~= home .. "/" .. sub then
+    if core.stat(full) and not util.same_path(core.realpath(full), home .. "/" .. sub) then
       error(sub .. " is a link", 0)
     end
   end
@@ -331,18 +331,19 @@ end
 function M.roots(bot)
   local out, used, seen_paths = {}, {}, {}
   for _, p in ipairs(store.bot_projects(bot.id)) do
-    local base = p.path:match("[^/]+$") or "root"
+    local base = util.basename(p.path)
+    if base == "" then base = "root" end
     local name = unique_root(base, used)
     out[#out + 1] = { name = name, path = p.path }
-    seen_paths[core.realpath(p.path) or p.path] = true
+    seen_paths[util.path_key(core.realpath(p.path) or p.path)] = true
     local ok, wts = pcall(changes.worktrees_for, p.path)
     if ok and type(wts) == "table" then
       for _, wt in ipairs(wts) do
         if type(wt.path) == "string" and wt.path ~= "" then
-          local real = core.realpath(wt.path) or wt.path
+          local real = util.path_key(core.realpath(wt.path) or wt.path)
           if not seen_paths[real] and core.stat(wt.path) then
             seen_paths[real] = true
-            local suffix = wt.branch and wt.branch:gsub("[^%w._-]+", "-") or (wt.path:match("[^/]+$") or "wt")
+            local suffix = wt.branch and wt.branch:gsub("[^%w._-]+", "-") or util.basename(wt.path)
             if suffix == "" then suffix = "wt" end
             local wt_name = unique_root(base .. "@" .. suffix, used)
             out[#out + 1] = { name = wt_name, path = wt.path, worktree = true, branch = wt.branch }
@@ -524,7 +525,7 @@ tools.register({
         if #M.files(ctx.bot) >= MAX_FILES then error("your directory is full; suggest to the user what to delete", 0) end
         return nil
       end
-      if core.realpath(full) ~= core.realpath(M.dir(ctx.bot)) .. "/" .. path then error(path .. " is a link", 0) end
+      if not util.same_path(core.realpath(full), core.realpath(M.dir(ctx.bot)) .. "/" .. path) then error(path .. " is a link", 0) end
       return util.read_file(full, MAX_FILE) or error("cannot use " .. path .. " (not a file, or too large)", 0)
     end
     local old = now()

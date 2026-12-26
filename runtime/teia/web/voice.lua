@@ -28,7 +28,10 @@ local function env(name)
   return v ~= "" and v or nil
 end
 
-local function basename(path) return path:match("([^/]+)$") or path end
+local function basename(path)
+  local name = util.basename(path)
+  return name ~= "" and name or path
+end
 
 local function rm_tree(path)
   if not path or path == "" then return end
@@ -36,7 +39,7 @@ local function rm_tree(path)
     local child = path .. "/" .. e.name
     if e.type == "dir" then rm_tree(child) else os.remove(child) end
   end
-  os.remove(path)
+  util.rmdir(path)
 end
 
 function M.base64_decode(str)
@@ -92,7 +95,7 @@ local function model_rank(name)
 end
 
 local function find_vad_model(model_path)
-  local dir = model_path and model_path:match("^(.*)/[^/]+$")
+  local dir = model_path and model_path:match("^(.*)[/\\][^/\\]+$")
   if not dir then return nil end
   local entries = core.scandir(dir)
   if not entries then return nil end
@@ -208,7 +211,7 @@ local function find_bin(cfg_bin)
   end
   local found = util.which("whisper-cli") or util.which("whisper-cpp")
   if found then return found end
-  local local_bin = (util.home() or "") .. "/.local/bin/whisper-cli"
+  local local_bin = (util.home() or "") .. (util.is_windows and "/.local/bin/whisper-cli.exe" or "/.local/bin/whisper-cli")
   local st = core.stat(local_bin)
   return st and st.type == "file" and local_bin or nil
 end

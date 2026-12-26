@@ -21,20 +21,21 @@ local function check_no_symlinks(cur, ctx)
   if ctx.roots then
     for _, r in ipairs(ctx.roots()) do
       local rr = core.realpath(r.path)
-      if rr then roots[rr] = true end
+      if rr then roots[util.path_key(rr)] = true end
     end
     local hr = ctx.home and core.realpath(ctx.home)
-    if hr then roots[hr] = true end
+    if hr then roots[util.path_key(hr)] = true end
   else
     local cr = core.realpath(ctx.cwd)
-    if cr then roots[cr] = true end
+    if cr then roots[util.path_key(cr)] = true end
   end
   local p = cur
-  while p and p ~= "/" do
+  while p and p ~= "/" and not p:match("^[A-Za-z]:[/\\]?$") do
     local pr = core.realpath(p)
-    if pr and roots[pr] then break end
-    local pd, pn = p:match("^(.*)/([^/]+)$")
+    if pr and roots[util.path_key(pr)] then break end
+    local pd, pn = p:match("^(.*)[/\\]([^/\\]+)$")
     if not pn or pd == "" then break end
+    if pd:match("^[A-Za-z]:$") then pd = pd .. "/" end
     if pn ~= "." and pn ~= ".." then
       local pdr = core.realpath(pd)
       if pdr and util.is_link(pdr, pn) then error("cannot write through a symlink", 0) end
@@ -44,18 +45,28 @@ local function check_no_symlinks(cur, ctx)
 end
 
 local function resolve_write_target(path, ctx)
-  if path == "" or path:sub(-1) == "/" then error("invalid file path", 0) end
+  if path == "" or path:sub(-1) == "/" or (util.is_windows and path:sub(-1) == "\\") then error("invalid file path", 0) end
   local abs = files.absolute(path, ctx):gsub("//+", "/")
-  local dir, name = abs:match("^(.*)/([^/]+)$")
+  local dir, name = abs:match("^(.*)[/\\]([^/\\]+)$")
   if not name or name == "" or name == "." or name == ".." then error("invalid file path", 0) end
-  if dir == "" then dir = "/" end
+  if dir == "" then
+    dir = "/"
+  elseif dir:match("^[A-Za-z]:$") then
+    dir = dir .. "/"
+  end
 
   local cur, missing = dir, {}
   while not core.stat(cur) do
-    local p, seg = cur:match("^(.*)/([^/]+)$")
+    local p, seg = cur:match("^(.*)[/\\]([^/\\]+)$")
     if not seg or seg == "" or seg == "." or seg == ".." then error("invalid file path", 0) end
     missing[#missing + 1] = seg
-    cur = (p and p ~= "") and p or "/"
+    if not p or p == "" then
+      cur = "/"
+    elseif p:match("^[A-Za-z]:$") then
+      cur = p .. "/"
+    else
+      cur = p
+    end
   end
   local cst = core.stat(cur)
   if not cst or cst.type ~= "dir" then error(cur .. " is not a directory", 0) end
@@ -179,7 +190,7 @@ tools.register({
       error(a.path .. " was created while waiting for approval", 0)
     end
 
-    local parent, name = full:match("^(.*)/([^/]+)$")
+    local parent, name = full:match("^(.*)[/\\]([^/\\]+)$")
     if #missing > 0 and parent and parent ~= "" then assert(core.mkdir(parent)) end
     if parent and util.is_link(parent, name) then error("cannot write through a symlink", 0) end
     util.write_file(full, a.content)
@@ -212,7 +223,7 @@ tools.register({
     end
     if ctx.turn.cancelled then error("cancelled", 0) end
 
-    local argv = os.getenv("OS") == "Windows_NT" and { "cmd.exe", "/C", a.command } or { "/bin/sh", "-c", a.command }
+    local argv = util.is_windows and { "cmd.exe", "/C", a.command } or { "/bin/sh", "-c", a.command }
     local r = exec(argv, { cwd = dir, timeout = timeout, max_output = 256 * 1024, turn = ctx.turn })
     if ctx.turn.cancelled then error("cancelled", 0) end
     if r.error then error(r.error, 0) end

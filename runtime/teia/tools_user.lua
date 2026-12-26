@@ -30,7 +30,7 @@ local function confine_tools_root()
   local base_real = core.realpath(root())
   if not base_real then return nil, nil end
   local conf_real = core.realpath(conf)
-  if not conf_real or base_real ~= conf_real .. "/tools" then return nil, "tool path escapes tools directory" end
+  if not conf_real or not util.same_path(base_real, conf_real .. "/tools") then return nil, "tool path escapes tools directory" end
   local st = core.stat(base_real)
   if not st or st.type ~= "dir" then return nil, nil end
   return base_real, nil
@@ -45,7 +45,7 @@ local function confine_tool_dir(name)
   local st = core.stat(dir)
   if not st then error("tool not found: " .. name, 0) end
   local dir_real = core.realpath(dir)
-  if not dir_real or dir_real ~= dir or st.type ~= "dir" then error("tool path escapes tools directory", 0) end
+  if not dir_real or not util.same_path(dir_real, dir) or st.type ~= "dir" then error("tool path escapes tools directory", 0) end
   return dir_real
 end
 
@@ -55,7 +55,7 @@ local function read_plain(dir_real, fname)
   local st = core.stat(full)
   if not st then return nil end
   local real = core.realpath(full)
-  if not real or real ~= full or st.type ~= "file" then error("tool path escapes tools directory", 0) end
+  if not real or not util.same_path(real, full) or st.type ~= "file" then error("tool path escapes tools directory", 0) end
   local f, err = io.open(real, "rb")
   if not f then error(err, 0) end
   local s = f:read(MAX_SOURCE) or ""
@@ -203,7 +203,7 @@ function M.list_ui()
   for _, e in ipairs(core.scandir(base_real) or {}) do
     if e.type == "dir" and #e.name <= 60 and e.name:match("^[%w_-]+$") then
       local dir = base_real .. "/" .. e.name
-      if core.realpath(dir) == dir then
+      if util.same_path(core.realpath(dir), dir) then
         local ok, raw = pcall(read_plain, dir, "tool.json")
         local spec = ok and raw and core.json_decode(raw)
         if type(spec) == "table" then
@@ -239,11 +239,11 @@ function M.remove(name)
     local full = dir_real .. "/" .. f
     if core.stat(full) then
       local real = core.realpath(full)
-      if not real or real ~= full then error("tool path escapes tools directory", 0) end
+      if not real or not util.same_path(real, full) then error("tool path escapes tools directory", 0) end
     end
   end
   for _, f in ipairs({ "tool.json", "run.lua", "test.lua" }) do os.remove(dir_real .. "/" .. f) end
-  local gone = os.remove(dir_real)
+  local gone = util.rmdir(dir_real)
   local cur = tools.get(name)
   if cur and cur.user then tools.unregister(name) end
   return { ok = true, name = name, left_files = not gone }

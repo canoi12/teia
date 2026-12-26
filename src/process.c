@@ -210,6 +210,43 @@ static uint64_t clamp_ms(lua_Number ms) {
   return ms >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)ms;
 }
 
+#ifdef _WIN32
+static void push_lower(lua_State *L, const char *s, size_t len) {
+  luaL_Buffer b;
+  luaL_buffinit(L, &b);
+  for (size_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    luaL_addchar(&b, (ch >= 'A' && ch <= 'Z') ? (char)(ch + ('a' - 'A')) : (char)ch);
+  }
+  luaL_pushresult(&b);
+}
+
+/* Removes any existing entry matching key case-insensitively and records key as canonical. */
+static void env_set(lua_State *L, int env_idx, int canon_idx, int key_idx, const char *val) {
+  size_t len;
+  const char *k = lua_tolstring(L, key_idx, &len);
+  push_lower(L, k, len);
+  lua_pushvalue(L, -1);
+  lua_rawget(L, canon_idx);
+  if (!lua_isnil(L, -1)) {
+    lua_pushnil(L);
+    lua_rawset(L, env_idx);
+  } else {
+    lua_pop(L, 1);
+  }
+  if (val) {
+    lua_pushvalue(L, key_idx);
+    lua_pushvalue(L, -1);
+    lua_pushstring(L, val);
+    lua_rawset(L, env_idx);
+    lua_rawset(L, canon_idx);
+  } else {
+    lua_pushnil(L);
+    lua_rawset(L, canon_idx);
+  }
+}
+#endif
+
 /* Inherited environment + opts.env (false removes) + TEIA_DEPTH. Anchored on the Lua stack. */
 static char **build_env(lua_State *L) {
   uv_env_item_t *items;
@@ -218,25 +255,50 @@ static char **build_env(lua_State *L) {
   int clean = lua_toboolean(L, -1);
   lua_pop(L, 1);
   lua_newtable(L);
+  int env_idx = lua_gettop(L);
+#ifdef _WIN32
+  lua_newtable(L);
+  int canon_idx = lua_gettop(L);
+#endif
   if (!clean && uv_os_environ(&items, &n) == 0) {
     for (int i = 0; i < n; i++) {
+#ifdef _WIN32
+      lua_pushstring(L, items[i].name);
+      env_set(L, env_idx, canon_idx, lua_gettop(L), items[i].value);
+      lua_pop(L, 1);
+#else
       lua_pushstring(L, items[i].value);
-      lua_setfield(L, -2, items[i].name);
+      lua_setfield(L, env_idx, items[i].name);
+#endif
     }
     uv_os_free_environ(items, n);
   }
   lua_getfield(L, 1, "env");
   if (lua_istable(L, -1)) {
-    for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+    int opt_idx = lua_gettop(L);
+    for (lua_pushnil(L); lua_next(L, opt_idx); lua_pop(L, 1)) {
       if (lua_type(L, -2) != LUA_TSTRING) continue;
+#ifdef _WIN32
+      const char *val = lua_toboolean(L, -1) ? lua_tostring(L, -1) : NULL;
+      env_set(L, env_idx, canon_idx, opt_idx + 1, val);
+#else
       lua_pushvalue(L, -2);
       if (lua_toboolean(L, -2)) lua_pushstring(L, lua_tostring(L, -2)); else lua_pushnil(L);
-      lua_settable(L, -6);
+      lua_settable(L, env_idx);
+#endif
     }
   }
   lua_pop(L, 1);
+#ifdef _WIN32
+  const char *depth = lua_pushfstring(L, "%d", teia.depth + 1);
+  lua_pushliteral(L, "TEIA_DEPTH");
+  env_set(L, env_idx, canon_idx, lua_gettop(L), depth);
+  lua_pop(L, 2); /* "TEIA_DEPTH", depth */
+  lua_remove(L, canon_idx);
+#else
   lua_pushfstring(L, "%d", teia.depth + 1);
-  lua_setfield(L, -2, "TEIA_DEPTH");
+  lua_setfield(L, env_idx, "TEIA_DEPTH");
+#endif
   n = 0;
   for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) n++;
   char **env = lua_newuserdata(L, sizeof(char *) * (size_t)(n + 1));
@@ -327,7 +389,13 @@ int teia_process(lua_State *L) {
   o.stdio = io;
   o.stdio_count = 3;
   o.exit_cb = on_exit_cb;
+#ifdef _WIN32
+  /* DETACHED_PROCESS makes cmd.exe drop the output of its own children: a hidden console keeps the pipes.
+     The tree is stopped with the job object below, not with the process group. */
+  o.flags = UV_PROCESS_WINDOWS_HIDE_CONSOLE;
+#else
   o.flags = UV_PROCESS_DETACHED; /* setsid: lets us stop the whole tree */
+#endif
   int rc = uv_spawn(&teia.loop, &p->h, &o);
   if (rc) {
     close_h(&p->h); close_h(&p->in); close_h(&p->out);

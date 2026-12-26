@@ -6,8 +6,14 @@ local tmp_root = (util.is_windows and (os.getenv("TEMP") or os.getenv("TMP")) or
 local count = 0
 local function test(name, fn)
   local t0 = core.hrtime()
-  local ok, err = xpcall(fn, debug.traceback)
-  if not ok then error("FAILED: " .. name .. "\n" .. err, 0) end
+  local ok, err = xpcall(fn, function(e)
+    if type(e) ~= "string" then e = (core.json_encode(e) or tostring(e)) end
+    return debug.traceback(e)
+  end)
+  if not ok then
+    local msg = type(err) == "string" and err or (core.json_encode(err) or tostring(err))
+    error("FAILED: " .. name .. "\n" .. msg, 0)
+  end
   count = count + 1
   print(("ok  %-52s %5.0f ms"):format(name, core.hrtime() - t0))
 end
@@ -16,6 +22,8 @@ local function throws(pat, fn, ...)
   local ok, err = pcall(fn, ...)
   if ok or not tostring(err):find(pat) then error("expected an error with '" .. pat .. "', got " .. tostring(err), 2) end
 end
+-- realpath() uses \ on Windows and files.resolve() returns /: compare in one form.
+local function fwd(p) return (tostring(p):gsub("\\", "/")) end
 
 -- The prompt is the sh script itself.
 teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt }, stdin = o.input } end })
@@ -164,6 +172,22 @@ end)
 
 test("environment: depth and override", function()
   eq(teia.exec({ "sh", "-c", "echo $TEIA_DEPTH$FOO" }, { env = { FOO = "x" } }).stdout, (core.depth + 1) .. "x\n")
+  if util.is_windows then
+    eq(teia.exec({ "cmd.exe", "/c", "echo %OS%" }, { env = { os = "custom" } }).stdout:gsub("\r", ""), "custom\n")
+    eq(teia.exec({ "cmd.exe", "/c", "if defined OS (echo %OS%) else (echo unset)" }, { env = { os = false } }).stdout:gsub("\r", ""), "unset\n")
+  end
+end)
+
+test("fs: utf-8 mkdir and rmdir", function()
+  local base = tmp_root .. "/teia-test-utf8-" .. util.random_hex()
+  local dir = base .. "/café"
+  assert(core.mkdir(dir))
+  local st = core.stat(dir)
+  assert(st and st.type == "dir")
+  eq(util.rmdir(dir), true)
+  eq(core.stat(dir), nil)
+  eq(util.rmdir(base), true)
+  eq(core.stat(base), nil)
 end)
 
 local runlua = require("teia.runlua")
@@ -1437,8 +1461,8 @@ test("bots: roots, files.resolve, prompt and acp_context include linked worktree
       roots = function() return bots.roots(bot) end,
       approve = function() return false end,
     }
-    eq(files.resolve(real_wt2 .. "/wt.txt", ctx), real_wt2 .. "/wt.txt")
-    eq(files.resolve("repo@feat-bot-wt/wt.txt", ctx), real_wt2 .. "/wt.txt")
+    eq(files.resolve(real_wt2 .. "/wt.txt", ctx), fwd(real_wt2) .. "/wt.txt")
+    eq(files.resolve("repo@feat-bot-wt/wt.txt", ctx), fwd(real_wt2) .. "/wt.txt")
     throws("is not in a project connected to you", files.resolve, real_outside .. "/secret.txt", ctx)
 
     local p = bots.prompt(bot)
@@ -2547,10 +2571,12 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     eq(rm2.ok, true); eq(rm2.reset_to_builtin, false)
     eq(core.stat(conf .. "/skills/fresh-skill"), nil)
 
-    for _, bad in ipairs({
-      "../evil.md", "/tmp/evil.md", "a/b/SKILL.md", "a/other.md", ".hidden.md",
-      "bad\0.md", string.rep("a", 78) .. ".md", "escape.md", "escape-dir/SKILL.md", "dangling.md",
-    }) do
+    local bad_names = { "../evil.md", "/tmp/evil.md", "a/b/SKILL.md", "a/other.md", ".hidden.md",
+      "bad\0.md", string.rep("a", 78) .. ".md" }
+    if not util.is_windows then -- the escaping links above exist only where ln -s works
+      for _, n in ipairs({ "escape.md", "escape-dir/SKILL.md", "dangling.md" }) do bad_names[#bad_names + 1] = n end
+    end
+    for _, bad in ipairs(bad_names) do
       eq(pcall(skills.save, bad, "x"), false, "save must refuse: " .. bad)
       eq(pcall(skills.remove, bad), false, "remove must refuse: " .. bad)
     end
@@ -3180,7 +3206,7 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
         vad = false,
       },
     })
-    local home = os.getenv("HOME") or ""
+    local home = util.home() or ""
     local expected_dir = home ~= "" and (home .. "/custom-whisper-models") or "~/custom-whisper-models"
     eq(saved.voice.model, mdir .. "/ggml-base.bin")
     eq(saved.voice.models_dir, expected_dir)
@@ -3630,6 +3656,23 @@ test("tools_agents: batch delete_task validation, deduplication, and single appr
   assert(res_one:find("deleted task #" .. t_live, 1, true), res_one)
   eq(#approvals, 2)
   assert(approvals[2]:find("Delete task #" .. t_live .. " (opencode, cancelled)?", 1, true), approvals[2])
+end)
+
+test("util: same_path and inside path checks", function()
+  eq(util.same_path(nil, nil), false)
+  eq(util.same_path("a", nil), false)
+  eq(util.same_path(nil, "a"), false)
+  eq(util.same_path("/tmp/foo", "/tmp/foo"), true)
+  eq(util.inside("/tmp/foo/bar", "/tmp/foo"), true)
+  eq(util.inside("/tmp/foo", "/tmp/foo"), true)
+  eq(util.inside("/tmp/foobar", "/tmp/foo"), false)
+  if util.is_windows then
+    eq(util.same_path("C:\\Proj\\a", "c:/proj/a"), true)
+    eq(util.inside("C:\\Proj", "c:\\proj"), true)
+    eq(util.inside("C:\\Proj\\sub", "c:/proj"), true)
+    eq(util.inside("C:\\ProjOther", "c:\\proj"), false)
+    eq(util.path_key("C:/Proj/Sub"), "c:\\proj\\sub")
+  end
 end)
 
 print(count .. " tests ok")

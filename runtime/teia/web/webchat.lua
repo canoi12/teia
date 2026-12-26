@@ -411,7 +411,7 @@ function M.add_project(path, workspace_id)
   if workspace_id ~= nil then workspace(type(workspace_id) == "number" and workspace_id or -1) end
   if type(path) ~= "string" or path:find("%z") then refuse(400, "path must be a string") end
   if path == "~" or path:sub(1, 2) == "~/" then path = (util.home() or "") .. path:sub(2) end
-  if path:sub(1, 1) ~= "/" then refuse(400, "write the full path of a directory") end
+  if path:sub(1, 1) ~= "/" and not path:match("^[A-Za-z]:[/\\]") then refuse(400, "write the full path of a directory") end
   local real, err = core.realpath(path)
   if not real then refuse(400, err) end
   if core.stat(real).type ~= "dir" then refuse(400, real .. " is not a directory") end

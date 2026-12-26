@@ -14,9 +14,7 @@ local M = {}
 local function refuse(status, message) error({ status = status, message = message }, 0) end
 local function join(dir, name) return dir == "/" and ("/" .. name) or (dir .. "/" .. name) end
 
-local function inside(path, root)
-  return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
-end
+local inside = util.inside
 
 local function parse_id(id)
   if type(id) == "string" then
@@ -31,13 +29,13 @@ local function valid_project_cwd(proj_path, cwd)
   if type(cwd) ~= "string" or cwd:find("%z") then refuse(400, "invalid cwd") end
   local real_proj = core.realpath(proj_path) or proj_path
   local real_cwd = core.realpath(cwd)
-  if cwd == proj_path or (real_cwd and real_cwd == real_proj) then return real_cwd or proj_path end
+  if util.same_path(cwd, proj_path) or (real_cwd and util.same_path(real_cwd, real_proj)) then return real_cwd or proj_path end
   local wts = coroutine.running() ~= nil and changes.worktrees_for(proj_path) or changes.worktrees_cached(proj_path)
   for _, wt in ipairs(wts) do
     local wpath = wt.path
     if wpath and wpath ~= "" then
       local real_wt = core.realpath(wpath) or wpath
-      if cwd == wpath or (real_cwd and real_cwd == real_wt) then return real_cwd or wpath end
+      if util.same_path(cwd, wpath) or (real_cwd and util.same_path(real_cwd, real_wt)) then return real_cwd or wpath end
     end
   end
   return nil
@@ -91,7 +89,7 @@ local function resolve_under(root, rel, for_write)
         if util.is_link(cur, seg) then refuse(403, "cannot write through a symlink") end
         local real = core.realpath(next_path)
         if real then
-          if real ~= next_path or not inside(real, root) then refuse(403, "cannot write through a symlink") end
+          if not util.same_path(real, next_path) or not inside(real, root) then refuse(403, "cannot write through a symlink") end
           local st = core.stat(real)
           if not is_last and (not st or st.type ~= "dir") then refuse(400, "parent path is not a directory") end
           if is_last and st and st.type ~= "file" then refuse(400, "target is not a regular file") end
@@ -197,14 +195,18 @@ function M.write(scope, id, cwd, rel, text)
     refuse(400, ("the %s can have up to %d bytes"):format(clean_rel, bots.max_text))
   end
 
-  local parent, name = full:match("^(.*)/([^/]+)$")
-  if not parent or parent == "" then parent = "/" end
+  local parent, name = full:match("^(.*)[/\\]([^/\\]+)$")
+  if not parent or parent == "" then
+    parent = "/"
+  elseif util.is_windows and parent:match("^[A-Za-z]:$") then
+    parent = parent .. "/"
+  end
   if not core.stat(parent) then
     local ok, err = core.mkdir(parent)
     if not ok then refuse(400, err or "cannot create parent directory") end
   end
   local real_parent = core.realpath(parent)
-  if not real_parent or real_parent ~= parent or not inside(real_parent, root) then
+  if not real_parent or not util.same_path(real_parent, parent) or not inside(real_parent, root) then
     refuse(403, "cannot write through a symlink")
   end
   if util.is_link(parent, name) or util.is_link(parent, name .. ".tmp") then

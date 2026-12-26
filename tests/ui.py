@@ -141,3 +141,4 @@ try:
 finally:
     if ui.poll() is None:
         ui.kill()
+        ui.wait(timeout=5)

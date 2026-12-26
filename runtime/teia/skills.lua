@@ -220,9 +220,7 @@ The host injects `window.teia` (also accessible as `teia`) before your scripts r
 
 function M.dir() return config.dir() .. "/skills" end
 
-local function inside(path, root)
-  return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
-end
+local inside = util.inside
 
 local function is_link(dir, name)
   for _, e in ipairs(core.scandir(dir) or {}) do
@@ -255,7 +253,7 @@ local function check_skills_dir(create)
     assert(core.mkdir(dir))
   end
   local conf_real, dir_real = core.realpath(conf), core.realpath(dir)
-  if not conf_real or not dir_real or dir_real ~= conf_real .. "/skills" then
+  if not conf_real or not dir_real or not util.same_path(dir_real, conf_real .. "/skills") then
     error("skill path escapes skills directory", 0)
   end
   local st = core.stat(dir_real)
@@ -307,7 +305,7 @@ end
 function M.list()
   local dir = M.dir()
   local conf_real, root = core.realpath(config.dir()), core.realpath(dir)
-  if is_link(config.dir(), "skills") or (root and conf_real and root ~= conf_real .. "/skills") then root = nil end
+  if is_link(config.dir(), "skills") or (root and conf_real and not util.same_path(root, conf_real .. "/skills")) then root = nil end
   local by_path = {}
   local function add_user(rel, full)
     local st, real = core.stat(full), core.realpath(full)
@@ -353,7 +351,7 @@ function M.read_info(path)
   local dir = M.dir()
   local conf_real, root = core.realpath(config.dir()), core.realpath(dir)
   if root then
-    if is_link(config.dir(), "skills") or not conf_real or root ~= conf_real .. "/skills" then
+    if is_link(config.dir(), "skills") or not conf_real or not util.same_path(root, conf_real .. "/skills") then
       error("skill path escapes skills directory", 0)
     end
     if has_escaping_link(dir, rel) then error("skill path escapes skills directory", 0) end
@@ -390,7 +388,7 @@ function M.save(rel, text)
       local sub = root .. "/" .. sub_name
       if core.stat(sub) then
         local sub_real = core.realpath(sub)
-        if not sub_real or sub_real ~= root .. "/" .. sub_name then error("skill path escapes skills directory", 0) end
+        if not sub_real or not util.same_path(sub_real, root .. "/" .. sub_name) then error("skill path escapes skills directory", 0) end
         local sst = core.stat(sub_real)
         if not sst or sst.type ~= "dir" then error("skill parent is not a directory", 0) end
         if is_link(sub_real, "SKILL.md") then error("skill file is a link", 0) end
@@ -401,7 +399,7 @@ function M.save(rel, text)
     local full = root .. "/" .. rel
     if core.stat(full) then
       local real = core.realpath(full)
-      if not real or real ~= root .. "/" .. rel then error("skill path escapes skills directory", 0) end
+      if not real or not util.same_path(real, root .. "/" .. rel) then error("skill path escapes skills directory", 0) end
       local fst = core.stat(real)
       if not fst or fst.type ~= "file" then error("not a regular skill file: " .. rel, 0) end
     end
@@ -426,7 +424,7 @@ function M.remove(rel)
     if is_link(root, sub_name) then error("skill path is a link", 0) end
     local sub = root .. "/" .. sub_name
     local sub_real = core.realpath(sub)
-    if not sub_real or sub_real ~= root .. "/" .. sub_name then error("skill not found: " .. rel, 0) end
+    if not sub_real or not util.same_path(sub_real, root .. "/" .. sub_name) then error("skill not found: " .. rel, 0) end
     if is_link(sub_real, "SKILL.md") then error("skill file is a link", 0) end
   else
     if is_link(root, rel) then error("skill file is a link", 0) end
@@ -435,11 +433,11 @@ function M.remove(rel)
   local st = core.stat(full)
   if not st then error("skill not found: " .. rel, 0) end
   local real = core.realpath(full)
-  if not real or real ~= root .. "/" .. rel then error("skill path escapes skills directory", 0) end
+  if not real or not util.same_path(real, root .. "/" .. rel) then error("skill path escapes skills directory", 0) end
   if st.type ~= "file" then error("not a regular skill file: " .. rel, 0) end
   local ok, err = os.remove(real)
   if not ok then error(err, 0) end
-  if sub_name then os.remove(root .. "/" .. sub_name) end
+  if sub_name then util.rmdir(root .. "/" .. sub_name) end
   return { ok = true, path = rel, reset_to_builtin = BUILTINS[rel] ~= nil }
 end
 

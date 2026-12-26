@@ -38,9 +38,7 @@ local SQL_SEARCH = [[
 
 local cache = {}
 
-local function inside(path, root)
-  return path == root or root == "/" or path:sub(1, #root + 1) == root .. "/"
-end
+local inside = util.inside
 
 local function sorted_dir(dir)
   local list = core.scandir(dir)
