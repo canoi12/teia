@@ -161,11 +161,18 @@ function M.run(job, ctx)
 end
 
 -- What the model sees of a result. Raises on failure.
-function M.text(r)
+function M.text(r, max)
+  max = max or MAX_PRINT
   local parts = {}
-  if r.output ~= "" then parts[#parts + 1] = r.output end
+  -- Printed lines and the return value share max; each may use what the other leaves.
+  local half = math.floor(max / 2)
+  local for_value = math.max(half, max - #r.output)
+  if r.output ~= "" then
+    local out, was_cut = util.cut(r.output, max - math.min(r.value and #r.value or 0, half))
+    parts[#parts + 1] = out .. (was_cut and "\n[output cut]" or "")
+  end
   if r.value then
-    local v, was_cut = util.cut(r.value, 24000)
+    local v, was_cut = util.cut(r.value, for_value)
     parts[#parts + 1] = "[return value]\n" .. v .. (was_cut and "\n[cut]" or "")
   end
   if not r.ok then

@@ -14,9 +14,9 @@ local STATUSES = {
   timeout = true, idle_timeout = true, output_limit = true, cancelled = true, interrupted = true,
 }
 
-local function paginate(s, offset)
+local function paginate(s, offset, ctx)
   local rest = (s or ""):sub(offset + 1)
-  local text, was_cut = util.cut(rest, MAX_READ)
+  local text, was_cut = util.cut(rest, ctx.max_output or MAX_READ)
   return text .. (was_cut and ("\n[continues at offset=%d]"):format(offset + #text) or "")
 end
 
@@ -26,12 +26,12 @@ local function task_silence(id)
   if s and w.opts.quiet and s >= w.opts.quiet then return s end
 end
 
-local function describe(r)
+local function describe(r, max)
   local head = ("task #%d (%s): %s in %.0fs"):format(r.id, r.agent, r.status, r.duration or 0)
   if r.error then head = head .. "\nerror: " .. r.error end
   if r.changes then head = head .. "\nchanges in the repository meanwhile: " .. r.changes end
   if r.stderr and not r.ok then head = head .. "\nstderr: " .. util.cut(r.stderr, 1500) end
-  local text, was_cut = util.cut(r.text or "", MAX_TEXT)
+  local text, was_cut = util.cut(r.text or "", max)
   if was_cut then text = text .. ("\n[cut; use read_task with id=%d and offset=%d]"):format(r.id, #text) end
   return head .. (text ~= "" and "\n\n" .. text or "")
 end
@@ -74,7 +74,14 @@ tools.register({
     end
     local workers, out = {}, {}
     for i, o in ipairs(plans) do workers[i] = delegation.start(o, ctx) end
-    for i, w in ipairs(workers) do out[i] = describe(w:wait()) end
+    -- Answers that do not fit together get equal shares, so none of them is cut off whole.
+    local results, total, max = {}, 0, ctx.max_output or MAX_READ
+    for i, w in ipairs(workers) do
+      results[i] = w:wait()
+      total = total + math.min(#(results[i].text or ""), MAX_TEXT)
+    end
+    local share = total <= max and MAX_TEXT or math.min(MAX_TEXT, math.max(300, math.floor(max / #workers) - 300))
+    for i, r in ipairs(results) do out[i] = describe(r, share) end
     return table.concat(out, "\n\n---\n\n")
   end,
 })
@@ -95,16 +102,16 @@ tools.register({
     if section == "answer" then
       local head = ("task #%d (%s): %s\n%s"):format(t.id, t.agent, t.status, t.error or "")
       if t.changes and t.changes ~= "" then head = head .. "\nchanges: " .. t.changes end
-      return head .. "\n" .. paginate(t.text, offset)
+      return head .. "\n" .. paginate(t.text, offset, ctx)
     elseif section == "diff" then
-      return ("task #%d (%s): %s\n%s"):format(t.id, t.agent, t.changes or "no diff recorded", paginate(t.diff, offset))
+      return ("task #%d (%s): %s\n%s"):format(t.id, t.agent, t.changes or "no diff recorded", paginate(t.diff, offset, ctx))
     elseif section == "events" then
       local rows = store.query("SELECT stream, line FROM events WHERE task_id = ? ORDER BY id", t.id)
       local lines = {}
       for i, e in ipairs(rows) do lines[i] = e.stream .. "\t" .. e.line end
       local raw = table.concat(lines, "\n")
       if raw == "" and offset == 0 then return "(no events)" end
-      return paginate(raw, offset)
+      return paginate(raw, offset, ctx)
     elseif section == "status" then
       local lines = {
         "id: " .. t.id,

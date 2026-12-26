@@ -6,12 +6,22 @@ local skills = require("teia.skills")
 local tools = require("teia.tools")
 local util = require("teia.util")
 
-local MAX_BYTES = 24000
+local MAX_BYTES = 24000 -- a result of these tools, unless the model's context asks for less
 local MAX_OUTLINE_BYTES = 512 * 1024
 local MORE = "[search stopped at the limit; narrow it down]"
 
 local function is_skills_path(p)
   return type(p) == "string" and (p == "@skills" or p:sub(1, 8) == "@skills/")
+end
+
+-- Drops the lines that go over max bytes. True if any went.
+local function fit(lines, max)
+  local size, dropped = 0, false
+  for i = 1, #lines do
+    size = size + #lines[i] + 1
+    if dropped or size > max and i > 1 then lines[i], dropped = nil, true end
+  end
+  return dropped
 end
 
 tools.register({
@@ -34,16 +44,19 @@ tools.register({
       s = files.read(full)
     end
     local first, limit = math.max(1, a.offset or 1), math.max(1, a.limit or 400)
+    local max = ctx.max_output or MAX_BYTES
     local out, size, n, more = {}, 0, 0, nil
     for l in files.lines(s) do
       n = n + 1
       if n >= first and not more then
         local text, was_cut = util.cut(l, 2000)
-        if n >= first + limit or size > MAX_BYTES then
+        local row = n .. "\t" .. text .. (was_cut and " [line cut]" or "")
+        -- The first line always goes, or the next call would ask for it forever.
+        if n >= first + limit or #out > 0 and size + #row > max then
           more = n
         else
-          out[#out + 1] = n .. "\t" .. text .. (was_cut and " [line cut]" or "")
-          size = size + #text
+          out[#out + 1] = row
+          size = size + #row + 1
         end
       end
     end
@@ -63,10 +76,12 @@ tools.register({
     local full = files.resolve(a.path, ctx)
     local st = core.stat(full)
     if st and st.type == "file" then error(full .. ": not a directory (it is a file; use read_file)", 0) end
-    local list, out = files.list(full), {}
+    local list, out, size, max = files.list(full), {}, 0, ctx.max_output or MAX_BYTES
     for i, e in ipairs(list) do
-      if i > 500 then out[#out + 1] = ("[%d more items]"):format(#list - 500); break end
-      out[i] = e.name .. (e.type == "dir" and "/" or e.type == "link" and "@" or "")
+      local name = e.name .. (e.type == "dir" and "/" or e.type == "link" and "@" or "")
+      size = size + #name + 1
+      if i > 500 or size > max then out[#out + 1] = ("[%d more items]"):format(#list - i + 1); break end
+      out[i] = name
     end
     return #out > 0 and table.concat(out, "\n") or "(empty)"
   end,
@@ -82,6 +97,7 @@ tools.register({
   required = { "name" },
   run = function(a, ctx)
     local out, partial = files.find(a.name, files.resolve(a.path, ctx), ctx, 200)
+    partial = fit(out, ctx.max_output or MAX_BYTES) or partial
     if #out == 0 then out[1] = "no files found (name is matched against the path, ignoring case; try a shorter part, or list_dir)" end
     if partial then out[#out + 1] = MORE end
     return table.concat(out, "\n")
@@ -100,10 +116,12 @@ tools.register({
   required = { "query" },
   run = function(a, ctx)
     local found, partial, skipped = files.search(a.query, {
-      root = files.resolve(a.path, ctx), name = a.name, ignore_case = a.ignore_case, limit = 200, max_bytes = MAX_BYTES,
+      root = files.resolve(a.path, ctx), name = a.name, ignore_case = a.ignore_case, limit = 200,
+      max_bytes = ctx.max_output or MAX_BYTES,
     }, ctx)
     local out = {}
     for i, m in ipairs(found) do out[i] = ("%s:%d: %s"):format(m.file, m.line, m.text) end
+    partial = fit(out, ctx.max_output or MAX_BYTES) or partial
     if partial then out[#out + 1] = MORE end
     if skipped > 0 then out[#out + 1] = ("[%d files that look secret were skipped]"):format(skipped) end
     if #found == 0 then

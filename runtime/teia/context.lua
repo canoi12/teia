@@ -1,0 +1,172 @@
+-- The model's context window in tokens: the one number that sizes what the agent sends.
+-- From the provider file, or asked from a server on this machine or network.
+local core = require("teia.core")
+local future = require("teia.future")
+local util = require("teia.util")
+
+local M = { timeout_ms = 2000, ttl_ms = 300000, retry_ms = 15000 }
+local STEP_MS, MAX_BODY = 50, 2 * 1024 * 1024
+local MIN_TOKENS, MAX_TOKENS = 256, 2 ^ 27
+local BYTES, MIN_OUTPUT, MAX_OUTPUT = 3, 2000, 24000
+local cache = {}
+
+-- Bytes one tool result may take: a tenth of the window.
+function M.budget(window)
+  if not window then return MAX_OUTPUT end
+  return math.max(MIN_OUTPUT, math.min(MAX_OUTPUT, math.floor(window * BYTES / 10)))
+end
+
+local function ipv4(host)
+  local a, b, c, d = host:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+  if not a then return end
+  local out = {}
+  for i, part in ipairs({ a, b, c, d }) do
+    -- curl reads a leading zero as octal: 010.0.0.1 is not in 10/8.
+    if #part > 1 and part:sub(1, 1) == "0" or tonumber(part) > 255 then return end
+    out[i] = tonumber(part)
+  end
+  return out
+end
+
+-- Whether the URL is this machine or the local network: nothing new is ever asked anywhere else.
+function M.is_local(url)
+  local authority = type(url) == "string" and url:lower():match("^https?://([^/?#]+)")
+  if not authority or authority:find("[@\\%%%s]") then return false end
+  if authority == "[::1]" or authority:match("^%[::1%]:%d+$") then return true end
+  local host = authority:match("^([^:]+)$") or authority:match("^([^:]+):%d*$")
+  if not host then return false end
+  if host == "localhost" or host:match("^[%w%-%.]+%.local$") then return true end
+  local ip = ipv4(host)
+  if not ip then return false end
+  return ip[1] == 127 or ip[1] == 10 or ip[1] == 192 and ip[2] == 168
+    or ip[1] == 172 and ip[2] >= 16 and ip[2] <= 31
+end
+
+local function tokens(v)
+  return type(v) == "number" and v >= MIN_TOKENS and v <= MAX_TOKENS and v == math.floor(v) and v or nil
+end
+
+local function tbl(v) return type(v) == "table" and v or {} end
+
+-- Ollama implies ":latest" when a name has no tag.
+local function tagged(name)
+  if type(name) ~= "string" then return end
+  return name:match("[^/]*$"):find(":", 1, true) and name or name .. ":latest"
+end
+
+local function smallest(instances, id)
+  local min
+  for _, i in ipairs(tbl(instances)) do
+    local n = tokens(tbl(tbl(i).config).context_length)
+    if n and (not id or i.id == id) and (not min or n < min) then min = n end
+  end
+  return min
+end
+
+-- Only what the server loaded: never max_context_length or n_ctx_train, what the model could do.
+local PROBES = {
+  { "/api/ps", function(data, model) -- Ollama
+    for _, m in ipairs(tbl(data.models)) do
+      m = tbl(m)
+      if tagged(m.name) == tagged(model) or tagged(m.model) == tagged(model) then return tokens(m.context_length) end
+    end
+  end },
+  { "/props", function(data) -- llama.cpp
+    return tokens(tbl(data.default_generation_settings).n_ctx)
+  end },
+  { "/api/v1/models", function(data, model) -- LM Studio
+    local entries = tbl(data.models or data.data)
+    for _, m in ipairs(entries) do
+      local n = smallest(tbl(m).loaded_instances, model)
+      if n then return n end
+    end
+    for _, m in ipairs(entries) do
+      m = tbl(m)
+      if m.key == model or m.id == model then return smallest(m.loaded_instances) end
+    end
+  end },
+  { "/api/v0/models", function(data, model) -- older LM Studio
+    for _, m in ipairs(tbl(data.data)) do
+      if tbl(m).id == model then return tokens(m.loaded_context_length) end
+    end
+  end },
+}
+
+-- The body of a 200 answer before the deadline, or nil.
+local function get(url, headers, deadline, turn)
+  local left = deadline - core.hrtime()
+  if left <= 0 or turn and turn.cancelled then return end
+  local done, out, size = future.new(), {}, 0
+  local req = core.http({
+    url = url, headers = headers, connect_ms = math.ceil(left), idle_s = math.ceil(left / 1000),
+    on_data = function(s)
+      size = size + #s
+      if size <= MAX_BODY then out[#out + 1] = s end
+    end,
+    on_done = function(status, err) done:resolve(not err and status == 200) end,
+  })
+  local function stop() if not done.done then req:cancel(); done:resolve(false) end end
+  local off = turn and turn:on_cancel(stop)
+  -- core.timer has no handle: short steps keep an answered probe from leaving a long timer.
+  local function watch()
+    core.timer(STEP_MS, function()
+      if done.done then return end
+      if core.hrtime() >= deadline then return stop() end
+      watch()
+    end)
+  end
+  watch()
+  done:wait_done()
+  if off then off() end
+  return done.value and table.concat(out) or nil
+end
+
+local function probe(provider, root, turn)
+  local headers = {}
+  if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
+  for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
+  local deadline = core.hrtime() + M.timeout_ms
+  for _, p in ipairs(PROBES) do
+    local body = get(root .. p[1], headers, deadline, turn)
+    local data = body and core.json_decode(body)
+    local n = type(data) == "table" and p[2](data, provider.model)
+    if n then return n end
+  end
+end
+
+-- All the probed URLs are on the origin of base_url.
+local function root_of(provider)
+  return type(provider.base_url) == "string" and (provider.base_url:gsub("/+$", ""):gsub("/v1$", "")) or nil
+end
+
+local function key_of(root, provider) return root .. "\n" .. tostring(provider.model) end
+
+-- What is already known, without asking. An old answer still serves until the next one.
+function M.cached(provider)
+  if provider.context then return provider.context end
+  local root = root_of(provider)
+  local entry = root and cache[key_of(root, provider)]
+  return entry and entry.value or nil
+end
+
+-- Tokens or nil. Must run in a coroutine; never raises.
+function M.window(provider, turn)
+  if provider.context then return provider.context end
+  local root = root_of(provider)
+  if not root or not M.is_local(root) then return nil end
+  local key = key_of(root, provider)
+  local entry = cache[key]
+  if entry and core.hrtime() - entry.at < (entry.value and M.ttl_ms or M.retry_ms) then return entry.value end
+  local ok, n = pcall(probe, provider, root, turn)
+  if not ok then
+    io.stderr:write("teia: context probe failed: ", util.printable(tostring(n)), "\n")
+    n = nil
+  end
+  if turn and turn.cancelled and not n then return nil end -- a cancelled probe says nothing about the server
+  cache[key] = { value = n, at = core.hrtime() }
+  return n
+end
+
+function M.forget() cache = {} end
+
+return M

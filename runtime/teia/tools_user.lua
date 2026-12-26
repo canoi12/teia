@@ -92,7 +92,7 @@ local function register(spec, code)
   tools.register({
     name = spec.name, description = spec.description, parameters = spec.parameters, required = spec.required,
     user = true,
-    run = function(args, ctx) return runlua.text(runlua.run({ code = code, args = args }, ctx)) end,
+    run = function(args, ctx) return runlua.text(runlua.run({ code = code, args = args }, ctx), ctx.max_output) end,
   })
 end
 

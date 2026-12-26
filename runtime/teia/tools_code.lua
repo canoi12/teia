@@ -9,9 +9,6 @@ local tools = require("teia.tools")
 local util = require("teia.util")
 
 local MAX_FILE, MAX_OUT = 1024 * 1024, 24000
--- The end of a command's output says why it failed, so it gets the larger share. The 4 spare bytes
--- keep a character split by exec out of what is shown.
-local KEEP = { head = MAX_OUT / 3 + 4, tail = MAX_OUT * 2 / 3 + 4 }
 local OWN_MSG = "use write_own_file, save_plan or update_memory for your own directory"
 local SKILLS_MSG = "@skills/ is read-only; read skills with read_file"
 
@@ -273,15 +270,15 @@ local function suffix(s, n)
   return s:sub(i)
 end
 
--- s is a stream as exec kept it with KEEP, total its real size; limit <= MAX_OUT.
-local function head_and_tail(s, total, limit)
+-- s is a stream as exec kept it with keep, total its real size; limit <= keep.head + keep.tail - 8.
+local function head_and_tail(s, total, limit, keep)
   local head, tail
   if total == #s then
     s = util.utf8(s)
     if #s <= limit then return s end
     head, tail, total = s, s, #s
   else
-    head, tail = util.utf8(s:sub(1, KEEP.head)), util.utf8(s:sub(-KEEP.tail))
+    head, tail = util.utf8(s:sub(1, keep.head)), util.utf8(s:sub(-keep.tail))
   end
   head = util.cut(head, math.floor(limit / 3))
   tail = suffix(tail, limit - math.floor(limit / 3))
@@ -413,7 +410,11 @@ tools.register({
     if ctx.turn.cancelled then error("cancelled", 0) end
 
     local argv = util.is_windows and { "cmd.exe", "/C", a.command } or { "/bin/sh", "-c", a.command }
-    local r = exec(argv, { cwd = dir, timeout = timeout, keep = KEEP, turn = ctx.turn })
+    -- The end of a command's output says why it failed, so it gets the larger share. The 4 spare bytes
+    -- keep a character split by exec out of what is shown.
+    local max = ctx.max_output or MAX_OUT
+    local keep = { head = math.floor(max / 3) + 4, tail = math.floor(max * 2 / 3) + 4 }
+    local r = exec(argv, { cwd = dir, timeout = timeout, keep = keep, turn = ctx.turn })
     if ctx.turn.cancelled then error("cancelled", 0) end
     if r.error then error(r.error, 0) end
 
@@ -422,15 +423,16 @@ tools.register({
       or ("exit " .. (r.code or 0))
     local out, err = r.stdout, r.stderr
     -- Each stream may use half; what one leaves unused goes to the other.
-    local function need(text, total) return total <= MAX_OUT / 2 and math.min(#util.utf8(text), MAX_OUT / 2) or MAX_OUT / 2 end
-    local out_limit, err_limit = MAX_OUT - need(err, r.stderr_total), MAX_OUT - need(out, r.stdout_total)
+    local half = math.floor(max / 2)
+    local function need(text, total) return total <= half and math.min(#util.utf8(text), half) or half end
+    local out_limit, err_limit = max - need(err, r.stderr_total), max - need(out, r.stdout_total)
     if out ~= "" and err ~= "" then
-      return head .. "\n" .. head_and_tail(out, r.stdout_total, out_limit)
-        .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit)
+      return head .. "\n" .. head_and_tail(out, r.stdout_total, out_limit, keep)
+        .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit, keep)
     elseif out ~= "" then
-      return head .. "\n" .. head_and_tail(out, r.stdout_total, out_limit)
+      return head .. "\n" .. head_and_tail(out, r.stdout_total, out_limit, keep)
     elseif err ~= "" then
-      return head .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit)
+      return head .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit, keep)
     end
     return head .. "\n(no output)"
   end,

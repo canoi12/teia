@@ -7933,4 +7933,138 @@ test("policy: webchat_widgets gates preserve nil-policy behaviour and enforce po
   if not ok then error(err, 0) end
 end)
 
+-- Context window -------------------------------------------------------------
+
+-- Runs fn with core.http answering from routes (path -> table), recording what was asked.
+local function with_http(routes, fn)
+  local orig, asked = core.http, {}
+  core.http = function(o)
+    local origin, path = o.url:match("^(%a+://[^/]+)(.*)$")
+    asked[#asked + 1] = { url = o.url, origin = origin, path = path, headers = table.concat(o.headers or {}, "\n") }
+    local r = routes[path]
+    if r then o.on_data(teia.json.encode(r)) end
+    o.on_done(r and 200 or 404)
+    return { cancel = function() end }
+  end
+  local ok, err = pcall(fn, asked)
+  core.http = orig
+  if not ok then error(err, 0) end
+end
+
+test("context: every server format, only what was loaded", function()
+  local context = require("teia.context")
+  local function window(routes, model, more)
+    context.forget()
+    local p = { name = "p", base_url = "http://127.0.0.1:9/v1", model = model or "m" }
+    for k, v in pairs(more or {}) do p[k] = v end
+    local n, asked
+    with_http(routes, function(a) n, asked = context.window(p), a end)
+    return n, asked, p
+  end
+  local n, asked = window({ ["/api/ps"] = { models = { { name = "other:latest", context_length = 9000 },
+    { name = "qwen3:latest", model = "qwen3:latest", context_length = 4096 } } } }, "qwen3",
+    { api_key = "k1", headers = { ["X-Test"] = "1" } })
+  eq(n, 4096); eq(#asked, 1); eq(asked[1].url, "http://127.0.0.1:9/api/ps")
+  assert(asked[1].headers:find("Authorization: Bearer k1", 1, true) and asked[1].headers:find("X-Test: 1", 1, true), asked[1].headers)
+  eq((window({ ["/api/ps"] = { models = { { name = "qwen3:8b", context_length = 4096 } } } }, "qwen3:4b")), nil)
+  eq((window({ ["/props"] = { default_generation_settings = { n_ctx = 8192 }, n_ctx_train = 131072 } })), 8192)
+  eq((window({ ["/props"] = { default_generation_settings = { n_ctx = "8192" } } })), nil)
+  eq((window({ ["/props"] = { default_generation_settings = { n_ctx = 12 } } })), nil)
+  eq((window({ ["/props"] = { default_generation_settings = 5 } })), nil)
+  local function v1(instances, key) return { ["/api/v1/models"] = { models = { { key = key or "pub/m", max_context_length = 131072,
+    loaded_instances = instances } } } } end
+  eq((window(v1({ { id = "pub/m", config = { context_length = 6000 } } }), "pub/m")), 6000)
+  eq((window(v1({ { id = "m:2", config = { context_length = 7000 } } }, "pub/other"), "m:2")), 7000)
+  eq((window(v1({}), "pub/m")), nil)
+  eq((window({ ["/api/v0/models"] = { data = { { id = "m", loaded_context_length = 5000, max_context_length = 99999 } } } })), 5000)
+  eq((window({ ["/api/v0/models"] = { data = { { id = "m", max_context_length = 99999 } } } })), nil)
+
+  -- Found once, asked once; an old failure is not asked again at once.
+  local p
+  n, asked, p = window({ ["/props"] = { default_generation_settings = { n_ctx = 8192 } } })
+  with_http({}, function(a) eq(context.window(p), 8192); eq(#a, 0) end)
+  eq(context.cached(p), 8192)
+  n, asked, p = window({})
+  eq(n, nil); eq(#asked, 4)
+  with_http({}, function(a) eq(context.window(p), nil); eq(#a, 0) end)
+  -- The provider file wins, without asking.
+  n, asked = window({ ["/props"] = { default_generation_settings = { n_ctx = 8192 } } }, "m", { context = 2048 })
+  eq(n, 2048); eq(#asked, 0)
+  context.forget()
+end)
+
+test("context: remote hosts are never probed", function()
+  local context = require("teia.context")
+  for _, url in ipairs({ "http://localhost:1/v1", "http://127.3.2.1/v1", "http://[::1]:8080/v1", "https://10.1.2.3/v1",
+    "http://172.16.0.9:1/v1", "http://172.31.0.9/v1", "http://192.168.1.2:1234/v1", "http://box.local:11434/v1" }) do
+    assert(context.is_local(url), url)
+  end
+  for _, url in ipairs({ "https://api.openai.com/v1", "http://172.32.0.1/v1", "http://11.0.0.1/v1", "http://010.0.0.1/v1",
+    "http://localhost.example.com/v1", "http://localhost@example.com/v1", "http://127.0.0.1.example.com/v1",
+    "http://10.0.0.1.nip.io/v1", "http://[2001:db8::1]/v1", "http://example.local.com/v1" }) do
+    assert(not context.is_local(url), url)
+  end
+  context.forget()
+  with_http({}, function(asked)
+    eq(context.window({ base_url = "https://api.example.com/v1", model = "m" }), nil)
+    eq(#asked, 0)
+  end)
+end)
+
+test("context: a silent server is left after the deadline, or when the turn is cancelled", function()
+  local context, Turn = require("teia.context"), require("teia.turn")
+  local orig_http, orig_ms, dropped = core.http, context.timeout_ms, 0
+  core.http = function() return { cancel = function() dropped = dropped + 1 end } end
+  local p = { name = "p", base_url = "http://127.0.0.1:9/v1", model = "m" }
+  local ok, err = pcall(function()
+    context.forget()
+    context.timeout_ms = 200
+    local t0 = core.hrtime()
+    eq(context.window(p), nil)
+    assert(core.hrtime() - t0 < 1500 and dropped == 1, dropped)
+    context.forget()
+    context.timeout_ms = 60000
+    local turn = Turn.new()
+    core.timer(50, function() turn:cancel() end)
+    t0 = core.hrtime()
+    eq(context.window(p, turn), nil)
+    assert(core.hrtime() - t0 < 1500 and dropped == 2, dropped)
+  end)
+  core.http, context.timeout_ms = orig_http, orig_ms
+  context.forget()
+  if not ok then error(err, 0) end
+end)
+
+test("context: budget and tool results", function()
+  local context, tools = require("teia.context"), require("teia.tools")
+  require("teia.tools_fs"); require("teia.tools_code")
+  eq(context.budget(nil), 24000); eq(context.budget(1024), 2000); eq(context.budget(32768), 9830)
+  eq(context.budget(1000000), 24000)
+
+  local tmp = tmp_root .. "/teia-context-" .. util.random_hex()
+  core.mkdir(tmp)
+
+  local lines = {}
+  for i = 1, 400 do lines[i] = ("line %03d "):format(i) .. ("x"):rep(80) end
+  util.write_file(tmp .. "/big.txt", table.concat(lines, "\n") .. "\n")
+  local ctx = { cwd = tmp, turn = require("teia.turn").new(), approve = function() return true end, max_output = 3000 }
+  local out = tools.call("read_file", '{"path":"big.txt"}', ctx)
+  assert(#out <= 3100, #out)
+  local next_line = tonumber(out:match("%[continues: use offset=(%d+); the file has 400 lines%]$"))
+  assert(next_line, out)
+  out = tools.call("read_file", teia.json.encode({ path = "big.txt", offset = next_line }), ctx)
+  eq(out:match("^(%d+)\t"), tostring(next_line))
+  out = tools.call("search_text", '{"query":"line"}', ctx)
+  assert(#out <= 3100 and out:find("search stopped at the limit", 1, true), #out)
+  if not util.is_windows then
+    out = tools.call("run_command", '{"command":"echo FIRST; cat big.txt; echo LAST"}', ctx)
+    assert(#out <= 3200 and out:find("FIRST", 1, true) and out:find("LAST%s*$") and out:find("bytes omitted", 1, true), out)
+    ctx.max_output = nil
+    out = tools.call("run_command", '{"command":"cat big.txt"}', ctx)
+    assert(#out > 23000 and #out <= 24100, #out)
+  end
+  os.remove(tmp .. "/big.txt"); core.rmdir(tmp)
+end)
+
+
 print(count .. " tests ok")

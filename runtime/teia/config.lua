@@ -55,6 +55,14 @@ end
 
 local function secret(name) return env(name) or secrets()[name] end
 
+-- The context window the user declares, in tokens.
+local function check_context(v, what)
+  if v ~= nil and not (type(v) == "number" and v >= 1024 and v <= 2 ^ 31 and v == math.floor(v)) then
+    error(what .. " must be a whole number of tokens, at least 1024", 0)
+  end
+  return v
+end
+
 local function load_table(path)
   local chunk, err = loadfile(path)
   if not chunk then error("invalid configuration: " .. err, 0) end
@@ -169,6 +177,7 @@ function M.provider(name, listing)
   if type(p.base_url) ~= "string" then error("provider " .. name .. " needs base_url", 0) end
   local out = {}
   for k, v in pairs(p) do out[k] = v end
+  check_context(p.context, "provider " .. name .. ": context")
   if p.api_key_env then
     out.api_key = secret(p.api_key_env)
     if not out.api_key and not (listing and p.models_url) then error(("provider %s needs the environment variable %s"):format(name, p.api_key_env), 0) end
@@ -183,7 +192,9 @@ function M.model(ref)
   local base = env("TEIA_BASE_URL") or env("MICO_BASE_URL")
   if not ref and base then -- shortcut that needs no files
     local model = env("TEIA_MODEL") or env("MICO_MODEL") or error("TEIA_BASE_URL also requires TEIA_MODEL", 0)
-    return { name = "env", base_url = (base:gsub("/+$", "")), model = model,
+    local window = env("TEIA_CONTEXT")
+    window = window and check_context(tonumber(window) or window, "TEIA_CONTEXT")
+    return { name = "env", base_url = (base:gsub("/+$", "")), model = model, context = window,
       api_key = secret("TEIA_API_KEY") or secret("MICO_API_KEY"), ref = "env/" .. model }
   end
   ref = ref or env("TEIA_MODEL") or env("MICO_MODEL") or M.general().model
