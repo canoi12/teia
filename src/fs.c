@@ -1,6 +1,7 @@
-/* Files (stat, scandir, realpath, mkdir, rmdir) and asynchronous reading of standard input. */
+/* Files (stat, scandir, realpath, mkdir, rmdir, replace_file) and asynchronous reading of standard input. */
 #include "teia.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -104,6 +105,73 @@ static int l_rmdir(lua_State *L) { /* empty directory: os.remove only does this 
   return 1;
 }
 
+static int write_all(uv_file fd, const char *s, size_t n) {
+  while (n) {
+    uv_fs_t q;
+    uv_buf_t b = uv_buf_init((char *)s, n < (1u << 30) ? (unsigned)n : 1u << 30);
+    int rc = uv_fs_write(NULL, &q, fd, &b, 1, -1, NULL);
+    uv_fs_req_cleanup(&q);
+    if (rc <= 0) return rc ? rc : UV_EIO;
+    s += rc;
+    n -= (size_t)rc;
+  }
+  return 0;
+}
+
+/* core.replace_file(path, content): whoever reads at the same time sees the old content or the new
+   one. The temporary has a random name and must not exist yet, so nothing of the user is destroyed
+   and no link is followed. An existing file keeps its permissions. */
+static int l_replace_file(lua_State *L) {
+  const char *path = luaL_checkstring(L, 1);
+  size_t n, dir = 0;
+  const char *s = luaL_checklstring(L, 2, &n);
+  unsigned char r[8];
+  int rc = uv_random(NULL, NULL, r, sizeof r, 0, NULL);
+  if (rc) return fs_fail(L, path, rc);
+  char name[] = ".teia-0000000000000000.tmp";
+  for (size_t i = 0; i < sizeof r; i++) {
+    name[6 + 2 * i] = "0123456789abcdef"[r[i] >> 4];
+    name[7 + 2 * i] = "0123456789abcdef"[r[i] & 15];
+  }
+  for (size_t i = 0; path[i]; i++)
+    if (is_sep(path[i])) dir = i + 1;
+  lua_pushlstring(L, path, dir);
+  lua_pushstring(L, name);
+  lua_concat(L, 2);
+  const char *tmp = lua_tostring(L, -1);
+
+  uv_fs_t q;
+  rc = uv_fs_stat(NULL, &q, path, NULL);
+  int keep = rc == 0 && (q.statbuf.st_mode & S_IFMT) == S_IFREG;
+  int mode = keep ? (int)(q.statbuf.st_mode & 0777) : 0;
+  uv_fs_req_cleanup(&q);
+
+  /* Owner-only until it has the mode of the original; a new file is left to the umask. */
+  int fd = uv_fs_open(NULL, &q, tmp, UV_FS_O_CREAT | UV_FS_O_EXCL | UV_FS_O_WRONLY, keep ? 0600 : 0666, NULL);
+  uv_fs_req_cleanup(&q);
+  if (fd < 0) return fs_fail(L, path, fd);
+  rc = 0;
+  if (keep) {
+    rc = uv_fs_fchmod(NULL, &q, fd, mode, NULL);
+    uv_fs_req_cleanup(&q);
+  }
+  if (!rc) rc = write_all(fd, s, n);
+  int closed = uv_fs_close(NULL, &q, fd, NULL);
+  uv_fs_req_cleanup(&q);
+  if (!rc) rc = closed;
+  if (!rc) {
+    rc = uv_fs_rename(NULL, &q, tmp, path, NULL);
+    uv_fs_req_cleanup(&q);
+  }
+  if (rc) {
+    uv_fs_unlink(NULL, &q, tmp, NULL);
+    uv_fs_req_cleanup(&q);
+    return fs_fail(L, path, rc);
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 static int l_isatty(lua_State *L) { lua_pushboolean(L, isatty(luaL_checkint(L, 1))); return 1; }
 
 static union { uv_tty_t tty; uv_pipe_t pipe; } in;
@@ -153,6 +221,7 @@ static int l_stdin(lua_State *L) {
 void teia_fs_init(lua_State *L) {
   static const luaL_Reg fns[] = {{"stat", l_stat}, {"realpath", l_realpath}, {"scandir", l_scandir},
                                  {"mkdir", l_mkdir}, {"rmdir", l_rmdir},
+                                 {"replace_file", l_replace_file},
                                  {"isatty", l_isatty}, {"stdin", l_stdin}, {NULL, NULL}};
   luaL_setfuncs(L, fns, 0);
 }

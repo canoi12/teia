@@ -342,18 +342,9 @@ function M.read_file(path, max)
   return s
 end
 
--- Whoever reads at the same time sees the old content or the new one, never a part.
+-- Atomic for readers and keeps the mode; raises on failure.
 function M.write_file(path, s)
-  local tmp = path .. ".tmp"
-  local f = assert(io.open(tmp, "wb"))
-  assert(f:write(s))
-  assert(f:close())
-  local ok, err = os.rename(tmp, path)
-  if not ok and M.is_windows then
-    os.remove(path)
-    ok, err = os.rename(tmp, path)
-  end
-  assert(ok, err)
+  assert(core.replace_file(path, s))
 end
 
 -- Removes an empty directory; os.remove cannot do it on Windows.

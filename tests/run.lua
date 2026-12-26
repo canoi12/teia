@@ -3918,6 +3918,43 @@ test("tools_code: edit_file, write_file, run_command", function()
   if not ok then error(err, 0) end
 end)
 
+test("util.write_file keeps the mode and leaves other files alone", function()
+  local dir = tmp_root .. "/teia-test-replace-" .. util.random_hex()
+  local out = dir .. "-outside"
+  assert(core.mkdir(dir .. "/sub"))
+  local function mode(p)
+    local f = assert(io.popen(("stat -c %%a %q"):format(p)))
+    local s = f:read("*l"); f:close()
+    return s
+  end
+  local path = dir .. "/run.sh"
+  local f = assert(io.open(path, "wb")); f:write("old"); f:close()
+  f = assert(io.open(path .. ".tmp", "wb")); f:write("mine"); f:close()
+  if not util.is_windows and not util.is_macos then
+    f = assert(io.open(out, "wb")); f:write("outside"); f:close()
+    assert(os.execute(("chmod 755 %q && ln -s %q %q"):format(path, out, dir .. "/a.tmp")))
+    util.write_file(dir .. "/a", "x")
+    eq(util.read_file(out, 100), "outside"); eq(util.read_file(dir .. "/a", 100), "x")
+    util.write_file(path, "new")
+    eq(mode(path), "755")
+    f = assert(io.open(dir .. "/plain", "wb")); f:close()
+    util.write_file(dir .. "/fresh", "")
+    eq(mode(dir .. "/fresh"), mode(dir .. "/plain"))
+  end
+  local big = ("0123456789"):rep(3e5)
+  util.write_file(path, big)
+  eq(util.read_file(path, 4e6), big)
+  eq(util.read_file(path .. ".tmp", 100), "mine")
+  local ok, why = core.replace_file(dir .. "/sub", "x")
+  eq(ok, nil); assert(why:find("sub", 1, true), why)
+  throws("missing", util.write_file, dir .. "/missing/a", "x")
+  for _, e in ipairs(core.scandir(dir)) do
+    assert(not e.name:find("^%.teia%-"), "temporary left behind: " .. e.name)
+    if e.type == "dir" then util.rmdir(dir .. "/" .. e.name) else os.remove(dir .. "/" .. e.name) end
+  end
+  util.rmdir(dir); os.remove(out)
+end)
+
 test("files_api: tree, read, write, scopes and confinement", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
