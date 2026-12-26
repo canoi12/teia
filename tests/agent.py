@@ -24,7 +24,7 @@ echo '{"type":"step_start","sessionID":"s1"}'
 echo '{"type":"text","sessionID":"s1","part":{"text":"done by the worker"}}'
 """, 0o755)
 
-requests, gets, hits = [], [], {}
+requests, gets, hits, props = [], [], {}, {} # props: what /props says, when set
 def text(s): return {"content": s}
 def call(name, args, id="c1", index=0):
     return {"tool_calls": [{"index": index, "id": id, "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}}]}
@@ -43,6 +43,8 @@ def script(body):
     n = hits[user] = hits.get(user, 0) + 1
     if user == "retry" and n < 3: return 503, {"error": {"message": "busy"}}, None
     if user == "401": return 401, {"error": {"message": "bad key"}}, None
+    if user == "overflow": return 400, {"error": {"message": "the request exceeds the available context size"}}, None
+    if "overflow" in user and user.startswith("echo: "): return 200, [text("fits now")], "stop"
     if user == "drop": return 200, [text("partial")], None
     if user == "slow": return 200, [text("started "), 30, text("end")], "stop"
     if user == "esc": return 200, [text("a\x1b[31mb\u009bc\u00e7")], "stop"
@@ -74,6 +76,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         gets.append((self.path, dict(self.headers)))
+        if self.path == "/props" and props:
+            self.send_response(200); self.end_headers()
+            self.wfile.write(json.dumps({"default_generation_settings": props}).encode()); return
+        if self.path not in ("/v1/models", "/list"): # the context probes of a local server
+            self.send_response(404); self.end_headers(); return
         self.send_response(200); self.end_headers()
         self.wfile.write(b'{"data":[{"id":"m2"},{"id":"m1"}],"plan":[{"id":"plan/b"},{"id":"plan/a"},{"name":"no id"}],"none":[]}')
     def do_POST(self):
@@ -421,6 +428,49 @@ def task_and_agent_management():
     shutil.rmtree(T.name + "/conf/agents")
 
 @test
+def context_window():
+    global env
+    old = env
+    put(P + "/big.txt", "".join("line %d %s\n" % (i, "x" * 80) for i in range(400)))
+    def result():
+        return [m for m in requests[-1][1]["messages"] if m["role"] == "tool"][-1]["content"]
+    def usage_shows():
+        t = Term(); t.until(PROMPT); t.send("hi\n"); t.until("echo: hi"); t.until(PROMPT)
+        t.send("/usage\n"); out = t.until(PROMPT); t.send("/quit\n"); t.close()
+        return out
+    tool("read_file", path="big.txt")
+    check(len(result()) > 20000 and "context window" not in usage_shows(), "unknown window: as before")
+    # found on the server after the first answer, before the tool runs
+    props["n_ctx"] = 4096
+    n = len(gets)
+    tool("read_file", path="big.txt")
+    check(len(result()) <= 2000 + 100 and "[continues: use offset=" in result(), len(result()))
+    asked = [g for g in gets[n:] if g[0] == "/props"]
+    check(len(asked) == 1 and asked[0][1]["Authorization"] == "Bearer k123", gets[n:])
+    check("context window: 4096 tokens" in usage_shows(), "probed")
+    env = dict(old, TEIA_CONTEXT="16000")
+    n = len(gets)
+    check("context window: 16000 tokens" in usage_shows(), "TEIA_CONTEXT")
+    tool("read_file", path="big.txt")
+    check(len(result()) <= 4800 + 100 and len(gets) == n, "declared: nothing is asked")
+    for bad in ("12", "lots"):
+        env = dict(old, TEIA_CONTEXT=bad)
+        rc, _, err = ask("hi"); check(rc != 0 and "TEIA_CONTEXT must be a whole number" in err, (rc, err))
+    env = old
+    # the server refuses what does not fit: compacted and sent again
+    props.clear()
+    t = Term(); t.until(PROMPT)
+    for word in ("alpha", "beta"):
+        t.send(word + "\n"); t.until("echo: " + word); t.until(PROMPT)
+    t.send("overflow\n"); out = t.until(PROMPT)
+    check("compacted the older part of the conversation" in out and "fits now" in out, out)
+    ms = requests[-1][1]["messages"]
+    check([m["role"] for m in ms] == ["system", "user"] and "overflow" in ms[1]["content"]
+          and not any(k.startswith("teia_") for k in ms[1]), ms)
+    t.send("/quit\n"); t.close()
+    os.unlink(P + "/big.txt")
+
+@test
 def modular_config():
     global env
     old, c = env, T.name + "/conf"
@@ -435,6 +485,9 @@ def modular_config():
     put(c + "/providers/one.lua", f'return {{ base_url = "{url}", api_key_env = "KEY_ONE", headers = {{ ["X-Test"] = "1" }} }}')
     put(c + "/providers/two.lua", 'return { base = "one", api_key_env = "KEY_TWO", model = "default", extra = { temperature = 0.5 } }')
     rc, out = run("ask", "oi"); check(rc == 1 and "KEY_ONE" in out, out)
+    put(c + "/providers/two.lua", 'return { base = "one", model = "default", context = 1000 }')
+    rc, out = run("ask", "-m", "two", "oi"); check(rc != 0 and "provider two: context must be a whole number" in out, out)
+    put(c + "/providers/two.lua", 'return { base = "one", api_key_env = "KEY_TWO", model = "default", extra = { temperature = 0.5 } }')
     put(c + "/secrets.env", '# comment\n\n  KEY_ONE="from-file"\r\nexport KEY_TWO=\'from-export\'\n')
     rc, out = run("providers")
     check(rc == 0 and re.search(r"one +ready", out) and re.search(r"two +ready", out) and "from-file" not in out, out)

@@ -72,6 +72,7 @@ the real CLI and say so in your report.
 | `runtime/teia/acp.lua`, `worker.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents |
 | `runtime/teia/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search |
 | `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
+| `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |
 | `runtime/teia/config.lua` | Built-in plus user providers and agents |
 | `runtime/teia/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
 | `runtime/teia/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |

@@ -840,6 +840,8 @@ requests, stall = [], threading.Event()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
+        if self.path != "/v1/models": # the context probes of a local server
+            self.send_response(404); self.end_headers(); return
         self.send_response(200); self.end_headers()
         self.wfile.write(b'{"data":[{"id":"m2"},{"id":"m1"}]}')
     def do_POST(self):
@@ -869,6 +871,7 @@ conf, PIDFILE = T.name + "/conf", T.name + "/pid"
 os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents"); os.makedirs(T.name + "/vtmp")
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
+put(conf + "/providers/small.lua", 'return { base_url = "http://127.0.0.1:%d/v1", context = 4000 }' % srv.server_port)
 put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false }')
 # Small silence limits, so the watchdog of the page chat is tested without waiting for real.
 for name, limits in (("watch", "quiet = 0.4, idle_timeout = 0.8"), ("watch-noend", "quiet = 0.2, idle_timeout = false"),
@@ -1448,6 +1451,25 @@ try:
         check(req("/api/tasks/%d" % t["id"])[1]["model"] == "clinepass/glm-test", t)
         v = finish(send("clear", id, delegate_agent=""))
         check(v.get("delegate_agent") is None and v.get("delegate_model") is None, v)
+
+    @test
+    def automatic_compaction_on_the_page():
+        words = ["first " + "a" * 6000, "second " + "b" * 6000, "third " + "c" * 6000]
+        v = finish(send("all tools", model="small/m1"))
+        check(any("tools and instructions take about" in l for l in v["log"]), v["log"])
+        id = send(words[0], model="small/m1", tool_groups=["search"])
+        v = finish(id)
+        check(v["context"] == 4000, v)
+        for w in words[1:]:
+            send(w, id, model="small/m1"); v = finish(id)
+        roles = [i["role"] for i in v["items"]]
+        # the older messages stay on the page, before the summary
+        check(roles == ["user", "assistant", "user", "assistant", "user", "summary", "assistant"], roles)
+        check(v["items"][0]["text"] == words[0] and "latest request, verbatim:\nthird ccc" in v["items"][5]["text"], v["items"][5])
+        check(any("compacted the older part of the conversation" in l for l in v["log"]), v["log"])
+        check([m["role"] for m in requests[-1]["messages"]] == ["system", "user"], requests[-1]["messages"][1:])
+        send("after", id, model="small/m1"); finish(id)
+        check([m["role"] for m in requests[-1]["messages"]] == ["system", "user", "assistant", "user"], "from the summary on")
 
     @test
     def compact_conversation():

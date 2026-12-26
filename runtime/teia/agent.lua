@@ -1,5 +1,6 @@
 -- The agent loop: model -> tools -> model, until the final answer.
 local bots = require("teia.bots")
+local context = require("teia.context")
 local core = require("teia.core")
 local future = require("teia.future")
 local llm = require("teia.llm")
@@ -14,6 +15,16 @@ local M = {}
 local DEFAULT_STEPS = 40
 -- Identical steps in a row before the model is told, and before the user is asked.
 local REPEAT_NOTE, REPEAT_ASK = 3, 6
+-- Big tool outputs become a preview, all but the newest KEEP_RECENT, once the request passes
+-- PRUNE_SHARE of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
+local KEEP_RECENT, KEEP_LEAST, PRUNE_OVER, PRUNE_BYTES = 6, 2, 1200, 64 * 1024
+local PRUNE_SHARE, COMPACT_SHARE, PRUNE_GAIN = 0.6, 0.75, 0.2
+-- Notes a tool adds around a result that already fits its budget.
+local CUT_SLACK = 1000
+-- What outlives a turn, by conversation: the page makes a new session for each message, and a
+-- request that starts differently is processed from scratch by a local server.
+-- { mark, basis = { tokens, at }, failed_at, warned }
+local states = {}
 local Session = {}
 Session.__index = Session
 
@@ -87,6 +98,7 @@ local function append(self, msg)
   self.messages[#self.messages + 1] = msg
   msg = assert(core.json_encode(msg))
   self.last_row = store.add_message(self.chat_id, msg)
+  if self.added then self.added[#self.added + 1] = self.last_row end
 end
 
 -- Every tool_call needs an answer or the API rejects the history (crash or Ctrl-C midway).
@@ -139,6 +151,7 @@ function M.new(opts)
       self.messages[#self.messages + 1] = assert(core.json_decode(row.json))
     end
     repair(self)
+    states[self.chat_id] = states[self.chat_id] or { mark = 0 }
   else
     self.chat_id = store.create_chat(opts.cwd, opts.provider.ref, opts.workspace, opts.bot and opts.bot.id, nil, opts.project_cwd)
     if self.delegate_agent then
@@ -147,7 +160,9 @@ function M.new(opts)
     if self.tool_groups then
       store.set_chat_tool_groups(self.chat_id, table.concat(self.tool_groups, ","))
     end
+    states[self.chat_id] = { mark = 0 }
   end
+  self.state = states[self.chat_id]
   return self
 end
 
@@ -162,6 +177,7 @@ local function outgoing(m, provider)
   out.teia_provider = nil
   out.teia_compacted = nil
   out.teia_compacted_ack = nil
+  out.teia_auto = nil
   out.teia_duration_ms = nil
   out.mico_provider = nil
   out.mico_compacted = nil
@@ -169,32 +185,238 @@ local function outgoing(m, provider)
   return out
 end
 
--- Prunes oversized older tool outputs on a shallow copy so prompt caching stays intact
--- across recent turns while keeping full history in self.messages and SQLite.
-function M.prune_messages(messages, opts)
-  local keep = (opts and opts.keep_recent) or 6
-  local threshold = (opts and opts.threshold) or 1200
-  local tool_count = 0
-  for i = 1, #messages do
-    if messages[i].role == "tool" then tool_count = tool_count + 1 end
+local function is_summary(m) return m and (m.teia_compacted or m.mico_compacted) end
+
+-- Requests start at the last summary. What is before it stays for the user, not for the model.
+local function start_of(messages)
+  for i = #messages, 1, -1 do
+    if is_summary(messages[i]) then return i end
   end
-  local cutoff = tool_count - keep
-  local out, seen = {}, 0
-  for i = 1, #messages do
-    local m = messages[i]
-    if m.role == "tool" then
+  return 1
+end
+
+local function prunable(m, threshold)
+  return m.role == "tool" and type(m.content) == "string" and #m.content > (threshold or PRUNE_OVER)
+end
+
+-- Index of the newest tool result older than the last `keep` ones, or 0.
+function M.watermark(messages, keep)
+  local seen = 0
+  for i = #messages, 1, -1 do
+    if messages[i].role == "tool" then
       seen = seen + 1
-      if seen <= cutoff and type(m.content) == "string" and #m.content > threshold then
-        local copy = {}
-        for k, v in pairs(m) do copy[k] = v end
-        copy.content = ("[pruned old tool output: %d bytes; preview: %s]"):format(
-          #m.content, util.oneline(m.content, 160))
-        m = copy
-      end
+      if seen > (keep or KEEP_RECENT) then return i end
     end
-    out[i] = m
+  end
+  return 0
+end
+
+-- messages[opts.from ..] with the big tool outputs up to index opts.upto replaced by a preview, on a
+-- shallow copy: self.messages and SQLite keep the full history. upto defaults to the watermark.
+function M.prune_messages(messages, opts)
+  opts = opts or {}
+  local upto = opts.upto or M.watermark(messages, opts.keep_recent)
+  local out = {}
+  for i = opts.from or 1, #messages do
+    local m = messages[i]
+    if i <= upto and prunable(m, opts.threshold) then
+      local copy = {}
+      for k, v in pairs(m) do copy[k] = v end
+      copy.content = ("[pruned old tool output: %d bytes; preview: %s]"):format(
+        #m.content, util.oneline(m.content, 160))
+      m = copy
+    end
+    out[#out + 1] = m
   end
   return out
+end
+
+-- The request without its system message.
+local function view(self, upto)
+  local out = M.prune_messages(self.messages, { from = start_of(self.messages), upto = upto })
+  for i, m in ipairs(out) do out[i] = outgoing(m, self.provider.name) end
+  return out
+end
+
+local function bytes(v) return #(core.json_encode(v) or "") end
+
+local function total_bytes(list)
+  local n = 0
+  for _, m in ipairs(list) do n = n + bytes(m) end
+  return n
+end
+
+local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the work later. Preserve: the user's goal, key decisions, important file paths and symbols, relevant delegated task IDs and outcomes, what is done, and what remains. Write in the same language as the conversation. Output only the summary."
+
+-- The request for a summary. limit (tokens), if known, is what it may take: the oldest messages go
+-- first, at a point that keeps every tool result with its call.
+local function compaction_request(self, limit, prune, focus)
+  local body = view(self, prune and #self.messages or 0)
+  if limit then
+    local max = limit * 3
+    local size = total_bytes(body)
+    if size > max and not prune then
+      body = view(self, #self.messages)
+      size = total_bytes(body)
+    end
+    if size > max then
+      -- An earlier summary stands for all that came before: it is the last thing to lose.
+      local head = is_summary(self.messages[start_of(self.messages)]) and bytes(body[1]) <= max / 2 and body[1] or nil
+      local i = head and 2 or 1
+      while i <= #body and (size > max or body[i].role == "tool") do
+        size = size - bytes(body[i])
+        i = i + 1
+      end
+      if i > #body then return nil, "the last messages alone do not fit the context" end
+      local kept = {}
+      kept[#kept + 1] = head
+      kept[#kept + 1] = { role = "user", content = "[older messages were left out to fit the context]" }
+      for j = i, #body do kept[#kept + 1] = body[j] end
+      body = kept
+    end
+  end
+  table.insert(body, 1, { role = "system", content = COMPACT_SYSTEM })
+  body[#body + 1] = {
+    role = "user",
+    content = focus and focus ~= ""
+      and ("Compact the conversation above into a concise summary. Focus especially on: " .. focus)
+      or "Compact the conversation above into a concise summary.",
+  }
+  return body
+end
+
+local function count_usage(self, usage)
+  self.totals.input = self.totals.input + (usage.input or 0)
+  self.totals.output = self.totals.output + (usage.output or 0)
+  self.totals.cache_hit = self.totals.cache_hit + (usage.cache_hit or 0)
+end
+
+local function summarize(self, messages, turn, ui, on_text)
+  local msg, info = llm.complete(self.provider, messages, nil,
+    { turn = turn, on_text = on_text, on_retry = ui.retry })
+  if turn.cancelled then return nil, "cancelled" end
+  if not msg then return nil, info end
+  if info and info.usage then count_usage(self, info.usage) end
+  local summary = type(msg.content) == "string" and msg.content:match("^%s*(.-)%s*$") or ""
+  if summary == "" then return nil, "the model returned an empty summary" end
+  return util.utf8(summary)
+end
+
+-- A summary appended to the history, which stays whole: later requests start at it.
+local function auto_compact(self, window, turn, ui)
+  local messages, err = compaction_request(self, window * COMPACT_SHARE, true)
+  if not messages then return nil, err end
+  local summary
+  summary, err = summarize(self, messages, turn, ui, function() end)
+  if not summary then return nil, err end
+  local request
+  for i = #self.messages, 1, -1 do
+    local m = self.messages[i]
+    if m.role == "user" and not is_summary(m) and type(m.content) == "string" then
+      local text, was_cut = util.cut(m.content, math.floor(window * 0.1) * 3)
+      request = text .. (was_cut and " [cut]" or "")
+      break
+    end
+  end
+  append(self, { role = "user", teia_compacted = true, teia_auto = true,
+    content = summary .. (request and "\n\nThe user's latest request, verbatim:\n" .. request or "")
+      .. "\n\n[The older part of this conversation was compacted to fit the context. Continue from where you stopped; do not repeat work that is done.]" })
+  ui.notify("compacted the older part of the conversation to fit the model's context")
+  return true
+end
+
+-- Messages for the next step: the watermark moves or the history is compacted as the window asks.
+-- force: the server refused the request as too large. Returns nil when cancelled, or when forced
+-- and nothing could be made smaller.
+local function fit(self, system, specs, turn, ui, force)
+  local state, window = self.state, self.window
+  local overhead = #system.content + bytes(specs)
+  if window and not state.warned and overhead / 3 > window * 0.5 then
+    state.warned = true
+    ui.notify(("tools and instructions take about %d of the model's %d tokens; choose fewer tool groups or a larger context")
+      :format(math.floor(overhead / 3), window))
+  end
+  if state.mark > #self.messages then state.mark = 0 end -- another process compacted the history
+  local from, request, est
+  local function build()
+    from = start_of(self.messages)
+    request = view(self, state.mark)
+    -- The server's own count for what it has seen, bytes / 3 for the rest.
+    local basis = state.basis
+    if basis and basis.at >= from and basis.at <= #self.messages then
+      local rest = 0
+      for i = basis.at - from + 2, #request do rest = rest + bytes(request[i]) end
+      -- Some servers leave the cached part out of the count: no text is this dense.
+      est = math.max(basis.tokens + rest / 3, (overhead + total_bytes(request)) / 8)
+    else
+      est = (overhead + total_bytes(request)) / 3
+    end
+  end
+  build()
+  local changed = false
+
+  -- All at once and seldom: between moves the request keeps the same beginning.
+  local target, gain = M.watermark(self.messages), 0
+  for i = math.max(state.mark + 1, from), target do
+    if prunable(self.messages[i]) then gain = gain + #self.messages[i].content end
+  end
+  local move = false
+  if gain > 0 then
+    if force then move = true
+    elseif window then
+      -- A move that gains little would be repeated at every step: wait for more, unless the other
+      -- choice is to compact.
+      move = est > window * PRUNE_SHARE and (gain / 3 >= window * PRUNE_GAIN or est > window * COMPACT_SHARE)
+    else move = gain > PRUNE_BYTES end
+  end
+  if move then
+    state.mark, state.basis, changed = target, nil, true
+    build()
+  end
+  -- In a small window the recent results alone may be too much: a preview of them is cheaper than a summary.
+  if window and est > window * COMPACT_SHARE then
+    target = M.watermark(self.messages, KEEP_LEAST)
+    if target > state.mark then
+      state.mark, state.basis, changed = target, nil, true
+      build()
+    end
+  end
+
+  local since = is_summary(self.messages[from]) and #self.messages - from or #self.messages
+  local due = force
+  if not due and window then
+    -- A history that is small next to the tools and instructions has nothing to give, and when those
+    -- alone pass the limit no summary would be enough.
+    due = est > window * COMPACT_SHARE and overhead / 3 < window * COMPACT_SHARE and total_bytes(request) / 3 >= window * 0.1
+      and (not state.failed_at or est >= state.failed_at + window * 0.1)
+  end
+  if due and since >= 4 then
+    -- A server that refused the request holds less than it takes, whatever it said.
+    local assumed = force and math.min(window or est, est) or window
+    local ok, err = auto_compact(self, assumed, turn, ui)
+    if turn.cancelled then return nil end
+    if ok then
+      state.basis, state.failed_at, changed = nil, nil, true
+      build()
+    else
+      state.failed_at = est
+      ui.notify("could not compact the conversation, continuing without it: " .. util.oneline(tostring(err), 200))
+    end
+  end
+  if force and not changed then return nil end
+  table.insert(request, 1, system)
+  return request
+end
+
+-- Whether the server says that the request does not fit its context. Rate limits also count tokens.
+local function context_exceeded(err)
+  local s = tostring(err):lower()
+  if s:find("^http 429") or s:find("rate limit", 1, true) or s:find("per minute", 1, true) then return false end
+  for _, p in ipairs({ "context length", "context_length", "context size", "exceed_context_size", "context window",
+    "exceeds the context", "too many tokens", "maximum context" }) do
+    if s:find(p, 1, true) then return true end
+  end
+  return false
 end
 
 function Session:set_provider(provider)
@@ -239,6 +461,11 @@ local function run_tools(self, calls, ctx, truncated)
       content = util.utf8(ok and text or "internal error: " .. tostring(text)),
       teia_duration_ms = ok and dur_ms or nil,
     }
+    -- For the tools that do not look at the budget.
+    local content, max = pending[i].content, ctx.max_output
+    if #content > max + CUT_SLACK then
+      pending[i].content = util.cut(content, max) .. ("\n[cut: %d bytes did not fit the model's context; ask for less]"):format(#content)
+    end
   end
   return pending
 end
@@ -257,6 +484,8 @@ end
 -- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind) -> bool }
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
 function Session:run(input, turn, ui)
+  local before = #self.messages
+  self.added = {}
   append(self, { role = "user", content = util.utf8(input) })
   local fresh = true
   local bot = self.bot
@@ -264,6 +493,11 @@ function Session:run(input, turn, ui)
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
     chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
     delegate_agent = self.delegate_agent, delegate_model = self.delegate_model, allowed_tools = allowed }
+  self.window = context.cached(self.provider)
+  ctx.max_output = context.budget(self.window)
+  -- Built once: a system prompt that changes between steps makes the server read everything again.
+  local system = { role = "system", content = system_prompt(self, allowed) }
+  local forced = false
   local per = self.max_steps or prefs.get("permissions").max_steps or DEFAULT_STEPS
   local step, limit = 0, per
   local last, same = nil, 0
@@ -273,31 +507,48 @@ function Session:run(input, turn, ui)
   end
   while true do
     step = step + 1
-    local messages = { { role = "system", content = system_prompt(self, allowed) } }
-    for _, m in ipairs(M.prune_messages(self.messages)) do messages[#messages + 1] = outgoing(m, self.provider.name) end
-    local msg, info, partial = llm.complete(self.provider, messages, tools.specs(ctx),
-      { turn = turn, on_text = ui.text, on_retry = ui.retry })
+    local specs = tools.specs(ctx)
+    local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry }
+    local msg, info, partial
+    local messages = fit(self, system, specs, turn, ui)
+    if messages then msg, info, partial = llm.complete(self.provider, messages, specs, opts) end
+    if not msg and not forced and not turn.cancelled and partial == "" and context_exceeded(info) then
+      forced = true
+      -- The failed request loaded the model: the server may say its window now.
+      self.window = context.window(self.provider, turn) or self.window
+      ctx.max_output = context.budget(self.window)
+      local smaller = fit(self, system, specs, turn, ui, true)
+      if smaller then msg, info, partial = llm.complete(self.provider, smaller, specs, opts) end
+    end
     if turn.cancelled then
       append(self, { role = "assistant", content = (partial or "") .. "[interrupted by the user]" })
       return nil, "cancelled"
     end
     if not msg then
       if fresh then -- nothing happened: drop the question so the user can repeat it
-        table.remove(self.messages)
-        store.delete_message(self.last_row)
+        while #self.messages > before do table.remove(self.messages) end
+        for _, row in ipairs(self.added) do store.delete_message(row) end
+        self.state.basis = nil
       end
       return nil, info
     end
     fresh = false
     if info.usage then
       self.usage = info.usage
-      self.totals.input = self.totals.input + (info.usage.input or 0)
-      self.totals.output = self.totals.output + (info.usage.output or 0)
-      self.totals.cache_hit = self.totals.cache_hit + (info.usage.cache_hit or 0)
+      count_usage(self, info.usage)
       store.set_chat_usage(self.chat_id, info.usage.input, info.usage.output, info.usage.cache_hit)
+    end
+    -- The answer is message #messages + 1, appended below: the server's count includes it.
+    self.state.basis = info.usage and info.usage.input
+      and { tokens = info.usage.input + (info.usage.output or 0), at = #self.messages + 1 } or nil
+    -- Asked after an answer: the model is loaded, and tools have not run yet.
+    local function measure()
+      self.window = context.window(self.provider, turn) or self.window
+      ctx.max_output = context.budget(self.window)
     end
     if not msg.tool_calls then
       append(self, msg)
+      measure()
       if info.finish == "length" then ui.notify("the answer was cut by the model's token limit") end
       if msg.content == "" then ui.notify("the model returned an empty answer") end
       return type(msg.content) == "string" and msg.content or ""
@@ -305,6 +556,7 @@ function Session:run(input, turn, ui)
     if msg.reasoning_content then msg.teia_provider = self.provider.name end
     append(self, msg) -- before running: if teia dies midway, repair() completes it
     local row = self.last_row
+    measure()
     local args = {} -- as the model sent them: run_tools replaces invalid ones
     for i, call in ipairs(msg.tool_calls) do args[i] = call["function"].arguments end
     local results = run_tools(self, msg.tool_calls, ctx, info.finish == "length")
@@ -336,27 +588,16 @@ function Session:run(input, turn, ui)
   return nil, ("limit of %d steps in this turn; type \"continue\" to go on"):format(step)
 end
 
-local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the work later. Preserve: the user's goal, key decisions, important file paths and symbols, relevant delegated task IDs and outcomes, what is done, and what remains. Write in the same language as the conversation. Output only the summary."
-
 function Session:compact(turn, ui, focus)
   if #self.messages < 2 then return nil, "nothing to compact yet" end
-  local messages = { { role = "system", content = COMPACT_SYSTEM } }
-  for _, m in ipairs(self.messages) do messages[#messages + 1] = outgoing(m, self.provider.name) end
-  messages[#messages + 1] = {
-    role = "user",
-    content = focus and focus ~= ""
-      and ("Compact the conversation above into a concise summary. Focus especially on: " .. focus)
-      or "Compact the conversation above into a concise summary.",
-  }
-  local msg, info = llm.complete(self.provider, messages, nil,
-    { turn = turn, on_text = ui.text, on_retry = ui.retry })
-  if turn.cancelled then return nil, "cancelled" end
-  if not msg then return nil, info end
-  local summary = type(msg.content) == "string" and msg.content:match("^%s*(.-)%s*$") or ""
-  if summary == "" then return nil, "the model returned an empty summary" end
-  local before = #self.messages
+  local window = context.window(self.provider, turn)
+  local messages, why = compaction_request(self, window and window * COMPACT_SHARE, false, focus)
+  if not messages then return nil, why end
+  local summary, err = summarize(self, messages, turn, ui, ui.text)
+  if not summary then return nil, err end
+  local before = #self.messages - start_of(self.messages) + 1
   local pair = {
-    { role = "user", content = util.utf8(summary), teia_compacted = true },
+    { role = "user", content = summary, teia_compacted = true },
     { role = "assistant", content = "Understood. I have the compacted context and am ready to continue.", teia_compacted_ack = true },
   }
   local encoded = { assert(core.json_encode(pair[1])), assert(core.json_encode(pair[2])) }
@@ -364,6 +605,8 @@ function Session:compact(turn, ui, focus)
   self.messages = pair
   self.usage = nil
   self.totals = { input = 0, output = 0, cache_hit = 0 }
+  self.state = { mark = 0, warned = self.state.warned }
+  states[self.chat_id] = self.state
   store.set_chat_usage(self.chat_id, nil, nil, nil)
   return summary, nil, before
 end

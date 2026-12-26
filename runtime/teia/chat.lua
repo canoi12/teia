@@ -1,6 +1,7 @@
 -- Terminal: `teia chat` (conversation) and `teia ask` (one question).
 local agent = require("teia.agent")
 local config = require("teia.config")
+local context = require("teia.context")
 local core = require("teia.core")
 local future = require("teia.future")
 local store = require("teia.store")
@@ -172,6 +173,8 @@ function M.chat(args)
       else ui.info(("compacted %d messages into a summary"):format(before)) end
     elseif cmd == "usage" then
       local u, t = session.usage, session.totals
+      local window = context.cached(provider)
+      if window then ui.info(("context window: %d tokens"):format(window)) end
       if not u or not u.input then
         ui.info("no usage data yet")
       else

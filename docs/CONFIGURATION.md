@@ -33,8 +33,14 @@ return {
   extra = { temperature = 0.2 },       -- optional: additional body fields
   models_url = "https://...",          -- optional: model list, if it is not at base_url/models
   models_list = "data",                -- optional: key that holds the list there
+  context = 32768,                     -- optional: context window in tokens (>= 1024)
 }
 ```
+
+`context` (or `TEIA_CONTEXT` with `TEIA_BASE_URL`) sizes tool results, history pruning and automatic
+compaction of teia's own agent. Without it, teia asks a server on this machine or local network
+(Ollama, llama.cpp, LM Studio) what it loaded, which may be a smaller window than the model supports:
+Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. A wrong value here is worse than none.
 
 `cline` uses the Cline Pass subscription, with the key in `CLINEPASS_API_KEY`. Pick a model from
 `teia models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to

@@ -8066,5 +8066,290 @@ test("context: budget and tool results", function()
   os.remove(tmp .. "/big.txt"); core.rmdir(tmp)
 end)
 
+-- Runs fn(session, fake) with llm.complete replaced by fake.reply(messages, turn, opts).
+-- fake.requests keeps every request as it was sent: { encoded messages }, or in fake.compactions.
+local function with_session(opts, fn)
+  local llm, agent = require("teia.llm"), require("teia.agent")
+  require("teia.tools_fs"); require("teia.bots")
+  local orig = llm.complete
+  local tmp = tmp_root .. "/teia-session-" .. util.random_hex()
+  core.mkdir(tmp)
+  local lines = {}
+  for i = 1, 4000 do lines[i] = ("%05d "):format(i) .. ("y"):rep(93) end
+  util.write_file(tmp .. "/big.txt", table.concat(lines, "\n") .. "\n")
+  local fake = { requests = {}, compactions = {}, notes = {}, streamed = {}, raw = {} }
+  local provider = { name = "fake", ref = "fake/m", model = "m", base_url = "http://example.invalid/v1",
+    context = opts.window }
+  local summary = function() return { role = "assistant", content = "SUMMARY" }, { usage = { input = 500, output = 20 } } end
+  llm.complete = function(_, messages, _, o)
+    local sent = {}
+    for i, m in ipairs(messages) do sent[i] = teia.json.encode(m) end
+    if messages[1].content:find("^Summarize this conversation") then
+      fake.compactions[#fake.compactions + 1] = sent
+      o.on_text("SECRET SUMMARY STREAM")
+      return (fake.summary or summary)(o.turn)
+    end
+    fake.requests[#fake.requests + 1] = sent
+    fake.raw[#fake.raw + 1] = teia.json.decode("[" .. table.concat(sent, ",") .. "]")
+    return fake.reply(#fake.requests, messages, o.turn)
+  end
+  fake.ui = { text = function(s) fake.streamed[#fake.streamed + 1] = s end, tool = function() end,
+    tool_error = function() end, retry = function() end, approve = function() return true end,
+    notify = function(s) fake.notes[#fake.notes + 1] = s end }
+  function fake.session(resume)
+    return agent.new({ provider = provider, cwd = tmp, resume = resume, tool_groups = { "search" }, bot = opts.bot })
+  end
+  -- A step that reads a different part of the file, so it is not a repeated call.
+  function fake.read(n, lines_read)
+    return { role = "assistant", content = "", tool_calls = { { id = "r" .. n, type = "function", ["function"] = {
+      name = "read_file", arguments = teia.json.encode({ path = "big.txt", offset = n * 20, limit = lines_read or 400 }) } } } }, {}
+  end
+  function fake.done() return { role = "assistant", content = "done" }, {} end
+  function fake.run(s, input, turn) return s:run(input or "read it all", turn or require("teia.turn").new(), fake.ui) end
+  function fake.stored(s)
+    local out = {}
+    for i, row in ipairs(store.messages(s.chat_id)) do out[i] = teia.json.decode(row.json) end
+    return out
+  end
+  local ok, err = pcall(fn, fake.session(), fake)
+  llm.complete = orig
+  os.remove(tmp .. "/big.txt"); core.rmdir(tmp)
+  if not ok then error(err, 0) end
+end
+
+local function valid_pairs(messages)
+  local open = {}
+  for _, m in ipairs(messages) do
+    if m.role == "tool" then
+      assert(open[m.tool_call_id], "tool result without its call: " .. m.tool_call_id)
+      open[m.tool_call_id] = nil
+    else
+      assert(not next(open), "tool call without its result")
+      for _, c in ipairs(m.tool_calls or {}) do open[c.id] = true end
+    end
+  end
+  assert(not next(open), "tool call without its result")
+end
+
+local function pruned_in(messages)
+  local n = 0
+  for _, m in ipairs(messages) do
+    if m.role == "tool" and m.content:find("^%[pruned old tool output") then n = n + 1 end
+  end
+  return n
+end
+
+-- A message with its keys in order: one read back from the store may list them differently.
+local function canonical(v)
+  if type(v) ~= "table" then return teia.json.encode(v) end
+  local keys, out = {}, {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for i, k in ipairs(keys) do out[i] = tostring(k) .. ":" .. canonical(v[k]) end
+  return "{" .. table.concat(out, ",") .. "}"
+end
+
+-- How many times a request did not start with the previous one, byte for byte.
+local function broken_prefixes(requests)
+  local n = 0
+  for i = 2, #requests do
+    for j, m in ipairs(requests[i - 1]) do
+      if requests[i][j] ~= m then n = n + 1; break end
+    end
+  end
+  return n
+end
+
+test("agent: the prefix stays identical and pruning moves all at once", function()
+  with_session({}, function(s, fake)
+    fake.reply = function(n) if n <= 13 then return fake.read(n, 200) end return fake.done() end
+    eq(fake.run(s), "done")
+    eq(broken_prefixes(fake.requests), 1)
+    for i, r in ipairs(fake.raw) do eq(pruned_in(r), i <= 10 and 0 or 4) end
+    -- The history itself is whole, and the next turn of a new session starts the same way.
+    eq(pruned_in(fake.stored(s)), 0)
+    local last = fake.raw[#fake.raw]
+    eq(fake.run(fake.session(s.chat_id), "and now?"), "done")
+    for i, m in ipairs(last) do eq(canonical(fake.raw[#fake.raw][i]), canonical(m)) end
+  end)
+end)
+
+test("agent: with a known window the watermark waits for a batch", function()
+  with_session({ window = 30000 }, function(s, fake)
+    fake.reply = function(n) if n <= 12 then return fake.read(n, 40) end return fake.done() end
+    eq(fake.run(s, ("q"):rep(21000)), "done")
+    eq(#fake.compactions, 0)
+    eq(broken_prefixes(fake.requests), 1)
+    eq(pruned_in(fake.raw[#fake.raw]), 4)
+  end)
+end)
+
+test("agent: the system prompt is built once a turn", function()
+  local bots = require("teia.bots")
+  local bot = store.bot(bots.create(store.workspaces()[1].id, "PrefixBot"))
+  with_session({ bot = bot }, function(s, fake)
+    s:set_tool_groups({ "bot" })
+    fake.reply = function(n)
+      if n > 1 then return fake.done() end
+      return { role = "assistant", content = "", tool_calls = { { id = "u1", type = "function", ["function"] = {
+        name = "update_memory", arguments = '{"add":"REMEMBERED"}' } } } }, {}
+    end
+    eq(fake.run(s), "done")
+    eq(fake.requests[2][1], fake.requests[1][1])
+    fake.run(s, "again")
+    assert(fake.requests[3][1]:find("REMEMBERED", 1, true), "the next turn sees the memory")
+  end)
+end)
+
+test("agent: a result over the budget is cut", function()
+  local tools = require("teia.tools")
+  tools.register({ name = "outline_file", access = "read", description = "flood", run = function() return ("z"):rep(90000) end })
+  local ok, err = pcall(with_session, { window = 20000 }, function(s, fake)
+    fake.reply = function(n)
+      if n > 1 then return fake.done() end
+      return { role = "assistant", content = "", tool_calls = { { id = "f", type = "function", ["function"] = {
+        name = "outline_file", arguments = "{}" } } } }, {}
+    end
+    fake.run(s)
+    local result = fake.raw[2][#fake.raw[2]].content
+    assert(#result < 6200 and result:find("cut: 90000 bytes", 1, true), #result)
+  end)
+  tools.unregister("outline_file")
+  package.loaded["teia.tools_fs"] = nil
+  require("teia.tools_fs")
+  if not ok then error(err, 0) end
+end)
+
+test("agent: automatic compaction keeps the history and resumes from it", function()
+  with_session({ window = 10000 }, function(s, fake)
+    local ask = "read it all, and keep THE-EXACT-WORDS"
+    fake.reply = function(n)
+      if n <= 9 then
+        local msg, info = fake.read(n)
+        msg.content = ("text that pruning cannot shorten "):rep(90)
+        return msg, info
+      end
+      return { role = "assistant", content = "done" }, { usage = { input = 777, output = 3 } }
+    end
+    eq(fake.run(s, ask), "done")
+    assert(#fake.compactions >= 1, "no compaction")
+    for _, c in ipairs(fake.compactions) do
+      local text = table.concat(c, ",")
+      valid_pairs(teia.json.decode("[" .. text .. "]"))
+      assert(#text <= 10000 * 0.75 * 3 + 1000, "the compaction request fits: " .. #text)
+    end
+    local markers, after = 0, nil
+    for i, r in ipairs(fake.raw) do
+      valid_pairs(r)
+      if r[2].content:find("^SUMMARY") then
+        markers, after = markers + 1, after or i
+        assert(r[2].content:find(ask, 1, true), "verbatim request")
+        eq(r[2].teia_auto, nil); eq(r[2].teia_compacted, nil)
+      end
+    end
+    assert(markers >= 1 and after > 1, "compacted in the middle of the turn")
+    local stored = fake.stored(s)
+    eq(stored[1].content, ask)
+    local results, summaries = 0, 0
+    for _, m in ipairs(stored) do
+      if m.role == "tool" then results = results + 1 end
+      if m.teia_compacted then summaries = summaries + 1; eq(m.teia_auto, true); eq(m.role, "user") end
+    end
+    eq(results, 9); eq(summaries, #fake.compactions)
+    valid_pairs(stored)
+    eq(table.concat(fake.streamed):find("SECRET", 1, true), nil)
+    assert(table.concat(fake.notes, "\n"):find("compacted the older part of the conversation", 1, true))
+    eq(s.usage.input, 777)
+    eq(s.totals.input, 777 + 500 * #fake.compactions)
+
+    local resumed = fake.session(s.chat_id)
+    fake.reply = fake.done
+    eq(fake.run(resumed, "after resume"), "done")
+    local r = fake.raw[#fake.raw]
+    assert(r[2].content:find("^SUMMARY"), "starts at the last summary: " .. r[2].content)
+    eq(r[#r].content, "after resume")
+
+    -- A manual compaction after an automatic one starts at the summary too, and replaces everything.
+    local before = #fake.compactions
+    assert(resumed:compact(require("teia.turn").new(), fake.ui))
+    local input = fake.compactions[before + 1]
+    assert(input[2]:find("SUMMARY", 1, true), input[2])
+    eq(#fake.stored(resumed), 2)
+  end)
+end)
+
+test("agent: a small window drops recent results before asking for a summary", function()
+  with_session({ window = 10000 }, function(s, fake)
+    fake.reply = function(n)
+      if n <= 9 then return fake.read(n) end
+      return fake.done()
+    end
+    eq(fake.run(s), "done")
+    eq(#fake.compactions, 0)
+    local last = fake.raw[#fake.raw]
+    for i = 0, 1 do -- the newest results, with their calls between them
+      assert(not last[#last - 2 * i].content:find("^%[pruned"), "the last two stay whole")
+    end
+  end)
+end)
+
+test("agent: a compaction that fails or is cancelled", function()
+  with_session({ window = 10000 }, function(s, fake)
+    fake.summary = function() return nil, "BOOM" end
+    fake.reply = function(n) if n <= 12 then return fake.read(n, 1) end return fake.done() end
+    -- Bulk that pruning cannot touch.
+    eq(fake.run(s, ("q"):rep(16000)), "done")
+    assert(#fake.compactions >= 1, "no compaction was tried")
+    assert(#fake.compactions <= 2, "retried too soon: " .. #fake.compactions)
+    assert(table.concat(fake.notes, "\n"):find("could not compact the conversation, continuing without it: BOOM", 1, true))
+    for _, m in ipairs(fake.stored(s)) do eq(m.teia_compacted, nil) end
+  end)
+  with_session({ window = 10000 }, function(s, fake)
+    fake.summary = function(turn) turn:cancel(); return nil, "cancelled" end
+    fake.reply = function(n) return fake.read(n) end
+    local answer, err = fake.run(s)
+    eq(answer, nil); eq(err, "cancelled")
+    eq(#fake.compactions, 1); eq(#fake.requests, #fake.raw)
+    local stored = fake.stored(s)
+    eq(stored[#stored].content, "[interrupted by the user]")
+    for _, m in ipairs(stored) do eq(m.teia_compacted, nil) end
+    valid_pairs(stored)
+  end)
+end)
+
+test("agent: a refused request is compacted and retried once", function()
+  local refusal = "HTTP 400: the request exceeds the available context size, try increasing it"
+  with_session({}, function(s, fake)
+    fake.reply = function(n)
+      if n <= 3 then return fake.read(n) end
+      if n == 4 then return nil, refusal, "" end
+      return fake.done()
+    end
+    eq(fake.run(s), "done")
+    eq(#fake.requests, 5); eq(#fake.compactions, 1)
+    assert(fake.raw[5][2].content:find("^SUMMARY"), "the retry starts at the summary")
+    valid_pairs(fake.stored(s))
+  end)
+  -- Refused again: the error comes back, and a first step that got nowhere leaves no trace.
+  with_session({}, function(s, fake)
+    fake.reply = fake.done
+    fake.run(s, "one"); fake.run(s, "two")
+    local before = #fake.stored(s)
+    fake.reply = function() return nil, refusal, "" end
+    local answer, err = fake.run(s, "three")
+    eq(answer, nil); eq(err, refusal)
+    eq(#fake.requests, 4); eq(#fake.compactions, 1)
+    eq(#fake.stored(s), before); eq(#s.messages, before)
+  end)
+  for _, case in ipairs({ { refusal, "streamed" }, { "HTTP 429: too many tokens per minute", "" }, { "HTTP 500: boom", "" } }) do
+    with_session({}, function(s, fake)
+      fake.reply = fake.done
+      fake.run(s, "one"); fake.run(s, "two")
+      fake.reply = function() return nil, case[1], case[2] end
+      eq((fake.run(s, "three")), nil)
+      eq(#fake.requests, 3); eq(#fake.compactions, 0)
+    end)
+  end
+end)
 
 print(count .. " tests ok")

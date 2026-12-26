@@ -776,7 +776,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         </div>
         <div class="composer-right">
           ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>
-            ${formatTokens(chat.usage.input)} ctx${chat.usage.cache_hit > 0
+            ${formatTokens(chat.usage.input)}${chat.context ? " / " + formatTokens(chat.context) : ""} ctx${chat.usage.cache_hit > 0
               ? html` · <span class="ctx-cache">${Math.round((chat.usage.cache_hit / chat.usage.input) * 100)}% cache</span>`
               : ""}
           </span>`}

@@ -7,6 +7,7 @@ local bot_assets = require("teia.web.bot_assets")
 local bots = require("teia.bots")
 local changes = require("teia.changes")
 local config = require("teia.config")
+local context = require("teia.context")
 local core = require("teia.core")
 local delegation = require("teia.delegation")
 local future = require("teia.future")
@@ -696,11 +697,17 @@ function M.view(id, rev)
       q_out[#q_out + 1] = { id = item.id, text = util.utf8(item.text), steering = false }
     end
   end
+  local window
+  if not c.engine then
+    local ok, provider = true, t and t.session and t.session.provider
+    if not provider then ok, provider = pcall(model, c.model) end
+    window = ok and context.cached(provider) or nil
+  end
   local tg = (t and t.session and t.session.tool_groups) or tools.parse_groups(c.tool_groups)
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = c.delegate_agent, delegate_model = c.delegate_model,
-    tool_groups = tg and core.json_array(tg) or nil, usage = u, rev = now,
+    tool_groups = tg and core.json_array(tg) or nil, usage = u, context = window, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
