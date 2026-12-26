@@ -661,7 +661,6 @@ function M.new(deps)
       end
 
       local off = t.turn:on_cancel(stop_proc)
-      if t.turn.cancelled then stop_proc() end
 
       local init_res, init_err = request("initialize", {
         clientInfo = { name = "teia", version = core.version },

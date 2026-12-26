@@ -484,7 +484,6 @@ function M.new(deps)
             end
           end
           local off = t.turn:on_cancel(stop_proc)
-          if t.turn.cancelled then stop_proc() end
           done:wait_done()
           off()
           while next(open) do withdraw((next(open))) end

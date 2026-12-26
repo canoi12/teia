@@ -3918,6 +3918,13 @@ test("tools_code: edit_file, write_file, run_command", function()
   if not ok then error(err, 0) end
 end)
 
+test("turn: on_cancel on a cancelled turn runs the hook at once", function()
+  local turn, ran = Turn.new(), 0
+  turn:cancel()
+  local off = turn:on_cancel(function() ran = ran + 1 end)
+  eq(ran, 1); off(); turn:cancel(); eq(ran, 1)
+end)
+
 test("util.write_file keeps the mode and leaves other files alone", function()
   local dir = tmp_root .. "/teia-test-replace-" .. util.random_hex()
   local out = dir .. "-outside"
