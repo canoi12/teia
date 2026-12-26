@@ -41,7 +41,7 @@ return {
 the prepaid balance and fail with HTTP 402 if it is empty.
 
 `litellm` is a self-hosted proxy whose address comes from `LITELLM_API_BASE` (default
-`http://pinguim.lab:4000`) and whose key is `LITELLM_API_KEY`.
+`http://localhost:4000`) and whose key is `LITELLM_API_KEY`.
 
 ## Agents
 
