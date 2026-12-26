@@ -20,7 +20,7 @@ another item and creates a new one. `enabled = false` hides the item.
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
-`ollama`, `lmstudio`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, and `cline` are built in; just set
+`ollama`, `lmstudio`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, `cline`, and `litellm` are built in; just set
 the key's environment variable (`teia providers` shows its name).
 
 ```lua
@@ -39,6 +39,9 @@ return {
 `cline` uses the Cline Pass subscription, with the key in `CLINEPASS_API_KEY`. Pick a model from
 `teia models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to
 the prepaid balance and fail with HTTP 402 if it is empty.
+
+`litellm` is a self-hosted proxy whose address comes from `LITELLM_API_BASE` (default
+`http://pinguim.lab:4000`) and whose key is `LITELLM_API_KEY`.
 
 ## Agents
 

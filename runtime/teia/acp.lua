@@ -575,6 +575,8 @@ function M.acquire(agent_name, cwd)
   return client, nil
 end
 
+-- Closes every client, pooled or retired. Runtime shutdown does not need it (teia_stop signals the
+-- children); it exists for the tests and for a caller that wants to end the ACP agents itself.
 function M.close_all()
   local list = {}
   for _, c in pairs(pool) do list[#list + 1] = c end

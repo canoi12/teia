@@ -1421,6 +1421,46 @@ test("usage: parse_usage for claude, codex, opencode, openrouter", function()
   eq(bad_r, nil); assert(bad_re:find("unrecognized"))
 end)
 
+test("providers: litellm defaults and base_url normalization", function()
+  local config = require("teia.config")
+  local found
+  for _, p in ipairs(config.providers()) do
+    if p.name == "litellm" then found = p; break end
+  end
+  assert(found, "litellm must be in built-in providers")
+  eq(found.key_env, "LITELLM_API_KEY")
+  eq(found.description, "LiteLLM")
+  assert(found.base_url:match("/v1$"), "expected /v1 suffix in " .. tostring(found.base_url))
+
+  local orig_getenv = os.getenv
+  local orig_loaded = package.loaded["teia.providers.litellm"]
+  local fake_base
+  os.getenv = function(k)
+    if k == "LITELLM_API_BASE" then return fake_base end
+    return orig_getenv(k)
+  end
+  local function load_litellm(val)
+    fake_base = val
+    package.loaded["teia.providers.litellm"] = nil
+    return require("teia.providers.litellm")
+  end
+  local ok, err = xpcall(function()
+    local def = load_litellm(nil)
+    eq(def.base_url, "http://pinguim.lab:4000/v1")
+    eq(def.api_key_env, "LITELLM_API_KEY")
+    eq(def.description, "LiteLLM")
+    eq(load_litellm("").base_url, "http://pinguim.lab:4000/v1")
+    eq(load_litellm("http://proxy.test:4000").base_url, "http://proxy.test:4000/v1")
+    eq(load_litellm("http://proxy.test:4000/").base_url, "http://proxy.test:4000/v1")
+    eq(load_litellm("http://proxy.test:4000/v1").base_url, "http://proxy.test:4000/v1")
+    eq(load_litellm("http://proxy.test:4000/v1/").base_url, "http://proxy.test:4000/v1")
+    eq(load_litellm("/").base_url, "/v1")
+  end, debug.traceback)
+  os.getenv = orig_getenv
+  package.loaded["teia.providers.litellm"] = orig_loaded
+  if not ok then error(err, 0) end
+end)
+
 test("usage: profile inheritance and local_stats", function()
   local worker = require("teia.worker")
   local usage = require("teia.usage")
