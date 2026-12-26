@@ -4001,6 +4001,48 @@ test("tools_code: run_command keeps the end of long output", function()
 end)
 end
 
+test("tools_code: calls on one file take turns", function()
+  local tools = require("teia.tools")
+  local future = require("teia.future")
+  require("teia.tools_code")
+  local dir = tmp_root .. "/teia-test-lock-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  local asked = {}
+  local ctx = { cwd = dir, turn = Turn.new(), approve = function()
+    local f = future.new()
+    asked[#asked + 1] = f
+    f:wait_done()
+    return f.value
+  end }
+  local function call(name, args)
+    return future.go(tools.call, name, core.json_encode(args), ctx)
+  end
+  local function result(f) f:wait_done(); return f.value[2], f.value[3] end
+  local function settle() teia.sleep(0.02) end -- tasks started from a task run when it yields
+  util.write_file(dir .. "/a", "one two\n")
+  util.write_file(dir .. "/b", "b\n")
+  local x = call("edit_file", { path = "a", old_text = "one", new_text = "1" })
+  local y = call("edit_file", { path = "./a", old_text = "two", new_text = "2" })
+  local z = call("write_file", { path = "b", content = "B\n" })
+  settle(); eq(#asked, 2) -- the other file does not wait
+  asked[1]:resolve(true); asked[2]:resolve(true)
+  settle(); eq(#asked, 3); asked[3]:resolve(true)
+  eq(select(2, result(x)), true); eq(select(2, result(y)), true); eq(select(2, result(z)), true)
+  eq(util.read_file(dir .. "/a", 100), "1 2\n")
+  -- a refusal releases the file
+  x = call("write_file", { path = "a", content = "no\n" })
+  y = call("write_file", { path = "a", content = "yes\n" })
+  settle(); asked[4]:resolve(false); settle(); asked[5]:resolve(true)
+  eq(select(2, result(x)), false); eq(select(2, result(y)), true)
+  -- whoever waited does not ask after the turn was cancelled
+  x = call("write_file", { path = "a", content = "x\n" })
+  y = call("write_file", { path = "a", content = "z\n" })
+  settle(); ctx.turn:cancel(); asked[6]:resolve(false)
+  local res, ok = result(y)
+  eq(ok, false); assert(res:find("cancelled", 1, true), res); eq(#asked, 6)
+  os.remove(dir .. "/a"); os.remove(dir .. "/b"); util.rmdir(dir)
+end)
+
 test("files_api: tree, read, write, scopes and confinement", function()
   local bots = require("teia.bots")
   local config = require("teia.config")

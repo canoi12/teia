@@ -3,6 +3,7 @@ local core = require("teia.core")
 local diff = require("teia.diff")
 local exec = require("teia.exec")
 local files = require("teia.files")
+local future = require("teia.future")
 local policy = require("teia.policy")
 local tools = require("teia.tools")
 local util = require("teia.util")
@@ -115,6 +116,25 @@ local function cap_text(s, limit)
   return cut and (c .. "\n... (truncated)") or c
 end
 
+-- Calls of one response run in parallel: without this, two changes to one file both start from the
+-- same content and the second is refused after the user approved it.
+local function with_file_lock(ctx, path, fn)
+  local locks = ctx.turn.locks or {}
+  ctx.turn.locks = locks
+  local key, mine = util.path_key(path), future.new()
+  local before = locks[key]
+  locks[key] = mine
+  if before then before:wait_done() end
+  local ok, res = pcall(function()
+    if ctx.turn.cancelled then error("cancelled", 0) end
+    return fn()
+  end)
+  if locks[key] == mine then locks[key] = nil end
+  mine:resolve(true)
+  if not ok then error(res, 0) end
+  return res
+end
+
 -- At most n bytes from the end, without splitting a character.
 local function suffix(s, n)
   if #s <= n then return s end
@@ -157,26 +177,28 @@ tools.register({
     local full = files.resolve(a.path, ctx, "Edit")
     if files.own(full, ctx) then error(OWN_MSG, 0) end
 
-    local st, err = core.stat(full)
-    if not st then error(err, 0) end
-    if st.type ~= "file" then error(a.path .. " is not a regular file", 0) end
-    if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
-    local old_content = util.read_file(full, MAX_FILE)
-    if not old_content then error("cannot read " .. a.path, 0) end
+    return with_file_lock(ctx, full, function()
+      local st, err = core.stat(full)
+      if not st then error(err, 0) end
+      if st.type ~= "file" then error(a.path .. " is not a regular file", 0) end
+      if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
+      local old_content = util.read_file(full, MAX_FILE)
+      if not old_content then error("cannot read " .. a.path, 0) end
 
-    local new_content, n = replace_literal(old_content, a.old_text, a.new_text, a.replace_all, a.path)
-    if #new_content > MAX_FILE then error(("edited file too large (%d bytes, max %d)"):format(#new_content, MAX_FILE), 0) end
+      local new_content, n = replace_literal(old_content, a.old_text, a.new_text, a.replace_all, a.path)
+      if #new_content > MAX_FILE then error(("edited file too large (%d bytes, max %d)"):format(#new_content, MAX_FILE), 0) end
 
-    local preview = diff.unified(old_content, new_content, a.path, { max_bytes = 3500 })
-    if decision == "ask" and not ctx.approve("Edit " .. full .. "?\n" .. preview, "edit") then
-      error("the user did not authorize the edit", 0)
-    end
-    if ctx.turn.cancelled then error("cancelled", 0) end
-    if util.read_file(full, MAX_FILE) ~= old_content then
-      error(a.path .. " changed while waiting for approval", 0)
-    end
-    util.write_file(full, new_content)
-    return ("edited %s (%d replacement%s)\n%s"):format(a.path, n, n == 1 and "" or "s", preview)
+      local preview = diff.unified(old_content, new_content, a.path, { max_bytes = 3500 })
+      if decision == "ask" and not ctx.approve("Edit " .. full .. "?\n" .. preview, "edit") then
+        error("the user did not authorize the edit", 0)
+      end
+      if ctx.turn.cancelled then error("cancelled", 0) end
+      if util.read_file(full, MAX_FILE) ~= old_content then
+        error(a.path .. " changed while waiting for approval", 0)
+      end
+      util.write_file(full, new_content)
+      return ("edited %s (%d replacement%s)\n%s"):format(a.path, n, n == 1 and "" or "s", preview)
+    end)
   end,
 })
 
@@ -195,37 +217,39 @@ tools.register({
     if #a.content > MAX_FILE then error(("content too large (%d bytes, max %d)"):format(#a.content, MAX_FILE), 0) end
     local full, missing = resolve_write_target(a.path, ctx)
 
-    local st = core.stat(full)
-    local exists, old_content, preview = st ~= nil, nil, nil
-    if exists then
-      if st.type ~= "file" then error(a.path .. " is not a regular file", 0) end
-      if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
-      old_content = util.read_file(full, MAX_FILE)
-      if not old_content then error("cannot read " .. a.path, 0) end
-      preview = diff.unified(old_content, a.content, a.path, { max_bytes = 3500 })
-      if preview == "" then preview = "(no changes)" end
-    else
-      preview = cap_text(a.content, 2000)
-    end
-
-    if decision == "ask" and not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, "edit") then
-      error("the user did not authorize the write", 0)
-    end
-    if ctx.turn.cancelled then error("cancelled", 0) end
-
-    if exists then
-      if util.read_file(full, MAX_FILE) ~= old_content then
-        error(a.path .. " changed while waiting for approval", 0)
+    return with_file_lock(ctx, full, function()
+      local st = core.stat(full)
+      local exists, old_content, preview = st ~= nil, nil, nil
+      if exists then
+        if st.type ~= "file" then error(a.path .. " is not a regular file", 0) end
+        if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
+        old_content = util.read_file(full, MAX_FILE)
+        if not old_content then error("cannot read " .. a.path, 0) end
+        preview = diff.unified(old_content, a.content, a.path, { max_bytes = 3500 })
+        if preview == "" then preview = "(no changes)" end
+      else
+        preview = cap_text(a.content, 2000)
       end
-    elseif core.stat(full) then
-      error(a.path .. " was created while waiting for approval", 0)
-    end
 
-    local parent, name = full:match("^(.*)[/\\]([^/\\]+)$")
-    if #missing > 0 and parent and parent ~= "" then assert(core.mkdir(parent)) end
-    if parent and util.is_link(parent, name) then error("cannot write through a symlink", 0) end
-    util.write_file(full, a.content)
-    return ("%s %s (%d bytes)"):format(exists and "overwrote" or "created", a.path, #a.content)
+      if decision == "ask" and not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, "edit") then
+        error("the user did not authorize the write", 0)
+      end
+      if ctx.turn.cancelled then error("cancelled", 0) end
+
+      if exists then
+        if util.read_file(full, MAX_FILE) ~= old_content then
+          error(a.path .. " changed while waiting for approval", 0)
+        end
+      elseif core.stat(full) then
+        error(a.path .. " was created while waiting for approval", 0)
+      end
+
+      local parent, name = full:match("^(.*)[/\\]([^/\\]+)$")
+      if #missing > 0 and parent and parent ~= "" then assert(core.mkdir(parent)) end
+      if parent and util.is_link(parent, name) then error("cannot write through a symlink", 0) end
+      util.write_file(full, a.content)
+      return ("%s %s (%d bytes)"):format(exists and "overwrote" or "created", a.path, #a.content)
+    end)
   end,
 })
 
