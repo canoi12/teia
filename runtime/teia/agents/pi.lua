@@ -50,87 +50,6 @@ local function question_text(inp)
   return cap_text(table.concat(out, "\n"))
 end
 
-local function strip_trailing_slash(p)
-  if p == "/" then return p end
-  if util.is_windows and p:match("^[A-Za-z]:[/\\]$") then return p end
-  return (p:gsub("[/\\]+$", ""))
-end
-
-local function split_parent_base(p)
-  local dir, base = p:match("^(.*)[/\\]([^/\\]+)$")
-  if not dir then return nil, p end
-  if dir == "" then dir = "/" end
-  return dir, base
-end
-
-local function is_secret_path(p)
-  local clean = strip_trailing_slash(p)
-  if files.secret(clean) then return true end
-  local norm_p = util.is_windows and clean:gsub("\\", "/"):lower() or clean
-  return (norm_p .. "/"):find("/.ssh/", 1, true) ~= nil
-    or (norm_p .. "/"):find("/.gnupg/", 1, true) ~= nil
-    or (norm_p .. "/"):find("/.aws/", 1, true) ~= nil
-end
-
-local function in_project(path, cwd)
-  if type(path) ~= "string" or path == "" or path:find("\0", 1, true) then return false end
-  if type(cwd) ~= "string" or cwd == "" or cwd:find("\0", 1, true) then return false end
-  if path:sub(1, 1) == "@" or path == "~" or path:sub(1, 2) == "~/" or path:sub(1, 2) == "~\\" then
-    return false
-  end
-  local root = core.realpath(cwd)
-  if not root then return false end
-
-  local is_abs = path:sub(1, 1) == "/" or (util.is_windows and path:match("^[A-Za-z]:[/\\]"))
-  local cand = strip_trailing_slash(is_abs and path or (root .. "/" .. path))
-
-  local real = core.realpath(cand)
-  if real then
-    return util.inside(real, root) and not is_secret_path(real) and not is_secret_path(cand)
-  end
-
-  local slash_path = cand:gsub("\\", "/")
-  local prefix, rest = "", slash_path
-  if util.is_windows and slash_path:match("^[A-Za-z]:/") then
-    prefix = slash_path:sub(1, 3)
-    rest = slash_path:sub(4)
-  elseif slash_path:sub(1, 1) == "/" then
-    prefix = "/"
-    rest = slash_path:sub(2)
-  end
-  local parts = {}
-  for seg in rest:gmatch("[^/]+") do
-    if seg == ".." then
-      if #parts == 0 then return false end
-      local cur = prefix .. table.concat(parts, "/")
-      local pdir, pbase = split_parent_base(cur)
-      if pdir and pbase and util.is_link(pdir, pbase) then return false end
-      local cur_real = core.realpath(cur)
-      if cur_real and not util.inside(cur_real, root) then return false end
-      parts[#parts] = nil
-    elseif seg ~= "." then
-      parts[#parts + 1] = seg
-    end
-  end
-  local norm_cand = strip_trailing_slash(prefix .. table.concat(parts, "/"))
-
-  local cur, tail = norm_cand, {}
-  while cur and cur ~= "" do
-    local pdir, pbase = split_parent_base(cur)
-    if pdir and pbase and util.is_link(pdir, pbase) then return false end
-    if core.stat(cur) then
-      local real_anc = core.realpath(cur)
-      if not real_anc or not util.inside(real_anc, root) then return false end
-      local full_real = #tail > 0 and (strip_trailing_slash(real_anc) .. "/" .. table.concat(tail, "/")) or real_anc
-      return not is_secret_path(full_real) and not is_secret_path(norm_cand)
-    end
-    if not pdir or cur == pdir then break end
-    table.insert(tail, 1, pbase)
-    cur = pdir
-  end
-  return false
-end
-
 local approvals = {}
 
 function approvals.read(line)
@@ -199,10 +118,10 @@ function approvals.auto_approve(q, mode, cwd)
     if (p == nil or p == "") and (name == "grep" or name == "find" or name == "ls") then
       p = cwd
     end
-    return in_project(p, cwd)
+    return files.in_project(p, cwd)
   end
   if EDIT_TOOLS[name] then
-    return (mode == "edits" or mode == "commands") and in_project(inp.path, cwd)
+    return (mode == "edits" or mode == "commands") and files.in_project(inp.path, cwd)
   end
   if CMD_TOOLS[name] then
     return mode == "commands"

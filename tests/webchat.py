@@ -569,6 +569,227 @@ while True:
         break
 """)
 
+put_bin("codex", "py", """#!/usr/bin/env python3
+import json, os, sys, time
+
+args = sys.argv[1:]
+base = os.path.dirname(__file__)
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+if args[:2] == ["app-server", "--stdio"]:
+    seq_file = os.path.join(base, "codex_seq")
+    n = int(open(seq_file).read().strip()) + 1 if os.path.exists(seq_file) else 1
+    with open(seq_file, "w") as f:
+        f.write(str(n))
+
+    rpc_log = []
+    thread_id = "codex-th-%d" % n
+    turn_id = "codex-turn-%d" % n
+    initialized = False
+    srv_seq = 0
+    pidfile = os.environ.get("PIDFILE", "")
+    go_flag = pidfile + ".codex_go" if pidfile else os.path.join(base, "codex_go")
+
+    def read_msg():
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        return json.loads(line)
+
+    while True:
+        msg = read_msg()
+        if msg is None:
+            break
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        rpc_log.append({"method": method, "params": params, "has_id": "id" in msg})
+        if method == "initialize":
+            emit({"id": msg["id"], "result": {"userAgent": "codex-fake/0.180.0"}})
+        elif method == "initialized":
+            initialized = True
+        elif method == "thread/start":
+            assert initialized, "thread/start before initialized"
+            emit({
+                "id": msg["id"],
+                "result": {
+                    "thread": {"id": thread_id},
+                    "model": params.get("model") or "gpt-5.3-codex",
+                    "approvalPolicy": params.get("approvalPolicy"),
+                    "approvalsReviewer": params.get("approvalsReviewer"),
+                    "sandbox": {"type": "workspaceWrite"},
+                },
+            })
+        elif method == "thread/resume":
+            assert initialized, "thread/resume before initialized"
+            thread_id = params["threadId"]
+            emit({
+                "id": msg["id"],
+                "result": {
+                    "thread": {"id": thread_id},
+                    "model": params.get("model") or "gpt-5.3-codex",
+                    "approvalPolicy": params.get("approvalPolicy"),
+                    "approvalsReviewer": params.get("approvalsReviewer"),
+                    "sandbox": {"type": "workspaceWrite"},
+                },
+            })
+        elif method == "turn/start":
+            with open(os.path.join(base, "codex_rpc.json"), "w") as f:
+                json.dump(rpc_log, f)
+            emit({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+            prompt = ((params.get("input") or [{}])[0]).get("text", "")
+            if prompt.startswith("ASKCODEX "):
+                spec = json.loads(prompt[9:])
+                results = []
+                interrupted = False
+                if spec.get("partial"):
+                    emit({"method": "item/agentMessage/delta", "params": {
+                        "threadId": thread_id, "turnId": turn_id, "itemId": "msg-p", "delta": spec["partial"],
+                    }})
+                for idx, a in enumerate(spec.get("asks", [])):
+                    srv_seq += 1
+                    req_id = "srv-%d" % srv_seq
+                    item_id = "it-%d" % srv_seq
+                    kind = a["kind"]
+                    if kind == "cmd":
+                        emit({"method": "item/started", "params": {
+                            "threadId": thread_id, "turnId": turn_id,
+                            "item": {"id": item_id, "type": "commandExecution", "command": a["command"], "cwd": a.get("cwd") or params.get("cwd"), "status": "inProgress", "commandActions": []},
+                        }})
+                        emit({"id": req_id, "method": "item/commandExecution/requestApproval", "params": {
+                            "itemId": item_id, "threadId": thread_id, "turnId": turn_id,
+                            "command": a["command"], "cwd": a.get("cwd") or params.get("cwd"),
+                            "reason": a.get("reason"), "kind": a.get("exec_kind") or "command",
+                            "networkApprovalContext": a.get("network"), "startedAtMs": 1,
+                        }})
+                    elif kind == "file":
+                        item_obj = {"id": item_id, "type": "fileChange", "changes": a.get("changes") or [], "status": "inProgress"}
+                        if not a.get("omit_started"):
+                            emit({"method": "item/started", "params": {"threadId": thread_id, "turnId": turn_id, "item": item_obj}})
+                        emit({"id": req_id, "method": "item/fileChange/requestApproval", "params": {
+                            "itemId": item_id, "threadId": thread_id, "turnId": turn_id,
+                            "reason": a.get("reason"), "grantRoot": a.get("grantRoot"), "startedAtMs": 1,
+                        }})
+                    elif kind == "perm":
+                        emit({"id": req_id, "method": "item/permissions/requestApproval", "params": {
+                            "itemId": item_id, "threadId": thread_id, "turnId": turn_id,
+                            "cwd": a.get("cwd") or params.get("cwd"), "permissions": a.get("permissions") or {},
+                            "reason": a.get("reason"), "startedAtMs": 1,
+                        }})
+                    elif kind == "user_input":
+                        emit({"id": req_id, "method": "item/tool/requestUserInput", "params": {
+                            "itemId": item_id, "threadId": thread_id, "turnId": turn_id, "questions": [],
+                        }})
+                    elif kind == "elicitation":
+                        emit({"id": req_id, "method": "mcpServer/elicitation/request", "params": {
+                            "serverName": "srv", "threadId": thread_id, "turnId": turn_id, "mode": "form", "message": "x", "requestedSchema": {},
+                        }})
+
+                    if spec.get("then") == "withdraw" and idx == 0:
+                        while not os.path.exists(go_flag):
+                            time.sleep(0.02)
+                        emit({"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": req_id}})
+                        continue
+
+                    while True:
+                        r = read_msg()
+                        if r is None:
+                            interrupted = True
+                            break
+                        if r.get("method") == "turn/interrupt":
+                            with open(os.path.join(base, "codex_interrupted"), "w") as f:
+                                f.write("1")
+                            interrupted = True
+                            break
+                        if r.get("id") == req_id:
+                            res = r.get("result") or {}
+                            results.append({"kind": kind, "result": res})
+                            if kind == "cmd":
+                                ok = res.get("decision") == "accept"
+                                if ok:
+                                    emit({"method": "item/commandExecution/outputDelta", "params": {
+                                        "threadId": thread_id, "turnId": turn_id, "itemId": item_id, "delta": "cmd-out\\n",
+                                    }})
+                                emit({"method": "item/completed", "params": {
+                                    "threadId": thread_id, "turnId": turn_id,
+                                    "item": {
+                                        "id": item_id, "type": "commandExecution", "command": a["command"],
+                                        "cwd": a.get("cwd") or params.get("cwd"),
+                                        "status": "completed" if ok else "declined",
+                                        "aggregatedOutput": "cmd-out\\n" if ok else None,
+                                        "exitCode": 0 if ok else 1, "commandActions": [],
+                                    },
+                                }})
+                            elif kind == "file":
+                                ok = res.get("decision") == "accept"
+                                emit({"method": "item/completed", "params": {
+                                    "threadId": thread_id, "turnId": turn_id,
+                                    "item": {"id": item_id, "type": "fileChange", "changes": a.get("changes") or [], "status": "completed" if ok else "declined"},
+                                }})
+                            break
+                    if interrupted:
+                        break
+                if interrupted:
+                    emit({"method": "turn/completed", "params": {
+                        "threadId": thread_id,
+                        "turn": {"id": turn_id, "status": "interrupted", "items": []},
+                    }})
+                else:
+                    out_text = json.dumps(results)
+                    emit({"method": "item/agentMessage/delta", "params": {
+                        "threadId": thread_id, "turnId": turn_id, "itemId": "msg-final", "delta": "codex-delta ",
+                    }})
+                    emit({"method": "item/completed", "params": {
+                        "threadId": thread_id, "turnId": turn_id,
+                        "item": {"id": "msg-final", "type": "agentMessage", "text": out_text},
+                    }})
+                    emit({"method": "thread/tokenUsage/updated", "params": {
+                        "threadId": thread_id, "turnId": turn_id,
+                        "tokenUsage": {
+                            "last": {"inputTokens": 300, "outputTokens": 45, "cachedInputTokens": 120, "reasoningOutputTokens": 0, "totalTokens": 345},
+                            "total": {"inputTokens": 300, "outputTokens": 45, "cachedInputTokens": 120, "reasoningOutputTokens": 0, "totalTokens": 345},
+                        },
+                    }})
+                    emit({"method": "turn/completed", "params": {
+                        "threadId": thread_id,
+                        "turn": {"id": turn_id, "status": "completed", "items": []},
+                    }})
+            else:
+                reply = "codex-app(%s,%s): %s" % (thread_id, params.get("approvalPolicy"), prompt)
+                emit({"method": "item/agentMessage/delta", "params": {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "msg-1", "delta": reply,
+                }})
+                emit({"method": "item/completed", "params": {
+                    "threadId": thread_id, "turnId": turn_id,
+                    "item": {"id": "msg-1", "type": "agentMessage", "text": reply},
+                }})
+                emit({"method": "thread/tokenUsage/updated", "params": {
+                    "threadId": thread_id, "turnId": turn_id,
+                    "tokenUsage": {
+                        "last": {"inputTokens": 210, "outputTokens": 22, "cachedInputTokens": 60, "reasoningOutputTokens": 0, "totalTokens": 232},
+                        "total": {"inputTokens": 210, "outputTokens": 22, "cachedInputTokens": 60, "reasoningOutputTokens": 0, "totalTokens": 232},
+                    },
+                }})
+                emit({"method": "turn/completed", "params": {
+                    "threadId": thread_id,
+                    "turn": {"id": turn_id, "status": "completed", "items": []},
+                }})
+            # Wait for teia to close stdin on turn completion.
+            sys.stdin.read()
+            break
+else:
+    with open(os.path.join(base, "codex_exec_args.json"), "w") as f:
+        json.dump(args, f)
+    prompt = sys.stdin.read()
+    sandbox = args[args.index("--sandbox") + 1] if "--sandbox" in args else "unknown"
+    model = args[args.index("--model") + 1] if "--model" in args else "gpt-5.3-codex"
+    emit({"type": "thread.started", "thread_id": "codex-exec-1", "model": model})
+    emit({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": "codex-exec(%s): %s" % (sandbox, prompt)}})
+    emit({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 3}})
+""")
+
 requests, stall = [], threading.Event()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -604,6 +825,7 @@ put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
 put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false }')
 put(conf + "/agents/claude-mute.lua", 'return { base = "claude", approvals = false }')
+put(conf + "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }')
 put(conf + "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }')
 put(conf + "/agents/claude-old.lua", '''return { base = "claude", command = function(o)
   return { argv = { "claude", "--permission-mode", o.mode == "read" and "dontAsk" or "acceptEdits" }, stdin = o.prompt }
@@ -1659,6 +1881,166 @@ try:
         am = pi_args()
         check(am[am.index("--mode") + 1] == "json" and "--tools" in am and am[am.index("--tools") + 1] == "read,grep,find,ls", am)
         check("--no-mcp" in am and "--exclude-tools" in am and no_tmp_ext(), am)
+
+    @test
+    def codex_direct_approvals():
+        def codex_rpc():
+            with open(P + "/bin/codex_rpc.json") as f:
+                return json.load(f)
+        def codex_exec_args():
+            with open(P + "/bin/codex_exec_args.json") as f:
+                return json.load(f)
+
+        # Ask mode: initialize -> initialized -> thread/start -> turn/start, Allow/Deny on cmd, file, perm, plus non-blocking userInput/elicitation.
+        id = send("ASKCODEX " + json.dumps({"asks": [
+            {"kind": "cmd", "command": "echo hi", "reason": "check output"},
+            {"kind": "file", "changes": [{"path": "a.txt", "kind": {"type": "update"}, "diff": "+hi"}]},
+            {"kind": "perm", "permissions": {"network": {"enabled": True}}, "reason": "fetch docs"},
+            {"kind": "user_input"},
+            {"kind": "elicitation"},
+        ]}), engine="codex", model="gpt-5.4")
+
+        a1 = until(id, lambda v: v.get("approval"), "codex cmd approval")["approval"]
+        check("Allow codex to run command?" in a1["question"] and "echo hi" in a1["question"] and "check output" in a1["question"], a1)
+        check(req("/api/chats/%d/approve" % id, {"approval": a1["id"], "allow": True})[0] == 200, "allow codex cmd")
+
+        a2 = until(id, lambda v: v.get("approval") and v["approval"]["id"] != a1["id"], "codex file approval")["approval"]
+        check("Allow codex to change files?" in a2["question"] and "a.txt" in a2["question"] and "+hi" in a2["question"], a2)
+        check(req("/api/chats/%d/approve" % id, {"approval": a2["id"], "allow": False})[0] == 200, "deny codex file")
+
+        a3 = until(id, lambda v: v.get("approval") and v["approval"]["id"] != a2["id"], "codex perm approval")["approval"]
+        check("Allow codex to use extra permissions?" in a3["question"] and "fetch docs" in a3["question"], a3)
+        check(req("/api/chats/%d/approve" % id, {"approval": a3["id"], "allow": True})[0] == 200, "allow codex perm")
+
+        v = finish(id)
+        sid = v.get("ext_session_id")
+        check(sid and sid.startswith("codex-th-") and v["model"] == "gpt-5.4" and not v.get("error"), v)
+        check(v["usage"] == {"input": 300, "output": 45, "cache_hit": 120}, v)
+        check(json.loads(v["items"][-1]["text"]) == [
+            {"kind": "cmd", "result": {"decision": "accept"}},
+            {"kind": "file", "result": {"decision": "decline"}},
+            {"kind": "perm", "result": {"permissions": {"network": {"enabled": True}}, "scope": "turn"}},
+            {"kind": "user_input", "result": {"answers": {}}},
+            {"kind": "elicitation", "result": {"action": "decline"}},
+        ], v["items"])
+        rpc1 = codex_rpc()
+        check([m["method"] for m in rpc1] == ["initialize", "initialized", "thread/start", "turn/start"], rpc1)
+        th1 = rpc1[2]["params"]
+        check(th1["approvalPolicy"] == "untrusted" and th1["approvalsReviewer"] == "user" and th1["sandbox"] == "workspace-write", th1)
+        ts1 = rpc1[3]["params"]
+        check(ts1["approvalPolicy"] == "untrusted" and ts1["approvalsReviewer"] == "user" and ts1["sandboxPolicy"] == {"type": "workspaceWrite"}, ts1)
+
+        # Turn 2 (thread/resume) in edits mode: auto-approves in-project fileChange, prompts for cmd, grantRoot, outside-project, and missing changes.
+        send("ASKCODEX " + json.dumps({"asks": [
+            {"kind": "file", "changes": [{"path": "new_dir/ok.txt", "kind": {"type": "add"}, "diff": "+ok"}]},
+            {"kind": "file", "changes": [{"path": "a.txt", "kind": {"type": "update"}, "diff": "+x"}], "grantRoot": "/"},
+            {"kind": "file", "changes": [{"path": "../escape.txt", "kind": {"type": "add"}, "diff": "+bad"}]},
+            {"kind": "file", "omit_started": True},
+            {"kind": "cmd", "command": "ls"},
+        ]}), id, approval_mode="edits")
+        e1 = until(id, lambda v: v.get("approval"), "codex edits grantRoot")["approval"]
+        check("grantRoot: /" in e1["question"], e1)
+        req("/api/chats/%d/approve" % id, {"approval": e1["id"], "allow": False})
+        e2 = until(id, lambda v: v.get("approval") and v["approval"]["id"] != e1["id"], "codex edits escape")["approval"]
+        check("../escape.txt" in e2["question"], e2)
+        req("/api/chats/%d/approve" % id, {"approval": e2["id"], "allow": False})
+        e3 = until(id, lambda v: v.get("approval") and v["approval"]["id"] != e2["id"], "codex edits missing changes")["approval"]
+        check("change files" in e3["question"], e3)
+        req("/api/chats/%d/approve" % id, {"approval": e3["id"], "allow": False})
+        e4 = until(id, lambda v: v.get("approval") and v["approval"]["id"] != e3["id"], "codex edits cmd")["approval"]
+        check("ls" in e4["question"], e4)
+        req("/api/chats/%d/approve" % id, {"approval": e4["id"], "allow": False})
+        ve = finish(id)
+        check(ve["ext_session_id"] == sid, ve)
+        check(json.loads(ve["items"][-1]["text"]) == [
+            {"kind": "file", "result": {"decision": "accept"}},
+            {"kind": "file", "result": {"decision": "decline"}},
+            {"kind": "file", "result": {"decision": "decline"}},
+            {"kind": "file", "result": {"decision": "decline"}},
+            {"kind": "cmd", "result": {"decision": "decline"}},
+        ], ve["items"])
+        rpc2 = codex_rpc()
+        check([m["method"] for m in rpc2] == ["initialize", "initialized", "thread/resume", "turn/start"], rpc2)
+        check(rpc2[2]["params"]["threadId"] == sid and rpc2[2]["params"]["approvalPolicy"] == "untrusted", rpc2[2])
+
+        # commands mode: on-request, auto-approves local cmd and in-project fileChange, prompts for network cmd and permissions.
+        send("ASKCODEX " + json.dumps({"asks": [
+            {"kind": "cmd", "command": "pwd"},
+            {"kind": "cmd", "command": "curl example.com", "network": {"host": "example.com", "protocol": "https"}},
+            {"kind": "perm", "permissions": {"network": {"enabled": True}}, "reason": "extra"},
+        ]}), id, approval_mode="commands")
+        c1 = until(id, lambda v: v.get("approval"), "codex commands network")["approval"]
+        check("https://example.com" in c1["question"], c1)
+        req("/api/chats/%d/approve" % id, {"approval": c1["id"], "allow": False})
+        c2 = until(id, lambda v: v.get("approval") and v["approval"]["id"] != c1["id"], "codex commands perm")["approval"]
+        check("extra permissions" in c2["question"], c2)
+        req("/api/chats/%d/approve" % id, {"approval": c2["id"], "allow": False})
+        vc = finish(id)
+        check(json.loads(vc["items"][-1]["text"]) == [
+            {"kind": "cmd", "result": {"decision": "accept"}},
+            {"kind": "cmd", "result": {"decision": "decline"}},
+            {"kind": "perm", "result": {"permissions": {}, "scope": "turn"}},
+        ], vc["items"])
+        rpc3 = codex_rpc()
+        check(rpc3[2]["params"]["approvalPolicy"] == "on-request" and rpc3[2]["params"]["sandbox"] == "workspace-write", rpc3[2])
+        check(rpc3[3]["params"]["sandboxPolicy"] == {"type": "workspaceWrite"}, rpc3[3])
+
+        # full mode: never + danger-full-access, auto-approves perm/cmd/file, still asks humanCommand.
+        send("ASKCODEX " + json.dumps({"asks": [
+            {"kind": "perm", "permissions": {"network": {"enabled": True}}},
+            {"kind": "cmd", "command": "rm -rf tmp"},
+            {"kind": "cmd", "command": "deploy prod", "exec_kind": "humanCommand"},
+        ]}), id, approval_mode="full")
+        f1 = until(id, lambda v: v.get("approval"), "codex full humanCommand")["approval"]
+        check("deploy prod" in f1["question"], f1)
+        req("/api/chats/%d/approve" % id, {"approval": f1["id"], "allow": True})
+        vf = finish(id)
+        check(json.loads(vf["items"][-1]["text"]) == [
+            {"kind": "perm", "result": {"permissions": {"network": {"enabled": True}}, "scope": "turn"}},
+            {"kind": "cmd", "result": {"decision": "accept"}},
+            {"kind": "cmd", "result": {"decision": "accept"}},
+        ], vf["items"])
+        rpc4 = codex_rpc()
+        check(rpc4[2]["params"]["approvalPolicy"] == "never" and rpc4[2]["params"]["sandbox"] == "danger-full-access", rpc4[2])
+        check(rpc4[3]["params"]["sandboxPolicy"] == {"type": "dangerFullAccess"}, rpc4[3])
+
+        # serverRequest/resolved withdrawal clears open approval and moves to the next ask.
+        go_flag = PIDFILE + ".codex_go"
+        if os.path.exists(go_flag): os.remove(go_flag)
+        id_w = send("ASKCODEX " + json.dumps({"then": "withdraw", "asks": [
+            {"kind": "cmd", "command": "first"},
+            {"kind": "cmd", "command": "second"},
+        ]}), engine="codex")
+        aw1 = until(id_w, lambda v: v.get("approval"), "codex withdraw 1")["approval"]
+        open(go_flag, "w").close()
+        aw2 = until(id_w, lambda v: v.get("approval") and v["approval"]["id"] != aw1["id"], "codex withdraw 2")["approval"]
+        check("second" in aw2["question"], aw2)
+        check(req("/api/chats/%d/approve" % id_w, {"approval": aw1["id"], "allow": True})[0] == 409, "withdrawn request cleared")
+        req("/api/chats/%d/approve" % id_w, {"approval": aw2["id"], "allow": True})
+        vw = finish(id_w)
+        os.remove(go_flag)
+        check(json.loads(vw["items"][-1]["text"]) == [{"kind": "cmd", "result": {"decision": "accept"}}], vw["items"])
+
+        # Cancel with open approval: sends turn/interrupt, clears approval, saves partial text + [interrupted by the user].
+        int_flag = P + "/bin/codex_interrupted"
+        if os.path.exists(int_flag): os.remove(int_flag)
+        id_x = send("ASKCODEX " + json.dumps({"partial": "partial codex ", "asks": [
+            {"kind": "cmd", "command": "sleep 10"},
+        ]}), engine="codex")
+        ax = until(id_x, lambda v: v.get("approval") and v.get("live") == "partial codex ", "codex live and open approval")["approval"]
+        check(req("/api/chats/%d/cancel" % id_x, {})[0] == 200, "cancel codex")
+        vx = finish(id_x)
+        check(vx["error"] == "interrupted" and "approval" not in vx, vx)
+        check("partial codex [interrupted by the user]" in vx["items"][-1]["text"], vx["items"])
+        check(req("/api/chats/%d/approve" % id_x, {"approval": ax["id"], "allow": True})[0] == 409, "cleared approval")
+        check(os.path.exists(int_flag), "turn/interrupt sent to codex")
+
+        # codex-mute (approvals = false) falls back to codex exec --json read-only in ask mode.
+        id_m = send("hello mute codex", engine="codex-mute", approval_mode="ask")
+        vm = finish(id_m)
+        check("codex-exec(read-only):" in vm["items"][-1]["text"] and "hello mute codex" in vm["items"][-1]["text"], vm["items"])
+        ea = codex_exec_args()
+        check("exec" in ea and "--json" in ea and ea[ea.index("--sandbox") + 1] == "read-only", ea)
 
     @test
     def claude_and_opencode_subagent_viewer():

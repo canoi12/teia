@@ -21,6 +21,7 @@ local util = require("teia.util")
 local webchat_acp = require("teia.web.webchat_acp")
 local webchat_assets = require("teia.web.webchat_assets")
 local webchat_cli = require("teia.web.webchat_cli")
+local webchat_codex = require("teia.web.webchat_codex")
 local webchat_plans = require("teia.web.webchat_plans")
 local webchat_sketches = require("teia.web.webchat_sketches")
 local webchat_subagents = require("teia.web.webchat_subagents")
@@ -855,6 +856,16 @@ local cli_chat = webchat_cli.new({
   MAX_RESULT = MAX_RESULT,
 })
 
+local codex_chat = webchat_codex.new({
+  turns = turns,
+  make_ui = make_ui,
+  ensure_run = ensure_run,
+  refuse = refuse,
+  finish_direct_turn = finish_direct_turn,
+  MAX_ARGS = MAX_ARGS,
+  MAX_RESULT = MAX_RESULT,
+})
+
 local function parse_send(text, ref, opts)
   opts = opts or {}
   local req_mode = opts.mode ~= core.null and opts.mode or nil
@@ -1054,6 +1065,9 @@ function M.send(id, place, text, ref, opts)
   if target.engine then
     if acp.supported(target.engine) then
       return acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode)
+    elseif webchat_codex.supported(target.engine) then
+      return codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
         target.joins, text, req.ref, target.project_cwd, req.approval_mode)
     elseif webchat_cli.supported(target.engine) then
       return cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,

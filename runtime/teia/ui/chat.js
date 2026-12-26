@@ -198,7 +198,7 @@ const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fi
   <path d="M8 1.75L13 3.75V7.5C13 10.85 10.85 13.45 8 14.35C5.15 13.45 3 10.85 3 7.5V3.75L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
 </svg>`;
 
-// Some CLI agents (such as codex) cannot ask mid-turn: the server runs them read-only instead.
+// Custom CLI agents with approvals = false cannot ask mid-turn: the server runs them read-only instead.
 const NO_ASK_DESCS = { "": "Use global setting (Ask means read-only)", ask: "Read-only: this agent cannot ask mid-turn" };
 
 function PermissionSelect({ value, noAsk, onSelect }) {

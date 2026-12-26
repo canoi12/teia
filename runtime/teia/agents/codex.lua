@@ -119,6 +119,7 @@ return {
   models = models,
   parse_usage = parse_usage,
   usage = usage,
+  approvals = { protocol = "app-server" },
   command = function(o)
     if o.max_cost_usd then error("codex has no cost limit (max_cost_usd)", 0) end
     local argv = { "codex", "exec", "--json", "--skip-git-repo-check",

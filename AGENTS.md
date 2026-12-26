@@ -60,7 +60,7 @@ the real CLI and say so in your report.
 | `src/serve.c` | Loopback-only request/response server |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`; the systemd unit |
-| `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
+| `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/layout.js`, `graph.js`, `physics.js`, `overlay.js` | Pure canvas layout, organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |

@@ -666,6 +666,65 @@ test("models.overview: pi asks = true and override approvals = false", function(
   if not ok then error(err, 0) end
 end)
 
+test("webchat_codex.policy: approval mode mapping and fallback", function()
+  local webchat_codex = require("teia.web.webchat_codex")
+  local p_ask = webchat_codex.policy("ask")
+  eq(p_ask.approvalPolicy, "untrusted"); eq(p_ask.sandbox, "workspace-write"); eq(p_ask.sandboxPolicy.type, "workspaceWrite")
+  local p_edits = webchat_codex.policy("edits")
+  eq(p_edits.approvalPolicy, "untrusted"); eq(p_edits.sandbox, "workspace-write"); eq(p_edits.sandboxPolicy.type, "workspaceWrite")
+  local p_cmd = webchat_codex.policy("commands")
+  eq(p_cmd.approvalPolicy, "on-request"); eq(p_cmd.sandbox, "workspace-write"); eq(p_cmd.sandboxPolicy.type, "workspaceWrite")
+  local p_full = webchat_codex.policy("full")
+  eq(p_full.approvalPolicy, "never"); eq(p_full.sandbox, "danger-full-access"); eq(p_full.sandboxPolicy.type, "dangerFullAccess")
+  for _, bad in ipairs({ nil, "", "bogus", 123 }) do
+    local p_fb = webchat_codex.policy(bad)
+    eq(p_fb.approvalPolicy, "untrusted"); eq(p_fb.sandbox, "workspace-write"); eq(p_fb.sandboxPolicy.type, "workspaceWrite")
+  end
+  -- Each call returns a fresh table so mutations do not leak.
+  p_ask.sandboxPolicy.type = "mutated"
+  eq(webchat_codex.policy("ask").sandboxPolicy.type, "workspaceWrite")
+end)
+
+test("webchat_codex.supported and models.overview: codex asks = true and override approvals = false", function()
+  local config = require("teia.config")
+  local models = require("teia.models")
+  local webchat_codex = require("teia.web.webchat_codex")
+  local worker = require("teia.worker")
+  local orig_dir = config.dir
+  local orig_which = util.which
+  local saved_profiles = {}
+  for _, name in ipairs(worker.names()) do saved_profiles[name] = worker.profile(name) end
+  local tmp = tmp_root .. "/teia-codex-ov-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/agents"))
+  util.write_file(tmp .. "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }\n')
+  config.dir = function() return tmp end
+  util.which = function(bin) return bin == "codex" and "/usr/bin/codex" or orig_which(bin) end
+
+  local ok, err = pcall(function()
+    worker.reload(config.reload_agents())
+    eq(webchat_codex.supported("codex"), true)
+    eq(webchat_codex.supported("codex-mute"), false)
+    eq(webchat_codex.supported("claude"), false)
+    eq(webchat_codex.supported("no-such-agent"), false)
+    local ov = models.overview()
+    local by_name = {}
+    for _, a in ipairs(ov.agents) do by_name[a.name] = a end
+    assert(by_name.codex, "codex present in overview")
+    eq(by_name.codex.asks, true)
+    assert(by_name["codex-mute"], "codex-mute present in overview")
+    eq(by_name["codex-mute"].asks, false)
+  end)
+
+  util.which = orig_which
+  config.dir = orig_dir
+  config.reload_agents()
+  worker.reload(saved_profiles)
+  os.remove(tmp .. "/agents/codex-mute.lua")
+  util.rmdir(tmp .. "/agents")
+  util.rmdir(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("command and parser: agy", function()
   local agy = require("teia.agents.agy")
   local function has_pair(argv, flag, val)

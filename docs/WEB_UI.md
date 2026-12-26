@@ -123,14 +123,19 @@ the canvas.
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. New project or bot chats can also run directly against an ACP-capable
-  agent (`agy`, `opencode`, `hermes`) or direct CLI JSONL agent (`claude`, `codex`, `pi`) via its
-  own model and persistent session with live tool calls. ACP agents, `claude`, and `pi` show their
-  permission questions on the page. For `claude`, **Auto-edit** accepts edits in the project,
-  **Auto-cmd** also commands, and **Full** everything; the user's own Claude permission rules still
-  apply first. For `pi`, **Ask** auto-approves safe reads inside the project and asks for
+  agent (`agy`, `opencode`, `hermes`) or direct CLI agent (`claude`, `codex`, `pi`) via its
+  own model and persistent session with live tool calls. ACP agents, `claude`, `codex`, and `pi`
+  show their permission questions on the page. For `claude`, **Auto-edit** accepts edits in the
+  project, **Auto-cmd** also commands, and **Full** everything; the user's own Claude permission
+  rules still apply first. For `pi`, **Ask** auto-approves safe reads inside the project and asks for
   everything else, **Auto-edit** also auto-approves in-project edits, **Auto-cmd** also
-  auto-approves shell commands, and **Full** auto-approves everything. `codex` cannot ask mid-turn:
-  with **Ask** it runs read-only, and the other levels run it with the CLI's edit permissions. Multiple
+  auto-approves shell commands, and **Full** auto-approves everything. For `codex` (via
+  `codex app-server --stdio`), **Ask** uses `untrusted` approvals in a `workspace-write` sandbox,
+  **Auto-edit** auto-approves in-project file changes without `grantRoot` and asks for commands,
+  **Auto-cmd** uses `on-request` and auto-approves in-project edits and local commands (asking for
+  network/permission requests), and **Full** uses `never` in `danger-full-access` (still asking for
+  explicit human checkpoints); custom profiles with `approvals = false` fall back to
+  `codex exec --json` (read-only in **Ask**). Multiple
   conversations can run concurrently; a top-bar button jumps to those waiting for an answer. Do not
   use the same conversation in the browser and terminal simultaneously. ACP agents that do not
   implement `session/set_model` are switched through `session/set_config_option` with
