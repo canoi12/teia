@@ -1481,6 +1481,8 @@ while True:
                 if n is None or n.get("method") == "session/cancel":
                     break
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
 ]]
 
   local argv = { "python3", "-u", "-c", server_py }
@@ -1696,6 +1698,8 @@ while True:
                 if n is None or n.get("method") == "session/cancel":
                     break
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
 ]]
 
   local argv = { "python3", "-u", "-c", worker_py }
@@ -1840,6 +1844,8 @@ for line in sys.stdin:
             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "model=" + model}}
         }})
         send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
 ]]
 
   -- 1. Pure helper.
@@ -1898,6 +1904,147 @@ for line in sys.stdin:
   assert(r_bad.error and r_bad.error:find("session/set_config_option", 1, true), tostring(r_bad.error))
 
   acp.close_all()
+end)
+
+test("acp: cancel grace ends a prompt the agent ignores", function()
+  local acp = require("teia.acp")
+  local worker = require("teia.worker")
+
+  -- "hang" never answers, not even after session/cancel; "polite" answers the cancel; any other
+  -- prompt answers at once. Every prompt is first answered with a chunk naming the process.
+  local server_py = [[
+import json, os, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+polite = None
+sessions = 0
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        sessions += 1
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "g-%d-%d" % (os.getpid(), sessions)}})
+    elif method == "session/prompt":
+        text = params.get("prompt", [{}])[0].get("text", "")
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": params.get("sessionId"),
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": str(os.getpid())}}}})
+        if text == "polite":
+            polite = mid
+        elif text != "hang":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/cancel":
+        if polite is not None:
+            send({"jsonrpc": "2.0", "id": polite, "result": {"stopReason": "cancelled"}})
+            polite = None
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
+]]
+  worker.configure("grace-acp", {
+    bin = "python3",
+    acp = { "python3", "-u", "-c", server_py },
+    command = function() return { argv = { "true" } } end,
+  })
+  local function acquire() return assert(acp.acquire("grace-acp", core.cwd())) end
+
+  -- Prompts in a task and returns once the agent has the prompt (its first chunk).
+  local function start(client, sid, text, opts)
+    local p = {}
+    local started = require("teia.future").new()
+    opts.on_text = function(s) p.pid = s; started:resolve(true) end
+    p.task = teia.go(function()
+      local res, err = client:prompt(sid, text, opts)
+      p.done = true
+      return res, err
+    end)
+    assert(started:wait_done(10), "the fake agent did not get the prompt")
+    return p
+  end
+
+  -- 1. Cancel ignored: the prompt ends locally and the client is dropped with its process.
+  local c1 = acquire()
+  local sid = assert(c1:new_session(core.cwd()))
+  local turn = Turn.new()
+  local p1 = start(c1, sid, "hang", { turn = turn, cancel_grace = 0.2 })
+  local t0 = core.hrtime()
+  turn:cancel()
+  local r1, e1 = p1.task:wait()
+  eq(r1, nil); eq(e1, "cancelled")
+  local waited = core.hrtime() - t0
+  assert(waited >= 150 and waited < 3000, "waited " .. waited .. " ms")
+  eq(next(c1.handlers), nil); eq(next(c1.pending), nil); eq(next(turn.hooks), nil)
+  eq(c1.dead, true)
+
+  -- 2. The same session on a re-acquired client is answered by a fresh process.
+  local c2 = acquire()
+  assert(c2 ~= c1, "the abandoned client must not be reused")
+  local p2 = start(c2, sid, "again", {})
+  local r2, e2 = p2.task:wait()
+  assert(r2, e2)
+  eq(r2.stop_reason, "end_turn")
+  assert(p2.pid ~= p1.pid, "same process")
+
+  -- 3. An answer within the grace is returned as usual and the client stays pooled.
+  turn = Turn.new()
+  local p3 = start(c2, sid, "polite", { turn = turn, cancel_grace = 0.2 })
+  turn:cancel()
+  local r3, e3 = p3.task:wait()
+  assert(r3, e3)
+  eq(r3.stop_reason, "cancelled")
+  eq(next(c2.handlers), nil); eq(next(turn.hooks), nil)
+  teia.sleep(0.4) -- past the grace
+  eq(c2.dead, false)
+  assert(acquire() == c2, "an answered cancel must not drop the client")
+
+  -- 4. abort() with another reason; a client with a busy session outlives the forced end of one.
+  eq(c2:abort(sid, "idle_timeout"), false)
+  local other = assert(c2:new_session(core.cwd()))
+  local pa = start(c2, sid, "hang", { cancel_grace = 0.2 })
+  local pb = start(c2, other, "hang", { cancel_grace = 0.2 })
+  eq(c2:abort(sid, "idle_timeout"), true)
+  local ra, ea = pa.task:wait()
+  eq(ra, nil); eq(ea, "idle_timeout")
+  eq(c2.dead, false); eq(pb.done, nil)
+  local c3 = acquire()
+  assert(c3 ~= c2, "a client with an abandoned prompt must not be reused")
+  eq(c2:abort(other, "idle_timeout"), true)
+  local rb, eb = pb.task:wait()
+  eq(rb, nil); eq(eb, "idle_timeout")
+  eq(c2.dead, true); eq(c3.dead, false)
+
+  -- 5. cancel_grace = false keeps waiting for the agent.
+  local sid3 = assert(c3:new_session(core.cwd()))
+  turn = Turn.new()
+  local p5 = start(c3, sid3, "hang", { turn = turn, cancel_grace = false })
+  turn:cancel()
+  teia.sleep(0.4)
+  eq(p5.done, nil)
+  acp.close_all()
+  local r5, e5 = p5.task:wait()
+  eq(r5, nil)
+  assert(e5:find("ACP process exited", 1, true), e5)
+
+  -- 6. close_all also stops a client that already left the pool.
+  local c4 = acquire()
+  local sa, sb = assert(c4:new_session(core.cwd())), assert(c4:new_session(core.cwd()))
+  local p6 = start(c4, sa, "hang", { cancel_grace = 0.05 })
+  local p7 = start(c4, sb, "hang", {})
+  c4:abort(sa, "cancelled")
+  p6.task:wait()
+  eq(c4.dead, false)
+  acp.close_all()
+  eq(c4.dead, true)
+  p7.task:wait()
 end)
 
 test("bots: ensure_default_skills and acp_context", function()

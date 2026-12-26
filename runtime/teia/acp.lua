@@ -7,6 +7,8 @@ local worker = require("teia.worker")
 local DEFAULT_TIMEOUT_MS = 30000
 local STDERR_TAIL = 4096
 local IDLE_MS = 600000
+local CANCEL_GRACE = 5 -- seconds
+local GRACE_STEP_MS = 100
 
 local M = {}
 local Client = {}
@@ -14,11 +16,21 @@ Client.__index = Client
 
 local pool = {}
 local inflight = {}
+local retired = {} -- out of the pool, process maybe still running
 
 local function pool_remove(client)
   if client.pool_key and pool[client.pool_key] == client then
     pool[client.pool_key] = nil
   end
+end
+
+-- A client that left a prompt unanswered is never handed out again, so that late output cannot
+-- reach a later turn. It is closed at once unless other sessions are still using it.
+local function retire(client)
+  pool_remove(client)
+  client.retired = true
+  retired[client] = true
+  if next(client.handlers) == nil and next(client.pending) == nil then client:close() end
 end
 
 local function write_msg(client, tbl)
@@ -159,7 +171,8 @@ local function schedule_evict(client)
   local elapsed = core.hrtime() - client.last_used
   local delay = math.max(1, IDLE_MS - elapsed)
   core.timer(delay, function()
-    if client.dead or client.evict_seq ~= seq or pool[client.pool_key] ~= client then return end
+    if client.dead or client.evict_seq ~= seq then return end
+    if pool[client.pool_key] ~= client and not client.retired then return end
     if core.hrtime() - client.last_used < IDLE_MS - 10 then
       return schedule_evict(client)
     end
@@ -204,6 +217,7 @@ function M.connect(argv, opts)
       flush_out()
       client.dead = true
       pool_remove(client)
+      retired[client] = nil
       local parts = { "code " .. tostring(code) }
       if signal and signal ~= 0 then parts[#parts + 1] = "signal " .. tostring(signal) end
       if reason then parts[#parts + 1] = tostring(reason) end
@@ -240,6 +254,7 @@ function Client:request(method, params, opts)
     self.pending[id] = nil
     return nil, werr
   end
+  if opts.on_sent then opts.on_sent(id) end
 
   local timeout_ms = opts.timeout_ms
   if timeout_ms == nil then timeout_ms = self.timeout_ms end
@@ -252,6 +267,7 @@ function Client:request(method, params, opts)
   self.last_used = core.hrtime()
   schedule_evict(self)
   local v = f.value
+  if v.forced then return nil, v.forced end
   if v.error ~= nil and v.error ~= core.null then
     local msg = type(v.error) == "table" and (v.error.message or core.json_encode(v.error)) or tostring(v.error)
     return nil, msg
@@ -337,14 +353,28 @@ function Client:set_mode(session_id, mode_id)
   })
 end
 
+-- Ends the pending prompt of a session for the caller's own reason (opts.turn already covers
+-- "cancelled"). The agent is told to cancel; if it has not answered within the prompt's
+-- cancel_grace, the prompt returns nil, reason. An answer in time is returned as usual, so the
+-- caller has to remember that it asked. false if the session has no pending prompt.
+function Client:abort(session_id, reason)
+  local h = self.handlers[session_id]
+  if not h then return false end
+  h.abort(reason)
+  return true
+end
+
 function Client:prompt(session_id, text, opts)
   opts = opts or {}
   if opts.turn and opts.turn.cancelled then return nil, "cancelled" end
   if self.dead then return nil, "ACP client is closed" end
   if self.handlers[session_id] then return nil, "session already has an active prompt" end
 
+  local grace = opts.cancel_grace
+  if grace == nil then grace = CANCEL_GRACE end
+
   local chunks = {}
-  self.handlers[session_id] = {
+  local handler = {
     on_permission = opts.on_permission,
     on_update = function(params)
       local u = type(params.update) == "table" and params.update or nil
@@ -374,19 +404,43 @@ function Client:prompt(session_id, text, opts)
       end
     end,
   }
+  self.handlers[session_id] = handler
+
+  local id, ending, finished
+  handler.abort = function(reason)
+    if ending or finished then return end
+    ending = true
+    self:notify("session/cancel", { sessionId = session_id })
+    if not grace then return end
+    local deadline = core.hrtime() + grace * 1000
+    -- core.timer has no handle: short steps keep an answered prompt from leaving a long timer.
+    local function arm()
+      if core.stopping() then return end
+      core.timer(math.max(1, math.min(deadline - core.hrtime(), GRACE_STEP_MS)), function()
+        if finished then return end
+        if core.hrtime() < deadline then return arm() end
+        local f = self.pending[id]
+        if not f then return end
+        self.pending[id] = nil
+        self.handlers[session_id] = nil
+        retire(self)
+        f:resolve({ forced = reason })
+      end)
+    end
+    arm()
+  end
 
   local off
   if opts.turn then
-    off = opts.turn:on_cancel(function()
-      self:notify("session/cancel", { sessionId = session_id })
-    end)
+    off = opts.turn:on_cancel(function() handler.abort("cancelled") end)
   end
 
   local res, err = self:request("session/prompt", {
     sessionId = session_id,
     prompt = core.json_array({ { type = "text", text = text } }),
-  }, { timeout_ms = false })
+  }, { timeout_ms = false, on_sent = function(n) id = n end })
 
+  finished = true
   if off then off() end
   self.handlers[session_id] = nil
   self.last_used = core.hrtime()
@@ -404,6 +458,7 @@ end
 function Client:close()
   self.dead = true
   pool_remove(self)
+  retired[self] = nil
   if self.proc then self.proc:kill() end
 end
 
@@ -472,6 +527,7 @@ end
 function M.close_all()
   local list = {}
   for _, c in pairs(pool) do list[#list + 1] = c end
+  for c in pairs(retired) do list[#list + 1] = c end
   pool = {}
   for _, c in ipairs(list) do c:close() end
 end
