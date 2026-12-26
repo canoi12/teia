@@ -207,16 +207,19 @@ return function(deps)
       local res, perr = client:prompt(sid, prompt_text, {
         turn = t.turn,
         cancel_grace = defaults.cancel_grace,
+        on_any_update = watch.heard,
+        -- What the session runs now, so that the next turn puts the user's model back.
+        -- chats.model is the user's choice and stays.
+        on_config = function(config)
+          client.session_models[sid] = config.model
+        end,
         on_text = function(s)
-          watch.heard()
           t.text[#t.text + 1] = util.printable(s)
         end,
         on_thought = function(s)
-          watch.heard()
           t.thought[#t.thought + 1] = util.printable(s)
         end,
         on_tool = function(ev)
-          watch.heard()
           local now = core.now()
           local tl = ev.id and t.live_tools_by_id[ev.id]
           if not tl then

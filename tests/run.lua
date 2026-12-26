@@ -2230,6 +2230,152 @@ for line in sys.stdin:
   p7.task:wait()
 end)
 
+do
+  -- The prompt names what the agent sends before it answers. argv[1] is a file that holds the
+  -- answer of "switch" back until the test has looked at the running task.
+  local server_py = [[
+import json, os, sys, time
+
+gate = sys.argv[1]
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def update(sid, u):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+
+def say(sid, text):
+    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+def config(sid, options):
+    update(sid, {"sessionUpdate": "config_option_update", "configOptions": options})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    sid = params.get("sessionId")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "u-1", "models": {"currentModelId": "server-default"}}})
+    elif method == "session/set_model":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/prompt":
+        text = params.get("prompt", [{}])[0].get("text", "")
+        if text == "switch":
+            config(sid, [{"id": "mode", "currentValue": "build"}, {"id": "model", "currentValue": "switched-m"}])
+            for _ in range(1000):
+                if os.path.exists(gate):
+                    break
+                time.sleep(0.01)
+            say(sid, "done")
+        elif text == "busy":
+            for _ in range(7):
+                time.sleep(0.25)
+                update(sid, {"sessionUpdate": "something_new"})
+        elif text == "unknown":
+            update(sid, {"sessionUpdate": "something_new"})
+            update(sid, {})
+            update(sid, "not a table")
+            say(sid, "fine")
+        elif text == "malformed":
+            update(sid, {"sessionUpdate": "config_option_update"})
+            config(sid, None)
+            config(sid, "model")
+            config(sid, ["model", 7])
+            config(sid, [{"id": "model"}])
+            config(sid, [{"id": "model", "currentValue": ""}])
+            config(sid, [{"id": "model", "currentValue": 7}])
+            say(sid, "fine")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
+]]
+  local acp = require("teia.acp")
+  local worker = require("teia.worker")
+  local gate = os.tmpname()
+  os.remove(gate)
+  local argv = { "python3", "-u", "-c", server_py, gate }
+  worker.configure("updates-acp", {
+    bin = "python3",
+    acp = argv,
+    command = function() error("CLI command should not be called when acp = true") end,
+  })
+  local function spawn(prompt, o)
+    o = o or {}
+    o.prompt, o.acp = prompt, true
+    return worker.spawn("updates-acp", o)
+  end
+  local function task_model(w) return store.query("SELECT model FROM tasks WHERE id = ?", w.id)[1].model end
+
+  test("acp: a model changed mid-prompt is recorded", function()
+    for _, requested in ipairs({ false, "asked-m" }) do
+      local w = spawn("switch", { model = requested or nil })
+      local deadline = core.hrtime() + 10000
+      while task_model(w) ~= "switched-m" and not w.result and core.hrtime() < deadline do teia.sleep(0.01) end
+      eq(w.result, nil) -- the task shows it while the agent still works
+      eq(task_model(w), "switched-m")
+      assert(io.open(gate, "w")):close()
+      local r = w:wait()
+      os.remove(gate)
+      eq(r.error, nil)
+      eq(r.text, "done")
+      eq(r.model, "switched-m")
+      eq(task_model(w), "switched-m")
+    end
+    acp.close_all()
+  end)
+
+  test("acp: an unknown update counts as a sign of life", function()
+    -- 1.75 s in all, never more than 0.25 s without an update.
+    local r = spawn("busy", { idle_timeout = 1 }):wait()
+    eq(r.error, nil)
+    eq(r.status, "succeeded")
+    acp.close_all()
+  end)
+
+  test("acp: an unknown update does not break a turn", function()
+    local r = spawn("unknown"):wait()
+    eq(r.error, nil)
+    eq(r.status, "succeeded")
+    eq(r.text, "fine")
+    acp.close_all()
+  end)
+
+  test("acp: a malformed config update is ignored", function()
+    local w = spawn("malformed")
+    local r = w:wait()
+    eq(r.error, nil)
+    eq(r.status, "succeeded")
+    eq(r.text, "fine")
+    eq(r.model, "server-default")
+    eq(task_model(w), "server-default")
+    acp.close_all()
+  end)
+
+  test("acp: a failing update hook does not break a turn", function()
+    local client = assert(acp.connect(argv, { cwd = core.cwd() }))
+    assert(client:initialize())
+    local sid = assert(client:new_session(core.cwd()))
+    local seen, models = 0, 0
+    local res = assert(client:prompt(sid, "unknown", {
+      on_any_update = function() seen = seen + 1; error("broken hook") end,
+    }))
+    eq(res.text, "fine")
+    eq(seen, 4) -- every update, whatever its shape
+    res = assert(client:prompt(sid, "malformed", { on_config = function() models = models + 1 end }))
+    eq(res.text, "fine")
+    eq(models, 0)
+    client:close()
+  end)
+end
+
 test("bots: ensure_default_skills and acp_context", function()
   local bots = require("teia.bots")
   local config = require("teia.config")

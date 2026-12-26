@@ -24,7 +24,7 @@ def put_bin(name, kind, body):
     else:
         put(P + "/bin/" + name, body, 0o755)
 put(P + "/a.txt", "file content\n")
-put(P + "/bin/acp.py", """import json, os, queue, sys, threading, urllib.request
+put(P + "/bin/acp.py", """import json, os, queue, sys, threading, time, urllib.request
 
 out_lock = threading.Lock()
 req_q = queue.Queue()
@@ -128,6 +128,16 @@ while True:
                 "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial "}},
             }})
             continue
+        if "SWITCH" in text:
+            # The agent changes model on its own and then only says so, for longer than "watch" allows.
+            sessions.setdefault(sid, {})["model"] = "agent/switched"
+            for _ in range(5):
+                time.sleep(0.25)
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "config_option_update",
+                               "configOptions": [{"id": "model", "currentValue": "agent/switched"}]},
+                }})
         if "LATE" in text:
             cancel_ev.wait(10)
         if "SLOW" in text:
@@ -1621,6 +1631,17 @@ try:
         v = finish(send("HANG", engine="watch-noquiet"))
         check_idle_end(v, "0.5")
         check(not silent_log(v), v["log"])
+
+    @test
+    def acp_agent_switching_model_keeps_the_users_choice():
+        id = send("SWITCH", engine="watch", model="anthropic/claude-test")
+        v = finish(id)
+        check(v.get("error") is None and v["items"][-1]["text"] == "acp(%s,agent/switched): SWITCH" % v["ext_session_id"], v)
+        check(v["model"] == "anthropic/claude-test", v["model"])
+        send("after the switch", id)
+        v = finish(id)
+        check(v["items"][-1]["text"] == "acp(%s,anthropic/claude-test): after the switch" % v["ext_session_id"], v["items"])
+        check(v["model"] == "anthropic/claude-test", v["model"])
 
     @test
     def agy_subagent_viewer():

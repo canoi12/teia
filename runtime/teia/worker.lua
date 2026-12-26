@@ -456,16 +456,21 @@ local function launch_acp(w)
     if w.turn.cancelled then return nil, "cancelled" end
     return client:prompt(sid, opts.prompt, {
       turn = w.turn,
-      on_text = function(s)
+      -- Any update is a sign of life: a long tool may send only kinds teia does not read.
+      on_any_update = function()
         w.heard = core.hrtime()
+      end,
+      on_config = function(config)
+        if config.model == w.seen_model then return end
+        w.seen_model = config.model
+        result.model = config.model
+        store.set_task_model(w.id, config.model)
+      end,
+      on_text = function(s)
         chunks[#chunks + 1] = s
         emit_acp({ id = "acp-response", kind = "text", title = "response", detail = s, input = s, append = true, status = "done" })
       end,
-      on_thought = function()
-        w.heard = core.hrtime()
-      end,
       on_tool = function(ev)
-        w.heard = core.hrtime()
         emit_acp({
           id = ev.id,
           kind = map_acp_kind(ev.kind),

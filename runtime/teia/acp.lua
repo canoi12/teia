@@ -375,6 +375,11 @@ function Client:prompt(session_id, text, opts)
   local handler = {
     on_permission = opts.on_permission,
     on_update = function(params)
+      -- On its own pcall: a failing hook must not cost the update it was told about.
+      if opts.on_any_update then
+        local ok, herr = pcall(opts.on_any_update, params)
+        if not ok then io.stderr:write("teia: acp on_any_update: ", tostring(herr), "\n") end
+      end
       local u = type(params.update) == "table" and params.update or nil
       if not u then return end
       local kind = u.sessionUpdate
@@ -399,6 +404,9 @@ function Client:prompt(session_id, text, opts)
             content = u.content,
           })
         end
+      elseif kind == "config_option_update" then
+        local model = M.config_model(u)
+        if model and opts.on_config then opts.on_config({ model = model }) end
       end
     end,
   }
