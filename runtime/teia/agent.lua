@@ -29,6 +29,7 @@ local function system_prompt(self)
     "",
     "You read files and search text yourself; do that for simple questions and to understand the project.",
     "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval; for larger work and long investigations, use delegate.",
+    "When a task requires creating or updating a file, plan, widget, sketch, or block, call the corresponding tool directly instead of only pasting code in your reply. Read the relevant @skills/... skill before using specialized features.",
     "When delegating, write a complete prompt with paths and the expected result; the agent cannot see this conversation.",
     "Put independent tasks in the same call so they run in parallel. Never let two agents edit the same files.",
     "When orchestration needs logic (sequential steps, loops, retries, many files), write a script with run_lua.",

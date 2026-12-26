@@ -403,7 +403,7 @@ button.danger-outline:hover { background:#2b1619; border-color:var(--failed); }
 .acp-tag { border:1px solid #365a8a; color:var(--running); background:#162336; }
 .cli-tag { border:1px solid #485264; color:var(--dim); background:#1c2028; }
 .pill-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pill svg, .compact-btn svg, .send-btn svg, .stop-btn svg, .voice-btn svg { flex:none; display:block; }
+.pill svg, .compact-btn svg, .send-btn svg, .stop-btn svg, .queue-btn svg, .steer-btn svg, .voice-btn svg, .chat-queue-btn svg { flex:none; display:block; }
 .popover { position:absolute; left:0; bottom:calc(100% + 6px); width:min(340px, 82vw); background:var(--card); border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 28px #0009; z-index:40; padding:8px; display:flex; flex-direction:column; gap:6px; overscroll-behavior:contain; }
 .popover.popover-narrow { width:min(260px, 78vw); }
 .popover.right { left:auto; right:0; }
@@ -433,12 +433,29 @@ button.danger-outline:hover { background:#2b1619; border-color:var(--failed); }
 .ctx-cache { color:var(--succeeded); }
 .compact-btn { display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:999px; background:#252932; border:1px solid var(--line); color:var(--dim); font-size:11.5px; line-height:1.2; white-space:nowrap; }
 .compact-btn:hover { color:var(--fg); border-color:#525968; }
-.send-btn, .stop-btn { width:30px; height:30px; padding:0; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; flex:none;
-  transition:transform .16s var(--ease-spring), opacity .16s var(--ease-spring), background .16s var(--ease-spring); }
+.send-btn, .stop-btn, .queue-btn, .steer-btn { width:30px; height:30px; padding:0; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; flex:none;
+  transition:transform .16s var(--ease-spring), opacity .16s var(--ease-spring), background .16s var(--ease-spring), border-color .16s var(--ease-spring); }
 .send-btn { background:var(--fg); color:var(--bg); border-color:var(--fg); }
-.send-btn:active:not(:disabled), .stop-btn:active { transform:scale(0.96); }
-.send-btn:disabled { opacity:.35; }
+.send-btn:active:not(:disabled), .stop-btn:active, .queue-btn:active:not(:disabled), .steer-btn:active:not(:disabled) { transform:scale(0.96); }
+.send-btn:disabled, .queue-btn:disabled, .steer-btn:disabled { opacity:.35; }
+.queue-btn { background:#1d2838; color:var(--running); border-color:var(--running); }
+.queue-btn:hover:not(:disabled) { background:#243449; }
+.steer-btn { background:rgba(229, 180, 84, 0.16); color:var(--other); border-color:rgba(229, 180, 84, 0.55); }
+.steer-btn:hover:not(:disabled) { background:rgba(229, 180, 84, 0.28); border-color:var(--other); }
 .stop-btn { background:var(--failed); color:var(--bg); border-color:var(--failed); }
+.chat-queue { margin:6px 10px 0; padding:6px 8px; background:var(--card); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column; gap:4px; }
+.chat-queue-head { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:var(--dim); padding:0 2px; }
+.chat-queue-item { display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:7px; background:#171a20; border:1px solid rgba(255,255,255,.05); min-width:0; }
+.chat-queue-item.steering { border-color:rgba(229, 180, 84, 0.45); background:rgba(229, 180, 84, 0.08); }
+.chat-queue-idx { flex:none; font-size:11px; font-weight:600; color:var(--running); background:#1d2838; border:1px solid rgba(90, 169, 255, 0.35); border-radius:999px; padding:1px 6px; line-height:1.3; font-variant-numeric:tabular-nums; }
+.chat-queue-item.steering .chat-queue-idx { color:var(--other); background:rgba(229, 180, 84, 0.15); border-color:rgba(229, 180, 84, 0.45); }
+.chat-queue-text { flex:1; min-width:0; font-size:12.5px; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.chat-queue-actions { flex:none; display:flex; align-items:center; gap:4px; }
+.chat-queue-btn { width:22px; height:22px; padding:0; border-radius:6px; display:inline-flex; align-items:center; justify-content:center;
+  background:transparent; border:1px solid transparent; color:var(--dim); font-size:14px; line-height:1; }
+.chat-queue-btn:hover { background:#252932; border-color:var(--line); color:var(--fg); }
+.chat-queue-btn.steer:hover { color:var(--other); border-color:rgba(229, 180, 84, 0.5); background:rgba(229, 180, 84, 0.14); }
+.chat-queue-btn.remove:hover { color:var(--failed); border-color:rgba(255, 107, 107, 0.5); background:rgba(255, 107, 107, 0.14); }
 .voice-btn { min-width:30px; height:30px; padding:0; border-radius:999px; display:inline-flex; align-items:center; justify-content:center; flex:none;
   background:#252932; border:1px solid var(--line); color:var(--dim);
   transition:transform .16s var(--ease-spring), opacity .16s var(--ease-spring), background .16s var(--ease-spring), border-color .16s var(--ease-spring), color .16s var(--ease-spring); }
@@ -513,6 +530,7 @@ button.danger-outline:hover { background:#2b1619; border-color:var(--failed); }
 .focus-body > .chat { width:100%; max-width:none; margin:0; padding-top:0; }
 .focus-body .log { width:100%; max-width:none; padding:0; }
 .focus-body .log-inner { max-width:860px; width:100%; margin:0 auto; padding:20px 44px 24px 24px; }
+.focus-body .chat-queue { max-width:860px; width:calc(100% - 48px); margin:0 auto 6px; }
 .focus-body .composer { max-width:860px; width:calc(100% - 48px); margin:0 auto 14px; }
 .focus-body .notice { max-width:860px; width:calc(100% - 48px); margin:0 auto 8px; border:1px solid var(--line); border-radius:8px; }
 .focus-body .model-switch-alert { max-width:860px; width:calc(100% - 48px); margin:0 auto 8px; }
@@ -1570,13 +1588,13 @@ button.g-bot-chip:hover { background:rgba(42, 48, 60, 0.95); border-color:rgba(2
   .graph-actions, .graph-modal, .g-chat-inline, .g-task-inline, .g-bot-inline, .g-widget-inline.jelly-expand, .g-block-inline.jelly-expand, .g-task-inline-dot.live, .voice-btn.recording, .voice-btn.busy { animation:none; }
   .g-bot-orb { border-color:hsla(var(--hue, 210), 65%, 52%, 0.35); }
   .plan-section, .plan-sec-actions, .plan-sec-btn, .plan-sec-run-btn, .plan-progress-bar i, .g-planrun-bar i, .selection-pill, .revise-model-toggle, .plan-revising-badge, .plan-exec-badge, .plan-exec-btn,
-  .node.artifact-card, .node.wt-card, .node.task, .head-btn, .usage-btn, .cmd-btn, .mode-switch button, .send-btn, .stop-btn, .voice-btn,
+  .node.artifact-card, .node.wt-card, .node.task, .head-btn, .usage-btn, .cmd-btn, .mode-switch button, .send-btn, .stop-btn, .queue-btn, .steer-btn, .voice-btn,
   .g-body, .g-port, .graph-act-btn, .fg-tile, .g-task-inline, .g-bot-inline, .g-widget-inline, .g-block-inline, button.g-bot-chip, .g-bot-plan-item, .g-bot-act-btn {
     transition:none; transform:none;
   }
   .plan-sec-btn:active, .plan-sec-run-btn:active, .selection-pill:active, .revise-model-toggle:active, .plan-revising-badge:active, .plan-exec-badge:active, .plan-exec-btn:active,
   .node.artifact-card:active, .node.wt-card:active, .node.task:active, .head-btn:active, .usage-btn:active,
-  .cmd-btn:active, .mode-switch button:active, .send-btn:active:not(:disabled), .stop-btn:active, .voice-btn:active:not(:disabled),
+  .cmd-btn:active, .mode-switch button:active, .send-btn:active:not(:disabled), .stop-btn:active, .queue-btn:active:not(:disabled), .steer-btn:active:not(:disabled), .voice-btn:active:not(:disabled),
   .g-node:hover .g-body, .g-node:active .g-body, .fg-tile:hover, .fg-tile:active {
     transform:none;
   }

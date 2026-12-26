@@ -382,6 +382,8 @@ local POST = {
   { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },
   { "^/api/tasks/(%d+)/remove$", function(_, id) return webchat.remove_task(tonumber(id)) end },
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
+  { "^/api/chats/(%d+)/queue/remove$", function(b, c) return webchat.remove_queued(tonumber(c), b.queue_id) end },
+  { "^/api/chats/(%d+)/queue/steer$", function(b, c) return webchat.promote_queued(tonumber(c), b.queue_id) end },
   { "^/api/chats/(%d+)/compact$", function(b, id) return webchat.compact(tonumber(id), b.focus) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option) end },
   { "^/api/chats/(%d+)/remove$", function(_, id) return webchat.remove_chat(tonumber(id)) end },

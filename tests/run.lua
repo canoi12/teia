@@ -1626,12 +1626,28 @@ test("bots: save_plan tool registration, execution, and prompt isolation", funct
     local bot = store.bot(bid)
 
     eq(has_tool(tools.specs({}), "save_plan"), false)
+    eq(has_tool(tools.specs({}), "list_plans"), false)
+    eq(has_tool(tools.specs({}), "read_plan"), false)
     eq(has_tool(tools.specs({ bot = bot }), "save_plan"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "list_plans"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "read_plan"), true)
 
     local non_bot_res, non_bot_ok = tools.call("save_plan",
       '{"slug":"oauth-login","content":"# OAuth Login\\n"}', {})
     eq(non_bot_ok, false)
     assert(non_bot_res:find("unknown tool", 1, true))
+
+    local nb_lp_res, nb_lp_ok = tools.call("list_plans", "{}", {})
+    eq(nb_lp_ok, false)
+    assert(nb_lp_res:find("unknown tool", 1, true))
+
+    local nb_rp_res, nb_rp_ok = tools.call("read_plan", '{"slug":"oauth-login"}', {})
+    eq(nb_rp_ok, false)
+    assert(nb_rp_res:find("unknown tool", 1, true))
+
+    local empty_lp_res, empty_lp_ok = tools.call("list_plans", "{}", { bot = bot })
+    eq(empty_lp_ok, true)
+    eq(empty_lp_res, "(no plans yet)")
 
     local empty_res, empty_ok = tools.call("save_plan",
       '{"slug":"   ","content":"# Empty\\n"}', { bot = bot })
@@ -1652,6 +1668,18 @@ test("bots: save_plan tool registration, execution, and prompt isolation", funct
     eq(saved.exists, true)
     eq(saved.title, "OAuth Login")
     assert(saved.text:find("SECRET_TOOL_PLAN", 1, true))
+
+    local lp_res, lp_ok = tools.call("list_plans", "{}", { bot = bot })
+    eq(lp_ok, true)
+    assert(lp_res:find("oauth-login: OAuth Login (@me/docs/plans/oauth-login.md)", 1, true))
+
+    local rp_res, rp_ok = tools.call("read_plan", '{"slug":"oauth-login"}', { bot = bot })
+    eq(rp_ok, true)
+    assert(rp_res:find("SECRET_TOOL_PLAN", 1, true))
+
+    local miss_rp_res, miss_rp_ok = tools.call("read_plan", '{"slug":"missing-plan"}', { bot = bot })
+    eq(miss_rp_ok, false)
+    assert(miss_rp_res:find("plan not found", 1, true))
 
     local prompt = bots.prompt(bot)
     assert(prompt:find("save_plan", 1, true))
@@ -2050,12 +2078,36 @@ test("bots: save_widget tool registration, execution, and prompt isolation", fun
     local bot = store.bot(bid)
 
     eq(has_tool(tools.specs({}), "save_widget"), false)
+    eq(has_tool(tools.specs({}), "list_widgets"), false)
+    eq(has_tool(tools.specs({}), "read_widget"), false)
+    eq(has_tool(tools.specs({}), "save_sketch"), false)
+    eq(has_tool(tools.specs({}), "list_sketches"), false)
+    eq(has_tool(tools.specs({}), "read_sketch"), false)
     eq(has_tool(tools.specs({ bot = bot }), "save_widget"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "list_widgets"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "read_widget"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "save_sketch"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "list_sketches"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "read_sketch"), true)
 
     local non_bot_res, non_bot_ok = tools.call("save_widget",
       '{"slug":"status-panel","html":"<h1>Hi</h1>"}', {})
     eq(non_bot_ok, false)
     assert(non_bot_res:find("unknown tool", 1, true))
+
+    for _, name in ipairs({ "list_widgets", "read_widget", "list_sketches", "read_sketch" }) do
+      local r, ok_call = tools.call(name, '{"slug":"x"}', {})
+      eq(ok_call, false)
+      assert(r:find("unknown tool", 1, true))
+    end
+
+    local lw0, lw0_ok = tools.call("list_widgets", "{}", { bot = bot })
+    eq(lw0_ok, true)
+    eq(lw0, "(no widgets yet)")
+
+    local ls0, ls0_ok = tools.call("list_sketches", "{}", { bot = bot })
+    eq(ls0_ok, true)
+    eq(ls0, "(no sketches yet)")
 
     local empty_res, empty_ok = tools.call("save_widget",
       '{"slug":"   ","html":"<h1>Hi</h1>"}', { bot = bot })
@@ -2074,15 +2126,146 @@ test("bots: save_widget tool registration, execution, and prompt isolation", fun
     eq(saved.title, "Status Panel")
     assert(saved.html:find("SECRET_TOOL_WIDGET", 1, true))
 
+    local lw_res, lw_ok = tools.call("list_widgets", "{}", { bot = bot })
+    eq(lw_ok, true)
+    assert(lw_res:find("status-panel: Status Panel (@me/docs/widgets/status-panel.html)", 1, true))
+
+    local rw_res, rw_ok = tools.call("read_widget", '{"slug":"status-panel"}', { bot = bot })
+    eq(rw_ok, true)
+    assert(rw_res:find("SECRET_TOOL_WIDGET", 1, true))
+
+    local rw_miss, rw_miss_ok = tools.call("read_widget", '{"slug":"missing-widget"}', { bot = bot })
+    eq(rw_miss_ok, false)
+    assert(rw_miss:find("widget not found", 1, true))
+
+    local sk_res, sk_ok = tools.call("save_sketch", core.json_encode({
+      slug = "auth-flow",
+      title = "Auth Flow",
+      elements = { { id = "b1", type = "box", x = 10, y = 20, label = "SECRET_TOOL_SKETCH" } },
+    }), { bot = bot })
+    eq(sk_ok, true)
+    eq(sk_res, "saved sketch @me/docs/sketches/auth-flow.sketch.json")
+
+    local ls_res, ls_ok = tools.call("list_sketches", "{}", { bot = bot })
+    eq(ls_ok, true)
+    assert(ls_res:find("auth-flow: Auth Flow (@me/docs/sketches/auth-flow.sketch.json)", 1, true))
+
+    local rs_res, rs_ok = tools.call("read_sketch", '{"slug":"auth-flow"}', { bot = bot })
+    eq(rs_ok, true)
+    assert(rs_res:find("SECRET_TOOL_SKETCH", 1, true))
+
+    local rs_miss, rs_miss_ok = tools.call("read_sketch", '{"slug":"missing-sketch"}', { bot = bot })
+    eq(rs_miss_ok, false)
+    assert(rs_miss:find("sketch not found", 1, true))
+
     local prompt = bots.prompt(bot)
+    assert(prompt:find("Canvas tools available in this Web IDE:", 1, true))
+    assert(prompt:find("save_widget", 1, true))
+    assert(prompt:find("save_sketch", 1, true))
+    assert(prompt:find("save_block", 1, true))
     eq(prompt:find("status-panel", 1, true), nil)
     eq(prompt:find("Status Panel", 1, true), nil)
     eq(prompt:find("SECRET_TOOL_WIDGET", 1, true), nil)
+    eq(prompt:find("auth-flow", 1, true), nil)
+    eq(prompt:find("Auth Flow", 1, true), nil)
+    eq(prompt:find("SECRET_TOOL_SKETCH", 1, true), nil)
 
     local acp_ctx = bots.acp_context(bot)
     eq(acp_ctx:find("status-panel", 1, true), nil)
     eq(acp_ctx:find("Status Panel", 1, true), nil)
     eq(acp_ctx:find("SECRET_TOOL_WIDGET", 1, true), nil)
+    eq(acp_ctx:find("auth-flow", 1, true), nil)
+    eq(acp_ctx:find("Auth Flow", 1, true), nil)
+    eq(acp_ctx:find("SECRET_TOOL_SKETCH", 1, true), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("web: blocks tool registration and execution", function()
+  local blocks = require("teia.web.blocks")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+
+  local tmp = tmp_root .. "/teia-test-blocks-tool-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local function has_tool(specs, name)
+    for _, s in ipairs(specs) do
+      if s["function"] and s["function"].name == name then return true end
+    end
+    return false
+  end
+
+  local ok, err = xpcall(function()
+    local ws1 = store.create_workspace("BlocksWS1")
+    local ws2 = store.create_workspace("BlocksWS2")
+    local bid = bots.create(ws1, "BlockBot")
+    local bot = store.bot(bid)
+
+    eq(has_tool(tools.specs({}), "list_blocks"), false)
+    eq(has_tool(tools.specs({}), "save_block"), false)
+    eq(has_tool(tools.specs({ bot = bot }), "list_blocks"), true)
+    eq(has_tool(tools.specs({ bot = bot }), "save_block"), true)
+
+    local nb_l, nb_l_ok = tools.call("list_blocks", "{}", {})
+    eq(nb_l_ok, false)
+    assert(nb_l:find("unknown tool", 1, true))
+
+    local nb_s, nb_s_ok = tools.call("save_block", '{"title":"Nope"}', {})
+    eq(nb_s_ok, false)
+    assert(nb_s:find("unknown tool", 1, true))
+
+    local l0, l0_ok = tools.call("list_blocks", "{}", { bot = bot })
+    eq(l0_ok, true)
+    eq(l0, "(no blocks yet)")
+
+    local c_res, c_ok = tools.call("save_block", core.json_encode({
+      kind = "link",
+      title = "API Docs",
+      body = "Read the docs",
+      meta = { url = "https://example.com", tag = "ref" },
+    }), { bot = bot })
+    eq(c_ok, true)
+    local created_id = tonumber(c_res:match("#(%d+)"))
+    assert(created_id ~= nil)
+
+    local l1, l1_ok = tools.call("list_blocks", "{}", { bot = bot })
+    eq(l1_ok, true)
+    assert(l1:find("#" .. created_id .. " (link, bot:" .. bid .. "): API Docs", 1, true))
+    assert(l1:find("url=https://example.com", 1, true))
+    assert(l1:find("tag=ref", 1, true))
+
+    local u_res, u_ok = tools.call("save_block", core.json_encode({
+      id = created_id,
+      kind = "note",
+      title = "API Notes",
+      body = "Updated body",
+    }), { bot = bot })
+    eq(u_ok, true)
+    assert(u_res:find("updated block #" .. created_id, 1, true))
+    eq(store.block(created_id).title, "API Notes")
+
+    local other_blk = blocks.create(ws2, { parent_key = "workspace:" .. ws2, title = "Other WS" })
+    local cross_res, cross_ok = tools.call("save_block", core.json_encode({
+      id = other_blk.id,
+      title = "Hijack",
+    }), { bot = bot })
+    eq(cross_ok, false)
+    assert(cross_res:find("block not found in workspace", 1, true))
   end, debug.traceback)
 
   config.dir = orig_dir

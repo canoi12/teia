@@ -26,9 +26,12 @@ local worker = require("teia.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
 local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
+local MAX_QUEUE = 20
 
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
+local queues = {} -- chat id -> { items = { { id, place, text, ref, opts }, ... }, steer = nil }
+local queue_seq = 0
 local approvals, run = 0, nil
 
 local function refuse(status, message) error({ status = status, message = message }, 0) end
@@ -571,10 +574,21 @@ function M.view(id, rev)
   local u = (t and t.session and t.session.usage)
     or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out, cache_hit = c.tokens_cached })
     or nil
+  local q = queues[id]
+  local q_out = {}
+  if q then
+    if q.steer then
+      q_out[#q_out + 1] = { id = q.steer.id, text = util.utf8(q.steer.text), steering = true }
+    end
+    for _, item in ipairs(q.items) do
+      q_out[#q_out + 1] = { id = item.id, text = util.utf8(item.text), steering = false }
+    end
+  end
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now,
     busy = t ~= nil and t.busy,
+    queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   if t then
@@ -634,11 +648,36 @@ local function make_ui(t)
   return ui
 end
 
+local function drain_queue(id, t)
+  local q = queues[id]
+  if not q then return end
+  if t and t.user_cancelled then
+    queues[id] = nil
+    return
+  end
+  local next_item
+  if q.steer then
+    next_item = q.steer
+    q.steer = nil
+  elseif #q.items > 0 then
+    next_item = table.remove(q.items, 1)
+  end
+  if not q.steer and #q.items == 0 then
+    queues[id] = nil
+  end
+  if next_item then
+    future.go(function()
+      pcall(M.send, id, next_item.place or {}, next_item.text, next_item.ref, next_item.opts)
+    end)
+  end
+end
+
 local acp_chat = webchat_acp({
   turns = turns,
   make_ui = make_ui,
   ensure_run = ensure_run,
   refuse = refuse,
+  on_turn_done = drain_queue,
   MAX_ARGS = MAX_ARGS,
   MAX_RESULT = MAX_RESULT,
 })
@@ -648,6 +687,7 @@ local cli_chat = webchat_cli.new({
   make_ui = make_ui,
   ensure_run = ensure_run,
   refuse = refuse,
+  on_turn_done = drain_queue,
   MAX_ARGS = MAX_ARGS,
   MAX_RESULT = MAX_RESULT,
   MAX_TEXT = MAX_TEXT,
@@ -658,6 +698,12 @@ local cli_chat = webchat_cli.new({
 -- place = { workspace, project } or { bot }
 function M.send(id, place, text, ref, opts)
   opts = opts or {}
+  local req_mode = opts.mode ~= core.null and opts.mode or nil
+  if req_mode ~= nil then
+    if type(req_mode) ~= "string" then refuse(400, "invalid mode") end
+    if req_mode == "" then req_mode = nil
+    elseif req_mode ~= "queue" and req_mode ~= "steer" then refuse(400, "invalid mode") end
+  end
   if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
@@ -706,7 +752,29 @@ function M.send(id, place, text, ref, opts)
     end
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
-  if id and turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  if id and turns[id] and turns[id].busy then
+    if not req_mode then refuse(409, "this conversation is still working") end
+    local clean_opts = {}
+    for k, v in pairs(opts) do
+      if k ~= "mode" then clean_opts[k] = v end
+    end
+    local q = queues[id]
+    if not q then q = { items = {}, steer = nil }; queues[id] = q end
+    if req_mode == "queue" then
+      if #q.items >= MAX_QUEUE then refuse(409, "queue is full") end
+      queue_seq = queue_seq + 1
+      q.items[#q.items + 1] = { id = queue_seq, place = place, text = text, ref = ref, opts = clean_opts }
+      return { id = id, queued = true, queue_id = queue_seq }
+    end
+    -- req_mode == "steer"
+    queue_seq = queue_seq + 1
+    local item = { id = queue_seq, place = place, text = text, ref = ref, opts = clean_opts }
+    if q.steer then table.insert(q.items, 1, q.steer) end
+    q.steer = item
+    turns[id].steering = true
+    turns[id].turn:cancel()
+    return { id = id, steered = true, queue_id = queue_seq }
+  end
   if engine then
     if acp.supported(engine) then
       return acp_chat.send(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
@@ -754,14 +822,67 @@ function M.send(id, place, text, ref, opts)
     -- A question that got nowhere left the history; give it back so it can be sent again.
     if #session.messages == before then t.lost = util.utf8(text) end
     t.session, t.text = nil, nil -- a finished turn only keeps what the page shows
+    drain_queue(id, t)
   end)
   return { id = id }
 end
 
 function M.cancel(id)
   chat(id)
+  queues[id] = nil
   local t = turns[id]
-  if t and t.busy then t.turn:cancel() end
+  if t and t.busy then
+    t.user_cancelled = true
+    t.turn:cancel()
+  end
+  return { ok = true }
+end
+
+function M.remove_queued(id, queue_id)
+  chat(id)
+  if queue_id == core.null then queue_id = nil end
+  if queue_id ~= nil and type(queue_id) ~= "number" then refuse(400, "queue_id must be a number") end
+  local q = queues[id]
+  if not q then return { ok = true } end
+  if queue_id == nil then
+    queues[id] = nil
+    return { ok = true }
+  end
+  if q.steer and q.steer.id == queue_id then
+    q.steer = nil
+  else
+    for i, item in ipairs(q.items) do
+      if item.id == queue_id then
+        table.remove(q.items, i)
+        break
+      end
+    end
+  end
+  if not q.steer and #q.items == 0 then queues[id] = nil end
+  return { ok = true }
+end
+
+function M.promote_queued(id, queue_id)
+  chat(id)
+  if type(queue_id) ~= "number" then refuse(400, "queue_id must be a number") end
+  local q = queues[id]
+  local idx, item
+  if q then
+    for i, it in ipairs(q.items) do
+      if it.id == queue_id then idx, item = i, it; break end
+    end
+  end
+  if not item then refuse(404, "queued message not found") end
+  table.remove(q.items, idx)
+  if q.steer then table.insert(q.items, 1, q.steer) end
+  q.steer = item
+  local t = turns[id]
+  if t and t.busy then
+    t.steering = true
+    t.turn:cancel()
+  else
+    drain_queue(id)
+  end
   return { ok = true }
 end
 
@@ -784,6 +905,7 @@ function M.compact(id, focus)
     if err then t.error = err == "cancelled" and "interrupted" or util.utf8(util.printable(err))
     else t.log[#t.log + 1] = ("compacted %d messages into a summary"):format(before) end
     t.session, t.text = nil, nil
+    drain_queue(id, t)
   end)
   return { id = id }
 end
@@ -874,6 +996,7 @@ function M.remove_chat(id)
   chat(id)
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   turns[id] = nil
+  queues[id] = nil
   store.delete_chat(id)
   return { ok = true }
 end

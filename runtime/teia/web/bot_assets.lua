@@ -272,9 +272,49 @@ function M.remove_widget(bot, slug)
   return true
 end
 
+bots.register_prompt_hook("web_assets", function()
+  return table.concat({
+    "Canvas tools available in this Web IDE:",
+    "- Widgets: use list_widgets / read_widget to inspect existing widgets, and ALWAYS call save_widget(slug, html) to create or update a widget — never just paste raw HTML in your reply. Read @skills/widgets/SKILL.md before building a widget.",
+    "- Sketches: use list_sketches / read_sketch to inspect existing sketches, and ALWAYS call save_sketch(slug, title, elements) to create or update a sketch. Read @skills/sketches/SKILL.md before editing sketches.",
+    "- Canvas blocks: use list_blocks / save_block to inspect or spawn dynamic cards, notes, links, or checklists on the canvas.",
+  }, "\n")
+end)
+
+tools.register({
+  name = "list_sketches", bot = true,
+  description = "Lists your existing wireframe/diagram sketches in @me/docs/sketches/ (slug, title, path).",
+  parameters = {},
+  run = function(_, ctx)
+    if not ctx.bot then error("list_sketches is only available to bots", 0) end
+    local list = M.sketches(ctx.bot)
+    if #list == 0 then return "(no sketches yet)" end
+    local out = {}
+    for i, sk in ipairs(list) do
+      out[i] = ("- %s: %s (@me/%s)"):format(sk.slug, sk.title, sk.path)
+    end
+    return table.concat(out, "\n")
+  end,
+})
+
+tools.register({
+  name = "read_sketch", bot = true,
+  description = "Reads the JSON content of a sketch in @me/docs/sketches/<slug>.sketch.json.",
+  parameters = {
+    slug = { type = "string", description = "Sketch slug, e.g. \"auth-flow\"" },
+  },
+  required = { "slug" },
+  run = function(a, ctx)
+    if not ctx.bot then error("read_sketch is only available to bots", 0) end
+    local sk = M.read_sketch(ctx.bot, a.slug)
+    if not sk.exists then error("sketch not found: " .. a.slug, 0) end
+    return assert(core.json_encode(sk.data, true))
+  end,
+})
+
 tools.register({
   name = "save_sketch", bot = true,
-  description = "Creates or updates a structured JSON wireframe/diagram sketch in @me/docs/sketches/<slug>.sketch.json (elements: box, text, arrow) viewable and editable on the canvas.",
+  description = "REQUIRED to create or update a JSON wireframe/diagram sketch on the canvas (@me/docs/sketches/<slug>.sketch.json). Always call this tool instead of pasting JSON in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"auth-flow\"" },
     title = { type = "string", description = "Human-readable sketch title" },
@@ -301,8 +341,39 @@ tools.register({
 })
 
 tools.register({
+  name = "list_widgets", bot = true,
+  description = "Lists your existing HTML/CSS/JS widgets in @me/docs/widgets/ (slug, title, path).",
+  parameters = {},
+  run = function(_, ctx)
+    if not ctx.bot then error("list_widgets is only available to bots", 0) end
+    local list = M.widgets(ctx.bot)
+    if #list == 0 then return "(no widgets yet)" end
+    local out = {}
+    for i, w in ipairs(list) do
+      out[i] = ("- %s: %s (@me/%s)"):format(w.slug, w.title, w.path)
+    end
+    return table.concat(out, "\n")
+  end,
+})
+
+tools.register({
+  name = "read_widget", bot = true,
+  description = "Reads the HTML content of a widget in @me/docs/widgets/<slug>.html.",
+  parameters = {
+    slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },
+  },
+  required = { "slug" },
+  run = function(a, ctx)
+    if not ctx.bot then error("read_widget is only available to bots", 0) end
+    local w = M.read_widget(ctx.bot, a.slug)
+    if not w.exists then error("widget not found: " .. a.slug, 0) end
+    return w.html
+  end,
+})
+
+tools.register({
   name = "save_widget", bot = true,
-  description = "Creates or updates an interactive sandboxed HTML/CSS/JS widget in @me/docs/widgets/<slug>.html viewable on the canvas with a safe window.teia postMessage bridge.",
+  description = "REQUIRED to create or update an interactive HTML/CSS/JS widget on the canvas (@me/docs/widgets/<slug>.html). Always call this tool with the complete standalone HTML instead of pasting HTML in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"metrics-dashboard\"" },
     html = { type = "string", description = "Full standalone HTML/CSS/JS content of the widget" },

@@ -174,6 +174,12 @@ const StopIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill
 const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <path d="M8 2v4.5M8 6.5L5.5 4M8 6.5L10.5 4M8 14V9.5M8 9.5L5.5 12M8 9.5L10.5 12M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`;
+const BoltIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M9.2 1.75L3.75 9h4.1L6.8 14.25L12.25 7h-4.1L9.2 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+</svg>`;
+const QueueIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3 4.5h10M3 8h6.5M3 11.5h5M11.5 9.5v4M9.5 11.5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
 export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pollSignal = 0, onCreated, onTitle, onTask }) {
@@ -227,7 +233,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           setDelegateAgent(next.engine || next.delegate_agent || "");
           setDelegateModel((next.engine ? next.model : next.delegate_model) || "");
         }
-        if (next.busy) wait = BUSY_MS;
+        if (next.busy || (Array.isArray(next.queue) && next.queue.length > 0)) wait = BUSY_MS;
         setProblem("");
       } catch (e) {
         if (stopped) return;
@@ -278,8 +284,12 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       setProblem(e.message);
     }
   };
-  const send = async () => {
-    if (!draft.trim() || chat.busy || sending) return;
+  const send = async (mode) => {
+    if (!draft.trim() || sending) return;
+    if (chat.busy) {
+      if (!id) return;
+      if (!mode) mode = "queue";
+    }
     setSending(true);
     pinned.current = true;
     known.current = {};
@@ -308,6 +318,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     } else {
       url = id ? `/api/chats/${id}` : start;
       body = { text: draft, workspace };
+      if (mode === "queue" || mode === "steer") body.mode = mode;
       if (!id && cwd) body.cwd = cwd;
       if (approvalMode) body.approval_mode = approvalMode;
       if (directEngine) {
@@ -327,6 +338,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     if (r) {
       const nextModel = directEngine ? (delegateModel || chat.model) : (model || chat.model);
       setDraft("");
+      drafts.delete(key);
       setModel("");
       setSwitchDismissed(false);
       delegateDirty.current = false;
@@ -439,10 +451,35 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       <button type="button" class="model-switch-dismiss" aria-label="Dismiss model switch notice" title="Dismiss"
         onClick=${() => setSwitchDismissed(true)}>×</button>
     </div>`}
+    ${Array.isArray(chat.queue) && chat.queue.length > 0 && html`<div class="chat-queue" role="region" aria-label="Queued messages">
+      <div class="chat-queue-head">Queued (${chat.queue.length})</div>
+      ${chat.queue.map((item, idx) => html`<div class=${"chat-queue-item" + (item.steering ? " steering" : "")} key=${item.id || idx}>
+        <span class="chat-queue-idx">${item.steering ? "Sending next..." : idx + 1}</span>
+        <span class="chat-queue-text" title=${item.text}>${item.text}</span>
+        ${!item.steering && html`<div class="chat-queue-actions">
+          <button type="button" class="chat-queue-btn steer" aria-label="Interrupt current turn and send now"
+            title="Interrupt current turn and send now"
+            onClick=${() => act(`/api/chats/${id}/queue/steer`, { queue_id: item.id })}><${BoltIcon} /></button>
+          <button type="button" class="chat-queue-btn remove" aria-label="Remove from queue"
+            title="Remove from queue"
+            onClick=${() => act(`/api/chats/${id}/queue/remove`, { queue_id: item.id })}>×</button>
+        </div>`}
+      </div>`)}
+    </div>`}
     <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>
-      <textarea ref=${input} aria-label="Message" rows="2" placeholder="Message (Enter sends, Shift+Enter breaks the line)" value=${draft}
+      <textarea ref=${input} aria-label="Message" rows="2"
+        placeholder=${chat.busy
+          ? "Queue a follow-up (Enter) or interrupt & send now (Ctrl+Enter)..."
+          : "Message (Enter sends, Shift+Enter breaks line)"}
+        value=${draft}
         onInput=${e => setDraft(e.target.value)}
-        onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
+        onKeyDown=${e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            if (chat.busy) send(e.ctrlKey || e.metaKey ? "steer" : "queue");
+            else send();
+          }
+        }} />
       <div class="composer-bar">
         <div class="composer-left">
           <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
@@ -476,7 +513,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             onClick=${() => act(`/api/chats/${id}/compact`, {})}><${CompactIcon} /><span>Compact</span></button>`}
           <${VoiceButton} disabled=${chat.busy || sending} onTranscript=${appendTranscript} onError=${setProblem} />
           ${chat.busy
-            ? html`<button type="button" class="stop-btn" aria-label="Stop" title="Stop"
+            ? html`${draft.trim() && html`<button type="button" class="queue-btn" aria-label="Queue message"
+                  title="Queue message (Enter)" disabled=${sending}
+                  onClick=${() => send("queue")}><${QueueIcon} /></button>
+                <button type="button" class="steer-btn" aria-label="Interrupt and send now"
+                  title="Interrupt and send now (Ctrl+Enter)" disabled=${sending}
+                  onClick=${() => send("steer")}><${BoltIcon} /></button>`}
+              <button type="button" class="stop-btn" aria-label="Stop" title="Stop"
                 onClick=${() => act(`/api/chats/${id}/cancel`, {})}><${StopIcon} /></button>`
             : html`<button type="submit" class="send-btn" aria-label="Send" title="Send"
                 disabled=${!draft.trim() || sending}><${SendIcon} /></button>`}

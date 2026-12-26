@@ -17,6 +17,14 @@ M.max_text = 16000 -- both go in every request to the model
 local MAX_FILE, MAX_NOTE = 64000, 1000
 local MAX_FILES, LONG_MEMORY = 500, 6000
 M.max_file = MAX_FILE
+local prompt_hooks, prompt_hook_order = {}, {}
+
+function M.register_prompt_hook(name, fn)
+  assert(type(name) == "string" and name ~= "", "prompt hook needs a name")
+  assert(type(fn) == "function", "prompt hook needs a function")
+  if not prompt_hooks[name] then prompt_hook_order[#prompt_hook_order + 1] = name end
+  prompt_hooks[name] = fn
+end
 
 function M.dir(bot) return config.dir() .. "/bots/" .. bot.dir end
 
@@ -364,7 +372,7 @@ function M.prompt(bot)
   local long = #memory > LONG_MEMORY
   memory, cut = util.cut(memory, M.max_text)
   local known = skills(bot)
-  return table.concat({
+  local out = {
     "Your name is " .. bot.name .. ".",
     "",
     "Projects connected to you, the only places you can read or delegate work in:",
@@ -383,7 +391,15 @@ function M.prompt(bot)
     "Your memory, kept between conversations. Change it with update_memory, only when the user asks you to remember or forget something."
       .. (long and " It is getting long: suggest to the user moving notes that are no longer current to the history." or ""),
     memory:match("%S") and memory .. (cut and "\n[cut: the file is too long]" or "") or "(empty)",
-  }, "\n")
+  }
+  for _, name in ipairs(prompt_hook_order) do
+    local extra = prompt_hooks[name](bot)
+    if type(extra) == "string" and extra:match("%S") then
+      out[#out + 1] = ""
+      out[#out + 1] = extra
+    end
+  end
+  return table.concat(out, "\n")
 end
 
 -- Portable context block injected into the first turn of a direct ACP bot session.
@@ -544,8 +560,39 @@ tools.register({
 })
 
 tools.register({
+  name = "list_plans", bot = true,
+  description = "Lists your existing Markdown plans in @me/docs/plans/ (slug, title, path).",
+  parameters = {},
+  run = function(_, ctx)
+    if not ctx.bot then error("list_plans is only available to bots", 0) end
+    local plans = M.plans(ctx.bot)
+    if #plans == 0 then return "(no plans yet)" end
+    local out = {}
+    for i, p in ipairs(plans) do
+      out[i] = ("- %s: %s (@me/%s)"):format(p.slug, p.title, p.path)
+    end
+    return table.concat(out, "\n")
+  end,
+})
+
+tools.register({
+  name = "read_plan", bot = true,
+  description = "Reads the Markdown content of a plan in @me/docs/plans/<slug>.md.",
+  parameters = {
+    slug = { type = "string", description = "Plan slug, e.g. \"oauth-login\"" },
+  },
+  required = { "slug" },
+  run = function(a, ctx)
+    if not ctx.bot then error("read_plan is only available to bots", 0) end
+    local p = M.read_plan(ctx.bot, a.slug)
+    if not p.exists then error("plan not found: " .. a.slug, 0) end
+    return p.text
+  end,
+})
+
+tools.register({
   name = "save_plan", bot = true,
-  description = "Creates or updates a structured Markdown plan in @me/docs/plans/<slug>.md so it can be viewed and edited as a floating plan on the canvas. Use # Title and clear ## section headings.",
+  description = "REQUIRED to create or update a Markdown plan in @me/docs/plans/<slug>.md. Call this tool directly instead of only pasting the plan in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"oauth-login\"" },
     content = { type = "string", description = "Full Markdown content of the plan" },

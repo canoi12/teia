@@ -1,6 +1,7 @@
 -- Dynamic canvas blocks persisted per workspace and parent entity.
 local core = require("teia.core")
 local store = require("teia.store")
+local tools = require("teia.tools")
 local util = require("teia.util")
 
 local M = {}
@@ -114,5 +115,79 @@ function M.clear_parent(workspace_id, parent_key)
   store.delete_blocks_by_parent(workspace_id, parent_key)
   return { ok = true }
 end
+
+local function call_or_error(fn, ...)
+  local ok, res = pcall(fn, ...)
+  if not ok then
+    error(type(res) == "table" and res.message or tostring(res), 0)
+  end
+  return res
+end
+
+tools.register({
+  name = "list_blocks", bot = true,
+  description = "Lists dynamic canvas blocks (cards, notes, links, media, checklists) in the bot's workspace, optionally filtered by parent_key.",
+  parameters = {
+    parent_key = { type = "string", description = "Optional parent_key filter, e.g. \"bot:1\" or \"project:2\"" },
+  },
+  run = function(a, ctx)
+    if not ctx.bot then error("list_blocks is only available to bots", 0) end
+    local filter = a.parent_key and a.parent_key ~= "" and call_or_error(validate_parent_key, a.parent_key) or nil
+    local res = call_or_error(M.list, ctx.bot.workspace)
+    local out = {}
+    for _, blk in ipairs(res.blocks or {}) do
+      if not filter or blk.parent_key == filter then
+        local extra = {}
+        if type(blk.meta) == "table" then
+          if type(blk.meta.url) == "string" and blk.meta.url ~= "" then extra[#extra + 1] = "url=" .. blk.meta.url end
+          if type(blk.meta.tag) == "string" and blk.meta.tag ~= "" then extra[#extra + 1] = "tag=" .. blk.meta.tag end
+        end
+        local suffix = #extra > 0 and (" [" .. table.concat(extra, ", ") .. "]") or ""
+        out[#out + 1] = ("- #%d (%s, %s): %s%s"):format(blk.id, blk.kind, blk.parent_key, blk.title, suffix)
+      end
+    end
+    return #out > 0 and table.concat(out, "\n") or "(no blocks yet)"
+  end,
+})
+
+tools.register({
+  name = "save_block", bot = true,
+  description = "Creates or updates a dynamic block (card, note, link, media, or checklist) on the workspace canvas.",
+  parameters = {
+    id = { type = "integer", description = "Existing block ID to update; omit to create a new block" },
+    parent_key = { type = "string", description = "Parent entity key, defaults to \"bot:<id>\"" },
+    kind = { type = "string", description = "Block kind: card, note, link, media, or checklist (default: card)" },
+    title = { type = "string", description = "Block title" },
+    body = { type = "string", description = "Optional block body text or Markdown" },
+    meta = { type = "object", description = "Optional metadata object (e.g. { url, tag })" },
+  },
+  required = { "title" },
+  run = function(a, ctx)
+    if not ctx.bot then error("save_block is only available to bots", 0) end
+    if a.id ~= nil then
+      if math.floor(a.id) ~= a.id then error("id must be an integer", 0) end
+      local existing = store.block(a.id)
+      if not existing or existing.workspace_id ~= ctx.bot.workspace then
+        error("block not found in workspace", 0)
+      end
+      local blk = call_or_error(M.update, a.id, {
+        kind = a.kind,
+        title = a.title,
+        body = a.body,
+        meta = a.meta,
+      })
+      return ("updated block #%d (%s, %s): %s"):format(blk.id, blk.kind, blk.parent_key, blk.title)
+    end
+    local parent_key = (a.parent_key and a.parent_key ~= "") and a.parent_key or ("bot:" .. ctx.bot.id)
+    local blk = call_or_error(M.create, ctx.bot.workspace, {
+      parent_key = parent_key,
+      kind = a.kind,
+      title = a.title,
+      body = a.body,
+      meta = a.meta,
+    })
+    return ("saved block #%d (%s, %s): %s"):format(blk.id, blk.kind, blk.parent_key, blk.title)
+  end,
+})
 
 return M

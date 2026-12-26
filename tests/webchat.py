@@ -1981,6 +1981,56 @@ try:
             req("/api/bots/%d/remove" % bid, {})
 
     @test
+    def queue_and_steer():
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "mode": "bogus"})[0] == 400, "invalid mode")
+        stall.clear()
+        try:
+            id = send("slow")
+            until(id, lambda v: v.get("live"), "live text")
+            check(req("/api/chats/%d" % id, {"text": "x"})[0] == 409, "plain send while busy")
+            check(req("/api/chats/%d" % id, {"text": "x", "mode": "bogus"})[0] == 400, "invalid mode while busy")
+
+            st, q1 = req("/api/chats/%d" % id, {"text": "queued-1", "mode": "queue"})
+            check(st == 200 and q1.get("queued") is True and isinstance(q1.get("queue_id"), int), (st, q1))
+            st, q2 = req("/api/chats/%d" % id, {"text": "queued-2", "mode": "queue"})
+            check(st == 200 and q2.get("queued") is True, (st, q2))
+
+            v = req("/api/chats/%d" % id)[1]
+            check([x["text"] for x in v.get("queue", [])] == ["queued-1", "queued-2"], v)
+
+            st, rm = req("/api/chats/%d/queue/remove" % id, {"queue_id": q1["queue_id"]})
+            check(st == 200 and rm.get("ok"), (st, rm))
+            v = req("/api/chats/%d" % id)[1]
+            check([x["text"] for x in v.get("queue", [])] == ["queued-2"], v)
+
+            stall.set()
+            v = until(id, lambda v: not v["busy"] and not v.get("queue")
+                      and any(i["text"] == "echo: queued-2" for i in v.get("items", [])), "queued-2 did not run")
+            check(all(i["text"] != "queued-1" for i in v["items"]), v)
+
+            # Cancel clears the queue
+            stall.clear()
+            req("/api/chats/%d" % id, {"text": "slow"})
+            until(id, lambda v: v.get("live"), "live text 2")
+            st, q3 = req("/api/chats/%d" % id, {"text": "should-be-cleared", "mode": "queue"})
+            check(st == 200 and q3.get("queued") is True, (st, q3))
+            req("/api/chats/%d/cancel" % id, {})
+            v = finish(id)
+            check(v.get("queue") == [] and all(i["text"] != "should-be-cleared" for i in v["items"]), v)
+
+            # Steer interrupts the slow turn and immediately runs the steered message next
+            stall.clear()
+            req("/api/chats/%d" % id, {"text": "slow"})
+            until(id, lambda v: v.get("live"), "live text 3")
+            st, sr = req("/api/chats/%d" % id, {"text": "steered-msg", "mode": "steer"})
+            check(st == 200 and sr.get("steered") is True and isinstance(sr.get("queue_id"), int), (st, sr))
+            v = until(id, lambda v: not v["busy"] and not v.get("queue")
+                      and any(i["text"] == "echo: steered-msg" for i in v.get("items", [])), "steered message did not run")
+            check(any("interrupted" in i["text"] for i in v["items"]), v)
+        finally:
+            stall.set()
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

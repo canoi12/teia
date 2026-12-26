@@ -13,6 +13,7 @@ return function(deps)
   local make_ui = deps.make_ui
   local ensure_run = deps.ensure_run
   local refuse = deps.refuse
+  local on_turn_done = deps.on_turn_done
   local MAX_ARGS = deps.MAX_ARGS
   local MAX_RESULT = deps.MAX_RESULT
 
@@ -242,6 +243,7 @@ return function(deps)
         end
       end
       t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil
+      if on_turn_done then on_turn_done(id, t) end
     end)
     return { id = id }
   end
