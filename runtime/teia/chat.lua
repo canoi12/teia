@@ -175,6 +175,8 @@ function M.chat(args)
       local u, t = session.usage, session.totals
       local window = context.cached(provider)
       if window then ui.info(("context window: %d tokens"):format(window)) end
+      local groups = session.used_groups or session.tool_groups
+      if groups and groups[1] ~= "all" then ui.info("tools: " .. table.concat(groups, ", ")) end
       if not u or not u.input then
         ui.info("no usage data yet")
       else

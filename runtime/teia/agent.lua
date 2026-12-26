@@ -19,19 +19,23 @@ local REPEAT_NOTE, REPEAT_ASK = 3, 6
 -- PRUNE_SHARE of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
 local KEEP_RECENT, KEEP_LEAST, PRUNE_OVER, PRUNE_BYTES = 6, 2, 1200, 64 * 1024
 local PRUNE_SHARE, COMPACT_SHARE, PRUNE_GAIN = 0.6, 0.75, 0.2
+-- Auto: everything, if the tools and instructions take at most this share of the window, else the
+-- first of these sets that does, else the last one.
+local AUTO_SHARE = 0.25
+local AUTO_SETS = {
+  project = { { "search", "code", "user" }, { "search", "code" }, { "basic" } },
+  bot = { { "dispatch", "search", "bot", "plans" }, { "dispatch", "search", "bot" }, { "search", "bot" } },
+}
 -- Notes a tool adds around a result that already fits its budget.
 local CUT_SLACK = 1000
 -- What outlives a turn, by conversation: the page makes a new session for each message, and a
 -- request that starts differently is processed from scratch by a local server.
--- { mark, basis = { tokens, at }, failed_at, warned }
+-- { mark, basis = { tokens, at }, failed_at, warned, auto, told, active }
 local states = {}
 local Session = {}
 Session.__index = Session
 
 local function system_prompt(self, allowed)
-  if allowed == nil and self.tool_groups then
-    allowed = tools.resolve_groups(self.tool_groups)
-  end
   local function has(name) return allowed == nil or allowed.names[name] == true end
 
   local lines = {
@@ -56,7 +60,9 @@ local function system_prompt(self, allowed)
   end
   if has("run_lua") then
     lines[#lines + 1] = "When orchestration needs logic (sequential steps, loops, retries, many files), write a script with run_lua."
-    lines[#lines + 1] = "If a script would be useful again in other conversations, offer to keep it as a tool with save_tool."
+    if has("save_tool") then
+      lines[#lines + 1] = "If a script would be useful again in other conversations, offer to keep it as a tool with save_tool."
+    end
   end
   if has("delegate") and has("read_file") then
     lines[#lines + 1] = "An agent's report is not proof: check what matters by reading the files."
@@ -120,9 +126,78 @@ local function repair(self)
 end
 
 local function normalize_tool_groups(groups)
-  if groups == nil then return nil end
-  local resolved = tools.resolve_groups(groups)
-  return #resolved.list > 0 and resolved.list or nil
+  local _, list = tools.choose(groups)
+  return list
+end
+
+-- The groups Auto picks for this turn (nil: everything).
+local function auto_groups(self, ctx, unloaded)
+  local state, window = self.state, self.window
+  local key = self.provider.ref .. "\n" .. tostring(self.provider.model)
+  local auto = state.auto
+  -- The same choice while the window is the same: a changing tool list makes the server read
+  -- everything again. A window that is no longer reported does not undo it either.
+  local keep = auto and auto.key == key
+  if keep then
+    if window then keep = auto.window == window
+    else keep = not unloaded or auto.window ~= nil or auto.unloaded end
+  end
+  if not keep then
+    local sets = AUTO_SETS[self.bot and "bot" or "project"]
+    local function fits(groups)
+      local allowed = tools.choose(groups)
+      ctx.allowed_tools = allowed
+      return (#system_prompt(self, allowed) + #core.json_encode(tools.specs(ctx))) / 3 <= window * AUTO_SHARE
+    end
+    local groups
+    if window and not fits(nil) then
+      for _, set in ipairs(sets) do
+        groups = set
+        if fits(set) then break end
+      end
+    elseif unloaded then
+      groups = sets[1]
+    end
+    auto = { key = key, window = window, unloaded = unloaded, groups = groups }
+    state.auto = auto
+  end
+  local groups = auto.groups
+  if groups then
+    local names = table.concat(groups, ", ")
+    state.told = state.told or {}
+    if not state.told[names] then
+      state.told[names] = true
+      ctx.ui.notify(("%s: using the %s tools; choose others in Tools"):format(
+        auto.window and ("small context (%d tokens)"):format(auto.window) or "model not loaded, context unknown", names))
+    end
+  end
+  return groups
+end
+
+-- The filter of this turn (nil: everything), from the conversation, the preference or Auto. Sets
+-- the window of the turn, which Auto asks for before the first request.
+local function choose_tools(self, ctx, turn)
+  self.window = context.cached(self.provider)
+  local groups, default = self.tool_groups, nil
+  if not groups then
+    default = prefs.get("agent").tool_groups or "auto"
+    if default == "auto" then
+      local window, why = context.window(self.provider, turn)
+      self.window = window or self.window
+      groups = auto_groups(self, ctx, not self.window and why == "unloaded")
+    else
+      groups = default == "all" and { "all" } or default
+    end
+  end
+  local allowed, list = tools.choose(groups)
+  self.used_groups = list or { "all" }
+  self.state.active = default and self.used_groups or nil
+  return allowed
+end
+
+-- What Auto or the preference used in the last or current turn of a conversation, if known.
+function M.active_groups(chat_id)
+  return states[chat_id] and states[chat_id].active
 end
 
 -- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model?, tool_groups?, max_steps? }
@@ -489,11 +564,11 @@ function Session:run(input, turn, ui)
   append(self, { role = "user", content = util.utf8(input) })
   local fresh = true
   local bot = self.bot
-  local allowed = self.tool_groups and tools.resolve_groups(self.tool_groups) or nil
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
     chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
-    delegate_agent = self.delegate_agent, delegate_model = self.delegate_model, allowed_tools = allowed }
-  self.window = context.cached(self.provider)
+    delegate_agent = self.delegate_agent, delegate_model = self.delegate_model }
+  local allowed = choose_tools(self, ctx, turn)
+  ctx.allowed_tools = allowed
   ctx.max_output = context.budget(self.window)
   -- Built once: a system prompt that changes between steps makes the server read everything again.
   local system = { role = "system", content = system_prompt(self, allowed) }
@@ -515,7 +590,7 @@ function Session:run(input, turn, ui)
     if not msg and not forced and not turn.cancelled and partial == "" and context_exceeded(info) then
       forced = true
       -- The failed request loaded the model: the server may say its window now.
-      self.window = context.window(self.provider, turn) or self.window
+      self.window = context.window(self.provider, turn, true) or self.window
       ctx.max_output = context.budget(self.window)
       local smaller = fit(self, system, specs, turn, ui, true)
       if smaller then msg, info, partial = llm.complete(self.provider, smaller, specs, opts) end
@@ -543,7 +618,7 @@ function Session:run(input, turn, ui)
       and { tokens = info.usage.input + (info.usage.output or 0), at = #self.messages + 1 } or nil
     -- Asked after an answer: the model is loaded, and tools have not run yet.
     local function measure()
-      self.window = context.window(self.provider, turn) or self.window
+      self.window = context.window(self.provider, turn, true) or self.window
       ctx.max_output = context.budget(self.window)
     end
     if not msg.tool_calls then
@@ -605,7 +680,8 @@ function Session:compact(turn, ui, focus)
   self.messages = pair
   self.usage = nil
   self.totals = { input = 0, output = 0, cache_hit = 0 }
-  self.state = { mark = 0, warned = self.state.warned }
+  local old = self.state
+  self.state = { mark = 0, warned = old.warned, auto = old.auto, told = old.told, active = old.active }
   states[self.chat_id] = self.state
   store.set_chat_usage(self.chat_id, nil, nil, nil)
   return summary, nil, before

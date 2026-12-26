@@ -435,9 +435,9 @@ def context_window():
     def result():
         return [m for m in requests[-1][1]["messages"] if m["role"] == "tool"][-1]["content"]
     def usage_shows():
-        t = Term(); t.until(PROMPT); t.send("hi\n"); t.until("echo: hi"); t.until(PROMPT)
+        t = Term(); t.until(PROMPT); t.send("hi\n"); said = t.until("echo: hi"); t.until(PROMPT)
         t.send("/usage\n"); out = t.until(PROMPT); t.send("/quit\n"); t.close()
-        return out
+        return said + out
     tool("read_file", path="big.txt")
     check(len(result()) > 20000 and "context window" not in usage_shows(), "unknown window: as before")
     # found on the server after the first answer, before the tool runs
@@ -447,7 +447,9 @@ def context_window():
     check(len(result()) <= 2000 + 100 and "[continues: use offset=" in result(), len(result()))
     asked = [g for g in gets[n:] if g[0] == "/props"]
     check(len(asked) == 1 and asked[0][1]["Authorization"] == "Bearer k123", gets[n:])
-    check("context window: 4096 tokens" in usage_shows(), "probed")
+    out = usage_shows()
+    check("context window: 4096 tokens" in out, "probed")
+    check("small context (4096 tokens): using the basic tools" in out and "tools: basic" in out, out)
     env = dict(old, TEIA_CONTEXT="16000")
     n = len(gets)
     check("context window: 16000 tokens" in usage_shows(), "TEIA_CONTEXT")

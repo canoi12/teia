@@ -165,6 +165,31 @@ local function call_api(fn, ...)
   util.raise(status, msg)
 end
 
+-- What each group costs in a request, for the Tools popover.
+local function tool_groups_payload()
+  local by_name, order = {}, {}
+  for _, spec in ipairs(tools.specs({ bot = true, home = "", roots = function() return {} end })) do
+    local name = spec["function"].name
+    order[#order + 1] = name
+    by_name[name] = { name = name, tokens = math.ceil(#core.json_encode(spec) / 3),
+      bot_only = tools.get(name).bot == true }
+  end
+  local grouped, groups = {}, {}
+  for _, g in ipairs(tools.GROUP_ORDER) do
+    local list = core.json_array()
+    for _, name in ipairs(order) do
+      local member = tools.allowed(tools.get(name), tools.resolve_groups({ g }))
+      if member then list[#list + 1], grouped[name] = by_name[name], true end
+    end
+    groups[#groups + 1] = { name = g, tools = list }
+  end
+  local other = core.json_array()
+  for _, name in ipairs(order) do
+    if not grouped[name] then other[#other + 1] = by_name[name] end
+  end
+  return { default = prefs.get("agent").tool_groups or "auto", groups = core.json_array(groups), other = other }
+end
+
 local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
 
 local function settings_payload()
@@ -255,6 +280,7 @@ local function settings_payload()
       approval_mode = pp.approval_mode or "ask",
       max_steps = pp.max_steps or 40,
     },
+    agent = { tool_groups = prefs.get("agent").tool_groups or "auto" },
     default_model = ok and m.ref or nil,
     providers = core.json_array(config.providers()),
     agents = agents,
@@ -333,6 +359,7 @@ local GET = {
     return call_api(tools_user.read_source, q.name)
   end },
   { "^/api/settings$", settings_payload },
+  { "^/api/tool%-groups$", tool_groups_payload },
   { "^/api/voice/status$", function() return voice.status() end },
   { "^/api/voice/jobs/([%w_-]+)$", function(_, id) return voice.job(id) end },
 }
@@ -405,7 +432,11 @@ local POST = {
       if type(b.permissions) ~= "table" then util.raise(400, "permissions settings must be an object") end
       patch.permissions = b.permissions
     end
-    if next(patch) == nil then util.raise(400, "voice or permissions settings must be provided") end
+    if b.agent ~= nil then
+      if type(b.agent) ~= "table" then util.raise(400, "agent settings must be an object") end
+      patch.agent = b.agent
+    end
+    if next(patch) == nil then util.raise(400, "voice, permissions or agent settings must be provided") end
     call_api(prefs.save, patch)
     return settings_payload()
   end },

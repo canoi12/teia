@@ -48,6 +48,9 @@ preference `permissions.max_steps` (Settings on the page, stored in `prefs.json`
 `0` removes the limit. It also applies to `teia chat` and `teia ask`. A model that repeats the same
 call with the same result is told so the 3rd time and stopped for a question the 6th.
 
+When the context window is small, `teia chat` and `teia ask` offer fewer of these tools and say
+which (see [Configuration](CONFIGURATION.md)); `/usage` lists the set in use.
+
 ## `run_lua` Isolation
 
 The script runs in a child process that, before receiving the code, uses seccomp to give up
@@ -170,7 +173,7 @@ The sketch, widget and canvas block tools of the `plans` group are part of `teia
 does not offer them.
 
 Groups: `orchestration`, `plans` (bot mode), `search`, `user` (enabled by default, or via
-`mcp = { groups = { ... } }` in `config.lua`), plus opt-in `code`, `bot`, and `lua`. Approvals
+`mcp = { groups = { ... } }` in `config.lua`), plus opt-in `code`, `basic`, `bot`, and `lua`. Approvals
 always deny over stdio unless `--allow-edits` is passed (which permits only `edit` approvals).
 
 Plug it into external agents as a stdio MCP server:

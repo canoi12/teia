@@ -1455,7 +1455,7 @@ try:
     @test
     def automatic_compaction_on_the_page():
         words = ["first " + "a" * 6000, "second " + "b" * 6000, "third " + "c" * 6000]
-        v = finish(send("all tools", model="small/m1"))
+        v = finish(send("all tools", model="small/m1", tool_groups=["all"]))
         check(any("tools and instructions take about" in l for l in v["log"]), v["log"])
         id = send(words[0], model="small/m1", tool_groups=["search"])
         v = finish(id)
@@ -3520,6 +3520,47 @@ try:
         check("tool_groups" not in v4, v4)
         sent_tools4 = {t["function"]["name"] for t in requests[-1].get("tools", [])}
         check({"delegate", "read_file", "edit_file", "run_lua"} <= sent_tools4, sent_tools4)
+
+    @test
+    def chat_tool_choice():
+        url = "/api/workspaces/1/projects/1/chats"
+        check(req(url, {"text": "hi", "tool_groups": ["all", "search"]})[0] == 400, "all mixed")
+        check(req("/api/tool-groups", headers={"X-Teia-Token": None})[0] == 403, "token")
+        st, g = req("/api/tool-groups")
+        check(st == 200 and g["default"] == "auto", g)
+        groups = {x["name"]: x["tools"] for x in g["groups"]}
+        check("all" not in groups, groups)
+        check({t["name"] for t in groups["basic"]} == {"read_file", "search_text", "find_files", "edit_file", "write_file", "run_command"}, groups["basic"])
+        check(all(t["tokens"] > 0 and t["bot_only"] == (t["name"] == "update_memory") for t in groups["basic"] + groups["bot"][:1]), groups)
+        check("save_tool" in [t["name"] for t in g["other"]], g["other"])
+
+        sent = lambda: {t["function"]["name"] for t in requests[-1]["tools"]}
+        # A window of 4000 tokens: Auto leaves tools out and the view says which are in use.
+        cid = send("small window", model="small/m1")
+        v = finish(cid)
+        check("tool_groups" not in v and v["active_tool_groups"] == ["basic"], v)
+        check(sent() == {t["name"] for t in groups["basic"]}, sent())
+        check(any("using the basic tools" in l for l in v["log"]), v["log"])
+        send("everything", cid, model="small/m1", tool_groups=["all"])
+        v = finish(cid)
+        check(v["tool_groups"] == ["all"] and "active_tool_groups" not in v and "run_lua" in sent(), v)
+        send("still everything", cid, model="small/m1")
+        check(finish(cid)["tool_groups"] == ["all"] and "run_lua" in sent(), sent())
+        send("auto again", cid, model="small/m1", tool_groups=[])
+        v = finish(cid)
+        check("tool_groups" not in v and v["active_tool_groups"] == ["basic"] and "run_lua" not in sent(), v)
+
+        check(req("/api/settings", {"agent": "all"})[0] == 400, "agent not an object")
+        check(req("/api/settings", {"agent": {"tool_groups": ["bogus"]}})[0] == 400, "bogus default")
+        try:
+            st, r = req("/api/settings", {"agent": {"tool_groups": ["lua"]}})
+            check(st == 200 and r["agent"] == {"tool_groups": ["lua"]}, r)
+            check(req("/api/tool-groups")[1]["default"] == ["lua"], "default")
+            send("default list", cid, model="small/m1")
+            v = finish(cid)
+            check(v["active_tool_groups"] == ["lua"] and sent() == {"run_lua"}, (v, sent()))
+        finally:
+            check(req("/api/settings", {"agent": {"tool_groups": "auto"}})[1]["agent"] == {"tool_groups": "auto"}, "restore")
 
     @test
     def ctrl_c_stops_the_workers():

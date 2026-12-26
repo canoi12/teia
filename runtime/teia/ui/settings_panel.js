@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { SpiderIcon } from "./picker.js";
+import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
 export const SettingsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
   <circle cx="8" cy="8" r="2.25" stroke="currentColor" stroke-width="1.45" />
@@ -72,6 +73,16 @@ const LANG_OPTIONS = [
   { value: "es", label: "Spanish (es)" },
 ];
 
+// The presets a default can be; Auto and All are stored as words, the others as their groups.
+const DEFAULT_CHOICES = ["auto", "all", "basic", "coder", "orchestrator", "readonly", "dispatch"]
+  .map(id => TOOL_PRESETS.find(p => p.id === id));
+const presetValue = p => p.id === "auto" || p.id === "all" ? p.id : p.groups;
+function defaultChoice(saved) {
+  if (!Array.isArray(saved)) return saved || "auto";
+  const preset = DEFAULT_CHOICES.find(p => Array.isArray(presetValue(p)) && sameGroups(p.groups, saved));
+  return preset ? preset.id : "custom";
+}
+
 function formatMB(bytes) {
   if (typeof bytes !== "number" || bytes <= 0) return "";
   if (bytes >= 1048576) {
@@ -103,6 +114,7 @@ export function SettingsPanel({ onClose, onSaved }) {
   const [threads, setThreads] = useState("8");
   const [vad, setVad] = useState(true);
   const [toolFilter, setToolFilter] = useState("all");
+  const [toolDefault, setToolDefault] = useState("auto");
   const [copied, setCopied] = useState(false);
 
   const savedTimer = useRef();
@@ -121,6 +133,7 @@ export function SettingsPanel({ onClose, onSaved }) {
     setLang(prefs.lang || status.lang || "auto");
     setThreads(prefs.threads != null ? String(prefs.threads) : String(status.threads || 8));
     setVad(prefs.vad !== undefined && prefs.vad !== null ? Boolean(prefs.vad) : true);
+    setToolDefault(defaultChoice(res && res.agent && res.agent.tool_groups));
   };
 
   const load = async () => {
@@ -197,7 +210,34 @@ export function SettingsPanel({ onClose, onSaved }) {
     }
   };
 
+  // Its own request: it must not send what the other tabs show, nor reset their edits.
+  const saveToolDefault = async e => {
+    e.preventDefault();
+    if (saving) return;
+    setErr("");
+    clearTimeout(savedTimer.current);
+    setSaved(false);
+    const preset = DEFAULT_CHOICES.find(p => p.id === toolDefault);
+    setSaving(true);
+    try {
+      const res = await api("/api/settings", {
+        agent: { tool_groups: preset ? presetValue(preset) : data.agent.tool_groups },
+      });
+      forgetToolCosts();
+      setData(res);
+      setToolDefault(defaultChoice(res.agent.tool_groups));
+      setSaved(true);
+      savedTimer.current = setTimeout(() => setSaved(false), 2500);
+      if (onSaved) onSaved();
+    } catch (e2) {
+      setErr(e2.message || "Failed to save settings");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const settings = data || {};
+  const savedDefault = settings.agent && settings.agent.tool_groups;
   const voice = settings.voice || {};
   const status = voice.status || {};
   const models = Array.isArray(voice.models) ? voice.models : [];
@@ -424,6 +464,24 @@ export function SettingsPanel({ onClose, onSaved }) {
           <h3>${activeTab.title}</h3>
           ${data && html`<span class="settings-count">${filteredTools.length}${toolFilter !== "all" ? `/${nativeTools.length}` : ""} tools</span>`}
         </div>
+
+        <form class="settings-form settings-default" onSubmit=${saveToolDefault}>
+          <label class="settings-field">
+            <span>Default tools</span>
+            <select value=${toolDefault} disabled=${!data}
+              onChange=${e => { clearSaved(); setToolDefault(e.currentTarget.value); }}>
+              ${DEFAULT_CHOICES.map(p => html`<option key=${p.id} value=${p.id}>
+                ${p.id === "auto" ? "Auto (recommended: fewer tools when the context is small)" : p.label}
+              </option>`)}
+              ${defaultChoice(savedDefault) === "custom" && html`<option key="custom" value="custom">${savedDefault.join(", ")} (saved)</option>`}
+            </select>
+            <small class="settings-hint">For conversations that leave Tools on Auto.</small>
+          </label>
+          <div class="settings-actions">
+            <button type="submit" class="explorer-btn primary" disabled=${saving || !data}>${saving ? "Saving..." : "Save"}</button>
+            ${saved && html`<span class="settings-saved" role="status">Saved</span>`}
+          </div>
+        </form>
 
         <div class="settings-filters" role="group" aria-label="Filter tools by access">
           ${TOOL_FILTERS.map(f => html`<button key=${f.id} type="button"

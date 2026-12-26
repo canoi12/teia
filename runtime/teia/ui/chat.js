@@ -255,8 +255,10 @@ function PermissionSelect({ value, noAsk, onSelect, steps, onSteps }) {
   </div>`;
 }
 
-const TOOL_PRESETS = [
-  { id: "all", label: "All tools", desc: "All available tools", groups: [] },
+export const TOOL_PRESETS = [
+  { id: "auto", label: "Auto", desc: "Follows Settings", groups: [] },
+  { id: "all", label: "All tools", desc: "All available tools", groups: ["all"] },
+  { id: "basic", label: "Basic", desc: "Read, search, edit & run: the least to code", groups: ["basic"] },
   { id: "dispatch", label: "Dispatch", desc: "Delegate & read task results only", groups: ["dispatch"] },
   { id: "orchestrator", label: "Orchestrator", desc: "Read, memory & delegate", groups: ["orchestration", "search", "bot"] },
   { id: "coder", label: "Coder", desc: "Read, edit & run commands", groups: ["search", "code", "bot"] },
@@ -268,6 +270,7 @@ const TOOL_GROUPS = [
   { id: "orchestration", label: "orchestration", desc: "delegate, list_tasks, read_task, cancel_task, delete_task, list_models, manage_agents" },
   { id: "search", label: "search", desc: "search_knowledge, outline_file, read_file, list_dir, search_text, find_files" },
   { id: "code", label: "code", desc: "edit_file, write_file, run_command" },
+  { id: "basic", label: "basic", desc: "read_file, search_text, find_files, edit_file, write_file, run_command" },
   { id: "plans", label: "plans", desc: "list, read & save plans, sketches, widgets & canvas blocks" },
   { id: "bot", label: "bot", desc: "update_memory, write_own_file, delete_own_file" },
   { id: "lua", label: "lua", desc: "run_lua" },
@@ -276,14 +279,29 @@ const TOOL_GROUPS = [
 
 const GROUP_IDS = TOOL_GROUPS.map(g => g.id);
 
-function normalizeGroups(list) {
+// [] follows Settings; ["all"] is every tool and stands alone.
+export function normalizeGroups(list) {
   const set = new Set(Array.isArray(list) ? list : []);
-  return GROUP_IDS.filter(id => set.has(id));
+  return set.has("all") ? ["all"] : GROUP_IDS.filter(id => set.has(id));
 }
 
-function sameGroups(a, b) {
+export function sameGroups(a, b) {
   const na = normalizeGroups(a), nb = normalizeGroups(b);
   return na.length === nb.length && na.every((v, i) => v === nb[i]);
+}
+
+// What the groups cost, asked once; Settings forgets it when the default changes.
+let toolCosts = null;
+const loadToolCosts = () => toolCosts || (toolCosts = api("/api/tool-groups").catch(() => { toolCosts = null; return null; }));
+export const forgetToolCosts = () => { toolCosts = null; };
+
+// Tokens of the tools of these groups, each counted once; bots also get their own tools.
+function toolTokens(costs, groups, isBot) {
+  const all = groups.includes("all");
+  const list = costs.groups.filter(g => all || groups.includes(g.name)).flatMap(g => g.tools)
+    .concat(all ? costs.other : []);
+  const seen = new Map(list.filter(t => isBot || !t.bot_only).map(t => [t.name, t.tokens]));
+  return [...seen.values()].reduce((sum, n) => sum + n, 0);
 }
 
 const ToolsIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -291,8 +309,10 @@ const ToolsIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fil
     stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
 </svg>`;
 
-function ToolsSelect({ value, onChange }) {
+function ToolsSelect({ value, active, context, isBot, onChange }) {
   const [open, setOpen] = useState(false);
+  const [costs, setCosts] = useState(null);
+  useEffect(() => { if (open) loadToolCosts().then(setCosts); }, [open]);
   const rootRef = useRef();
   const popRef = useRef();
   usePopoverClose(open, setOpen, rootRef);
@@ -300,18 +320,29 @@ function ToolsSelect({ value, onChange }) {
 
   const selected = normalizeGroups(value);
   const preset = TOOL_PRESETS.find(p => sameGroups(p.groups, selected));
-  const label = selected.length === 0 ? "All tools"
+  // What Auto stands for: what the last turn used, or the default when Settings names one.
+  const inUse = active && active.length ? active
+    : costs && costs.default !== "auto" ? (costs.default === "all" ? ["all"] : costs.default) : null;
+  const names = groups => groups.includes("all") ? "all tools" : groups.join(", ");
+  const reduced = active && active.length && !active.includes("all") ? active : null;
+  const short = reduced && (reduced.join(", ").length <= 14 ? reduced.join(", ") : reduced.length + " groups");
+  const label = selected.length === 0 ? (short ? "Auto · " + short : "Auto")
     : preset ? preset.label
     : selected.length === 1 ? selected[0]
     : `${selected.length} groups`;
+  const title = selected.length > 0 ? names(selected) : "Auto" + (inUse ? ": " + names(inUse) : "");
+  const current = selected.length > 0 ? selected : inUse;
+  const tokens = groups => costs && groups ? toolTokens(costs, groups, isBot) : null;
+  const cost = groups => tokens(groups) == null ? "" : `~${formatTokens(tokens(groups))} tokens`;
 
   const choosePreset = groups => {
     onChange(normalizeGroups(groups));
     setOpen(false);
   };
 
+  // Checking a box from Auto or All starts a list; unchecking the last goes back to Auto.
   const toggle = id => {
-    const set = new Set(selected);
+    const set = new Set(selected.includes("all") ? [] : selected);
     if (set.has(id)) set.delete(id);
     else set.add(id);
     onChange(normalizeGroups([...set]));
@@ -320,7 +351,7 @@ function ToolsSelect({ value, onChange }) {
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill tools-pill" + (selected.length > 0 ? " active" : "")}
       aria-label="Tool groups" aria-expanded=${open}
-      title=${"Tool groups: " + (selected.length > 0 ? selected.join(", ") : "All tools")}
+      title=${"Tool groups: " + title}
       onClick=${() => setOpen(o => !o)}>
       <${ToolsIcon} />
       <span class="pill-text">${label}</span>
@@ -328,21 +359,30 @@ function ToolsSelect({ value, onChange }) {
     </button>
     ${open && html`<div ref=${popRef} class=${"popover popover-tools" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose tool groups">
       <div class="popover-list">
-        ${TOOL_PRESETS.map(p => html`<button type="button" key=${p.id}
-          class=${"popover-item agent-item" + (preset && preset.id === p.id ? " active" : "")}
-          title=${p.label + " — " + p.desc}
-          onClick=${() => choosePreset(p.groups)}>
-          <b>${p.label}</b>
-          <small>${p.desc}</small>
-        </button>`)}
+        ${TOOL_PRESETS.map(p => {
+          const desc = p.id === "auto" && inUse ? `${p.desc} · in use: ${names(inUse)}` : p.desc;
+          const price = cost(p.id === "auto" ? inUse : p.groups);
+          return html`<button type="button" key=${p.id}
+            class=${"popover-item agent-item" + (preset && preset.id === p.id ? " active" : "")}
+            title=${p.label + " — " + desc}
+            onClick=${() => choosePreset(p.groups)}>
+            <span class="agent-item-head"><b>${p.label}</b>
+              ${price && html`<small class="tools-cost">${price}</small>`}</span>
+            <small>${desc}</small>
+          </button>`;
+        })}
       </div>
       <div class="popover-sep" />
       <div class="tools-checks" role="group" aria-label="Individual tool groups">
         ${TOOL_GROUPS.map(g => html`<label class=${"tools-check" + (selected.includes(g.id) ? " active" : "")} key=${g.id} title=${g.desc}>
           <input type="checkbox" checked=${selected.includes(g.id)} onChange=${() => toggle(g.id)} />
           <span>${g.label}</span>
+          ${tokens([g.id]) > 0 && html`<small class="tools-cost">${formatTokens(tokens([g.id]))}</small>`}
         </label>`)}
       </div>
+      ${context && tokens(current) != null && html`<div class="popover-note">
+        ~${formatTokens(tokens(current))} of ${formatTokens(context)} context tokens (${Math.round(tokens(current) * 100 / context)}%)
+      </div>`}
     </div>`}
   </div>`;
 }
@@ -772,6 +812,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
             steps=${maxSteps} onSteps=${!chat.engine && !directEngine ? chooseSteps : null} />
           ${!chat.engine && !directEngine && html`<${ToolsSelect} value=${toolGroups}
+            active=${chat.active_tool_groups} context=${chat.context} isBot=${isBot}
             onChange=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }} />`}
         </div>
         <div class="composer-right">

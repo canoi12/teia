@@ -42,6 +42,13 @@ compaction of teia's own agent. Without it, teia asks a server on this machine o
 (Ollama, llama.cpp, LM Studio) what it loaded, which may be a smaller window than the model supports:
 Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. A wrong value here is worse than none.
 
+In a small window the tool definitions and instructions crowd out the work, so by default (**Auto**)
+teia's own agent offers all its tools only when they take at most a quarter of the window, and
+otherwise the largest of a few smaller sets that does (the smallest if none does). An unknown window
+gets everything, except with an Ollama model that is not loaded yet. The default can be changed in
+Settings (`agent.tool_groups` in `prefs.json`: `"auto"`, `"all"` or a list of groups), and each
+conversation on the page can choose its own under **Tools**.
+
 `cline` uses the Cline Pass subscription, with the key in `CLINEPASS_API_KEY`. Pick a model from
 `teia models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to
 the prepaid balance and fail with HTTP 402 if it is empty.

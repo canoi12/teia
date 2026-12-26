@@ -704,10 +704,12 @@ function M.view(id, rev)
     window = ok and context.cached(provider) or nil
   end
   local tg = (t and t.session and t.session.tool_groups) or tools.parse_groups(c.tool_groups)
+  local active = not tg and not c.engine and agent.active_groups(id) or nil
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = c.delegate_agent, delegate_model = c.delegate_model,
-    tool_groups = tg and core.json_array(tg) or nil, usage = u, context = window, rev = now,
+    tool_groups = tg and core.json_array(tg) or nil,
+    active_tool_groups = active and core.json_array(active) or nil, usage = u, context = window, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
@@ -955,9 +957,9 @@ local function parse_send(text, ref, opts)
     if opts.tool_groups == core.null or opts.tool_groups == "" then
       tool_groups = nil
     elseif type(opts.tool_groups) == "table" then
-      local ok, res = pcall(tools.resolve_groups, opts.tool_groups)
+      local ok, res, list = pcall(tools.choose, opts.tool_groups)
       if not ok then refuse(400, tostring(res)) end
-      tool_groups = #res.list > 0 and res.list or nil
+      tool_groups = list
     else
       refuse(400, "tool_groups must be a list of tool group names")
     end

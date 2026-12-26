@@ -123,7 +123,9 @@ the canvas.
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. Native conversations have a step limit per turn (Settings, or per
-  conversation in the approval menu); teia asks before going on past it. New project or bot chats can also run directly against an ACP-capable
+  conversation in the approval menu); teia asks before going on past it. Their **Tools** menu chooses the
+  tool groups and shows about what each costs in context. **Auto** follows the default set in Settings
+  (Aranha tab), which by default offers fewer tools when the context is small. New project or bot chats can also run directly against an ACP-capable
   agent (`agy`, `opencode`, `hermes`) or direct CLI agent (`claude`, `codex`, `pi`) via its
   own model and persistent session with live tool calls. ACP agents, `claude`, `codex`, and `pi`
   show their permission questions on the page. For `claude`, **Auto-edit** accepts edits in the

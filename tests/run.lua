@@ -8352,4 +8352,180 @@ test("agent: a refused request is compacted and retried once", function()
   end
 end)
 
+-- Tool sets ------------------------------------------------------------------
+
+-- Runs fn(run, bot) with a fake model and an empty config dir. run(opts) makes one turn and returns
+-- the session, the names of the tools it offered, the system prompt and the notes.
+local function with_auto(fn)
+  local llm, agent, config, context = require("teia.llm"), require("teia.agent"), require("teia.config"), require("teia.context")
+  for _, name in ipairs({ "fs", "search", "code", "agents", "models", "lua", "user" }) do require("teia.tools_" .. name) end
+  local bots = require("teia.bots")
+  local bot = store.bot(bots.create(store.workspaces()[1].id, "Auto" .. util.random_hex():sub(1, 8)))
+  local orig, orig_dir = llm.complete, config.dir
+  local tmp = tmp_root .. "/teia-auto-" .. util.random_hex()
+  core.mkdir(tmp)
+  config.dir = function() return tmp end
+  local offered, system, reply
+  llm.complete = function(_, messages, specs)
+    offered, system = {}, messages[1].content
+    for _, s in ipairs(specs) do offered[s["function"].name] = true end
+    local r = reply
+    reply = nil
+    return r or { role = "assistant", content = "done" }, {}
+  end
+  local function run(opts)
+    local provider = opts.provider or { name = "fake", ref = "fake/m", model = "m",
+      base_url = "http://example.invalid/v1", context = opts.window }
+    local s = agent.new({ provider = provider, cwd = tmp, resume = opts.resume, bot = opts.bot, tool_groups = opts.groups })
+    local notes = {}
+    reply = opts.reply
+    eq(s:run("hi", require("teia.turn").new(), { text = function() end, tool = function() end, tool_error = function() end,
+      retry = function() end, approve = function() return true end, notify = function(n) notes[#notes + 1] = n end }), "done")
+    return s, offered, system, notes
+  end
+  local ok, err = pcall(fn, run, bot, agent)
+  llm.complete, config.dir = orig, orig_dir
+  context.forget()
+  os.remove(tmp .. "/prefs.json"); core.rmdir(tmp)
+  if not ok then error(err, 0) end
+end
+
+local function used(s) return table.concat(s.used_groups, ",") end
+
+test("tools: the basic group and the all choice", function()
+  local tools, mcp = require("teia.tools"), require("teia.mcp")
+  eq(table.concat(tools.GROUPS.basic, ","), "read_file,search_text,find_files,edit_file,write_file,run_command")
+  eq(table.concat(mcp.DEFAULT_GROUPS, ","), "orchestration,plans,search,user")
+  eq(tools.GROUPS.all, nil)
+  local filter, list = tools.choose({ "all" })
+  eq(filter, nil); eq(list[1], "all"); eq(#list, 1)
+  eq(tools.choose({}), nil); eq(select(2, tools.choose({})), nil)
+  throws("cannot be combined", tools.choose, { "all", "search" })
+  throws("cannot be combined", tools.choose, { "search", "all" })
+  throws("unknown tool group", tools.resolve_groups, { "all" })
+  throws("unknown MCP group", mcp.resolve_groups, { "all" })
+end)
+
+test("agent: auto picks the tools by the window", function()
+  with_auto(function(run, bot)
+    local want = {
+      project = { [4096] = "basic", [8192] = "search,code,user", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
+      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot", [32768] = "all", [0] = "all" },
+    }
+    for kind, windows in pairs(want) do
+      for window, groups in pairs(windows) do
+        local s, offered, system, notes = run({ window = window > 0 and window or nil, bot = kind == "bot" and bot or nil })
+        eq(("%s %d: %s"):format(kind, window, used(s)), ("%s %d: %s"):format(kind, window, groups))
+        eq(offered.read_file, true)
+        eq(offered.run_lua == true, groups == "all")
+        -- The instructions follow the tools.
+        eq(system:find("write a script with run_lua", 1, true) ~= nil, groups == "all")
+        if groups == "all" then
+          eq(table.concat(notes, "\n"):find("Tools", 1, true), nil)
+        else
+          assert(notes[1]:find(("small context (%d tokens): using the %s tools"):format(window, (groups:gsub(",", ", "))), 1, true), notes[1])
+        end
+      end
+    end
+  end)
+end)
+
+test("agent: auto keeps its choice and tells once", function()
+  with_auto(function(run, bot, agent)
+    local s, _, _, notes = run({ window = 8192 })
+    eq(#notes, 1); eq(agent.active_groups(s.chat_id)[1], "search")
+    eq(store.chat(s.chat_id).tool_groups, nil)
+    -- Much more to say in the system prompt, the same window: the same tools.
+    local tools = require("teia.tools")
+    tools.register({ name = "big_user_tool", user = true, description = ("x"):rep(9000), run = function() return "" end })
+    local ok, err = pcall(function()
+      local s2, offered, _, again = run({ window = 8192, resume = s.chat_id })
+      eq(used(s2), "search,code,user"); eq(offered.big_user_tool, true)
+      for _, n in ipairs(again) do eq(n:find("small context", 1, true), nil) end
+      local s3, _, _, changed = run({ window = 9000, resume = s.chat_id })
+      eq(used(s3), "search,code"); eq(changed[1]:find("small context (9000 tokens)", 1, true), 1)
+    end)
+    tools.unregister("big_user_tool")
+    if not ok then error(err, 0) end
+  end)
+end)
+
+test("agent: an explicit choice and the preference win over auto", function()
+  with_auto(function(run, bot, agent)
+    local prefs = require("teia.prefs")
+    local s, offered = run({ window = 4096, groups = { "all" } })
+    eq(offered.run_lua, true); eq(store.chat(s.chat_id).tool_groups, "all")
+    eq(agent.active_groups(s.chat_id), nil)
+    local resumed, offered2 = run({ window = 4096, resume = s.chat_id })
+    eq(resumed.tool_groups[1], "all"); eq(offered2.run_lua, true)
+    resumed:set_tool_groups({})
+    eq(store.chat(s.chat_id).tool_groups, nil)
+    eq(used(run({ window = 4096, resume = s.chat_id })), "basic")
+    eq(used(run({ window = 4096, groups = { "lua" } })), "lua")
+
+    eq(prefs.get("agent").tool_groups, nil)
+    throws("invalid agent.tool_groups", prefs.save, { agent = { tool_groups = "basic" } })
+    throws("invalid agent.tool_groups", prefs.save, { agent = { tool_groups = { "bogus" } } })
+    throws("invalid agent.tool_groups", prefs.save, { agent = { tool_groups = { "all" } } })
+    throws("unknown agent preference", prefs.save, { agent = { model = "m" } })
+    prefs.save({ agent = { tool_groups = "all" } })
+    local a, offered3 = run({ window = 4096 })
+    eq(offered3.run_lua, true); eq(store.chat(a.chat_id).tool_groups, nil)
+    eq(agent.active_groups(a.chat_id)[1], "all")
+    prefs.save({ agent = { tool_groups = { "lua" } } })
+    local l, offered4 = run({ window = 4096 })
+    eq(used(l), "lua"); eq(offered4.read_file, nil)
+    eq(used(run({ window = 4096, groups = { "basic" } })), "basic")
+    prefs.save({ agent = { tool_groups = "auto" } })
+    eq(used(run({ window = 4096 })), "basic")
+    prefs.save({ agent = { tool_groups = {} } })
+    eq(prefs.get("agent").tool_groups, nil)
+  end)
+end)
+
+test("agent: a tool auto left out is refused", function()
+  with_auto(function(run)
+    local s = run({ window = 4096, reply = { role = "assistant", content = "", tool_calls = { { id = "h", type = "function",
+      ["function"] = { name = "run_lua", arguments = '{"code":"return 1"}' } } } } })
+    local result = s.messages[#s.messages - 1].content
+    assert(result:find("tool not allowed in this conversation: run_lua; available tools: ", 1, true), result)
+    eq(result:match("available tools: (.*)"):find("run_lua", 1, true), nil)
+  end)
+end)
+
+test("agent: auto with a model Ollama has not loaded", function()
+  with_auto(function(run)
+    local context = require("teia.context")
+    local provider = { name = "o", ref = "o/m", model = "m", base_url = "http://127.0.0.1:9/v1" }
+    local ps = { models = {} }
+    context.forget()
+    with_http({ ["/api/ps"] = ps }, function(asked)
+      local n, why = context.window(provider)
+      eq(n, nil); eq(why, "unloaded")
+      local count_before = #asked
+      eq(select(2, context.window(provider)), "unloaded"); eq(#asked, count_before)
+      local s, offered, _, notes = run({ provider = provider })
+      eq(used(s), "search,code,user"); eq(offered.run_lua, nil)
+      assert(notes[1]:find("model not loaded", 1, true), notes[1])
+      -- An answer loads the model: what was cached before it does not last.
+      context.forget()
+      context.window(provider)
+      ps.models[1] = { name = "m:latest", context_length = 32768 }
+      eq((context.window(provider)), nil)
+      eq(context.window(provider, nil, true), 32768)
+      eq(used(run({ provider = provider, resume = s.chat_id })), "all")
+      -- Unloaded again: the choice for the known window stays.
+      ps.models[1] = nil
+      context.forget()
+      eq(used(run({ provider = provider, resume = s.chat_id })), "all")
+    end)
+    -- A server that says nothing about loading, as a proxy does, gets everything.
+    context.forget()
+    with_http({}, function()
+      eq(select(2, context.window(provider)), nil)
+      eq(used(run({ provider = provider })), "all")
+    end)
+  end)
+end)
+
 print(count .. " tests ok")

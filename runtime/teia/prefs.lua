@@ -2,12 +2,14 @@
 -- Never touches config.lua and never stores API keys.
 local config = require("teia.config")
 local core = require("teia.core")
+local tools = require("teia.tools")
 local util = require("teia.util")
 
 local M = {}
 local MAX_BYTES = 64 * 1024
 local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = true, vad = true, bin = true }
 local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
+local AGENT_KEYS = { tool_groups = true }
 local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
 
 function M.expand_home(path)
@@ -69,7 +71,19 @@ local function validate_permissions_field(k, v)
   end
 end
 
+local function validate_agent_field(k, v)
+  if not AGENT_KEYS[k] then error(("unknown agent preference: %s"):format(tostring(k)), 0) end
+  if is_unset(v) or v == "" then return nil end
+  if v == "auto" or v == "all" then return v end
+  local ok, filter = pcall(tools.resolve_groups, v)
+  if not ok or type(v) ~= "table" then
+    error('invalid agent.tool_groups: expected "auto", "all" or a list of tool group names', 0)
+  end
+  return #filter.list > 0 and filter.list or nil
+end
+
 local ALLOWED_SECTIONS = {
+  agent = { keys = AGENT_KEYS, validate = validate_agent_field },
   voice = { keys = VOICE_KEYS, validate = validate_voice_field },
   permissions = { keys = PERMISSIONS_KEYS, validate = validate_permissions_field },
 }

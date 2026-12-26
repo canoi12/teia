@@ -63,6 +63,8 @@ local function smallest(instances, id)
   return min
 end
 
+-- Ollama lists what is loaded: a list without the model says it has no window yet. It will often
+-- load with a small one, unlike the models behind a proxy, which are just as unknown.
 -- Only what the server loaded: never max_context_length or n_ctx_train, what the model could do.
 local PROBES = {
   { "/api/ps", function(data, model) -- Ollama
@@ -70,6 +72,7 @@ local PROBES = {
       m = tbl(m)
       if tagged(m.name) == tagged(model) or tagged(m.model) == tagged(model) then return tokens(m.context_length) end
     end
+    return nil, type(data.models) == "table" and "unloaded" or nil
   end },
   { "/props", function(data) -- llama.cpp
     return tokens(tbl(data.default_generation_settings).n_ctx)
@@ -125,13 +128,17 @@ local function probe(provider, root, turn)
   local headers = {}
   if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
   for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
-  local deadline = core.hrtime() + M.timeout_ms
+  local deadline, why = core.hrtime() + M.timeout_ms, nil
   for _, p in ipairs(PROBES) do
     local body = get(root .. p[1], headers, deadline, turn)
     local data = body and core.json_decode(body)
-    local n = type(data) == "table" and p[2](data, provider.model)
-    if n then return n end
+    if type(data) == "table" then
+      local n, note = p[2](data, provider.model)
+      if n then return n end
+      why = why or note
+    end
   end
+  return nil, why
 end
 
 -- All the probed URLs are on the origin of base_url.
@@ -149,22 +156,26 @@ function M.cached(provider)
   return entry and entry.value or nil
 end
 
--- Tokens or nil. Must run in a coroutine; never raises.
-function M.window(provider, turn)
+-- Tokens, or nil and "unloaded" if the server has not loaded the model. Must run in a coroutine;
+-- never raises. answered: the model has just replied, so an earlier "unloaded" is out of date.
+function M.window(provider, turn, answered)
   if provider.context then return provider.context end
   local root = root_of(provider)
   if not root or not M.is_local(root) then return nil end
   local key = key_of(root, provider)
   local entry = cache[key]
-  if entry and core.hrtime() - entry.at < (entry.value and M.ttl_ms or M.retry_ms) then return entry.value end
-  local ok, n = pcall(probe, provider, root, turn)
+  if entry and core.hrtime() - entry.at < (entry.value and M.ttl_ms or M.retry_ms)
+    and not (answered and entry.why == "unloaded" and not entry.answered) then
+    return entry.value, entry.why
+  end
+  local ok, n, why = pcall(probe, provider, root, turn)
   if not ok then
     io.stderr:write("teia: context probe failed: ", util.printable(tostring(n)), "\n")
-    n = nil
+    n, why = nil, nil
   end
   if turn and turn.cancelled and not n then return nil end -- a cancelled probe says nothing about the server
-  cache[key] = { value = n, at = core.hrtime() }
-  return n
+  cache[key] = { value = n, why = why, answered = answered, at = core.hrtime() }
+  return n, why
 end
 
 function M.forget() cache = {} end

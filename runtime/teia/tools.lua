@@ -26,11 +26,12 @@ M.GROUPS = {
   search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
   code = { "edit_file", "write_file", "run_command" },
   bot = { "update_memory", "write_own_file", "delete_own_file" },
+  basic = { "read_file", "search_text", "find_files", "edit_file", "write_file", "run_command" },
   lua = { "run_lua" },
   user = true,
 }
 
-M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "plans", "bot", "lua", "user" }
+M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "basic", "plans", "bot", "lua", "user" }
 
 function M.group_names()
   local out = {}
@@ -76,6 +77,23 @@ function M.resolve_groups(groups)
     end
   end
   return { names = names, user = include_user, list = list }
+end
+
+-- What a conversation or the preference may hold: a list of group names, or {"all"} for no filter.
+-- "all" is not a group, so MCP and the group lists do not offer it.
+-- Returns the filter (nil: everything) and the list without repeats (nil: nothing chosen).
+function M.choose(groups)
+  if type(groups) == "table" then
+    for _, g in ipairs(groups) do
+      if g == "all" then
+        if next(groups, next(groups)) ~= nil then error('"all" cannot be combined with other tool groups', 0) end
+        return nil, { "all" }
+      end
+    end
+  end
+  local filter = M.resolve_groups(groups)
+  if not filter or #filter.list == 0 then return nil, nil end
+  return filter, filter.list
 end
 
 function M.allowed(t, filter)
