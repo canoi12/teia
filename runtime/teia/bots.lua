@@ -364,14 +364,18 @@ function M.roots(bot)
 end
 
 -- The part of the system prompt that makes this bot different from the others.
-function M.prompt(bot)
+function M.prompt(bot, allowed)
   local projects = {}
   for i, r in ipairs(M.roots(bot)) do projects[i] = ("- %s: %s"):format(r.name, r.path) end
   local soul, memory = M.read(bot, "soul"), M.read(bot, "memory")
   local cut
   local long = #memory > LONG_MEMORY
   memory, cut = util.cut(memory, M.max_text)
-  local known = skills(bot)
+  local can_read = allowed == nil or allowed.names.read_file
+  local can_write_own = allowed == nil or allowed.names.write_own_file
+  local can_memory = allowed == nil or allowed.names.update_memory
+  local can_plan = allowed == nil or allowed.names.save_plan
+  local can_hooks = allowed == nil or allowed.names.save_plan or allowed.names.save_sketch or allowed.names.save_widget
   local out = {
     "Your name is " .. bot.name .. ".",
     "",
@@ -381,22 +385,35 @@ function M.prompt(bot)
     "",
     "Your soul, written by the user. It says who you are and how you work, and wins over the general advice above on how to work:",
     soul:match("%S") and (util.cut(soul, M.max_text)) or "(empty)",
-    "",
-    "Your own directory is @me/ in the file tools. Read there when it helps; you do not need to ask:",
-    "- @me/docs/: documents you keep (decisions, plans, reports). Write them with write_own_file when the user asks for one or the work will need it later. Use save_plan for structured plans.",
-    "- @me/history/: old notes moved out of your memory. Search it when the user refers to something you do not remember.",
-    "- @me/skills/: instructions for kinds of work, approved by the user. Read the one that fits before you start:",
-    #known > 0 and table.concat(known, "\n") or "  (no skills yet)",
-    "",
-    "Your memory, kept between conversations. Change it with update_memory, only when the user asks you to remember or forget something."
-      .. (long and " It is getting long: suggest to the user moving notes that are no longer current to the history." or ""),
-    memory:match("%S") and memory .. (cut and "\n[cut: the file is too long]" or "") or "(empty)",
   }
-  for _, name in ipairs(prompt_hook_order) do
-    local extra = prompt_hooks[name](bot)
-    if type(extra) == "string" and extra:match("%S") then
-      out[#out + 1] = ""
-      out[#out + 1] = extra
+  if can_read or can_write_own then
+    local known = skills(bot)
+    out[#out + 1] = ""
+    out[#out + 1] = "Your own directory is @me/ in the file tools. Read there when it helps; you do not need to ask:"
+    out[#out + 1] = "- @me/docs/: documents you keep (decisions, plans, reports)."
+      .. (can_write_own and " Write them with write_own_file when the user asks for one or the work will need it later." or "")
+      .. (can_plan and " Use save_plan for structured plans." or "")
+    out[#out + 1] = "- @me/history/: old notes moved out of your memory. Search it when the user refers to something you do not remember."
+    out[#out + 1] = "- @me/skills/: instructions for kinds of work, approved by the user. Read the one that fits before you start:"
+    out[#out + 1] = #known > 0 and table.concat(known, "\n") or "  (no skills yet)"
+  end
+  if can_memory then
+    out[#out + 1] = ""
+    out[#out + 1] = "Your memory, kept between conversations. Change it with update_memory, only when the user asks you to remember or forget something."
+      .. (long and " It is getting long: suggest to the user moving notes that are no longer current to the history." or "")
+    out[#out + 1] = memory:match("%S") and memory .. (cut and "\n[cut: the file is too long]" or "") or "(empty)"
+  elseif memory:match("%S") then
+    out[#out + 1] = ""
+    out[#out + 1] = "Your memory, kept between conversations:"
+    out[#out + 1] = memory .. (cut and "\n[cut: the file is too long]" or "")
+  end
+  if can_hooks then
+    for _, name in ipairs(prompt_hook_order) do
+      local extra = prompt_hooks[name](bot)
+      if type(extra) == "string" and extra:match("%S") then
+        out[#out + 1] = ""
+        out[#out + 1] = extra
+      end
     end
   end
   return table.concat(out, "\n")

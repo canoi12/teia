@@ -2031,6 +2031,47 @@ try:
             stall.set()
 
     @test
+    def chat_tool_groups():
+        # Invalid tool_groups rejected with 400
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "tool_groups": "dispatch"})[0] == 400, "string tool_groups")
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "tool_groups": {"a": 1}})[0] == 400, "object tool_groups")
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "tool_groups": ["bogus"]})[0] == 400, "unknown group")
+        check(req("/api/workspaces/1/projects/1/chats", {
+            "text": "hi", "engine": "opencode", "tool_groups": ["dispatch"],
+        })[0] == 400, "tool_groups rejected for direct engine")
+
+        # Send with tool_groups = ["dispatch"]
+        cid = send("dispatch turn", tool_groups=["dispatch"])
+        v = finish(cid)
+        check(v.get("tool_groups") == ["dispatch"], v)
+        sent_tools = [t["function"]["name"] for t in requests[-1].get("tools", [])]
+        check(set(sent_tools) == {"delegate", "read_task", "list_tasks"}, sent_tools)
+
+        # Follow-up turn without tool_groups preserves ["dispatch"], and disallowed tool calls fail cleanly
+        send(tool("read_file", path="a.txt"), id=cid)
+        v2 = finish(cid)
+        check(v2.get("tool_groups") == ["dispatch"], v2)
+        sent_tools2 = [t["function"]["name"] for t in requests[-1].get("tools", [])]
+        check(set(sent_tools2) == {"delegate", "read_task", "list_tasks"}, sent_tools2)
+        disallowed_item = next(i for i in v2["items"] if i["role"] == "tool" and i["name"] == "read_file")
+        check("tool not allowed in this conversation: read_file" in disallowed_item["result"], disallowed_item)
+
+        # Switch tool_groups to ["search", "code"]
+        send("switch groups", id=cid, tool_groups=["search", "code"])
+        v3 = finish(cid)
+        check(v3.get("tool_groups") == ["search", "code"], v3)
+        sent_tools3 = {t["function"]["name"] for t in requests[-1].get("tools", [])}
+        check({"read_file", "edit_file", "write_file", "run_command"} <= sent_tools3, sent_tools3)
+        check("delegate" not in sent_tools3 and "run_lua" not in sent_tools3, sent_tools3)
+
+        # Reset to all tools with []
+        send("reset groups", id=cid, tool_groups=[])
+        v4 = finish(cid)
+        check("tool_groups" not in v4, v4)
+        sent_tools4 = {t["function"]["name"] for t in requests[-1].get("tools", [])}
+        check({"delegate", "read_file", "edit_file", "run_lua"} <= sent_tools4, sent_tools4)
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

@@ -14,6 +14,7 @@ local llm = require("teia.llm")
 local models_mod = require("teia.models")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
+local tools = require("teia.tools")
 local Turn = require("teia.turn")
 local usage_mod = require("teia.usage")
 local util = require("teia.util")
@@ -584,9 +585,11 @@ function M.view(id, rev)
       q_out[#q_out + 1] = { id = item.id, text = util.utf8(item.text), steering = false }
     end
   end
+  local tg = (t and t.session and t.session.tool_groups) or tools.parse_groups(c.tool_groups)
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
-    delegate_agent = c.delegate_agent, delegate_model = c.delegate_model, usage = u, rev = now,
+    delegate_agent = c.delegate_agent, delegate_model = c.delegate_model,
+    tool_groups = tg and core.json_array(tg) or nil, usage = u, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
@@ -712,6 +715,19 @@ function M.send(id, place, text, ref, opts)
   if req_engine == "" or req_engine == "teia" or req_engine == "mico" or req_engine == "aranha" then req_engine = nil end
   if opts.delegate_agent ~= nil and type(opts.delegate_agent) ~= "string" then refuse(400, "delegate_agent must be a string") end
   if opts.delegate_model ~= nil and type(opts.delegate_model) ~= "string" then refuse(400, "delegate_model must be a string") end
+  local tool_groups_set, tool_groups = false, nil
+  if opts.tool_groups ~= nil then
+    tool_groups_set = true
+    if opts.tool_groups == core.null or opts.tool_groups == "" then
+      tool_groups = nil
+    elseif type(opts.tool_groups) == "table" then
+      local ok, res = pcall(tools.resolve_groups, opts.tool_groups)
+      if not ok then refuse(400, tostring(res)) end
+      tool_groups = #res.list > 0 and res.list or nil
+    else
+      refuse(400, "tool_groups must be a list of tool group names")
+    end
+  end
   if opts.approval_mode ~= nil and opts.approval_mode ~= core.null then
     if type(opts.approval_mode) ~= "string" then refuse(400, "approval_mode must be a string") end
     if opts.approval_mode ~= "" and not APPROVAL_MODES[opts.approval_mode] then
@@ -730,6 +746,9 @@ function M.send(id, place, text, ref, opts)
   if req_cwd ~= nil and type(req_cwd) ~= "string" then refuse(400, "cwd must be a string") end
   if req_cwd ~= nil and (id or b) then refuse(400, "cwd can only be set for a new project conversation") end
   local engine = c and c.engine or req_engine
+  if engine and tool_groups ~= nil then
+    refuse(400, "tool_groups is only supported for native chats")
+  end
   local workspace_id = b and b.workspace or place.workspace
   local joins = c and not b and not c.workspace and workspace_id ~= nil
   if joins then placed(type(workspace_id) == "number" and workspace_id or -1, chat_project(c)) end
@@ -805,10 +824,15 @@ function M.send(id, place, text, ref, opts)
   local provider = model(ref or c and c.model or b and b.model)
   ensure_run()
   local session = agent.new({ provider = provider, cwd = cwd, resume = id, workspace = workspace_id, bot = b,
-    delegate_agent = da, delegate_model = dm, project_cwd = project_cwd })
+    delegate_agent = da, delegate_model = dm, tool_groups = tool_groups_set and tool_groups or nil, project_cwd = project_cwd })
   if joins then store.set_chat_workspace(id, workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
   if da ~= (c and c.delegate_agent) or dm ~= (c and c.delegate_model) then session:set_delegate(da, dm) end
+  if c and tool_groups_set then
+    local prev = c.tool_groups or ""
+    local next_str = tool_groups and table.concat(tool_groups, ",") or ""
+    if next_str ~= prev then session:set_tool_groups(tool_groups) end
+  end
   id = session.chat_id
   local before = #session.messages
   local t = { turn = Turn.new(), session = session, cwd = cwd, busy = true, text = {}, log = {}, at = -1,

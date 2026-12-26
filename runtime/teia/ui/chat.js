@@ -148,6 +148,98 @@ function PermissionSelect({ value, onSelect }) {
   </div>`;
 }
 
+const TOOL_PRESETS = [
+  { id: "all", label: "All tools", desc: "All available tools", groups: [] },
+  { id: "dispatch", label: "Dispatch", desc: "Delegate & read task results only", groups: ["dispatch"] },
+  { id: "orchestrator", label: "Orchestrator", desc: "Read, memory & delegate", groups: ["orchestration", "search", "bot"] },
+  { id: "coder", label: "Coder", desc: "Read, edit & run commands", groups: ["search", "code", "bot"] },
+  { id: "readonly", label: "Read-only", desc: "Inspect files & search only", groups: ["search"] },
+];
+
+const TOOL_GROUPS = [
+  { id: "dispatch", label: "dispatch", desc: "delegate, read_task, list_tasks" },
+  { id: "orchestration", label: "orchestration", desc: "delegate, list_tasks, read_task, cancel_task, delete_task, list_models, manage_agents" },
+  { id: "search", label: "search", desc: "search_knowledge, outline_file, read_file, list_dir, search_text, find_files" },
+  { id: "code", label: "code", desc: "edit_file, write_file, run_command" },
+  { id: "plans", label: "plans", desc: "save_plan, list_plans, read_plan, save_sketch, save_widget" },
+  { id: "bot", label: "bot", desc: "update_memory, write_own_file, delete_own_file" },
+  { id: "lua", label: "lua", desc: "run_lua" },
+  { id: "user", label: "user", desc: "custom saved tools" },
+];
+
+const GROUP_IDS = TOOL_GROUPS.map(g => g.id);
+
+function normalizeGroups(list) {
+  const set = new Set(Array.isArray(list) ? list : []);
+  return GROUP_IDS.filter(id => set.has(id));
+}
+
+function sameGroups(a, b) {
+  const na = normalizeGroups(a), nb = normalizeGroups(b);
+  return na.length === nb.length && na.every((v, i) => v === nb[i]);
+}
+
+const ToolsIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M9.8 2.2a3.4 3.4 0 0 0-4.1 4.4L2.4 9.9a1.2 1.2 0 0 0 0 1.7l2 2a1.2 1.2 0 0 0 1.7 0l3.3-3.3a3.4 3.4 0 0 0 4.4-4.1l-2.1 2.1-1.9-.5-.5-1.9 2.1-2.1Z"
+    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+</svg>`;
+
+function ToolsSelect({ value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef();
+  const popRef = useRef();
+  usePopoverClose(open, setOpen, rootRef);
+  const effectiveDown = usePopoverPos(open, popRef, false);
+
+  const selected = normalizeGroups(value);
+  const preset = TOOL_PRESETS.find(p => sameGroups(p.groups, selected));
+  const label = selected.length === 0 ? "All tools"
+    : preset ? preset.label
+    : selected.length === 1 ? selected[0]
+    : `${selected.length} groups`;
+
+  const choosePreset = groups => {
+    onChange(normalizeGroups(groups));
+    setOpen(false);
+  };
+
+  const toggle = id => {
+    const set = new Set(selected);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    onChange(normalizeGroups([...set]));
+  };
+
+  return html`<div class="picker" ref=${rootRef}>
+    <button type="button" class=${"pill tools-pill" + (selected.length > 0 ? " active" : "")}
+      aria-label="Tool groups" aria-expanded=${open}
+      title=${"Tool groups: " + (selected.length > 0 ? selected.join(", ") : "All tools")}
+      onClick=${() => setOpen(o => !o)}>
+      <${ToolsIcon} />
+      <span class="pill-text">${label}</span>
+      <${ChevronIcon} />
+    </button>
+    ${open && html`<div ref=${popRef} class=${"popover popover-tools" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose tool groups">
+      <div class="popover-list">
+        ${TOOL_PRESETS.map(p => html`<button type="button" key=${p.id}
+          class=${"popover-item agent-item" + (preset && preset.id === p.id ? " active" : "")}
+          title=${p.label + " — " + p.desc}
+          onClick=${() => choosePreset(p.groups)}>
+          <b>${p.label}</b>
+          <small>${p.desc}</small>
+        </button>`)}
+      </div>
+      <div class="popover-sep" />
+      <div class="tools-checks" role="group" aria-label="Individual tool groups">
+        ${TOOL_GROUPS.map(g => html`<label class=${"tools-check" + (selected.includes(g.id) ? " active" : "")} key=${g.id} title=${g.desc}>
+          <input type="checkbox" checked=${selected.includes(g.id)} onChange=${() => toggle(g.id)} />
+          <span>${g.label}</span>
+        </label>`)}
+      </div>
+    </div>`}
+  </div>`;
+}
+
 const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
   : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
 const usageTitle = u => {
@@ -188,6 +280,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
   const [delegateModel, setDelegateModel] = useState("");
+  const [toolGroups, setToolGroups] = useState([]);
   const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
   const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
@@ -196,7 +289,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [activeTurn, setActiveTurn] = useState(0);
   const [switchDismissed, setSwitchDismissed] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
-  const input = useRef(), delegateDirty = useRef(false);
+  const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false);
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
@@ -232,6 +325,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         if (!delegateDirty.current) {
           setDelegateAgent(next.engine || next.delegate_agent || "");
           setDelegateModel((next.engine ? next.model : next.delegate_model) || "");
+        }
+        if (!toolGroupsDirty.current) {
+          setToolGroups(Array.isArray(next.tool_groups) ? next.tool_groups : []);
         }
         if (next.busy || (Array.isArray(next.queue) && next.queue.length > 0)) wait = BUSY_MS;
         setProblem("");
@@ -332,16 +428,23 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             body.delegate_model = delegateModel;
           }
         }
+        if (!id) {
+          if (toolGroups.length > 0) body.tool_groups = toolGroups;
+        } else if (toolGroupsDirty.current) {
+          body.tool_groups = toolGroups;
+        }
       }
     }
     const r = await act(url, body);
     if (r) {
       const nextModel = directEngine ? (delegateModel || chat.model) : (model || chat.model);
+      const updatedToolGroups = !directEngine && toolGroupsDirty.current;
       setDraft("");
       drafts.delete(key);
       setModel("");
       setSwitchDismissed(false);
       delegateDirty.current = false;
+      toolGroupsDirty.current = false;
       if (!id) {
         const newId = r.chat_id ?? r.id;
         if (approvalMode) approvalModes.set("chat:" + newId, approvalMode);
@@ -350,8 +453,12 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         setSending(false);
         return onCreated && onCreated(newId);
       }
-      if (nextModel && nextModel !== chat.model) {
-        setChat(prev => prev === EMPTY ? prev : { ...prev, model: nextModel });
+      if ((nextModel && nextModel !== chat.model) || updatedToolGroups) {
+        setChat(prev => prev === EMPTY ? prev : {
+          ...prev,
+          ...(nextModel && nextModel !== chat.model ? { model: nextModel } : {}),
+          ...(updatedToolGroups ? { tool_groups: toolGroups.length > 0 ? toolGroups : undefined } : {}),
+        });
       }
     }
     setSending(false);
@@ -500,6 +607,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
           <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval} />
+          ${!chat.engine && !directEngine && html`<${ToolsSelect} value=${toolGroups}
+            onChange=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }} />`}
         </div>
         <div class="composer-right">
           ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>

@@ -175,7 +175,6 @@ local TOOL_ACCESS = {
   delegate = "orchestrate", run_lua = "orchestrate",
 }
 local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
-local MCP_GROUP_ORDER = { "orchestration", "plans", "search", "code", "bot", "lua", "user" }
 
 local function settings_payload()
   local vp = prefs.get("voice")
@@ -238,7 +237,7 @@ local function settings_payload()
       tools = core.json_array(gtools),
     }
   end
-  for _, g in ipairs(MCP_GROUP_ORDER) do add_mcp_group(g) end
+  for _, g in ipairs(tools.GROUP_ORDER) do add_mcp_group(g) end
   local extra_groups = {}
   for g in pairs(mcp.GROUPS) do if not seen_groups[g] then extra_groups[#extra_groups + 1] = g end end
   table.sort(extra_groups)

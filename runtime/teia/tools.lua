@@ -3,6 +3,71 @@ local core = require("teia.core")
 local M = {}
 local tools, order = {}, {}
 
+M.GROUPS = {
+  dispatch = { "delegate", "read_task", "list_tasks" },
+  orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
+  plans = { "save_plan", "list_plans", "read_plan", "save_sketch", "save_widget" },
+  search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
+  code = { "edit_file", "write_file", "run_command" },
+  bot = { "update_memory", "write_own_file", "delete_own_file" },
+  lua = { "run_lua" },
+  user = true,
+}
+
+M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "plans", "bot", "lua", "user" }
+
+function M.group_names()
+  local out = {}
+  for k in pairs(M.GROUPS) do out[#out + 1] = k end
+  table.sort(out)
+  return table.concat(out, ", ")
+end
+
+function M.parse_groups(raw)
+  if type(raw) ~= "string" or not raw:match("%S") then return nil end
+  local out = {}
+  for part in (raw .. ","):gmatch("([^,]*),") do
+    local g = part:match("^%s*(.-)%s*$")
+    if g ~= "" then out[#out + 1] = g end
+  end
+  return #out > 0 and out or nil
+end
+
+function M.resolve_groups(groups)
+  if groups == nil then return nil end
+  if type(groups) ~= "table" then
+    error("tool groups must be a list of group names", 0)
+  end
+  local total = 0
+  for _ in pairs(groups) do total = total + 1 end
+  if total ~= #groups then
+    error("tool groups must be a list of group names", 0)
+  end
+  local names, include_user, list, seen = {}, false, {}, {}
+  for _, g in ipairs(groups) do
+    local spec = type(g) == "string" and M.GROUPS[g]
+    if not spec then
+      error(("unknown tool group: %s (available: %s)"):format(tostring(g), M.group_names()), 0)
+    end
+    if not seen[g] then
+      seen[g] = true
+      list[#list + 1] = g
+      if spec == true then
+        include_user = true
+      else
+        for _, name in ipairs(spec) do names[name] = true end
+      end
+    end
+  end
+  return { names = names, user = include_user, list = list }
+end
+
+function M.allowed(t, filter)
+  if not t then return false end
+  if not filter then return true end
+  return (t.user == true and filter.user == true) or filter.names[t.name] == true
+end
+
 -- t = { name, description, parameters = {name = {type, description, ...}}, required = {...},
 --       run = function(args, ctx) -> text, bot = true? }   bot: only offered to bots
 -- An error("...", 0) inside run goes back to the model as an error message.
@@ -25,13 +90,16 @@ function M.unregister(name)
 end
 
 function M.specs(ctx)
+  ctx = ctx or {}
   local out = {}
   for _, name in ipairs(order) do
     local t = tools[name]
-    if not t.bot or ctx.bot then out[#out + 1] = { type = "function", ["function"] = {
-      name = name, description = t.description,
-      parameters = { type = "object", properties = t.parameters or {}, required = core.json_array(t.required or {}) },
-    } } end
+    if (not t.bot or ctx.bot) and M.allowed(t, ctx.allowed_tools) then
+      out[#out + 1] = { type = "function", ["function"] = {
+        name = name, description = t.description,
+        parameters = { type = "object", properties = t.parameters or {}, required = core.json_array(t.required or {}) },
+      } }
+    end
   end
   return out
 end
@@ -50,8 +118,12 @@ end
 
 -- raw is the JSON from the model. Returns text, ok.
 function M.call(name, raw, ctx)
+  ctx = ctx or {}
   local t = tools[name]
   if not t or t.bot and not ctx.bot then return "error: unknown tool: " .. tostring(name), false end
+  if ctx.allowed_tools and not M.allowed(t, ctx.allowed_tools) then
+    return "error: tool not allowed in this conversation: " .. tostring(name), false
+  end
   local args = raw:match("%S") and core.json_decode(raw) or not raw:match("%S") and {} or nil
   if type(args) ~= "table" then return "error: the arguments are not a valid JSON object", false end
   for k, v in pairs(args) do if v == core.null then args[k] = nil end end

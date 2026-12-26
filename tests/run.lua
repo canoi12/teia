@@ -4072,4 +4072,170 @@ if util.is_windows then
   end)
 end
 
+test("tools: resolve_groups, specs filtering, and call rejection", function()
+  require("teia.tools_fs")
+  require("teia.tools_search")
+  require("teia.tools_code")
+  require("teia.tools_agents")
+  require("teia.tools_models")
+  require("teia.tools_lua")
+  require("teia.bots")
+  require("teia.web.bot_assets")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+
+  eq(tools.resolve_groups(nil), nil)
+  throws("must be a list", tools.resolve_groups, "dispatch")
+  throws("must be a list", tools.resolve_groups, { a = "dispatch" })
+  throws("unknown tool group", tools.resolve_groups, { "bogus_group" })
+
+  local d = tools.resolve_groups({ "dispatch", "search", "dispatch" })
+  eq(#d.list, 2); eq(d.list[1], "dispatch"); eq(d.list[2], "search")
+  eq(d.user, false)
+  assert(d.names.delegate and d.names.read_task and d.names.list_tasks and d.names.read_file)
+  eq(d.names.edit_file, nil)
+
+  local only_dispatch = tools.resolve_groups({ "dispatch" })
+  local specs = tools.specs({ allowed_tools = only_dispatch })
+  local names = {}
+  for _, s in ipairs(specs) do names[s["function"].name] = true end
+  eq(#specs, 3)
+  assert(names.delegate and names.read_task and names.list_tasks)
+  eq(names.read_file, nil)
+  eq(names.edit_file, nil)
+  eq(names.cancel_task, nil)
+
+  local ws = store.workspaces()[1] and store.workspaces()[1].id or store.create_workspace("tg-ws")
+  local bid = require("teia.bots").create(ws, "ToolGroupBot")
+  local bot = assert(store.bot(bid))
+  local plans_filter = tools.resolve_groups({ "plans" })
+  local plan_specs = tools.specs({ bot = bot, allowed_tools = plans_filter })
+  local plan_names = {}
+  for _, s in ipairs(plan_specs) do plan_names[s["function"].name] = true end
+  assert(plan_names.save_plan and plan_names.list_plans and plan_names.read_plan and plan_names.save_sketch and plan_names.save_widget)
+  eq(plan_names.read_file, nil)
+  eq(plan_names.update_memory, nil)
+
+  tools.register({
+    name = "tg_user_demo",
+    description = "demo user tool",
+    user = true,
+    parameters = {},
+    required = {},
+    run = function() return "user-ok" end,
+  })
+  local user_specs = tools.specs({ allowed_tools = tools.resolve_groups({ "user" }) })
+  local user_names = {}
+  for _, s in ipairs(user_specs) do user_names[s["function"].name] = true end
+  assert(user_names.tg_user_demo)
+  eq(user_names.delegate, nil)
+  tools.unregister("tg_user_demo")
+
+  local res, ok = tools.call("read_file", '{"path":"CMakeLists.txt"}', {
+    cwd = core.cwd(),
+    allowed_tools = only_dispatch,
+    turn = Turn.new(),
+    approve = function() return true end,
+  })
+  eq(ok, false)
+  assert(res:find("tool not allowed in this conversation: read_file", 1, true), res)
+end)
+
+test("agent: tool_groups persistence, filtering, and adaptive system prompt", function()
+  local agent = require("teia.agent")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local llm = require("teia.llm")
+  local Turn = require("teia.turn")
+
+  local orig_complete = llm.complete
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-agent-tg-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+
+  local captured = {}
+  local ok, err = xpcall(function()
+    llm.complete = function(_, messages, tool_specs)
+      captured[#captured + 1] = { messages = messages, specs = tool_specs }
+      return { role = "assistant", content = "ok" }, { finish = "stop" }
+    end
+    local ui = {
+      text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end, approve = function() return false end,
+    }
+    local provider = { name = "fake", ref = "fake/m1" }
+
+    -- Project chat restricted to dispatch
+    local s1 = agent.new({ provider = provider, cwd = core.cwd(), tool_groups = { "dispatch" } })
+    eq(store.chat(s1.chat_id).tool_groups, "dispatch")
+    local ans1, e1 = s1:run("dispatch work", Turn.new(), ui)
+    eq(e1, nil); eq(ans1, "ok")
+    local sys_dispatch = captured[1].messages[1].content
+    local spec_names = {}
+    for _, sp in ipairs(captured[1].specs) do spec_names[sp["function"].name] = true end
+    eq(#captured[1].specs, 3)
+    assert(spec_names.delegate and spec_names.read_task and spec_names.list_tasks)
+    assert(sys_dispatch:find("Available agents:", 1, true), sys_dispatch)
+    assert(sys_dispatch:find("When delegating", 1, true), sys_dispatch)
+    eq(sys_dispatch:find("edit_file", 1, true), nil)
+    eq(sys_dispatch:find("run_lua", 1, true), nil)
+    eq(sys_dispatch:find("read_file", 1, true), nil)
+    eq(sys_dispatch:find("save_tool", 1, true), nil)
+    eq(sys_dispatch:find("check what matters by reading the files", 1, true), nil)
+
+    -- Resume inherits persisted tool_groups when opts.tool_groups is omitted
+    local s1_resumed = agent.new({ provider = provider, cwd = core.cwd(), resume = s1.chat_id })
+    eq(#s1_resumed.tool_groups, 1)
+    eq(s1_resumed.tool_groups[1], "dispatch")
+
+    -- Resetting to nil enables full tools and full system prompt
+    s1_resumed:set_tool_groups(nil)
+    eq(store.chat(s1.chat_id).tool_groups, nil)
+    local ans2, e2 = s1_resumed:run("full work", Turn.new(), ui)
+    eq(e2, nil); eq(ans2, "ok")
+    local sys_full = captured[2].messages[1].content
+    assert(#captured[2].specs > 3)
+    assert(sys_full:find("edit_file", 1, true))
+    assert(sys_full:find("run_lua", 1, true))
+    assert(sys_full:find("save_tool", 1, true))
+    assert(sys_full:find("check what matters by reading the files", 1, true))
+
+    -- Bot chat adaptive prompt: omits @me/docs/, update_memory, and prompt hooks in dispatch mode
+    local ws = store.workspaces()[1] and store.workspaces()[1].id or store.create_workspace("tg-bot-ws")
+    local bid = bots.create(ws, "DispatchBot")
+    local bot = assert(store.bot(bid))
+    bots.write(bot, "soul", "Be brief.")
+    bots.write(bot, "memory", "- Always test changes.")
+    local sb = agent.new({ provider = provider, cwd = bots.dir(bot), bot = bot, workspace = ws, tool_groups = { "dispatch" } })
+    local _, eb = sb:run("bot dispatch", Turn.new(), ui)
+    eq(eb, nil)
+    local sys_bot_dispatch = captured[3].messages[1].content
+    assert(sys_bot_dispatch:find("Be brief.", 1, true))
+    assert(sys_bot_dispatch:find("Always test changes.", 1, true))
+    eq(sys_bot_dispatch:find("@me/docs/", 1, true), nil)
+    eq(sys_bot_dispatch:find("update_memory", 1, true), nil)
+    eq(sys_bot_dispatch:find("save_widget", 1, true), nil)
+
+    sb:set_tool_groups(nil)
+    local _, eb2 = sb:run("bot full", Turn.new(), ui)
+    eq(eb2, nil)
+    local sys_bot_full = captured[4].messages[1].content
+    assert(sys_bot_full:find("@me/docs/", 1, true))
+    assert(sys_bot_full:find("update_memory", 1, true))
+    assert(sys_bot_full:find("save_widget", 1, true))
+  end, debug.traceback)
+
+  llm.complete = orig_complete
+  config.dir = orig_dir
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 print(count .. " tests ok")

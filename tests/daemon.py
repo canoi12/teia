@@ -63,10 +63,11 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["TEIA_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (14,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (15,), "version")
         check(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone() == ("blocks",), "blocks table")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
-        check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "engine", "ext_session_id"} <= cols, cols)
+        check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "engine", "ext_session_id", "tool_groups"} <= cols, cols)
+        check(db.execute("SELECT DISTINCT tool_groups FROM chats").fetchall() == [(None,)], "existing chats tool_groups null")
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}
         check({"color", "avatar", "style"} <= bot_cols, bot_cols)
         check(db.execute("SELECT path FROM projects").fetchall() == [("/usr",)], "projects")
@@ -95,6 +96,25 @@ try:
         check(db.execute("SELECT * FROM canvas ORDER BY key").fetchall() == [(1, "chat:1", '{"open":true}'), (1, "project:1", '{"x":3}'), (1, "project:2", "{}")], "canvas")
         check(db.execute("SELECT * FROM workspace_projects").fetchall() == [(1, 1)], "a hidden project stays out")
         check(db.execute("SELECT id, workspace_id FROM chats").fetchall() == [(1, 1), (2, None)], "conversations")
+        db.close()
+
+    @test
+    def upgrades_v14_to_v15():
+        path = D + "/v14.db"; e = {**env, "TEIA_DB": path}
+        subprocess.run([TEIA, "tasks"], env=e, check=True, capture_output=True, timeout=20)
+        db = sqlite3.connect(path)
+        db.executescript("""
+            ALTER TABLE chats DROP COLUMN tool_groups;
+            INSERT INTO chats (id, cwd, model, created_at, workspace_id) VALUES (10, '/proj', 'fake/m1', 1, 1);
+            PRAGMA user_version = 14;""")
+        db.close()
+        r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0, r.stderr)
+        db = sqlite3.connect(path)
+        check(db.execute("PRAGMA user_version").fetchone() == (15,), "v14->v15 version")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
+        check("tool_groups" in cols, cols)
+        check(db.execute("SELECT tool_groups FROM chats WHERE id = 10").fetchone() == (None,), "v14 chat preserved with NULL tool_groups")
         db.close()
 
     @test

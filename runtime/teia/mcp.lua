@@ -15,28 +15,13 @@ local M = {}
 local PROTOCOL_VERSION = "2024-11-05"
 local EOF_GRACE_MS = 2000
 
-M.GROUPS = {
-  orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
-  plans = { "save_plan", "save_sketch", "save_widget" },
-  search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
-  code = { "edit_file", "write_file", "run_command" },
-  bot = { "update_memory", "write_own_file", "delete_own_file" },
-  lua = { "run_lua" },
-  user = true,
-}
+M.GROUPS = tools.GROUPS
 
 M.DEFAULT_GROUPS = { "orchestration", "plans", "search", "user" }
 
-local function group_names()
-  local out = {}
-  for k in pairs(M.GROUPS) do out[#out + 1] = k end
-  table.sort(out)
-  return table.concat(out, ", ")
-end
-
 local function split_groups(raw)
   if type(raw) ~= "string" or not raw:match("%S") then
-    error("--groups requires a comma-separated list (" .. group_names() .. ")", 0)
+    error("--groups requires a comma-separated list (" .. tools.group_names() .. ")", 0)
   end
   local out = {}
   for part in (raw .. ","):gmatch("([^,]*),") do
@@ -52,28 +37,15 @@ local function resolve_groups(groups)
     local cfg = config.general().mcp
     groups = (type(cfg) == "table" and cfg.groups ~= nil) and cfg.groups or M.DEFAULT_GROUPS
   end
-  if type(groups) ~= "table" then
-    error("mcp.groups must be a list of group names", 0)
-  end
-  local total = 0
-  for _ in pairs(groups) do total = total + 1 end
-  if total ~= #groups then
-    error("mcp.groups must be a list of group names", 0)
-  end
-  local names, include_user, list = {}, false, {}
-  for _, g in ipairs(groups) do
-    local spec = type(g) == "string" and M.GROUPS[g]
-    if not spec then
-      error(("unknown MCP group: %s (available: %s)"):format(tostring(g), group_names()), 0)
+  local ok, res = pcall(tools.resolve_groups, groups)
+  if not ok then
+    local msg = tostring(res)
+    if msg:find("must be a list", 1, true) then
+      error("mcp.groups must be a list of group names", 0)
     end
-    list[#list + 1] = g
-    if spec == true then
-      include_user = true
-    else
-      for _, name in ipairs(spec) do names[name] = true end
-    end
+    error((msg:gsub("^unknown tool group:", "unknown MCP group:")), 0)
   end
-  return { names = names, user = include_user, list = list }
+  return res
 end
 M.resolve_groups = resolve_groups
 

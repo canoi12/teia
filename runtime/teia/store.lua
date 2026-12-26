@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 14
+local VERSION = 15
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
   workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER,
   delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER,
-  engine TEXT, ext_session_id TEXT);
+  engine TEXT, ext_session_id TEXT, tool_groups TEXT);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -120,6 +120,13 @@ local function upgrade(h)
         if col.name == "style" then has_style = true; break end
       end
       if not has_style then h:exec("ALTER TABLE bots ADD COLUMN style TEXT") end
+    end
+    if version > 0 and version < 15 then
+      local has_tool_groups = false
+      for _, col in ipairs(h:query("PRAGMA table_info(chats)")) do
+        if col.name == "tool_groups" then has_tool_groups = true; break end
+      end
+      if not has_tool_groups then h:exec("ALTER TABLE chats ADD COLUMN tool_groups TEXT") end
     end
     h:exec("PRAGMA user_version = " .. VERSION)
   end
@@ -386,7 +393,8 @@ end
 
 function M.chat(id)
   return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project,
-    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached, c.engine, c.ext_session_id FROM chats c
+    c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached, c.engine, c.ext_session_id,
+    c.tool_groups FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
@@ -433,6 +441,7 @@ function M.set_chat_workspace(id, workspace) conn():query("UPDATE chats SET work
 function M.set_chat_model(id, model) conn():query("UPDATE chats SET model = ? WHERE id = ?", model, id) end
 function M.set_chat_ext_session(id, ext_session_id) conn():query("UPDATE chats SET ext_session_id = ? WHERE id = ?", ext_session_id, id) end
 function M.set_chat_delegate(id, agent, model) conn():query("UPDATE chats SET delegate_agent = ?, delegate_model = ? WHERE id = ?", agent, model, id) end
+function M.set_chat_tool_groups(id, tool_groups) conn():query("UPDATE chats SET tool_groups = ? WHERE id = ?", tool_groups, id) end
 function M.set_chat_usage(id, tokens_in, tokens_out, tokens_cached)
   conn():query("UPDATE chats SET tokens_in = ?, tokens_out = ?, tokens_cached = ? WHERE id = ?",
     tokens_in, tokens_out, tokens_cached, id)
