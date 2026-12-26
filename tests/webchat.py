@@ -24,7 +24,7 @@ def put_bin(name, kind, body):
     else:
         put(P + "/bin/" + name, body, 0o755)
 put(P + "/a.txt", "file content\n")
-put(P + "/bin/acp.py", """import json, queue, sys, threading
+put(P + "/bin/acp.py", """import json, os, queue, sys, threading, urllib.request
 
 out_lock = threading.Lock()
 req_q = queue.Queue()
@@ -133,6 +133,69 @@ while True:
             if cancel_ev.wait(10):
                 send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
                 continue
+        if "SUBAGENT_EMPTY" in text:
+            home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+            sub_tfile = os.path.join(home, ".gemini", "antigravity-cli", "brain", "sub-empty-1", ".system_generated", "logs", "transcript.jsonl")
+            sub_uri = "file://" + urllib.request.pathname2url(os.path.abspath(sub_tfile))
+            parent_logs = os.path.join(home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs")
+            os.makedirs(parent_logs, exist_ok=True)
+            with open(os.path.join(parent_logs, "transcript.jsonl"), "w", encoding="utf-8", newline="\\n") as pf:
+                pf.write(json.dumps({
+                    "step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                    "tool_calls": [{"name": "invoke_subagent", "args": {
+                        "Role": json.dumps("Empty Output Reviewer"),
+                        "Model": json.dumps("gemini-4-neon-high"),
+                        "TypeName": json.dumps("self"),
+                    }}],
+                }) + "\\n")
+                pf.write(json.dumps({
+                    "step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                    "content": "Created the following subagent:\\n" + json.dumps({"conversationId": "sub-empty-1", "logAbsoluteUri": sub_uri}),
+                }) + "\\n")
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-sub-empty",
+                    "title": "invoke_subagent",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": {"Role": "Empty Output Reviewer", "Model": "gemini-4-neon-high", "TypeName": "self"},
+                },
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-sub-empty",
+                    "status": "completed",
+                    "rawOutput": "",
+                },
+            }})
+        elif "SUBAGENT" in text:
+            home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+            tfile = os.path.join(home, ".gemini", "antigravity-cli", "brain", "sub-123", ".system_generated", "logs", "transcript.jsonl")
+            uri = "file://" + urllib.request.pathname2url(os.path.abspath(tfile))
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-sub",
+                    "title": "invoke_subagent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": {"Role": "Hydrogen Implementer", "Model": "gemini-4-hydrogen-high", "TypeName": "self"},
+                },
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-sub",
+                    "status": "completed",
+                    "rawOutput": "Created the following subagent:\\n" + json.dumps({"conversationId": "sub-123", "logAbsoluteUri": uri}),
+                },
+            }})
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": sid,
             "update": {
@@ -154,6 +217,15 @@ while True:
         }})
     else:
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
+put_bin("agy", "py", """#!/usr/bin/env python3
+import os, subprocess, sys
+
+args = sys.argv[1:]
+if args and args[0] == "acp":
+    acp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.py")
+    sys.exit(subprocess.call([sys.executable, acp] + args[1:]))
+sys.exit(0)
 """)
 put_bin("opencode", "py", """#!/usr/bin/env python3
 import json, os, subprocess, sys, time
@@ -281,7 +353,7 @@ sys.stdout.write("  Hello from fake whisper!  \\n\\n[BLANK_AUDIO]\\n")
 bin_dir = os.path.join(P, "bin")
 path_env = (bin_dir + os.pathsep + os.environ.get("PATH", "")) if os.name == "nt" else (bin_dir + ":/usr/bin:/bin")
 vtmp = os.path.join(T.name, "vtmp")
-env = dict(os.environ, TEIA_DB=os.path.join(T.name, "m.db"), TEIA_CONFIG_DIR=conf, PATH=path_env, PIDFILE=PIDFILE,
+env = dict(os.environ, HOME=T.name, USERPROFILE=T.name, TEIA_DB=os.path.join(T.name, "m.db"), TEIA_CONFIG_DIR=conf, PATH=path_env, PIDFILE=PIDFILE,
            TEIA_WHISPER_MODEL=os.path.join(T.name, "ggml-fake.bin"), TMPDIR=vtmp, TEMP=vtmp, TMP=vtmp)
 for k in list(env):
     if k in ("TEIA_DEPTH", "MICO_DEPTH", "TEIA_MODEL", "MICO_MODEL", "TEIA_BASE_URL", "MICO_BASE_URL", "TEIA_WHISPER_BIN", "MICO_WHISPER_BIN", "TEIA_WHISPER_LANG", "MICO_WHISPER_LANG", "MICO_DB", "MICO_CONFIG_DIR") or k.endswith("_API_KEY"): del env[k]
@@ -968,6 +1040,69 @@ try:
 
         req("/api/bots/%d/remove" % b_acp, {})
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "nope"})[0] == 400, "unsupported acp engine")
+
+    @test
+    def agy_subagent_viewer():
+        logs_dir = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-123", ".system_generated", "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        tpath = os.path.join(logs_dir, "transcript.jsonl")
+        put(tpath, "\n".join([
+            json.dumps({"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-26T05:00:00Z"}),
+            json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-26T05:00:01Z",
+                        "model": "gemini-4-hydrogen-high", "input_tokens": 800, "cache_read_tokens": 200, "output_tokens": 30,
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": json.dumps("runtime/teia/agent.lua")}}]}),
+        ]) + "\n")
+        id = send("launch SUBAGENT", engine="agy")
+        v1 = finish(id)
+        sa1 = (v1.get("subagents") or [None])[0]
+        check(sa1 and sa1["id"] == "sub-123" and sa1["status"] == "running", v1)
+        check(sa1["role"] == "Hydrogen Implementer" and sa1["model"] == "gemini-4-hydrogen-high", sa1)
+        check(sa1["steps"] == 2 and sa1["last_action"] == "edit_file runtime/teia/agent.lua", sa1)
+        check(sa1["tokens_in"] == 1000 and sa1["tokens_out"] == 30, sa1)
+
+        with open(tpath, "a", newline="\n") as f:
+            f.write(json.dumps({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                                "created_at": "2026-12-26T05:00:03Z", "model": "gemini-4-hydrogen-high",
+                                "input_tokens": 400, "cache_read_tokens": 1100, "output_tokens": 55,
+                                "content": "Finished subagent task."}) + "\n")
+        # Even when rev == now (no new chat messages), view must return updated subagents.
+        st, v2 = req("/api/chats/%d?rev=%s" % (id, urllib.parse.quote(str(v1["rev"]))))
+        check(st == 200 and "items" not in v2, v2)
+        sa2 = (v2.get("subagents") or [None])[0]
+        check(sa2 and sa2["status"] == "done" and sa2["steps"] == 3, sa2)
+        check(sa2["tokens_in"] == 1500 and sa2["tokens_out"] == 85 and sa2["summary"] == "Finished subagent task.", sa2)
+
+        # Real-world ACP behavior: invoke_subagent arrives with kind="execute" and empty rawOutput;
+        # teia discovers subagents from the parent conversation transcript via ext_session_id.
+        empty_logs_dir = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-empty-1", ".system_generated", "logs")
+        os.makedirs(empty_logs_dir, exist_ok=True)
+        empty_tpath = os.path.join(empty_logs_dir, "transcript.jsonl")
+        put(empty_tpath, "\n".join([
+            json.dumps({"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-26T06:00:00Z"}),
+            json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-26T06:00:01Z",
+                        "model": "gemini-4-neon-high", "input_tokens": 500, "cache_read_tokens": 100, "output_tokens": 20,
+                        "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps("README.md")}}]}),
+        ]) + "\n")
+        id_empty = send("launch SUBAGENT_EMPTY", engine="agy")
+        v3 = finish(id_empty)
+        check(v3.get("ext_session_id"), v3)
+        sub_tool = next((it for it in v3["items"] if it.get("name") == "invoke_subagent"), None)
+        check(sub_tool and (sub_tool.get("result") or "") == "", sub_tool)
+        sa3 = (v3.get("subagents") or [None])[0]
+        check(sa3 and sa3["id"] == "sub-empty-1" and sa3["status"] == "running", v3)
+        check(sa3["role"] == "Empty Output Reviewer" and sa3["model"] == "gemini-4-neon-high", sa3)
+        check(sa3["steps"] == 2 and sa3["last_action"] == "read_file README.md", sa3)
+
+        with open(empty_tpath, "a", newline="\n") as f:
+            f.write(json.dumps({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                                "created_at": "2026-12-26T06:00:02Z", "model": "gemini-4-neon-high",
+                                "input_tokens": 700, "cache_read_tokens": 200, "output_tokens": 45,
+                                "content": "Empty output subagent finished."}) + "\n")
+        st4, v4 = req("/api/chats/%d?rev=%s" % (id_empty, urllib.parse.quote(str(v3["rev"]))))
+        check(st4 == 200 and "items" not in v4, v4)
+        sa4 = (v4.get("subagents") or [None])[0]
+        check(sa4 and sa4["status"] == "done" and sa4["steps"] == 3, sa4)
+        check(sa4["summary"] == "Empty output subagent finished.", sa4)
 
     @test
     def direct_cli_chat():

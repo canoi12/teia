@@ -5,7 +5,7 @@ import { Markdown } from "./markdown.js";
 import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
 import { VoiceButton } from "./voice.js";
 
-const BUSY_MS = 250, IDLE_MS = 3000;
+const BUSY_MS = 250, SUBAGENT_MS = 1000, IDLE_MS = 3000;
 
 // "#12" in a progress line opens that task on the board.
 const withTasks = (line, onTask) => line.split(/(#\d+)/).map(part =>
@@ -22,7 +22,13 @@ function summary({ name, args }) {
   }
 }
 
+function isInvokeSubagent(name) {
+  const n = (name || "").toLowerCase();
+  return n === "invoke_subagent" || n.includes("invoke_subagent") || n.includes("invoke subagent");
+}
+
 function toolKind(item) {
+  if (isInvokeSubagent(item.name)) return "subagent";
   const k = (item.kind || "").toLowerCase();
   if (k === "edit" || k === "delete" || k === "move") return "edit";
   if (k === "execute" || k === "cmd" || k === "bash") return "cmd";
@@ -56,6 +62,75 @@ function turnSnippet(text) {
   const oneLine = String(text || "").replace(/\s+/g, " ").trim();
   if (oneLine.length <= 48) return oneLine || "Message";
   return oneLine.slice(0, 47).trimEnd() + "…";
+}
+
+function extractRoleArg(args) {
+  if (!args) return null;
+  try {
+    const obj = typeof args === "string" ? JSON.parse(args) : args;
+    if (obj && typeof obj.Role === "string" && obj.Role) return obj.Role;
+  } catch {}
+  return null;
+}
+
+function extractConversationId(result) {
+  if (typeof result !== "string" || !result) return null;
+  const start = result.indexOf("{");
+  const end = result.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    try {
+      const obj = JSON.parse(result.slice(start, end + 1));
+      if (obj && typeof obj.conversationId === "string" && obj.conversationId) return obj.conversationId;
+    } catch {}
+  }
+  const m = result.match(/"conversationId"\s*:\s*"([^"]+)"/);
+  return m ? m[1] : null;
+}
+
+function SubagentCard({ subagent }) {
+  const status = subagent.status || "running";
+  const isRunning = status === "running";
+  const isError = status === "error";
+  const steps = Number(subagent.steps || 0);
+  const tin = Number(subagent.tokens_in || 0);
+  const tout = Number(subagent.tokens_out || 0);
+  const tokParts = [];
+  if (tin > 0) tokParts.push(`${formatTokens(tin)} ctx`);
+  if (tout > 0) tokParts.push(`${formatTokens(tout)} out`);
+  const stats = `${steps} ${steps === 1 ? "step" : "steps"}${tokParts.length ? " · " + tokParts.join(" / ") : ""}`;
+  const actions = Array.isArray(subagent.actions) ? subagent.actions : [];
+  const lastAction = subagent.last_action || (isRunning ? "starting..." : "");
+  return html`<details class=${"tool subagent-card" + (isError ? " bad" : "")}>
+    <summary>
+      <span class="kind-badge kind-subagent">subagent</span>
+      <b>${subagent.role || subagent.id || "Subagent"}</b>
+      ${subagent.model && html`<span class="subagent-model" title=${subagent.model}>${shortModel(subagent.model)}</span>`}
+      <span class="tool-detail" title=${lastAction}>${lastAction}</span>
+      <span class="subagent-stats">${stats}</span>
+      <span class="tool-state">
+        ${isRunning ? html`<span class="subagent-status running"><i class="dot" />running</span>`
+          : isError ? html`<span class="tool-status error" title="error">! error</span>`
+          : html`<span class="tool-status done" title="done">✓ done</span>`}
+      </span>
+    </summary>
+    <div class="tool-body subagent-body">
+      ${!isRunning && subagent.summary && html`<div class="tool-section">
+        <div class="tool-label">Summary</div>
+        <div class="subagent-summary">${subagent.summary}</div>
+      </div>`}
+      ${actions.length > 0 && html`<div class="tool-section">
+        <div class="tool-label">Actions (${actions.length})</div>
+        <div class="subagent-actions">
+          ${actions.map((a, idx) => html`<div class="subagent-action" key=${idx}>
+            <span class="subagent-step">${a.step != null ? `#${a.step}` : ""}</span>
+            <span class="subagent-act-name">${a.name}</span>
+            ${a.detail && html`<span class="subagent-act-detail" title=${a.detail}>${a.detail}</span>`}
+          </div>`)}
+        </div>
+      </div>`}
+      ${!(!isRunning && subagent.summary) && actions.length === 0 && html`<p class="hint">Waiting for subagent activity...</p>`}
+    </div>
+  </details>`;
 }
 
 function Item({ item, busy, turnIndex }) {
@@ -330,6 +405,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           setToolGroups(Array.isArray(next.tool_groups) ? next.tool_groups : []);
         }
         if (next.busy || (Array.isArray(next.queue) && next.queue.length > 0)) wait = BUSY_MS;
+        else if (Array.isArray(next.subagents) && next.subagents.some(sa => sa && sa.status === "running")) wait = SUBAGENT_MS;
         setProblem("");
       } catch (e) {
         if (stopped) return;
@@ -498,8 +574,42 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   // Progress of the current turn goes with its tool calls, before the answer that follows them.
+  const subagentsList = [];
+  const subagentsById = new Map();
+  if (Array.isArray(chat.subagents)) {
+    for (const sa of chat.subagents) {
+      if (sa && sa.id) {
+        subagentsList.push(sa);
+        subagentsById.set(sa.id, sa);
+      }
+    }
+  }
+  const renderedSubagents = new Set();
+  const renderItem = (item, key, busy, turnIndex) => {
+    let sa = null;
+    if (subagentsList.length > 0 && item.role !== "user" && item.role !== "assistant" && item.role !== "summary") {
+      const cid = extractConversationId(item.result);
+      if (cid) {
+        if (!renderedSubagents.has(cid)) sa = subagentsById.get(cid) || null;
+      } else if (isInvokeSubagent(item.name)) {
+        const roleArg = extractRoleArg(item.args);
+        if (roleArg) {
+          sa = subagentsList.find(s => !renderedSubagents.has(s.id) && s.role === roleArg) || null;
+        }
+        if (!sa) {
+          sa = subagentsList.find(s => !renderedSubagents.has(s.id)) || null;
+        }
+      }
+    }
+    if (!sa) return html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} />`;
+    renderedSubagents.add(sa.id);
+    return [
+      html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} />`,
+      html`<${SubagentCard} key=${key + "-sa"} subagent=${sa} />`,
+    ];
+  };
   const cut = chat.items.findLastIndex(i => i.role !== "assistant") + 1;
-  const show = (item, i) => html`<${Item} key=${i} item=${item} busy=${chat.busy} turnIndex=${turnOf[i]} />`;
+  const show = (item, i) => renderItem(item, i, chat.busy, turnOf[i]);
   const showRail = focus && turns.length >= 2;
 
   return html`<section class="chat">
@@ -514,8 +624,11 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${chat.items.slice(0, cut).map(show)}
           ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
           ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
-          ${chat.busy && (chat.live_tools || []).map((tl, i) => html`<${Item} key=${"lt" + (tl.id || i)}
-            item=${{ role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result }} busy=${chat.busy} />`)}
+          ${chat.busy && (chat.live_tools || []).map((tl, i) => renderItem(
+            { role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result },
+            "lt" + (tl.id || i), chat.busy))}
+          ${subagentsList.filter(sa => !renderedSubagents.has(sa.id)).map(sa =>
+            html`<${SubagentCard} key=${"sa-extra-" + sa.id} subagent=${sa} />`)}
           ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
           ${chat.live && html`<${Markdown} text=${chat.live} />`}
           ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">

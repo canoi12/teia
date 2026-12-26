@@ -594,6 +594,55 @@ function M.view(id, rev)
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
   if rev ~= now then out.items, out.title = items(id), title(id) end
+  local prof = c.engine and worker.profile(c.engine)
+  if prof and type(prof.read_subagent) == "function"
+    and (type(prof.parse_subagent_call) == "function" or type(prof.discover_subagents) == "function") then
+    local entries, seen = {}, {}
+    local function merge_entry(entry)
+      if type(entry) ~= "table" or not entry.id then return end
+      local idx = seen[entry.id]
+      if idx then
+        local existing = entries[idx]
+        if not existing.role and entry.role then existing.role = entry.role end
+        if not existing.model and entry.model then existing.model = entry.model end
+        if not existing.type_name and entry.type_name then existing.type_name = entry.type_name end
+        if not existing.log_path and entry.log_path then existing.log_path = entry.log_path end
+      else
+        entries[#entries + 1] = entry
+        seen[entry.id] = #entries
+      end
+    end
+    if type(prof.parse_subagent_call) == "function" then
+      local saved = out.items or items(id)
+      local function add_subagent(name, args, result)
+        merge_entry(prof.parse_subagent_call(name, args, result))
+      end
+      for _, it in ipairs(saved) do
+        if it.role == "tool" then add_subagent(it.name, it.args, it.result) end
+      end
+      if t and t.busy and type(t.live_tools) == "table" then
+        for _, tl in ipairs(t.live_tools) do
+          add_subagent(tl.name, tl.args, tl.result)
+        end
+      end
+    end
+    if c.ext_session_id and type(prof.discover_subagents) == "function" then
+      local ok, discovered = pcall(prof.discover_subagents, c.ext_session_id)
+      if ok and type(discovered) == "table" then
+        for _, entry in ipairs(discovered) do
+          merge_entry(entry)
+        end
+      end
+    end
+    if #entries > 0 then
+      local subagents = {}
+      for _, entry in ipairs(entries) do
+        local ok, info = pcall(prof.read_subagent, entry)
+        if ok and type(info) == "table" then subagents[#subagents + 1] = info end
+      end
+      if #subagents > 0 then out.subagents = core.json_array(subagents) end
+    end
+  end
   if t then
     if t.acp or t.cli then
       out.live = t.busy and util.utf8(table.concat(t.text)) or nil

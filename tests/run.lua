@@ -4238,4 +4238,186 @@ test("agent: tool_groups persistence, filtering, and adaptive system prompt", fu
   if not ok then error(err, 0) end
 end)
 
+test("agy: subagent parser and transcript reader security", function()
+  local agy = require("teia.agents.agy")
+  local config = require("teia.config")
+  local worker = require("teia.worker")
+  worker.configure("agy-subagent-test", config.agents().agy)
+  local prof = worker.profile("agy-subagent-test")
+  assert(type(prof.parse_subagent_call) == "function")
+  assert(type(prof.parse_subagent_transcript) == "function")
+  assert(type(prof.read_subagent) == "function")
+  assert(type(prof.discover_subagents) == "function")
+  eq(prof.defaults.parse_subagent_call, nil)
+  eq(prof.defaults.read_subagent, nil)
+  eq(prof.defaults.discover_subagents, nil)
+
+  -- parse_subagent_call matches invoke_subagent variants and decodes file:// URIs
+  local c1 = agy.parse_subagent_call(
+    "invoke_subagent",
+    '{"Role":"Hydrogen Implementer","Model":"gemini-4-hydrogen-high","TypeName":"self"}',
+    'Created the following subagent:\n{"conversationId":"sub-1","logAbsoluteUri":"file:///tmp/my%20brain/sub-1/.system_generated/logs/transcript.jsonl"}'
+  )
+  eq(c1.id, "sub-1")
+  eq(c1.role, "Hydrogen Implementer")
+  eq(c1.model, "gemini-4-hydrogen-high")
+  eq(c1.type_name, "self")
+  eq(c1.log_path, "/tmp/my brain/sub-1/.system_generated/logs/transcript.jsonl")
+
+  local c2 = agy.parse_subagent_call(
+    "Invoke Subagent",
+    '{"Role":"Reviewer"}',
+    '{"conversationId":"sub-2","logAbsoluteUri":"file:///tmp/brain/sub-2/transcript.jsonl"}'
+  )
+  eq(c2.id, "sub-2"); eq(c2.role, "Reviewer")
+
+  eq(agy.parse_subagent_call("read_file", '{"Path":"a"}', '{"conversationId":"sub-1","logAbsoluteUri":"file:///tmp/transcript.jsonl"}'), nil)
+  eq(agy.parse_subagent_call("invoke_subagent", '{}', 'not json'), nil)
+  eq(agy.parse_subagent_call("invoke_subagent", '{}', '{"conversationId":"sub-1","logAbsoluteUri":"http://example.com/transcript.jsonl"}'), nil)
+
+  -- parse_subagent_transcript: running, actions, unquoted args, tokens, done, error
+  local running_ndjson = table.concat({
+    '{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-26T05:00:00Z"}',
+    '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T05:00:01Z","model":"gemini-4-hydrogen-high","input_tokens":1000,"cache_read_tokens":500,"output_tokens":40,"tool_calls":[{"name":"edit_file","args":{"Path":"\\"runtime/teia/agent.lua\\""}}]}',
+    '{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-26T05:00:02Z"}',
+  }, "\n")
+  local r_run = agy.parse_subagent_transcript(running_ndjson, { id = "sub-1", role = "Implementer", model = "fallback" })
+  eq(r_run.status, "running")
+  eq(r_run.model, "gemini-4-hydrogen-high")
+  eq(r_run.started_at, "2026-12-26T05:00:00Z")
+  eq(r_run.updated_at, "2026-12-26T05:00:02Z")
+  eq(r_run.steps, 3)
+  eq(r_run.tokens_in, 1500)
+  eq(r_run.tokens_out, 40)
+  eq(#r_run.actions, 1)
+  eq(r_run.actions[1].name, "edit_file")
+  eq(r_run.actions[1].detail, "runtime/teia/agent.lua")
+  eq(r_run.last_action, "edit_file runtime/teia/agent.lua")
+
+  local done_ndjson = running_ndjson .. "\n" .. table.concat({
+    '{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T05:00:03Z","model":"gemini-4-hydrogen-high","input_tokens":200,"cache_read_tokens":1600,"output_tokens":60,"tool_calls":[{"name":"run_command","args":{"CommandLine":"\\"ctest\\"","toolSummary":"\\"Build and run tests\\""}}]}',
+    '{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T05:00:05Z","model":"gemini-4-hydrogen-high","input_tokens":100,"cache_read_tokens":1900,"output_tokens":85,"content":"All tests passed."}',
+  }, "\n")
+  local r_done = agy.parse_subagent_transcript(done_ndjson, { id = "sub-1", role = "Implementer" })
+  eq(r_done.status, "done")
+  eq(r_done.steps, 5)
+  eq(r_done.tokens_in, 2000)
+  eq(r_done.tokens_out, 185)
+  eq(r_done.last_action, "run_command: Build and run tests")
+  eq(r_done.summary, "All tests passed.")
+
+  local err_ndjson = running_ndjson .. '\n{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"FAILED","created_at":"2026-12-26T05:00:04Z"}'
+  eq(agy.parse_subagent_transcript(err_ndjson, { id = "sub-1" }).status, "error")
+
+  -- Cap actions to last 40
+  local many = {}
+  for i = 1, 50 do
+    many[#many + 1] = ('{"step_index":%d,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\\"f%d.lua\\""}}]}'):format(i - 1, i)
+  end
+  local r_many = agy.parse_subagent_transcript(table.concat(many, "\n"), { id = "sub-cap" })
+  eq(#r_many.actions, 40)
+  eq(r_many.actions[1].detail, "f11.lua")
+  eq(r_many.actions[40].detail, "f50.lua")
+
+  -- read_subagent: path confinement and symlink protection
+  local tmp = tmp_root .. "/teia-agy-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local brain = tmp .. "/brain"
+  local outside = tmp .. "/outside"
+  local logs_dir = brain .. "/sub-1/.system_generated/logs"
+  assert(core.mkdir(brain))
+  assert(core.mkdir(outside))
+  assert(core.mkdir(brain .. "/sub-1"))
+  assert(core.mkdir(brain .. "/sub-1/.system_generated"))
+  assert(core.mkdir(logs_dir))
+  local tpath = logs_dir .. "/transcript.jsonl"
+  util.write_file(tpath, done_ndjson)
+  util.write_file(outside .. "/transcript.jsonl", done_ndjson)
+
+  local ok_sub = agy.read_subagent({ id = "sub-1", role = "Impl", log_path = tpath }, { allowed_root = brain })
+  eq(ok_sub.status, "done")
+  eq(ok_sub.summary, "All tests passed.")
+
+  -- Missing file inside allowed_root returns initial running state
+  local pending_sub = agy.read_subagent({
+    id = "sub-new", role = "New", model = "gemini-4-neon-high",
+    log_path = brain .. "/sub-new/.system_generated/logs/transcript.jsonl",
+  }, { allowed_root = brain })
+  eq(pending_sub.status, "running"); eq(pending_sub.steps, 0); eq(#pending_sub.actions, 0)
+
+  -- Refuses paths outside allowed_root, traversal, or wrong filename
+  eq(agy.read_subagent({ id = "bad1", log_path = outside .. "/transcript.jsonl" }, { allowed_root = brain }), nil)
+  eq(agy.read_subagent({ id = "bad2", log_path = brain .. "/../outside/transcript.jsonl" }, { allowed_root = brain }), nil)
+  eq(agy.read_subagent({ id = "bad3", log_path = logs_dir .. "/other.jsonl" }, { allowed_root = brain }), nil)
+  eq(agy.read_subagent({ id = "bad4", log_path = "/nonexistent-root/transcript.jsonl" }, { allowed_root = brain }), nil)
+
+  if not util.is_windows then
+    assert(core.mkdir(brain .. "/sym-file"))
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/transcript.jsonl", brain .. "/sym-file/transcript.jsonl")))
+    eq(agy.read_subagent({ id = "sym1", log_path = brain .. "/sym-file/transcript.jsonl" }, { allowed_root = brain }), nil)
+    assert(os.execute(("ln -s %q %q"):format(outside, brain .. "/sym-dir")))
+    eq(agy.read_subagent({ id = "sym2", log_path = brain .. "/sym-dir/transcript.jsonl" }, { allowed_root = brain }), nil)
+  end
+
+  -- discover_subagents: parent transcript discovery, FIFO metadata matching, deduplication, and security
+  local parent_logs = brain .. "/parent-session-1/.system_generated/logs"
+  assert(core.mkdir(brain .. "/parent-session-1"))
+  assert(core.mkdir(brain .. "/parent-session-1/.system_generated"))
+  assert(core.mkdir(parent_logs))
+  local sub2_uri = "file://" .. brain .. "/sub-2/.system_generated/logs/transcript.jsonl"
+  local sub1_uri = "file://" .. tpath
+  local parent_ndjson = table.concat({
+    '{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\\"README.md\\""}},{"name":"invoke_subagent","args":{"Role":"\\"First Worker\\"","Model":"\\"gemini-4-hydrogen-high\\"","TypeName":"\\"self\\""}},{"name":"invoke_subagent","args":{"Role":"\\"Second Worker\\"","Model":"\\"gemini-4-neon-high\\"","TypeName":"\\"research\\""}}]}',
+    core.json_encode({ step_index = 1, source = "MODEL", type = "GENERIC", status = "DONE",
+      content = 'Created the following subagent:\n{\n  "conversationId": "sub-1",\n  "logAbsoluteUri": "' .. sub1_uri .. '"\n}' }),
+    core.json_encode({ step_index = 2, source = "MODEL", type = "GENERIC", status = "DONE",
+      content = 'Created the following subagent:\n{\n  "conversationId": "sub-2",\n  "logAbsoluteUri": "' .. sub2_uri .. '"\n}' }),
+    -- Duplicate GENERIC for sub-1 should be deduplicated
+    core.json_encode({ step_index = 3, source = "MODEL", type = "GENERIC", status = "DONE",
+      content = 'Created the following subagent:\n{\n  "conversationId": "sub-1",\n  "logAbsoluteUri": "' .. sub1_uri .. '"\n}' }),
+  }, "\n")
+  util.write_file(parent_logs .. "/transcript.jsonl", parent_ndjson)
+
+  local disc = agy.discover_subagents("parent-session-1", { allowed_root = brain })
+  eq(#disc, 2)
+  eq(disc[1].id, "sub-1")
+  eq(disc[1].role, "First Worker")
+  eq(disc[1].model, "gemini-4-hydrogen-high")
+  eq(disc[1].type_name, "self")
+  eq(disc[1].log_path, tpath)
+  eq(disc[2].id, "sub-2")
+  eq(disc[2].role, "Second Worker")
+  eq(disc[2].model, "gemini-4-neon-high")
+  eq(disc[2].type_name, "research")
+  eq(disc[2].log_path, brain .. "/sub-2/.system_generated/logs/transcript.jsonl")
+
+  -- Missing parent transcript inside allowed_root yields empty list
+  eq(#agy.discover_subagents("missing-session", { allowed_root = brain }), 0)
+
+  -- Rejects invalid session_id values
+  eq(agy.discover_subagents("", { allowed_root = brain }), nil)
+  eq(agy.discover_subagents("../etc", { allowed_root = brain }), nil)
+  eq(agy.discover_subagents("a/b", { allowed_root = brain }), nil)
+  eq(agy.discover_subagents("a..b", { allowed_root = brain }), nil)
+  eq(agy.discover_subagents(nil, { allowed_root = brain }), nil)
+
+  if not util.is_windows then
+    assert(core.mkdir(brain .. "/sym-parent"))
+    assert(core.mkdir(brain .. "/sym-parent/.system_generated"))
+    assert(core.mkdir(brain .. "/sym-parent/.system_generated/logs"))
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/transcript.jsonl", brain .. "/sym-parent/.system_generated/logs/transcript.jsonl")))
+    eq(agy.discover_subagents("sym-parent", { allowed_root = brain }), nil)
+    assert(os.execute(("ln -s %q %q"):format(outside, brain .. "/sym-parent-dir")))
+    eq(agy.discover_subagents("sym-parent-dir", { allowed_root = brain }), nil)
+  end
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+end)
+
 print(count .. " tests ok")

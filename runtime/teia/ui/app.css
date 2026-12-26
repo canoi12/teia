@@ -359,6 +359,17 @@ button:disabled { opacity:.5; cursor:default; }
 .tool-section { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .tool-label { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--dim); }
 .log pre.tool-pre { max-height:240px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin:0; padding:8px; background:var(--card); border:1px solid #2a2f3a; border-radius:6px; font-family:var(--mono); font-size:11.5px; line-height:1.45; color:var(--fg); }
+.subagent-card { margin-left:14px; border-color:#2d3646; }
+.kind-subagent { color:var(--running); border-color:#2c5282; background:#162233; }
+.subagent-model { flex:none; font-size:11px; color:var(--dim); padding:1px 6px; border:1px solid var(--line); border-radius:999px; background:var(--bg); font-family:var(--mono); max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.subagent-stats { flex:none; font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums; }
+.subagent-status.running { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:600; color:var(--running); }
+.subagent-summary { white-space:pre-wrap; word-break:break-word; padding:8px; background:var(--card); border:1px solid #2a2f3a; border-radius:6px; font-size:12px; line-height:1.45; color:var(--fg); max-height:200px; overflow:auto; }
+.subagent-actions { display:flex; flex-direction:column; gap:3px; max-height:220px; overflow:auto; }
+.subagent-action { display:flex; align-items:baseline; gap:8px; padding:3px 6px; border-radius:4px; background:var(--card); border:1px solid #252a34; font-size:11.5px; min-width:0; }
+.subagent-step { flex:none; color:var(--dim); font-family:var(--mono); font-size:11px; font-variant-numeric:tabular-nums; }
+.subagent-act-name { flex:none; font-weight:600; color:var(--fg); font-family:var(--mono); }
+.subagent-act-detail { flex:1; min-width:0; color:var(--dim); font-family:var(--mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .thought-card { background:#181b21; border:1px solid #2a2f3a; border-radius:8px; padding:6px 10px; font-size:12.5px; color:var(--dim); }
 .thought-card summary { cursor:pointer; user-select:none; }
 .thought-card[open] summary { margin-bottom:6px; }
