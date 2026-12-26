@@ -121,10 +121,21 @@ and `pi` (with MCP disabled), the `plan` agent in `opencode`, `--mode plan` in `
 which approves everything your configuration does not deny. teia passes these options along but does
 not isolate workers itself yet.
 
+Over ACP, a profile's `modes` maps `mode` to the agent's own (`opencode`: `read` is `plan`, `edit`
+is `build`). teia applies it on every run, before the model, since a resumed session keeps the mode
+it was left in, and records the outcome in the task events. Without a mapping, or if the agent
+refuses it, the turn still runs. Either way teia keeps answering permission requests, and in `read`
+it approves only reads, searches, fetches and thinking; that covers only what the agent asks about.
+A profile with `no_read_only` (`hermes`) is refused for `mode = "read"`, so delegating to it over
+ACP needs an explicit `mode = "edit"`.
+
 ### Core Guarantees & Limitations
 
 - Each worker runs in its own process group; timeout, cancellation, `Ctrl-C`, and script end stop
   the whole group (`SIGTERM` and, 2 s later, `SIGKILL`).
+- Ending an ACP prompt does not depend on the agent answering `session/cancel`: after 5 s teia ends
+  it itself, records `cancelled`, `timeout` or `idle_timeout`, and no longer reuses that agent
+  process, closing it at once if no other session is using it.
 - At most 64 processes, 64 MB of output per process, and 3 levels of teia inside teia.
 - Prompts, conversations, answers, and raw output are stored in `~/.local/state/teia/teia.db` (or
   `$TEIA_DB`) as plain text. Tasks of a teia that died show up as `interrupted`.

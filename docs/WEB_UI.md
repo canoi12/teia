@@ -139,7 +139,13 @@ the canvas.
   conversations can run concurrently; a top-bar button jumps to those waiting for an answer. Do not
   use the same conversation in the browser and terminal simultaneously. ACP agents that do not
   implement `session/set_model` are switched through `session/set_config_option` with
-  `configId = "model"`; a model that cannot be applied shows as a `! model:` error in the turn.
+  `configId = "model"`; a model that cannot be applied shows as a `! model:` error in the turn. If an
+  ACP agent switches its own model, your pick stays and the next message applies it again. An ACP
+  turn that goes without updates warns once after `quiet` seconds (default 60) and ends after
+  `idle_timeout` (default 600) with "stopped after N seconds without output", keeping the partial
+  answer; both can be set in the agent's profile, where `false` turns them off. Every kind of update
+  counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
+  limits are suspended while a permission question is open: a slow human is not a stuck agent.
 - **Tasks & Git Diffs:** the canvas shows the latest 100 tasks (script tasks are grouped under
   "from scripts"). Click a card for prompt, answer, diff, and raw output. A card turns yellow when
   its agent has been silent for a minute. You can cancel a running task, repeat it, continue its

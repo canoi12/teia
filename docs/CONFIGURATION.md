@@ -44,7 +44,7 @@ the prepaid balance and fail with HTTP 402 if it is empty.
 
 `claude`, `opencode`, `codex`, `pi`, `agy`, and `hermes` are built in. Fields that are not part of
 the profile (`bin`, `description`, `command`, `on_line`, `models`, `parse_models`, `usage`,
-`parse_usage`) become defaults for `teia.spawn`.
+`parse_usage`, `acp`, `approvals`, `modes`, `no_read_only`) become defaults for `teia.spawn`.
 
 ```lua
 -- agents/opencode.lua: changes the built-in's defaults
@@ -56,6 +56,9 @@ return { base = "claude", model = "opus", description = "careful code review" }
 
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.
+
+Two profile fields concern ACP: `modes = { read = "plan", edit = "build" }` maps teia's modes to the
+agent's own mode ids, and `no_read_only = true` declares that the agent cannot run read-only over ACP.
 
 ## Model Selection & Inspection
 
