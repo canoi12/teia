@@ -1,8 +1,20 @@
 -- Registry of the tools offered to the model.
 local core = require("teia.core")
+local policy = require("teia.policy")
 local M = {}
 local tools, order = {}, {}
 local ACCESS = { read = true, write = true, orchestrate = true }
+local TOOL_CAPABILITY = {
+  read_file = "read_project",
+  list_dir = "read_project",
+  find_files = "read_project",
+  search_text = "read_project",
+  outline_file = "read_project",
+  search_knowledge = "read_project",
+  edit_file = "write_project",
+  write_file = "write_project",
+  run_command = "run_command",
+}
 
 M.GROUPS = {
   dispatch = { "delegate", "read_task", "list_tasks" },
@@ -81,8 +93,13 @@ function M.register(t)
   assert(type(t.name) == "string" and t.name:match("^[%w_-]+$"), "invalid tool name")
   assert(type(t.run) == "function", "tool needs run")
   assert(t.access == nil or ACCESS[t.access], "invalid tool access")
+  assert(t.capability == nil or policy.CAPABILITIES[t.capability], "invalid tool capability")
   if not tools[t.name] then order[#order + 1] = t.name end
   tools[t.name] = t
+end
+
+local function tool_capability(t)
+  return t.capability or TOOL_CAPABILITY[t.name]
 end
 
 function M.get(name) return tools[name] end
@@ -101,7 +118,9 @@ function M.specs(ctx)
   local out = {}
   for _, name in ipairs(order) do
     local t = tools[name]
-    if (not t.bot or ctx.bot) and M.allowed(t, ctx.allowed_tools) then
+    local cap = tool_capability(t)
+    if (not t.bot or ctx.bot) and M.allowed(t, ctx.allowed_tools)
+      and (not cap or policy.decide_for(ctx, cap) ~= "deny") then
       out[#out + 1] = { type = "function", ["function"] = {
         name = name, description = t.description,
         parameters = { type = "object", properties = t.parameters or {}, required = core.json_array(t.required or {}) },
@@ -130,6 +149,10 @@ function M.call(name, raw, ctx)
   if not t or t.bot and not ctx.bot then return "error: unknown tool: " .. tostring(name), false end
   if ctx.allowed_tools and not M.allowed(t, ctx.allowed_tools) then
     return "error: tool not allowed in this conversation: " .. tostring(name), false
+  end
+  local cap = tool_capability(t)
+  if cap and policy.decide_for(ctx, cap) == "deny" then
+    return ("error: policy denies %s: tool %s is not allowed"):format(cap, tostring(name)), false
   end
   local args = raw:match("%S") and core.json_decode(raw) or not raw:match("%S") and {} or nil
   if type(args) ~= "table" then return "error: the arguments are not a valid JSON object", false end

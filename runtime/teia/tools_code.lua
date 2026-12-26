@@ -3,6 +3,7 @@ local core = require("teia.core")
 local diff = require("teia.diff")
 local exec = require("teia.exec")
 local files = require("teia.files")
+local policy = require("teia.policy")
 local tools = require("teia.tools")
 local util = require("teia.util")
 
@@ -112,7 +113,7 @@ local function cap_text(s, limit)
 end
 
 tools.register({
-  name = "edit_file", access = "write",
+  name = "edit_file", access = "write", capability = "write_project",
   description = "Replaces exact literal text in an existing file. Asks approval with a diff preview.",
   parameters = {
     path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
@@ -122,6 +123,8 @@ tools.register({
   },
   required = { "path", "old_text", "new_text" },
   run = function(a, ctx)
+    local decision = policy.decide_for(ctx, "write_project", "ask")
+    if decision == "deny" then error("policy denies write_project: cannot edit file", 0) end
     check_not_skills(a.path)
     if a.old_text == "" then error("old_text cannot be empty", 0) end
     if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
@@ -139,7 +142,7 @@ tools.register({
     if #new_content > MAX_FILE then error(("edited file too large (%d bytes, max %d)"):format(#new_content, MAX_FILE), 0) end
 
     local preview = diff.unified(old_content, new_content, a.path, { max_bytes = 3500 })
-    if not ctx.approve("Edit " .. full .. "?\n" .. preview, "edit") then
+    if decision == "ask" and not ctx.approve("Edit " .. full .. "?\n" .. preview, "edit") then
       error("the user did not authorize the edit", 0)
     end
     if ctx.turn.cancelled then error("cancelled", 0) end
@@ -152,7 +155,7 @@ tools.register({
 })
 
 tools.register({
-  name = "write_file", access = "write",
+  name = "write_file", access = "write", capability = "write_project",
   description = "Creates or overwrites a file. Asks approval with a preview or diff.",
   parameters = {
     path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
@@ -160,6 +163,8 @@ tools.register({
   },
   required = { "path", "content" },
   run = function(a, ctx)
+    local decision = policy.decide_for(ctx, "write_project", "ask")
+    if decision == "deny" then error("policy denies write_project: cannot write file", 0) end
     check_not_skills(a.path)
     if #a.content > MAX_FILE then error(("content too large (%d bytes, max %d)"):format(#a.content, MAX_FILE), 0) end
     local full, missing = resolve_write_target(a.path, ctx)
@@ -177,7 +182,7 @@ tools.register({
       preview = cap_text(a.content, 2000)
     end
 
-    if not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, "edit") then
+    if decision == "ask" and not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, "edit") then
       error("the user did not authorize the write", 0)
     end
     if ctx.turn.cancelled then error("cancelled", 0) end
@@ -199,7 +204,7 @@ tools.register({
 })
 
 tools.register({
-  name = "run_command", access = "write",
+  name = "run_command", access = "write", capability = "run_command",
   description = "Runs a shell command in the project directory after user approval.",
   parameters = {
     command = { type = "string", description = "Shell command to execute" },
@@ -208,6 +213,8 @@ tools.register({
   },
   required = { "command" },
   run = function(a, ctx)
+    local decision = policy.decide_for(ctx, "run_command", "ask")
+    if decision == "deny" then error("policy denies run_command: cannot run command", 0) end
     if not a.command:match("%S") then error("command cannot be empty", 0) end
     local timeout = a.timeout or 60
     if timeout ~= timeout or timeout <= 0 then error("timeout must be positive", 0) end
@@ -218,7 +225,7 @@ tools.register({
     local st = core.stat(dir)
     if not st or st.type ~= "dir" then error((a.cwd or ".") .. " is not a directory", 0) end
 
-    if not ctx.approve(("Run command in %s?\n%s"):format(dir, a.command), "cmd") then
+    if decision == "ask" and not ctx.approve(("Run command in %s?\n%s"):format(dir, a.command), "cmd") then
       error("the user did not authorize the command", 0)
     end
     if ctx.turn.cancelled then error("cancelled", 0) end

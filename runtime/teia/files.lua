@@ -1,6 +1,7 @@
 -- File reading under teia's access rules. Returns data; formatting is up to the caller.
 local core = require("teia.core")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local util = require("teia.util")
 
 local M = {}
@@ -147,14 +148,39 @@ local function allowed(real, ctx)
   error(real .. " is not in a project connected to you", 0)
 end
 
+local function resolve_action(verb)
+  if verb == "Edit" or verb == "Write" then return "write_project", false end
+  if verb == "Run command in" then return "run_command", false end
+  if type(verb) == "string" and verb:sub(1, 12) == "Delegate to " then return nil, false end
+  return "read_project", true
+end
+
 -- Real path (links resolved), with approval when it leaves the project or looks secret.
 function M.resolve(path, ctx, verb)
+  local cap, ask_in_project = resolve_action(verb)
+  if cap and not ask_in_project and policy.decide_for(ctx, cap, "ask") == "deny" then
+    error(("policy denies %s: cannot %s %s"):format(cap, verb:lower(), tostring(path)), 0)
+  end
   local real, err = core.realpath(M.absolute(path, ctx))
   if not real then error(err, 0) end
   real = norm(real)
   local why = not allowed(real, ctx) and "outside the project" or secret(real) and "looks like it holds secrets"
-  if why and not ctx.approve(("%s %s (%s)?"):format(verb or "Read", real, why), "read") then
-    error("the user did not authorize access to " .. real .. " (" .. why .. ")", 0)
+  if why then
+    local decision = policy.decide_for(ctx, "read_outside", "ask")
+    if decision == "deny" then
+      error(("policy denies read_outside: cannot %s %s (%s)"):format((verb or "read"):lower(), real, why), 0)
+    end
+    if decision == "ask" and not ctx.approve(("%s %s (%s)?"):format(verb or "Read", real, why), "read") then
+      error("the user did not authorize access to " .. real .. " (" .. why .. ")", 0)
+    end
+  elseif cap and ask_in_project then
+    local decision = policy.decide_for(ctx, cap, "allow")
+    if decision == "deny" then
+      error(("policy denies %s: cannot %s %s"):format(cap, (verb or "read"):lower(), real), 0)
+    end
+    if decision == "ask" and not ctx.approve(("%s %s?"):format(verb or "Read", real), "read") then
+      error("the user did not authorize access to " .. real, 0)
+    end
   end
   return real
 end

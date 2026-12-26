@@ -6909,4 +6909,226 @@ test("policy: merge tightens without mutating base", function()
   throws("invalid decision", policy.merge, { write_project = "nope" }, nil)
 end)
 
+local function with_policy_tmp(fn)
+  local tmp = tmp_root .. "/teia-test-pol-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(proj))
+  assert(core.mkdir(outside))
+  util.write_file(proj .. "/ok.txt", "before\n")
+  util.write_file(proj .. "/.env", "SECRET=1\n")
+  util.write_file(outside .. "/ext.txt", "ext\n")
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function() fn(proj, outside) end, debug.traceback)
+  rm(tmp)
+  if not ok then error(err, 0) end
+end
+
+test("policy: decide_for handles missing policy, defaults, and invalid capabilities", function()
+  local policy = require("teia.policy")
+  eq(policy.decide_for(nil, "read_project"), "allow")
+  eq(policy.decide_for({}, "write_project"), "allow")
+  eq(policy.decide_for({}, "write_project", "ask"), "ask")
+  eq(policy.decide_for({ policy = {} }, "write_project", "allow"), "ask")
+  eq(policy.decide_for({ policy = { write_project = "deny" } }, "write_project", "ask"), "deny")
+  throws("unknown capability", policy.decide_for, nil, "bogus")
+  throws("unknown capability", policy.decide_for, { policy = {} }, "bogus")
+  throws("invalid decision", policy.decide_for, nil, "write_project", "bogus")
+  throws("policy rules must be a table", policy.decide_for, { policy = "bad" }, "read_project")
+end)
+
+test("policy: nil ctx.policy preserves today's reads, writes, and commands", function()
+  local files = require("teia.files")
+  local tools = require("teia.tools")
+  require("teia.tools_fs")
+  require("teia.tools_code")
+  with_policy_tmp(function(proj, outside)
+    local asked, questions, kinds, allow = 0, {}, {}, true
+    local ctx = {
+      cwd = proj,
+      turn = Turn.new(),
+      approve = function(q, kind)
+        asked = asked + 1
+        questions[#questions + 1] = q
+        kinds[#kinds + 1] = kind
+        return allow
+      end,
+    }
+
+    local res, ok = tools.call("read_file", core.json_encode({ path = "ok.txt" }), ctx)
+    eq(ok, true); eq(asked, 0); assert(res:find("before", 1, true), res)
+
+    local ext_real = files.resolve(outside .. "/ext.txt", ctx)
+    eq(fwd(ext_real), fwd(assert(core.realpath(outside .. "/ext.txt"))))
+    eq(asked, 1); eq(kinds[1], "read")
+    assert(questions[1]:find("outside the project", 1, true), questions[1])
+
+    res, ok = tools.call("write_file", core.json_encode({ path = "new.txt", content = "hi\n" }), ctx)
+    eq(ok, true); eq(asked, 2); eq(kinds[2], "edit")
+    assert(questions[2]:find("Create ", 1, true), questions[2])
+    eq(util.read_file(proj .. "/new.txt", 1024), "hi\n")
+
+    res, ok = tools.call("run_command", core.json_encode({ command = "echo legacy" }), ctx)
+    eq(ok, true); eq(asked, 3); eq(kinds[3], "cmd")
+    assert(questions[3]:find("Run command in ", 1, true), questions[3])
+    assert(res:find("legacy", 1, true), res)
+  end)
+end)
+
+test("policy: write_project and run_command enforce deny, allow, and ask", function()
+  local tools = require("teia.tools")
+  require("teia.tools_code")
+  with_policy_tmp(function(proj)
+    local asked, allow = 0, true
+    local function make_ctx(pol)
+      asked = 0
+      return {
+        cwd = proj,
+        turn = Turn.new(),
+        policy = pol,
+        approve = function() asked = asked + 1; return allow end,
+      }
+    end
+
+    -- deny: fails naming capability without asking and without touching files
+    local deny_ctx = make_ctx({ write_project = "deny", run_command = "deny" })
+    local res, ok = tools.call("edit_file", core.json_encode({ path = "ok.txt", old_text = "before", new_text = "after" }), deny_ctx)
+    eq(ok, false); eq(asked, 0); assert(res:find("write_project", 1, true), res)
+    eq(util.read_file(proj .. "/ok.txt", 1024), "before\n")
+
+    res, ok = tools.call("write_file", core.json_encode({ path = "created.txt", content = "nope\n" }), deny_ctx)
+    eq(ok, false); eq(asked, 0); assert(res:find("write_project", 1, true), res)
+    eq(core.stat(proj .. "/created.txt"), nil)
+
+    -- Direct .run() call also enforces policy without touching files or asking
+    throws("write_project", tools.get("edit_file").run, { path = "ok.txt", old_text = "before", new_text = "after" }, deny_ctx)
+    throws("write_project", tools.get("write_file").run, { path = "created.txt", content = "nope\n" }, deny_ctx)
+    eq(asked, 0); eq(util.read_file(proj .. "/ok.txt", 1024), "before\n"); eq(core.stat(proj .. "/created.txt"), nil)
+
+    res, ok = tools.call("run_command", core.json_encode({ command = "touch ran.txt" }), deny_ctx)
+    eq(ok, false); eq(asked, 0); assert(res:find("run_command", 1, true), res)
+    throws("run_command", tools.get("run_command").run, { command = "touch ran.txt" }, deny_ctx)
+    eq(asked, 0); eq(core.stat(proj .. "/ran.txt"), nil)
+
+    -- allow: skips approve callback completely
+    local allow_ctx = make_ctx({ write_project = "allow", run_command = "allow" })
+    res, ok = tools.call("write_file", core.json_encode({ path = "created.txt", content = "yes\n" }), allow_ctx)
+    eq(ok, true); eq(asked, 0); eq(util.read_file(proj .. "/created.txt", 1024), "yes\n")
+    res, ok = tools.call("edit_file", core.json_encode({ path = "ok.txt", old_text = "before", new_text = "after" }), allow_ctx)
+    eq(ok, true); eq(asked, 0); eq(util.read_file(proj .. "/ok.txt", 1024), "after\n")
+    res, ok = tools.call("run_command", core.json_encode({ command = "echo ok" }), allow_ctx)
+    eq(ok, true); eq(asked, 0); assert(res:find("exit 0\nok", 1, true), res)
+
+    -- ask: still asks once per operation
+    local ask_ctx = make_ctx({ write_project = "ask", run_command = "ask", read_outside = "ask" })
+    res, ok = tools.call("write_file", core.json_encode({ path = "asked.txt", content = "1\n" }), ask_ctx)
+    eq(ok, true); eq(asked, 1)
+    res, ok = tools.call("edit_file", core.json_encode({ path = "asked.txt", old_text = "1", new_text = "2" }), ask_ctx)
+    eq(ok, true); eq(asked, 2); eq(util.read_file(proj .. "/asked.txt", 1024), "2\n")
+    res, ok = tools.call("run_command", core.json_encode({ command = "echo once" }), ask_ctx)
+    eq(ok, true); eq(asked, 3)
+  end)
+end)
+
+test("policy: read_project deny and read_outside ask/allow/deny in files.resolve", function()
+  local files = require("teia.files")
+  with_policy_tmp(function(proj, outside)
+    local asked, kinds, allow = 0, {}, true
+    local function make_ctx(pol)
+      asked, kinds = 0, {}
+      return {
+        cwd = proj,
+        turn = Turn.new(),
+        policy = pol,
+        approve = function(_, kind) asked = asked + 1; kinds[#kinds + 1] = kind; return allow end,
+      }
+    end
+
+    local ctx1 = make_ctx({ read_project = "deny", read_outside = "ask" })
+    throws("read_project", files.resolve, "ok.txt", ctx1)
+    eq(asked, 0)
+    local ext = files.resolve(outside .. "/ext.txt", ctx1)
+    eq(fwd(ext), fwd(assert(core.realpath(outside .. "/ext.txt"))))
+    eq(asked, 1); eq(kinds[1], "read")
+    local env = files.resolve(".env", ctx1)
+    eq(fwd(env), fwd(assert(core.realpath(proj .. "/.env"))))
+    eq(asked, 2); eq(kinds[2], "read")
+
+    local ctx2 = make_ctx({ read_project = "ask", read_outside = "deny" })
+    eq(fwd(files.resolve("ok.txt", ctx2)), fwd(assert(core.realpath(proj .. "/ok.txt"))))
+    eq(asked, 1); eq(kinds[1], "read")
+    throws("read_outside", files.resolve, outside .. "/ext.txt", ctx2)
+    throws("read_outside", files.resolve, ".env", ctx2)
+    eq(asked, 1)
+
+    local ctx3 = make_ctx({ read_project = "allow", read_outside = "allow" })
+    eq(fwd(files.resolve(outside .. "/ext.txt", ctx3)), fwd(assert(core.realpath(outside .. "/ext.txt"))))
+    eq(fwd(files.resolve(".env", ctx3)), fwd(assert(core.realpath(proj .. "/.env"))))
+    eq(asked, 0)
+  end)
+end)
+
+test("policy: tools.specs hides denied tools and keeps allowed ones", function()
+  local tools = require("teia.tools")
+  require("teia.tools_fs")
+  require("teia.tools_search")
+  require("teia.tools_code")
+
+  local function spec_names(ctx)
+    local set = {}
+    for _, s in ipairs(tools.specs(ctx)) do set[s["function"].name] = true end
+    return set
+  end
+
+  local no_write = spec_names({ policy = { read_project = "allow", write_project = "deny", run_command = "deny" } })
+  assert(no_write.read_file and no_write.list_dir and no_write.search_text and no_write.outline_file)
+  eq(no_write.edit_file, nil); eq(no_write.write_file, nil); eq(no_write.run_command, nil)
+
+  local no_read_ctx = { cwd = core.cwd(), turn = Turn.new(), policy = { read_project = "deny", write_project = "allow", run_command = "ask" }, approve = function() return false end }
+  local no_read = spec_names(no_read_ctx)
+  eq(no_read.read_file, nil); eq(no_read.list_dir, nil); eq(no_read.find_files, nil); eq(no_read.search_text, nil); eq(no_read.outline_file, nil); eq(no_read.search_knowledge, nil)
+  assert(no_read.edit_file and no_read.write_file and no_read.run_command)
+
+  local res, ok = tools.call("read_file", core.json_encode({ path = "CMakeLists.txt" }), no_read_ctx)
+  eq(ok, false); assert(res:find("read_project", 1, true), res)
+end)
+
+if not util.is_macos and not util.is_windows then
+test("policy: run_lua enforces caller policy on read, outside read, and spawn", function()
+  with_policy_tmp(function(proj, outside)
+    local asked = 0
+    local function run(code, pol, allow_val)
+      asked = 0
+      return runlua.run(code, {
+        cwd = proj,
+        turn = Turn.new(),
+        notify = function() end,
+        policy = pol,
+        approve = function() asked = asked + 1; return allow_val ~= false end,
+      })
+    end
+
+    local r1 = run('return teia.read("ok.txt")', { read_project = "deny", read_outside = "ask" })
+    eq(r1.ok, nil); eq(asked, 0); assert(r1.error:find("read_project", 1, true), r1.error)
+
+    local r2 = run(('return teia.read(%q)'):format(outside .. "/ext.txt"), { read_project = "deny", read_outside = "ask" }, true)
+    eq(r2.ok, true); eq(asked, 1); eq(r2.value, "ext\n")
+
+    local r3 = run('teia.spawn("sh", { prompt = "true" })', { delegate_read = "deny", delegate_edit = "deny" })
+    eq(r3.ok, nil); eq(asked, 0); assert(r3.error:find("delegate_read", 1, true), r3.error)
+
+    local r4 = run('teia.spawn("sh", { prompt = "true", mode = "edit" })', { delegate_read = "allow", delegate_edit = "deny" })
+    eq(r4.ok, nil); eq(asked, 0); assert(r4.error:find("delegate_edit", 1, true), r4.error)
+
+    local r5 = run('return teia.spawn("sh", { prompt = "echo ok", mode = "edit" }):wait().text', { delegate_edit = "allow", read_outside = "ask" })
+    eq(r5.ok, true); eq(asked, 0); eq(r5.value, "ok")
+  end)
+end)
+end
+
 print(count .. " tests ok")

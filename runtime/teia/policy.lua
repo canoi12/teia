@@ -101,6 +101,16 @@ function M.decide(rules, capability)
   return decision
 end
 
+-- Resolves capability against ctx.policy, or returns default ("allow") when no policy is attached.
+function M.decide_for(ctx, capability, default)
+  check_cap(capability)
+  if not ctx or ctx.policy == nil then
+    if default ~= nil then check_decision(default, capability) end
+    return default or "allow"
+  end
+  return M.decide(ctx.policy, capability)
+end
+
 -- Returns a new rule table with overrides applied on top of base.
 function M.merge(base, overrides)
   if base ~= nil and type(base) ~= "table" then error("base policy must be a table", 0) end
