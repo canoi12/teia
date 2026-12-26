@@ -61,6 +61,10 @@ static void on_close(uv_handle_t *h) {
 static void close_h(void *h) {
   if (!uv_is_closing(h)) uv_close(h, on_close);
 }
+static void close_all(proc *p) {
+  close_h(&p->h); close_h(&p->in); close_h(&p->out);
+  close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
+}
 
 static void finish(proc *p) {
   if (p->done || !p->exited || p->out_open || p->err_open) return;
@@ -80,8 +84,7 @@ static void finish(proc *p) {
   luaL_unref(L, LUA_REGISTRYINDEX, p->ref_err);
   luaL_unref(L, LUA_REGISTRYINDEX, p->ref_exit);
   luaL_unref(L, LUA_REGISTRYINDEX, p->ref_ud);
-  close_h(&p->h); close_h(&p->in); close_h(&p->out);
-  close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
+  close_all(p);
   nprocs--;
   teia_call(L, 3);
   if (teia.stopping && nprocs == 0) uv_stop(&teia.loop);
@@ -188,6 +191,13 @@ static int l_write(lua_State *L) {
   return 1;
 }
 
+/* h:close_stdin(): end of input for the child. Whatever was not written yet is dropped. */
+static int l_close_stdin(lua_State *L) {
+  proc_ud *ud = luaL_checkudata(L, 1, PROC_MT);
+  if (ud->p && ud->p->has_in) close_h(&ud->p->in);
+  return 0;
+}
+
 static void on_written(uv_write_t *w, int status) {
   proc *p = w->data;
   close_h(&p->in);
@@ -204,10 +214,6 @@ static lua_Number opt_num(lua_State *L, const char *k) {
   lua_Number v = lua_tonumber(L, -1);
   lua_pop(L, 1);
   return v > 0 ? v : 0;
-}
-static uint64_t clamp_ms(lua_Number ms) {
-  if (!(ms > 0)) return 0;
-  return ms >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)ms;
 }
 
 #ifdef _WIN32
@@ -398,8 +404,7 @@ int teia_process(lua_State *L) {
 #endif
   int rc = uv_spawn(&teia.loop, &p->h, &o);
   if (rc) {
-    close_h(&p->h); close_h(&p->in); close_h(&p->out);
-    close_h(&p->err); close_h(&p->timer); close_h(&p->idle);
+    close_all(p);
     lua_pushnil(L);
     lua_pushfstring(L, "cannot run %s: %s", argv[0], uv_strerror(rc));
     return 2;
@@ -429,8 +434,8 @@ int teia_process(lua_State *L) {
   p->ref_exit = opt_fn(L, "on_exit");
   lua_Number max = opt_num(L, "max_output");
   p->max_bytes = max > 0 && max < TEIA_MAX_OUTPUT ? (size_t)max : TEIA_MAX_OUTPUT;
-  uint64_t timeout = clamp_ms(opt_num(L, "timeout_ms"));
-  p->idle_ms = clamp_ms(opt_num(L, "idle_ms"));
+  uint64_t timeout = teia_ms(opt_num(L, "timeout_ms"));
+  p->idle_ms = teia_ms(opt_num(L, "idle_ms"));
   if (timeout) uv_timer_start(&p->timer, on_timeout, timeout, 0);
   if (p->idle_ms) uv_timer_start(&p->idle, on_idle, p->idle_ms, 0);
   uv_read_start((uv_stream_t *)&p->out, on_alloc, on_read);
@@ -470,5 +475,6 @@ void teia_process_init(lua_State *L) {
   lua_pushcfunction(L, l_kill); lua_setfield(L, -2, "kill");
   lua_pushcfunction(L, l_pid); lua_setfield(L, -2, "pid");
   lua_pushcfunction(L, l_write); lua_setfield(L, -2, "write");
+  lua_pushcfunction(L, l_close_stdin); lua_setfield(L, -2, "close_stdin");
   lua_pop(L, 1);
 }

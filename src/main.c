@@ -10,9 +10,6 @@
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
 #endif
-#define is_sep(c) ((c) == '/' || (c) == '\\')
-#else
-#define is_sep(c) ((c) == '/')
 #endif
 
 teia_t teia;
@@ -86,8 +83,7 @@ static int l_timer(lua_State *L) { /* core.timer(ms, fn) */
   r->t.data = r;
   lua_settop(L, 2);
   r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-  uint64_t delay = !(ms > 0) ? 0 : ms >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)ms;
-  uv_timer_start(&r->t, on_timer, delay, 0);
+  uv_timer_start(&r->t, on_timer, teia_ms(ms), 0);
   return 0;
 }
 
@@ -132,49 +128,6 @@ static int l_random(lua_State *L) {
   lua_pushlstring(L, buf, (size_t)n);
   return 1;
 }
-static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
-  char p[4096];
-  size_t n;
-  const char *s = luaL_checklstring(L, 1, &n);
-  if (!n) return luaL_error(L, "empty path");
-  if (n >= sizeof p) return luaL_error(L, "path too long");
-  memcpy(p, s, n + 1);
-  char *c = p + 1;
-#ifdef _WIN32
-  if (n >= 2 && p[1] == ':') c = p + (is_sep(p[2]) ? 3 : 2);
-#endif
-  for (;; c++) {
-    if (*c && !is_sep(*c)) continue;
-    if (c > p && is_sep(c[-1])) { if (!*c) break; continue; }
-    char old = *c;
-    *c = 0;
-    uv_fs_t q;
-    int rc = uv_fs_mkdir(NULL, &q, p, 0700, NULL);
-    uv_fs_req_cleanup(&q);
-    if (rc && rc != UV_EEXIST) {
-      lua_pushnil(L);
-      lua_pushfstring(L, "%s: %s", p, uv_strerror(rc));
-      return 2;
-    }
-    if (!(*c = old)) break;
-  }
-  lua_pushboolean(L, 1);
-  return 1;
-}
-static int l_rmdir(lua_State *L) { /* empty directory: os.remove only does this on POSIX */
-  const char *p = luaL_checkstring(L, 1);
-  uv_fs_t q;
-  int rc = uv_fs_rmdir(NULL, &q, p, NULL);
-  uv_fs_req_cleanup(&q);
-  if (rc) {
-    lua_pushnil(L);
-    lua_pushfstring(L, "%s: %s", p, uv_strerror(rc));
-    return 2;
-  }
-  lua_pushboolean(L, 1);
-  return 1;
-}
-
 static const char *runtime_dir(void) {
   const char *dir = getenv("TEIA_RUNTIME");
   if (dir && *dir) return dir;
@@ -211,7 +164,7 @@ static int l_asset(lua_State *L) {
 static const luaL_Reg core[] = {
   {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
   {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd}, {"exepath", l_exepath},
-  {"random", l_random}, {"mkdir", l_mkdir}, {"rmdir", l_rmdir}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
+  {"random", l_random}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);

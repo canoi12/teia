@@ -1,4 +1,4 @@
-/* Files (stat, scandir, realpath) and asynchronous reading of standard input. */
+/* Files (stat, scandir, realpath, mkdir, rmdir) and asynchronous reading of standard input. */
 #include "teia.h"
 #include <errno.h>
 #include <string.h>
@@ -7,8 +7,10 @@
 #include <io.h>
 #define isatty _isatty
 #define read _read
+#define is_sep(c) ((c) == '/' || (c) == '\\')
 #else
 #include <unistd.h>
+#define is_sep(c) ((c) == '/')
 #endif
 
 static int fs_fail(lua_State *L, const char *path, int rc) {
@@ -17,7 +19,8 @@ static int fs_fail(lua_State *L, const char *path, int rc) {
   return 2;
 }
 
-static int l_stat(lua_State *L) { /* { type, size } */
+/* { type, size, mtime }; mtime is in milliseconds since the epoch, like core.now(). */
+static int l_stat(lua_State *L) {
   const char *p = luaL_checkstring(L, 1);
   uv_fs_t q;
   int rc = uv_fs_stat(NULL, &q, p, NULL);
@@ -25,11 +28,13 @@ static int l_stat(lua_State *L) { /* { type, size } */
   uv_fs_req_cleanup(&q);
   if (rc) return fs_fail(L, p, rc);
   int fmt = (int)(st.st_mode & S_IFMT);
-  lua_createtable(L, 0, 2);
+  lua_createtable(L, 0, 3);
   lua_pushstring(L, fmt == S_IFREG ? "file" : fmt == S_IFDIR ? "dir" : "other");
   lua_setfield(L, -2, "type");
   lua_pushnumber(L, (lua_Number)st.st_size);
   lua_setfield(L, -2, "size");
+  lua_pushnumber(L, (lua_Number)st.st_mtim.tv_sec * 1000.0 + st.st_mtim.tv_nsec / 1e6);
+  lua_setfield(L, -2, "mtime");
   return 1;
 }
 
@@ -60,6 +65,42 @@ static int l_scandir(lua_State *L) { /* list of { name, type = file|dir|link|oth
     lua_rawseti(L, -2, i);
   }
   uv_fs_req_cleanup(&q);
+  return 1;
+}
+
+static int l_mkdir(lua_State *L) { /* creates parents; owner-only access */
+  char p[4096];
+  size_t n;
+  const char *s = luaL_checklstring(L, 1, &n);
+  if (!n) return luaL_error(L, "empty path");
+  if (n >= sizeof p) return luaL_error(L, "path too long");
+  memcpy(p, s, n + 1);
+  char *c = p + 1;
+#ifdef _WIN32
+  if (n >= 2 && p[1] == ':') c = p + (is_sep(p[2]) ? 3 : 2);
+#endif
+  for (;; c++) {
+    if (*c && !is_sep(*c)) continue;
+    if (c > p && is_sep(c[-1])) { if (!*c) break; continue; }
+    char old = *c;
+    *c = 0;
+    uv_fs_t q;
+    int rc = uv_fs_mkdir(NULL, &q, p, 0700, NULL);
+    uv_fs_req_cleanup(&q);
+    if (rc && rc != UV_EEXIST) return fs_fail(L, p, rc);
+    if (!(*c = old)) break;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+static int l_rmdir(lua_State *L) { /* empty directory: os.remove only does this on POSIX */
+  const char *p = luaL_checkstring(L, 1);
+  uv_fs_t q;
+  int rc = uv_fs_rmdir(NULL, &q, p, NULL);
+  uv_fs_req_cleanup(&q);
+  if (rc) return fs_fail(L, p, rc);
+  lua_pushboolean(L, 1);
   return 1;
 }
 
@@ -111,6 +152,7 @@ static int l_stdin(lua_State *L) {
 
 void teia_fs_init(lua_State *L) {
   static const luaL_Reg fns[] = {{"stat", l_stat}, {"realpath", l_realpath}, {"scandir", l_scandir},
+                                 {"mkdir", l_mkdir}, {"rmdir", l_rmdir},
                                  {"isatty", l_isatty}, {"stdin", l_stdin}, {NULL, NULL}};
   luaL_setfuncs(L, fns, 0);
 }

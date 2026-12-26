@@ -241,15 +241,6 @@ static int l_cancel(lua_State *L) {
 static int l_http(lua_State *L) {
   luaL_checktype(L, 1, LUA_TTABLE);
   lua_settop(L, 1);
-  if (!multi) {
-    curl_global_init(CURL_GLOBAL_DEFAULT);
-    multi = curl_multi_init();
-    if (!multi) { curl_global_cleanup(); return luaL_error(L, "out of memory"); }
-    uv_timer_init(&teia.loop, &timer);
-    timer_init = 1;
-    curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, socket_cb);
-    curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb);
-  }
   lua_getfield(L, 1, "url");       /* 2 */
   lua_getfield(L, 1, "method");    /* 3 */
   lua_getfield(L, 1, "body");      /* 4 */
@@ -259,10 +250,23 @@ static int l_http(lua_State *L) {
   lua_getfield(L, 1, "connect_ms");/* 8 */
   lua_getfield(L, 1, "idle_s");    /* 9 */
   const char *url = luaL_checkstring(L, 2);
-  luaL_checktype(L, 6, LUA_TFUNCTION);
-  luaL_checktype(L, 7, LUA_TFUNCTION);
+  const char *method = lua_isstring(L, 3) ? lua_tostring(L, 3) : NULL;
   size_t blen = 0;
   const char *body = lua_tolstring(L, 4, &blen);
+  luaL_checktype(L, 6, LUA_TFUNCTION);
+  luaL_checktype(L, 7, LUA_TFUNCTION);
+  long connect_ms = (long)luaL_optinteger(L, 8, 10000);
+  long idle_s = (long)luaL_optinteger(L, 9, 300);
+
+  if (!multi) {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    multi = curl_multi_init();
+    if (!multi) { curl_global_cleanup(); return luaL_error(L, "out of memory"); }
+    uv_timer_init(&teia.loop, &timer);
+    timer_init = 1;
+    curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, socket_cb);
+    curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb);
+  }
 
   req *r = calloc(1, sizeof *r);
   if (!r || !(r->e = curl_easy_init())) { free(r); return luaL_error(L, "out of memory"); }
@@ -275,7 +279,17 @@ static int l_http(lua_State *L) {
   if (lua_istable(L, 5))
     for (int i = 1; i <= (int)lua_objlen(L, 5); i++) {
       lua_rawgeti(L, 5, i);
-      if (lua_isstring(L, -1)) r->headers = curl_slist_append(r->headers, lua_tostring(L, -1));
+      if (lua_isstring(L, -1)) {
+        struct curl_slist *next = curl_slist_append(r->headers, lua_tostring(L, -1));
+        if (!next) {
+          curl_slist_free_all(r->headers);
+          free(r->body);
+          curl_easy_cleanup(r->e);
+          free(r);
+          return luaL_error(L, "out of memory");
+        }
+        r->headers = next;
+      }
       lua_pop(L, 1);
     }
   curl_easy_setopt(r->e, CURLOPT_URL, url);
@@ -284,7 +298,7 @@ static int l_http(lua_State *L) {
   if (!strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://localhost:", 17) ||
       !strncmp(url, "http://[::1]:", 13))
     curl_easy_setopt(r->e, CURLOPT_PROXY, "");
-  if (lua_isstring(L, 3)) curl_easy_setopt(r->e, CURLOPT_CUSTOMREQUEST, lua_tostring(L, 3));
+  if (method) curl_easy_setopt(r->e, CURLOPT_CUSTOMREQUEST, method);
   curl_easy_setopt(r->e, CURLOPT_HTTPHEADER, r->headers);
   curl_easy_setopt(r->e, CURLOPT_USERAGENT, "teia/" TEIA_VERSION);
   curl_easy_setopt(r->e, CURLOPT_WRITEFUNCTION, on_write);
@@ -292,9 +306,9 @@ static int l_http(lua_State *L) {
   curl_easy_setopt(r->e, CURLOPT_PRIVATE, r);
   curl_easy_setopt(r->e, CURLOPT_ERRORBUFFER, r->err);
   curl_easy_setopt(r->e, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(r->e, CURLOPT_CONNECTTIMEOUT_MS, (long)luaL_optinteger(L, 8, 10000));
+  curl_easy_setopt(r->e, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
   curl_easy_setopt(r->e, CURLOPT_LOW_SPEED_LIMIT, 1L);
-  curl_easy_setopt(r->e, CURLOPT_LOW_SPEED_TIME, (long)luaL_optinteger(L, 9, 300));
+  curl_easy_setopt(r->e, CURLOPT_LOW_SPEED_TIME, idle_s);
   /* No redirects: the API key never follows to another host. */
   const char *ca = ca_bundle();
   if (ca) curl_easy_setopt(r->e, CURLOPT_CAINFO, ca);
