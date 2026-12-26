@@ -6682,7 +6682,7 @@ test("policy: presets cover every capability and return fresh tables", function(
   local policy = require("teia.policy")
   local caps = {
     "read_project", "write_project", "run_command", "write_home",
-    "write_prompt_state", "delegate_read", "delegate_edit", "read_outside",
+    "write_prompt_state", "delegate_read", "delegate_edit", "delegate_command", "read_outside",
   }
   local cap_count = 0
   for _, c in ipairs(caps) do
@@ -6739,6 +6739,7 @@ test("policy: presets and intentional divergences from existing surfaces", funct
       write_prompt_state = "ask",
       delegate_read = "allow",
       delegate_edit = "ask",
+      delegate_command = "ask",
       read_outside = "ask",
     },
     edits = {
@@ -6749,6 +6750,7 @@ test("policy: presets and intentional divergences from existing surfaces", funct
       write_prompt_state = "ask",
       delegate_read = "allow",
       delegate_edit = "allow",
+      delegate_command = "ask",
       read_outside = "ask",
     },
     commands = {
@@ -6759,6 +6761,7 @@ test("policy: presets and intentional divergences from existing surfaces", funct
       write_prompt_state = "ask",
       delegate_read = "allow",
       delegate_edit = "allow",
+      delegate_command = "allow",
       read_outside = "ask",
     },
     full = {
@@ -6769,6 +6772,7 @@ test("policy: presets and intentional divergences from existing surfaces", funct
       write_prompt_state = "ask",
       delegate_read = "allow",
       delegate_edit = "allow",
+      delegate_command = "allow",
       -- full used to approve reads outside the project; secrets keep asking
       read_outside = "ask",
     },
@@ -6815,12 +6819,12 @@ test("policy: presets and intentional divergences from existing surfaces", funct
     full = { read_project = "allow", write_project = "allow", run_command = "allow" },
   }
 
-  -- Delegation (`delegation.lua`: authorize asks only for edit).
+  -- Delegation (`delegation.lua`: authorize asks for edit and for shell-capable edit).
   local delegation_spec = {
-    ask = { delegate_read = "allow", delegate_edit = "ask" },
-    edits = { delegate_read = "allow", delegate_edit = "allow" },
-    commands = { delegate_read = "allow", delegate_edit = "allow" },
-    full = { delegate_read = "allow", delegate_edit = "allow" },
+    ask = { delegate_read = "allow", delegate_edit = "ask", delegate_command = "ask" },
+    edits = { delegate_read = "allow", delegate_edit = "allow", delegate_command = "ask" },
+    commands = { delegate_read = "allow", delegate_edit = "allow", delegate_command = "allow" },
+    full = { delegate_read = "allow", delegate_edit = "allow", delegate_command = "allow" },
   }
 
   -- Widgets (`webchat_widgets.lua`: write >= edits, cmd >= commands).
@@ -7142,6 +7146,7 @@ test("policy: BOT_ORCHESTRATOR preset matches spec and stays unattached", functi
   eq(o.write_prompt_state, "ask")
   eq(o.delegate_read, "allow")
   eq(o.delegate_edit, "ask")
+  eq(o.delegate_command, "ask")
   eq(o.read_outside, "deny")
   eq(policy.LEVELS.BOT_ORCHESTRATOR, nil)
   eq(policy.LEVELS.bot_orchestrator, nil)
@@ -7307,15 +7312,20 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
 
   with_policy_tmp(function(proj)
     local ok, err = xpcall(function()
-      local asked = 0
+      local asked, questions, kinds, allow = 0, {}, {}, true
       local function make_ctx(pol)
-        asked = 0
+        asked, questions, kinds = 0, {}, {}
         return {
           cwd = proj,
           turn = Turn.new(),
           notify = function() end,
           policy = pol,
-          approve = function() asked = asked + 1; return true end,
+          approve = function(q, kind)
+            asked = asked + 1
+            questions[#questions + 1] = q
+            kinds[#kinds + 1] = kind
+            return allow
+          end,
         }
       end
 
@@ -7324,6 +7334,8 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       local o_nil = delegation.plan({ agent = "opencode", prompt = "hi", mode = "edit" }, nil_ctx)
       eq(delegation.authorize(o_nil, nil_ctx), true)
       eq(asked, 1)
+      eq(kinds[1], "edit")
+      eq(questions[1]:find("shell", 1, true), nil)
       eq(o_nil.policy, nil)
 
       -- BOT_ORCHESTRATOR: delegate_read allowed without asking; passes effective policy to worker
@@ -7335,36 +7347,84 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       eq(o_read.policy.write_project, "deny")
       eq(o_read.policy.run_command, "deny")
 
-      -- Decision (d): delegate_edit to agent that cannot separate shell refuses without run_command: allow
-      local o_oc = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, orch_ctx)
-      local ok_oc, err_oc = pcall(delegation.authorize, o_oc, orch_ctx)
+      -- Read delegations are unaffected even when delegate_command is deny
+      local no_cmd_ctx = make_ctx(policy.merge(policy.BOT_ORCHESTRATOR, { delegate_command = "deny" }))
+      local o_read_nc = delegation.plan({ agent = "opencode", prompt = "inspect", mode = "read" }, no_cmd_ctx)
+      eq(delegation.authorize(o_read_nc, no_cmd_ctx), true)
+      eq(asked, 0)
+
+      -- delegate_command: deny refuses edit delegation to non-separating or ACP agent naming delegate_command and agent
+      local o_oc_deny = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, no_cmd_ctx)
+      local ok_oc, err_oc = pcall(delegation.authorize, o_oc_deny, no_cmd_ctx)
       eq(ok_oc, false); eq(asked, 0)
-      assert(tostring(err_oc):find("delegate_edit", 1, true), tostring(err_oc))
-      assert(tostring(err_oc):find("run_command", 1, true), tostring(err_oc))
+      assert(tostring(err_oc):find("delegate_command", 1, true), tostring(err_oc))
       assert(tostring(err_oc):find("opencode", 1, true), tostring(err_oc))
 
-      -- ACP edit worker always sets on_permission -> true, so even a separating agent with acp=true refuses without run_command: allow
-      local o_acp_sep = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit", acp = true }, orch_ctx)
-      local ok_ac, err_ac = pcall(delegation.authorize, o_acp_sep, orch_ctx)
+      local o_acp_sep = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit", acp = true }, no_cmd_ctx)
+      local ok_ac, err_ac = pcall(delegation.authorize, o_acp_sep, no_cmd_ctx)
       eq(ok_ac, false); eq(asked, 0)
-      assert(tostring(err_ac):find("delegate_edit", 1, true), tostring(err_ac))
-      assert(tostring(err_ac):find("run_command", 1, true), tostring(err_ac))
+      assert(tostring(err_ac):find("delegate_command", 1, true), tostring(err_ac))
       assert(tostring(err_ac):find("sh-sep", 1, true), tostring(err_ac))
 
-      -- Non-ACP claude CAN separate shell, so delegate_edit asks and proceeds when approved
-      local o_claude = delegation.plan({ agent = "claude", prompt = "edit", mode = "edit" }, orch_ctx)
-      eq(delegation.authorize(o_claude, orch_ctx), true)
+      -- BOT_ORCHESTRATOR (delegate_command: ask): asks mentioning shell and proceeds when approved, granting worker run_command
+      local o_oc = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, orch_ctx)
+      eq(delegation.authorize(o_oc, orch_ctx), true)
       eq(asked, 1)
+      eq(kinds[1], "edit")
+      assert(questions[1]:find("shell", 1, true), questions[1])
+      eq(o_oc.policy.run_command, "allow")
+      eq(o_oc.policy.write_project, "deny")
+
+      -- ACP separating agent also asks mentioning shell under delegate_command: ask
+      local o_acp_ask = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit", acp = true }, orch_ctx)
+      eq(delegation.authorize(o_acp_ask, orch_ctx), true)
+      eq(asked, 2)
+      eq(kinds[2], "edit")
+      assert(questions[2]:find("shell", 1, true), questions[2])
+      eq(o_acp_ask.policy.run_command, "allow")
+
+      -- Declining the approval stops the delegation without granting run_command
+      allow = false
+      local o_oc_rej = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, orch_ctx)
+      eq(delegation.authorize(o_oc_rej, orch_ctx), false)
+      eq(asked, 3)
+      eq(o_oc_rej.policy, nil)
+      allow = true
+
+      -- Legacy edits preset (delegate_edit: allow, delegate_command: ask) now asks instead of refusing
+      local edits_ctx = make_ctx(policy.preset("edits"))
+      local o_edits = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, edits_ctx)
+      eq(delegation.authorize(o_edits, edits_ctx), true)
+      eq(asked, 1)
+      eq(kinds[1], "edit")
+      assert(questions[1]:find("shell", 1, true), questions[1])
+      eq(o_edits.policy.run_command, "allow")
+
+      -- delegate_command: allow proceeds with no extra question for the shell side
+      local cmd_allow_ctx = make_ctx(policy.merge(policy.BOT_ORCHESTRATOR, { delegate_command = "allow" }))
+      local o_oc_ask_edit = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, cmd_allow_ctx)
+      eq(delegation.authorize(o_oc_ask_edit, cmd_allow_ctx), true)
+      eq(asked, 1)
+      eq(kinds[1], "edit")
+      eq(questions[1]:find("shell", 1, true), nil)
+      eq(o_oc_ask_edit.policy.run_command, "allow")
+
+      local commands_ctx = make_ctx(policy.preset("commands"))
+      local o_cmd_preset = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, commands_ctx)
+      eq(delegation.authorize(o_cmd_preset, commands_ctx), true)
+      eq(asked, 0)
+      eq(o_cmd_preset.policy.run_command, "allow")
+
+      -- Non-ACP claude CAN separate shell, so it still asks only for the edit even with delegate_command: deny
+      local o_claude = delegation.plan({ agent = "claude", prompt = "edit", mode = "edit" }, no_cmd_ctx)
+      eq(delegation.authorize(o_claude, no_cmd_ctx), true)
+      eq(asked, 1)
+      eq(kinds[1], "edit")
+      eq(questions[1]:find("shell", 1, true), nil)
       eq(o_claude.policy.write_project, "deny")
+      eq(o_claude.policy.run_command, "deny")
 
-      -- With run_command: allow, non-separating agent proceeds
-      local cmd_ctx = make_ctx(policy.merge(policy.BOT_ORCHESTRATOR, { run_command = "allow" }))
-      local o_oc_ok = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, cmd_ctx)
-      eq(delegation.authorize(o_oc_ok, cmd_ctx), true)
-      eq(asked, 1)
-      eq(o_oc_ok.policy.run_command, "allow")
-
-      -- Decision (a): worker that cannot enforce a deny emits exactly one store.event warning and still runs
+      -- Worker that cannot enforce a deny emits exactly one store.event warning and still runs
       local warn_ctx = make_ctx({ delegate_edit = "allow", write_project = "allow", run_command = "deny" })
       local o_sh = delegation.plan({ agent = "sh", prompt = "echo still-runs", mode = "edit" }, warn_ctx)
       o_sh.policy = policy.merge(warn_ctx.policy)
@@ -7374,6 +7434,17 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       local evs = store.query("SELECT stream, line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_warn.id)
       eq(#evs, 1)
       assert(evs[1].line:find("run_command", 1, true), evs[1].line)
+
+      -- Edit approval granted through delegate_command does not warn about run_command, while still warning about write_project: deny
+      local o_sh_orch = delegation.plan({ agent = "sh", prompt = "echo ok", mode = "edit" }, orch_ctx)
+      eq(delegation.authorize(o_sh_orch, orch_ctx), true)
+      local w_orch = delegation.start(o_sh_orch, orch_ctx)
+      local r_orch = w_orch:wait()
+      eq(r_orch.status, "succeeded"); eq(r_orch.text, "ok")
+      local evs_orch = store.query("SELECT stream, line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_orch.id)
+      eq(#evs_orch, 1)
+      assert(evs_orch[1].line:find("write_project", 1, true), evs_orch[1].line)
+      eq(evs_orch[1].line:find("run_command", 1, true), nil)
 
       -- Worker that CAN separate shell enforces run_command: deny without a warning
       local o_sep = delegation.plan({ agent = "sh-sep", prompt = "ok", mode = "edit" }, warn_ctx)

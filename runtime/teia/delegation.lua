@@ -12,8 +12,14 @@ local function separates_shell(prof)
   return prof ~= nil and (prof.separates_shell == true or (prof.defaults and prof.defaults.separates_shell == true))
 end
 
-local function effective_policy(pol, mode)
-  return policy.merge(pol, mode == "read" and { write_project = "deny", run_command = "deny" } or nil)
+local function effective_policy(pol, mode, shell_granted)
+  if mode == "read" then
+    return policy.merge(pol, { write_project = "deny", run_command = "deny" })
+  end
+  if shell_granted then
+    return policy.merge(pol, { run_command = "allow" })
+  end
+  return policy.merge(pol)
 end
 
 local function unenforced_capabilities(prof, pol, mode, is_acp)
@@ -76,27 +82,30 @@ end
 function M.authorize(o, ctx)
   local pol = policy.for_ctx(ctx)
   if pol ~= nil then
-    local cap = o.mode == "edit" and "delegate_edit" or "delegate_read"
+    local is_edit = o.mode == "edit"
+    local cap = is_edit and "delegate_edit" or "delegate_read"
     local decision = policy.decide(pol, cap)
     if decision == "deny" then
       error(("policy denies %s: cannot delegate to %s in %s mode"):format(cap, o.agent, o.mode), 0)
     end
-    if o.mode == "edit" then
-      local prof = worker.profile(o.agent)
-      if (o.acp or not separates_shell(prof)) and policy.decide(pol, "run_command") ~= "allow" then
-        error(("policy denies delegate_edit to %s: agent cannot separate edits from shell execution (requires run_command: allow)"):format(o.agent), 0)
-      end
+    local non_sep = is_edit and (o.acp or not separates_shell(worker.profile(o.agent)))
+    local cmd_decision = non_sep and policy.decide(pol, "delegate_command") or nil
+    if cmd_decision == "deny" then
+      error(("policy denies delegate_command: cannot delegate an edit to %s, which cannot separate edits from shell execution"):format(o.agent), 0)
     end
     o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
     if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
-    o.policy = effective_policy(pol, o.mode)
-    if decision == "ask" then
-      local q = o.mode == "edit"
-        and ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
+    local ask_cmd = cmd_decision == "ask"
+    if decision == "ask" or ask_cmd then
+      local q = is_edit
+        and (ask_cmd
+          and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
+          or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt))
         or ("Allow %s to read in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
-      local kind = o.mode == "edit" and "edit" or "read"
+      local kind = is_edit and "edit" or "read"
       if not ctx.approve(q, kind) then return false end
     end
+    o.policy = effective_policy(pol, o.mode, non_sep)
     return true
   end
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")

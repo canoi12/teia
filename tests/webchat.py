@@ -3136,6 +3136,7 @@ try:
             "write_prompt_state": "ask",
             "delegate_read": "allow",
             "delegate_edit": "ask",
+            "delegate_command": "deny",
             "read_outside": "deny",
         }
         bid = req("/api/workspaces/1/bots", {"name": "OrchBot"})[1]["id"]
@@ -3179,10 +3180,10 @@ try:
             req("/api/chats/%d/approve" % cid, {"approval": vm["approval"]["id"], "allow": False})
             finish(cid)
 
-            # delegate_edit to non-separating agent refuses naming both capabilities and agent
+            # delegate_edit to non-separating agent refuses naming delegate_command and agent
             req("/api/chats/%d" % cid, {"text": tool("delegate", tasks=[{"agent": "opencode", "prompt": "e", "mode": "edit"}])})
             v_del = finish(cid)
-            check("delegate_edit" in last_tool(v_del)["result"] and "run_command" in last_tool(v_del)["result"] and "opencode" in last_tool(v_del)["result"], v_del["items"])
+            check("delegate_command" in last_tool(v_del)["result"] and "opencode" in last_tool(v_del)["result"], v_del["items"])
 
             # ACP engine that cannot enforce a deny (write_project=allow, run_command=deny on opencode) emits exactly 1 warning and still runs
             r_warn = req("/api/workspaces/1/projects/1/chats", {

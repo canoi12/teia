@@ -9,6 +9,7 @@ M.CAPABILITIES = {
   write_prompt_state = true,
   delegate_read = true,
   delegate_edit = true,
+  delegate_command = true,
   read_outside = true,
 }
 
@@ -26,8 +27,8 @@ M.LEVELS = {
 }
 
 -- Bot-orchestrator preset: reads the project and writes in @me/docs/, delegates reads freely,
--- asks for prompt state and edit delegations, and denies direct repo edits, commands, and outside reads.
--- Exported here and attached nowhere by default.
+-- asks for prompt state, edit delegations, and shell-capable delegations, and denies direct repo
+-- edits, commands, and outside reads. Exported here and attached nowhere by default.
 M.BOT_ORCHESTRATOR = {
   read_project = "allow",
   write_project = "deny",
@@ -36,6 +37,7 @@ M.BOT_ORCHESTRATOR = {
   write_prompt_state = "ask",
   delegate_read = "allow",
   delegate_edit = "ask",
+  delegate_command = "ask",
   read_outside = "deny",
 }
 
@@ -48,6 +50,7 @@ local PRESETS = {
     write_prompt_state = "ask",
     delegate_read = "allow",
     delegate_edit = "ask",
+    delegate_command = "ask",
     read_outside = "ask",
   },
   edits = {
@@ -58,6 +61,7 @@ local PRESETS = {
     write_prompt_state = "ask",
     delegate_read = "allow",
     delegate_edit = "allow",
+    delegate_command = "ask",
     read_outside = "ask",
   },
   commands = {
@@ -68,6 +72,7 @@ local PRESETS = {
     write_prompt_state = "ask",
     delegate_read = "allow",
     delegate_edit = "allow",
+    delegate_command = "allow",
     read_outside = "ask",
   },
   full = {
@@ -78,6 +83,7 @@ local PRESETS = {
     write_prompt_state = "ask",
     delegate_read = "allow",
     delegate_edit = "allow",
+    delegate_command = "allow",
     -- full used to approve reads outside the project; secrets keep asking
     read_outside = "ask",
   },
