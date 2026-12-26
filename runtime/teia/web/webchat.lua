@@ -774,7 +774,38 @@ local function make_ui(t)
   return ui
 end
 
-local function drain_queue(id, t)
+local drain_queue
+
+local function add_lost(t, text)
+  t.lost = t.lost and (t.lost .. "\n\n" .. text) or text
+end
+
+-- Sends a queued message. The page no longer has its text, so a failure must give it back.
+local function send_queued(id, item)
+  local prev = turns[id]
+  local ok, err = pcall(M.send, id, item.place or {}, item.text, item.ref, item.opts)
+  local t = turns[id]
+  if ok then
+    -- The new turn must not hide what an earlier queued message lost: the page may not have seen it.
+    if prev and prev.queue_failed and t and t ~= prev then
+      t.error, t.lost, t.queue_failed = prev.error, prev.lost, true
+    end
+    return
+  end
+  if not t then return end -- the conversation was removed
+  if util.is_status_error(err) and err.status == 409 and t.busy then
+    local q = queues[id]
+    if not q then q = { items = {}, steer = nil }; queues[id] = q end
+    table.insert(q.items, 1, item) -- the end of that turn drains it
+    return
+  end
+  t.error = util.utf8(util.printable(tostring(err)))
+  add_lost(t, util.utf8(item.text))
+  t.queue_failed = true
+  drain_queue(id)
+end
+
+function drain_queue(id, t)
   local q = queues[id]
   if not q then return end
   if t and t.user_cancelled then
@@ -791,11 +822,7 @@ local function drain_queue(id, t)
   if not q.steer and #q.items == 0 then
     queues[id] = nil
   end
-  if next_item then
-    future.go(function()
-      pcall(M.send, id, next_item.place or {}, next_item.text, next_item.ref, next_item.opts)
-    end)
-  end
+  if next_item then future.go(send_queued, id, next_item) end
 end
 
 local function finish_turn(id, t, opts)
@@ -804,7 +831,7 @@ local function finish_turn(id, t, opts)
   elseif opts.err then
     t.error = util.utf8(util.printable(opts.err))
   end
-  if opts.lost then t.lost = util.utf8(opts.lost) end
+  if opts.lost then add_lost(t, util.utf8(opts.lost)) end
   t.busy, t.approval = false, nil
   t.session, t.text, t.thought = nil, nil, nil
   t.live_tools, t.live_tools_by_id = nil, nil

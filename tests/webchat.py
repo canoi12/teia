@@ -3399,6 +3399,22 @@ try:
             stall.set()
 
     @test
+    def failed_queued_messages_come_back():
+        stall.clear()
+        try:
+            id = send("slow")
+            until(id, lambda v: v.get("live"), "live text")
+            for text, kw in (("bad-1", {"model": "nope/x"}), ("bad-2", {"model": "nope/x"}), ("good", {})):
+                st, r = req("/api/chats/%d" % id, {"text": text, "mode": "queue", **kw})
+                check(st == 200 and r.get("queued") is True, (st, r))
+            stall.set()
+            v = until(id, lambda v: not v["busy"] and not v.get("queue")
+                      and any(i["text"] == "echo: good" for i in v.get("items", [])), "the rest of the queue did not run")
+            check(v.get("lost") == "bad-1\n\nbad-2" and "nope" in v.get("error", ""), v)
+        finally:
+            stall.set()
+
+    @test
     def chat_tool_groups():
         # Invalid tool_groups rejected with 400
         check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "tool_groups": "dispatch"})[0] == 400, "string tool_groups")
