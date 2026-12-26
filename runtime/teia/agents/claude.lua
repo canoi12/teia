@@ -139,6 +139,8 @@ local function tool_detail(inp)
     or non_empty(inp.subagent_type) or non_empty(inp.url)
 end
 
+local EFFORTS = { low = true, medium = true, high = true, xhigh = true, max = true }
+
 -- Permission questions over stdin and stdout, the protocol of the Claude Agent SDK
 -- (--permission-prompt-tool stdio). Only a chat of `teia ui` uses it: see command().
 local MAX_QUESTION = 8000
@@ -437,6 +439,10 @@ return {
       add("--permission-mode", "acceptEdits")
     end
     if o.model then add("--model", o.model) end
+    if o.effort then
+      if not EFFORTS[o.effort] then error("effort must be low, medium, high, xhigh or max", 0) end
+      add("--effort", o.effort)
+    end
     if o.session then add("--resume", o.session) end
     if o.max_cost_usd then add("--max-budget-usd", tostring(o.max_cost_usd)) end
     if o.ask then

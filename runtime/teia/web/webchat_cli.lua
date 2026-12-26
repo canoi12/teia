@@ -80,6 +80,7 @@ function M.new(deps)
         mode = mode,
         ask = ask,
         model = chosen_model,
+        effort = prof.defaults and prof.defaults.effort,
         session = sid,
       })
       if not ok_cmd then refuse(400, tostring(cmd)) end

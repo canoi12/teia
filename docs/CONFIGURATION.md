@@ -54,6 +54,9 @@ return { model = "provider/model", timeout = 900 }
 return { base = "claude", model = "opus", description = "careful code review" }
 ```
 
+A `claude` profile may set `effort = "low" | "medium" | "high" | "xhigh" | "max"`, passed to the CLI
+as `--effort`.
+
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.
 

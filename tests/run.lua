@@ -462,6 +462,62 @@ test("parser: pi", function()
   pi.on_line('{"id":"teia-prompt","type":"response","command":"prompt","success":false,"error":"bad prompt"}', r_perr)
   eq(r_perr.error, "bad prompt")
 end)
+test("command: claude", function()
+  local claude = require("teia.agents.claude")
+  local function argv(o)
+    o.prompt = "hi"
+    return table.concat(claude.command(o).argv, " ")
+  end
+  local base = "claude -p --output-format stream-json --verbose "
+  local read = base .. "--permission-mode dontAsk --tools Read,Grep,Glob --strict-mcp-config"
+  local edit = base .. "--permission-mode acceptEdits"
+  local asking = base .. "--input-format stream-json --permission-prompt-tool stdio --permission-mode "
+  eq(argv({ mode = "read" }), read)
+  eq(argv({ mode = "edit" }), edit)
+  eq(argv({ mode = "edit", ask = "ask" }), asking .. "manual")
+  eq(argv({ mode = "edit", ask = "edits" }), asking .. "acceptEdits")
+  eq(argv({ mode = "edit", model = "opus", session = "s1", max_cost_usd = 2 }),
+    edit .. " --model opus --resume s1 --max-budget-usd 2")
+
+  -- The whole argv: --effort appears once, after --model, and nothing else moves.
+  eq(argv({ mode = "read", model = "opus", effort = "high", session = "s1" }),
+    read .. " --model opus --effort high --resume s1")
+  eq(argv({ mode = "edit", ask = "ask", effort = "high" }), asking .. "manual --effort high")
+  for _, level in ipairs({ "low", "medium", "high", "xhigh", "max" }) do
+    eq(argv({ mode = "edit", effort = level }), edit .. " --effort " .. level)
+  end
+  for _, bad in ipairs({ "extreme", "High", "", 3 }) do
+    throws("effort must be low, medium, high, xhigh or max", claude.command, { mode = "read", prompt = "hi", effort = bad })
+  end
+end)
+
+test("command: claude takes effort from an agent file", function()
+  local config = require("teia.config")
+  local worker = require("teia.worker")
+  local orig_dir = config.dir
+  local saved_profiles = {}
+  for _, name in ipairs(worker.names()) do saved_profiles[name] = worker.profile(name) end
+  local tmp = tmp_root .. "/teia-effort-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/agents"))
+  util.write_file(tmp .. "/agents/thinker.lua", 'return { base = "claude", effort = "high" }\n')
+  config.dir = function() return tmp end
+
+  local ok, err = pcall(function()
+    worker.reload(config.reload_agents())
+    local o, _, cmd = worker.validate("thinker", { prompt = "hi" })
+    eq(o.effort, "high")
+    assert(table.concat(cmd.argv, " "):find(" --effort high", 1, true))
+  end)
+
+  config.dir = orig_dir
+  config.reload_agents()
+  worker.reload(saved_profiles)
+  os.remove(tmp .. "/agents/thinker.lua")
+  util.rmdir(tmp .. "/agents")
+  util.rmdir(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("command: pi", function()
   local pi = require("teia.agents.pi")
   local function has_pair(argv, flag, val)
