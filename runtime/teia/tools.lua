@@ -1,6 +1,7 @@
 -- Registry of the tools offered to the model.
 local core = require("teia.core")
 local policy = require("teia.policy")
+local util = require("teia.util")
 local M = {}
 local tools, order = {}, {}
 local ACCESS = { read = true, write = true, orchestrate = true }
@@ -130,35 +131,100 @@ function M.specs(ctx)
   return out
 end
 
+-- Hints go to the model and cost tokens.
+local function brief(s)
+  local c, cut = util.cut(s, 560)
+  return cut and c .. "..." or c
+end
+
+-- "path (string, required), limit (integer)": required ones first, in their declared order.
+local function signature(t)
+  local out, required, rest = {}, {}, {}
+  local params = t.parameters or {}
+  for _, k in ipairs(t.required or {}) do
+    required[k] = true
+    out[#out + 1] = ("%s (%s, required)"):format(k, (params[k] or {}).type or "any")
+  end
+  for k in pairs(params) do if not required[k] then rest[#rest + 1] = k end end
+  table.sort(rest)
+  for _, k in ipairs(rest) do out[#out + 1] = ("%s (%s)"):format(k, params[k].type or "any") end
+  return #out > 0 and brief(table.concat(out, ", ")) or "none"
+end
+
+local function available(ctx)
+  local names = {}
+  for _, s in ipairs(M.specs(ctx)) do names[#names + 1] = s["function"].name end
+  return "; available tools: " .. (#names > 0 and brief(table.concat(names, ", ")) or "none")
+end
+
+-- Small models often quote numbers and booleans: take them when nothing is lost.
+local function convert(v, want)
+  if want == "boolean" then
+    if v == "true" then return true elseif v == "false" then return false end
+  elseif want == "integer" or want == "number" then
+    if v:match("^%-?%d+$") or want == "number" and v:match("^%-?%d+%.%d+$") then
+      local n = tonumber(v)
+      if math.abs(n) <= 2 ^ 53 then return n end
+    end
+  end
+  return v
+end
+
 local function check(t, args)
   for _, k in ipairs(t.required or {}) do
-    if args[k] == nil then error("missing required argument: " .. k, 0) end
+    if args[k] == nil then error("missing required argument: " .. k .. "; valid arguments: " .. signature(t), 0) end
   end
   for k, v in pairs(args) do
     local p = (t.parameters or {})[k]
-    if not p then error("unknown argument: " .. tostring(k), 0) end
+    if not p then
+      error("unknown argument: " .. brief(tostring(k)) .. "; valid arguments: " .. signature(t), 0)
+    end
+    if type(v) == "string" then
+      v = convert(v, p.type)
+      args[k] = v
+    end
     local want = (p.type == "integer") and "number" or (p.type == "array" or p.type == "object") and "table" or p.type
-    if type(v) ~= want then error(("%s must be of type %s"):format(k, p.type), 0) end
+    if type(v) ~= want then
+      error(("%s must be of type %s, got %s"):format(k, p.type, type(v) == "table" and "array or object" or type(v)), 0)
+    end
   end
+end
+
+-- An enum is not enforced here; when the tool refuses a call, say which values it declares.
+local function enum_hint(t, args)
+  local out = ""
+  for k, p in pairs(t.parameters or {}) do
+    local v = args[k]
+    if p.enum and v ~= nil then
+      local listed = false
+      for _, e in ipairs(p.enum) do listed = listed or e == v end
+      if not listed then out = out .. ("\n%s must be one of: %s"):format(k, table.concat(p.enum, ", ")) end
+    end
+  end
+  return out
 end
 
 -- raw is the JSON from the model. Returns text, ok.
 function M.call(name, raw, ctx)
   ctx = ctx or {}
   local t = tools[name]
-  if not t or t.bot and not ctx.bot then return "error: unknown tool: " .. tostring(name), false end
+  if not t or t.bot and not ctx.bot then
+    return "error: unknown tool: " .. brief(tostring(name)) .. available(ctx), false
+  end
   if ctx.allowed_tools and not M.allowed(t, ctx.allowed_tools) then
-    return "error: tool not allowed in this conversation: " .. tostring(name), false
+    return "error: tool not allowed in this conversation: " .. tostring(name) .. available(ctx), false
   end
   local cap = tool_capability(t)
   if cap and policy.decide_for(ctx, cap) == "deny" then
-    return ("error: policy denies %s: tool %s is not allowed"):format(cap, tostring(name)), false
+    return ("error: policy denies %s: tool %s is not allowed"):format(cap, tostring(name)) .. available(ctx), false
   end
   local args = raw:match("%S") and core.json_decode(raw) or not raw:match("%S") and {} or nil
-  if type(args) ~= "table" then return "error: the arguments are not a valid JSON object", false end
+  if type(args) ~= "table" then
+    return "error: the arguments are not a valid JSON object; send one object with: " .. signature(t), false
+  end
   for k, v in pairs(args) do if v == core.null then args[k] = nil end end
   local ok, r = xpcall(function() check(t, args); return t.run(args, ctx) end, function(e) return tostring(e) end)
-  if not ok then return "error: " .. r, false end
+  if not ok then return "error: " .. r .. enum_hint(t, args), false end
   return tostring(r), true
 end
 

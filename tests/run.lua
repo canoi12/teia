@@ -5071,6 +5071,190 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
   if not ok then error(err, 0) end
 end)
 
+-- A scratch project for the tests of what tool errors tell the model.
+local function with_project(files_in, fn)
+  local proj = os.tmpname() .. "-hints"
+  assert(core.mkdir(proj))
+  for name, body in pairs(files_in) do
+    local dir = name:match("^(.*)/")
+    if dir then assert(core.mkdir(proj .. "/" .. dir)) end
+    util.write_file(proj .. "/" .. name, body)
+  end
+  local ctx = { cwd = proj, turn = require("teia.turn").new(), approve = function() return true end }
+  local function call(name, args, c)
+    return require("teia.tools").call(name, type(args) == "string" and args or core.json_encode(args), c or ctx)
+  end
+  local ok, err = xpcall(function() fn(proj, call, ctx) end, debug.traceback)
+  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(proj))
+  if not ok then error(err, 0) end
+end
+
+test("edit_file: a failed match shows the most similar place", function()
+  local filler = ("local unrelated = 0\n"):rep(30)
+  with_project({
+    ["a.lua"] = filler .. "local function add(a, b)\n  local sum = a + b\n  return sum\nend\n",
+    ["crlf.txt"] = "first line\r\nsecond line\r\n",
+    ["ops.lua"] = "local x = {}\n  return a + b\nend\n\n  return a * b\nend\n",
+    [".env"] = "TOKEN=hunter2hunter2\n",
+  }, function(_, call, ctx)
+    local function edit(path, old, c)
+      local res, ok = call("edit_file", { path = path, old_text = old, new_text = "zzz" }, c)
+      eq(ok, false)
+      assert(res:find("error: old_text not found in " .. path, 1, true), res)
+      assert(#res < 1500, #res)
+      return res
+    end
+    local res = edit("a.lua", "local function add(a, b)\n  local total = a + b\n  return sum\nend")
+    assert(res:find("most similar place", 1, true), res)
+    assert(res:find("\n31\tlocal function add(a, b)\n32\t  local sum = a + b\n", 1, true), res)
+    res = edit("a.lua", "local sum = a - b")
+    assert(res:find("\n32\t  local sum = a + b", 1, true), res)
+    res = edit("a.lua", "    local sum = a + b\n    return sum")
+    assert(res:find("only whitespace or indentation differs", 1, true), res)
+    assert(res:find("\n32\t  local sum = a + b", 1, true), res)
+    res = edit("a.lua", "32\t  local sum = a + b\n33\t  return sum")
+    assert(res:find("line numbers: remove", 1, true), res)
+    assert(not res:find("whitespace", 1, true), res) -- without the numbers it matches
+    res = edit("ops.lua", "return a * b * c") -- the operator tells the two apart
+    assert(res:find("\n5\t  return a * b", 1, true) and not res:find("a + b", 1, true), res)
+    res = edit("crlf.txt", "first line\nsecond line")
+    assert(res:find("CRLF", 1, true), res)
+    res = edit("a.lua", "nothing of the kind here")
+    assert(res:find("read the file again", 1, true) and not res:find("\t", 1, true), res)
+
+    -- A secret file, or a project that may not be read without asking, is not quoted back.
+    res = edit(".env", "TOKEN=hunter2hunter3")
+    assert(not res:find("hunter2hunter2", 1, true), res)
+    local asking = { cwd = ctx.cwd, turn = ctx.turn, approve = ctx.approve, policy = { read_project = "ask" } }
+    res = edit("a.lua", "local sum = a - b", asking)
+    assert(not res:find("a + b", 1, true), res)
+
+    res = call("edit_file", { path = "a.lua", old_text = "local unrelated = 0", new_text = "x" })
+    assert(res:find("appears 30 times (lines 1, 2, 3, 4, 5, ...)", 1, true), res)
+  end)
+end)
+
+test("tools: a missing file suggests close paths", function()
+  with_project({
+    ["src/parser.lua"] = "x\n", ["src/utils.lua"] = "x\n", ["docs/Guide.md"] = "x\n",
+    ["conf/.env"] = "A=1\n", ["node_modules/dep.lua"] = "x\n",
+  }, function(proj, call, ctx)
+    for tool, path in pairs({ read_file = "parser.lua", edit_file = "lib/parser.lua", outline_file = "parser.lua" }) do
+      local res, ok = call(tool, { path = path, old_text = "x", new_text = "y" })
+      if tool ~= "edit_file" then res, ok = call(tool, { path = path }) end
+      eq(ok, false)
+      assert(res:find("no such file", 1, true) and res:find("did you mean: src/parser.lua?", 1, true), res)
+    end
+    local res = call("read_file", { path = "guide.md" })
+    assert(res:find("did you mean: docs/Guide.md?", 1, true), res)
+    res = call("search_text", { query = "x", path = "src/util.lua" })
+    assert(res:find("did you mean: src/utils.lua?", 1, true), res)
+    res = call("list_dir", { path = "source/src" })
+    assert(res:find("did you mean: src?", 1, true), res)
+    for _, path in ipairs({ "zzz_none.c", "dep.lua", ".env.local2x" }) do
+      res = call("read_file", { path = path })
+      assert(not res:find("did you mean", 1, true), res)
+    end
+    assert(call("read_file", { path = "zzz_none.c" }):find("find_files or list_dir", 1, true))
+    -- A file that looks secret is never named.
+    res = call("read_file", { path = "other/.env" })
+    assert(not res:find("conf/", 1, true), res)
+    -- Outside the project: the plain error, as before.
+    for _, path in ipairs({ "../parser.lua", proj .. "-elsewhere/parser.lua" }) do
+      res = call("read_file", { path = path })
+      assert(res:find("no such file", 1, true) and not res:find("\n", 1, true), res)
+    end
+    -- files.resolve is also used without a turn.
+    local ok, err = pcall(require("teia.files").resolve, "parser.lua", { cwd = proj })
+    assert(not ok and err:find("src/parser.lua", 1, true), tostring(err))
+    local bot_ctx = { turn = ctx.turn, approve = ctx.approve,
+      roots = function() return { { name = "one", path = proj }, { name = "two", path = proj .. "/docs" } } end }
+    res = call("read_file", { path = "one/parser.lua" }, bot_ctx)
+    assert(res:find("did you mean: one/src/parser.lua?", 1, true), res)
+
+    res = call("read_file", { path = "src" })
+    assert(res:find("not a regular file", 1, true) and res:find("list_dir", 1, true), res)
+    res = call("list_dir", { path = "src/parser.lua" })
+    assert(res:find("not a directory", 1, true) and res:find("read_file", 1, true), res)
+  end)
+end)
+
+test("tools: argument errors and empty searches say what to do", function()
+  with_project({ ["a.txt"] = "one\ntwo\n" }, function(_, call, ctx)
+    local sig = "path (string, required), limit (integer), offset (integer)"
+    local res = call("read_file", { pth = "a.txt", path = "a.txt" })
+    assert(res:find("unknown argument: pth; valid arguments: " .. sig, 1, true), res)
+    res = call("read_file", {})
+    assert(res:find("missing required argument: path; valid arguments: " .. sig, 1, true), res)
+    res = call("read_file", { path = 3 })
+    assert(res:find("path must be of type string, got number", 1, true), res)
+    res = call("read_file", "{not json")
+    assert(res:find("not a valid JSON object; send one object with: " .. sig, 1, true), res)
+    local ok
+    res, ok = call("read_file", { path = "a.txt", offset = "2", limit = "1" })
+    eq(ok, true); eq(res:match("^2\ttwo") ~= nil, true)
+    res, ok = call("read_file", { path = "a.txt", offset = "2x" })
+    eq(ok, false); assert(res:find("got string", 1, true), res)
+    res, ok = call("search_text", { query = "ONE", ignore_case = "true" })
+    eq(ok, true); assert(res:find("a.txt:1: one", 1, true), res)
+    res = call("search_knowledge", { query = "one", scope = "nope" })
+    assert(res:find("scope must be one of: all, code, bot", 1, true), res)
+
+    res = call("search_text", { query = "ONE" })
+    assert(res:find("^nothing found %(literal text, case%-sensitive unless ignore_case"), res)
+    res = call("find_files", { name = "zzz" })
+    assert(res:find("^no files found %("), res)
+
+    res = call("nope", {})
+    assert(res:find("unknown tool: nope; available tools: ", 1, true) and res:find("read_file", 1, true), res)
+    assert(not res:find("update_memory", 1, true), res)
+    local tools = require("teia.tools")
+    local limited = { cwd = ctx.cwd, turn = ctx.turn, allowed_tools = tools.resolve_groups({ "search" }) }
+    res = call("run_command", { command = "true" }, limited)
+    assert(res:find("tool not allowed in this conversation: run_command; available tools: ", 1, true), res)
+    assert(res:find("list_dir", 1, true) and not res:find("edit_file", 1, true), res)
+    res = call("nope", {}, { cwd = ctx.cwd, turn = ctx.turn, policy = { run_command = "deny" } })
+    assert(res:find("edit_file", 1, true) and not res:find("run_command", 1, true), res)
+  end)
+end)
+
+-- Runs one turn against a model that keeps calling list_dir; args(n) gives the arguments of call n.
+local function loop_turn(opts, args, last_call, allow)
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local orig = llm.complete
+  local r = { calls = 0, asked = {} }
+  llm.complete = function()
+    r.calls = r.calls + 1
+    if r.calls > last_call then return { role = "assistant", content = "done" }, { finish = "stop" } end
+    return { role = "assistant",
+      tool_calls = { { id = "tc" .. r.calls, type = "function", ["function"] = { name = "list_dir", arguments = args(r.calls) } } } },
+      { finish = "tool_calls" }
+  end
+  local ui = { text = function() end, tool = function() end, tool_error = function() end,
+    notify = function() end, retry = function() end,
+    approve = function(q, k) r.asked[#r.asked + 1] = { q = q, k = k }; return allow end }
+  opts.provider, opts.cwd = { name = "fake", ref = "fake/m1" }, core.cwd()
+  local ok, err = xpcall(function()
+    r.session = agent.new(opts)
+    r.answer, r.err = r.session:run("loop", require("teia.turn").new(), ui)
+  end, debug.traceback)
+  llm.complete = orig
+  if not ok then error(err, 0) end
+  r.notes = {}
+  local n = 0
+  for _, m in ipairs(r.session.messages) do
+    if m.role == "tool" then
+      n = n + 1
+      if m.content:find("same call, same result", 1, true) then r.notes[#r.notes + 1] = n end
+    end
+  end
+  return r
+end
+
+local function same_args() return "{}" end
+local function new_args(n) return ('{"n":%d}'):format(n) end
+
 test("agent.Session:run step limit asks before continuing", function()
   local agent = require("teia.agent")
   local llm = require("teia.llm")

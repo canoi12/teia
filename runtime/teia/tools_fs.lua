@@ -24,7 +24,15 @@ tools.register({
   },
   required = { "path" },
   run = function(a, ctx)
-    local s = is_skills_path(a.path) and skills.read(a.path) or files.read(files.resolve(a.path, ctx))
+    local s
+    if is_skills_path(a.path) then
+      s = skills.read(a.path)
+    else
+      local full = files.resolve(a.path, ctx)
+      local st = core.stat(full)
+      if st and st.type == "dir" then error(full .. ": not a regular file (it is a directory; use list_dir)", 0) end
+      s = files.read(full)
+    end
     local first, limit = math.max(1, a.offset or 1), math.max(1, a.limit or 400)
     local out, size, n, more = {}, 0, 0, nil
     for l in files.lines(s) do
@@ -52,7 +60,10 @@ tools.register({
   parameters = { path = { type = "string", description = "Directory (default: project root)" } },
   run = function(a, ctx)
     if is_skills_path(a.path) then error("@skills/ cannot be listed; check the system prompt for available skills", 0) end
-    local list, out = files.list(files.resolve(a.path, ctx)), {}
+    local full = files.resolve(a.path, ctx)
+    local st = core.stat(full)
+    if st and st.type == "file" then error(full .. ": not a directory (it is a file; use read_file)", 0) end
+    local list, out = files.list(full), {}
     for i, e in ipairs(list) do
       if i > 500 then out[#out + 1] = ("[%d more items]"):format(#list - 500); break end
       out[i] = e.name .. (e.type == "dir" and "/" or e.type == "link" and "@" or "")
@@ -71,8 +82,9 @@ tools.register({
   required = { "name" },
   run = function(a, ctx)
     local out, partial = files.find(a.name, files.resolve(a.path, ctx), ctx, 200)
+    if #out == 0 then out[1] = "no files found (name is matched against the path, ignoring case; try a shorter part, or list_dir)" end
     if partial then out[#out + 1] = MORE end
-    return #out > 0 and table.concat(out, "\n") or "no files found"
+    return table.concat(out, "\n")
   end,
 })
 
@@ -94,7 +106,11 @@ tools.register({
     for i, m in ipairs(found) do out[i] = ("%s:%d: %s"):format(m.file, m.line, m.text) end
     if partial then out[#out + 1] = MORE end
     if skipped > 0 then out[#out + 1] = ("[%d files that look secret were skipped]"):format(skipped) end
-    return #out > 0 and table.concat(out, "\n") or "nothing found"
+    if #found == 0 then
+      table.insert(out, 1, "nothing found (literal text" .. (a.ignore_case and "" or ", case-sensitive unless ignore_case")
+        .. "; try a shorter query" .. (a.name and " or drop name" or "") .. ")")
+    end
+    return table.concat(out, "\n")
   end,
 })
 
@@ -110,7 +126,9 @@ tools.register({
     local full = files.resolve(a.path, ctx, "Outline")
     local st, err = core.stat(full)
     if not st then error(err, 0) end
-    if st.type ~= "file" then error(full .. ": not a regular file", 0) end
+    if st.type ~= "file" then
+      error(full .. ": not a regular file" .. (st.type == "dir" and " (it is a directory; use list_dir)" or ""), 0)
+    end
     if st.size > MAX_OUTLINE_BYTES then
       error(("%s: file too large (%d bytes; max %d)"):format(full, st.size, MAX_OUTLINE_BYTES), 0)
     end

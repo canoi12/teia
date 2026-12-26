@@ -155,6 +155,8 @@ local function resolve_action(verb)
   return "read_project", true
 end
 
+local suggest -- defined after walk
+
 -- Real path (links resolved), with approval when it leaves the project or looks secret.
 function M.resolve(path, ctx, verb)
   local cap, ask_in_project = resolve_action(verb)
@@ -162,7 +164,10 @@ function M.resolve(path, ctx, verb)
     error(("policy denies %s: cannot %s %s"):format(cap, verb:lower(), tostring(path)), 0)
   end
   local real, err = core.realpath(M.absolute(path, ctx))
-  if not real then error(err, 0) end
+  if not real then
+    local ok, hint = pcall(suggest, path or ".", ctx, err)
+    error(ok and hint and (err .. "\n" .. hint) or err, 0)
+  end
   real = norm(real)
   local why = not allowed(real, ctx) and "outside the project" or secret(real) and "looks like it holds secrets"
   if why then
@@ -192,25 +197,107 @@ local function sorted(dir)
   return list
 end
 
--- Visits files depth-first. visit(path, relative) returns true to stop.
-local function walk(root, ctx, visit)
+-- Visits files depth-first. visit(path, relative) returns true to stop. visit_dir, if given, sees directories.
+local function walk(root, ctx, visit, visit_dir)
   local n, stopped = 0, false
   local function go(dir, rel)
     for _, e in ipairs(sorted(dir) or {}) do
       if stopped then return end
       local p, r = dir .. "/" .. e.name, rel .. e.name
       if e.type == "dir" then
-        if not SKIP[e.name] then go(p, r .. "/") end
+        if not SKIP[e.name] then
+          if visit_dir then visit_dir(p, r) end
+          go(p, r .. "/")
+        end
       elseif e.type == "file" then
         n = n + 1
         if n % 200 == 0 then future.sleep(0) end -- yield to the event loop
-        if ctx.turn.cancelled then error("cancelled", 0) end
+        if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
         if n > MAX_VISIT or visit(p, r) then stopped = true end
       end
     end
   end
   go(root, "")
   return n > MAX_VISIT
+end
+
+-- Whether two names differ by at most max single-character edits.
+local function near(a, b, max)
+  if math.abs(#a - #b) > max or #a > 100 then return false end
+  local prev = {}
+  for j = 0, #b do prev[j] = j end
+  for i = 1, #a do
+    local cur = { [0] = i }
+    for j = 1, #b do
+      cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a:byte(i) == b:byte(j) and 0 or 1))
+    end
+    prev = cur
+  end
+  return prev[#b] <= max
+end
+
+local function stem(name) return name:match("^(.+)%.[^.]*$") or name end
+
+-- What to try after a path that does not exist, or nil to keep the plain error. Only for paths inside
+-- what the caller may already read without asking: a suggestion names files.
+function suggest(path, ctx, err)
+  if not (err:find("no such file", 1, true) or err:find("not a directory", 1, true)) then return end
+  if policy.decide_for(ctx, "read_project", "allow") ~= "allow" then return end
+  local roots = {}
+  if ctx.roots then
+    for _, r in ipairs(ctx.roots()) do roots[#roots + 1] = { path = r.path, name = r.name } end
+    -- With one project its files need no prefix.
+    if #roots == 1 then roots[1].name = nil end
+    if ctx.home then roots[#roots + 1] = { path = ctx.home, name = "@me" } end
+  else
+    roots[1] = { path = ctx.cwd }
+  end
+  local abs = strip_trailing_slash(norm(M.absolute(path, ctx)))
+  local parent, base = split_parent_base(abs)
+  local inside_one = false
+  for _, r in ipairs(roots) do inside_one = inside_one or M.in_project(abs, r.path) end
+  if not inside_one then return end
+
+  local lower = base:lower()
+  local found = { {}, {}, {} } -- same name, same name in another case, similar name beside it
+  local seen = {}
+  local function add(rank, root, real, rel)
+    local shown = root.name and (root.name .. "/" .. rel) or rel
+    if seen[shown] or #found[rank] >= 3 or #shown > 160 or shown:find("%c") or is_secret_path(real) then return end
+    seen[shown] = true
+    found[rank][#found[rank] + 1] = shown
+  end
+  for _, r in ipairs(roots) do
+    local root = core.realpath(r.path)
+    if root then
+      local function visit(real, rel)
+        local name = rel:match("[^/]*$")
+        if name == base then add(1, r, real, rel) elseif name:lower() == lower then add(2, r, real, rel) end
+        return #found[1] >= 3
+      end
+      walk(root, ctx, visit, visit)
+      local dir = parent and core.realpath(parent)
+      if dir and inside(dir, root) and not is_secret_path(dir) then
+        local rel = norm(dir):sub(#norm(root) + 2)
+        if rel ~= "" then rel = rel .. "/" end
+        for _, e in ipairs(sorted(dir) or {}) do
+          local other = e.name:lower()
+          if e.type ~= "link" and (stem(other) == stem(lower) or near(other, lower, #lower > 4 and 2 or 1)) then
+            add(3, r, norm(dir) .. "/" .. e.name, rel .. e.name)
+          end
+        end
+      end
+    end
+  end
+
+  local out, size = {}, 0
+  for _, list in ipairs(found) do
+    for _, p in ipairs(list) do
+      if #out < 3 and size + #p <= 480 then out[#out + 1], size = p, size + #p end
+    end
+  end
+  if #out > 0 then return "did you mean: " .. table.concat(out, ", ") .. "?" end
+  return "find it with find_files or list_dir"
 end
 
 local function slurp(path)
