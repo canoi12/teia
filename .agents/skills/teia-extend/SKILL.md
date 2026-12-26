@@ -68,6 +68,9 @@ return {
 - In `on_line`, set `r.text` (final answer only), `r.error`, `r.session_id`, `r.cost_usd` and
   `r.usage = { input =, output = }`. Ignore lines you do not recognize. Without `on_line`, all of stdout
   is the answer.
+- Optional `approvals = { read(line), answer(request, allow, why) }`: the CLI asks for permission on stdout
+  and waits on stdin, and the page of `teia ui` answers. `command` then honours `o.ask` and returns
+  `approvals = true`. See `claude.lua`. Without it, a direct chat with the level **Ask** is read-only.
 - Capture real output with `teia events <id>` and add a parser test with those lines to `tests/run.lua`.
 - With the real CLI, check: a read, a refused write in read mode, an edit, a resumed session, a failure.
 
@@ -86,6 +89,7 @@ local tools = require("teia.tools")
 
 tools.register({
   name = "count_lines",
+  access = "read",                     -- "read", "write" or "orchestrate": shown in the settings
   description = "Counts the lines of a text file.",
   parameters = { path = { type = "string", description = "Path, absolute or relative to the project" } },
   required = { "path" },

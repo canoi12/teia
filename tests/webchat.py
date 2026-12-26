@@ -306,9 +306,17 @@ import json, os, sys, time
 args = sys.argv[1:]
 resume = args[args.index("--resume") + 1] if "--resume" in args else None
 model = args[args.index("--model") + 1] if "--model" in args else "claude-sonnet-test"
-prompt = sys.stdin.read()
+if "--input-format" in args:
+    # Like the real one, it goes on until the end of input: teia has to close it after the result.
+    prompt = json.loads(sys.stdin.readline())["message"]["content"]
+    import atexit
+    atexit.register(lambda: sys.stdin.read())
+else:
+    prompt = sys.stdin.read()
 
 seq_file = os.path.join(os.path.dirname(__file__), "claude_seq")
+with open(os.path.join(os.path.dirname(__file__), "claude_args"), "w") as f:
+    json.dump(args, f)
 if resume:
     sid = resume
 else:
@@ -322,6 +330,23 @@ def emit(obj):
     sys.stdout.flush()
 
 emit({"type": "system", "subtype": "init", "session_id": sid, "model": model})
+if "ASKPERM " in prompt:
+    # ASKPERM {"asks": [request, ...], "then": "answer" | "withdraw" | "die"}
+    spec = json.loads(prompt.split("ASKPERM ", 1)[1])
+    for i, a in enumerate(spec["asks"]):
+        emit({"type": "control_request", "request_id": "r%d" % i, "request": {"subtype": "can_use_tool", **a}})
+    go = os.environ["PIDFILE"] + ".ask_go"
+    if spec["then"] != "answer":
+        while not os.path.exists(go): time.sleep(0.02)
+    if spec["then"] == "die": os._exit(3)
+    if spec["then"] == "withdraw": emit({"type": "control_cancel_request", "request_id": "r0"})
+    got = {}
+    while len(got) < len(spec["asks"]) - (spec["then"] == "withdraw"):
+        line = json.loads(sys.stdin.readline())
+        assert line["type"] == "control_response", line
+        got[line["response"]["request_id"]] = line["response"]
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(got), "session_id": sid})
+    sys.exit(0)
 if "ASYNC_SUBAGENT" in prompt:
     home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
     sub_dir = os.path.join(home, ".claude", "projects", "p1", sid, "subagents")
@@ -477,6 +502,10 @@ os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents"); os.makedirs(T.n
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
 put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false }')
+put(conf + "/agents/claude-mute.lua", 'return { base = "claude", approvals = false }')
+put(conf + "/agents/claude-old.lua", '''return { base = "claude", command = function(o)
+  return { argv = { "claude", "--permission-mode", o.mode == "read" and "dontAsk" or "acceptEdits" }, stdin = o.prompt }
+end }''')
 put(T.name + "/ggml-fake.bin", "fake-model")
 put_bin("whisper-cli", "py", """#!/usr/bin/env python3
 import sys
@@ -1310,6 +1339,123 @@ try:
         req("/api/bots/%d/remove" % b_cli, {})
 
     @test
+    def direct_cli_approval_modes():
+        def args(id=None, engine="claude-mute", **kw):
+            id = send("mode check", id, **({} if id else {"engine": engine}), **kw)
+            finish(id)
+            with open(P + "/bin/claude_args") as f:
+                return id, json.load(f)
+        def mode(a): return a[a.index("--permission-mode") + 1]
+        def asks(a): return a[a.index("--permission-prompt-tool") + 1] == "stdio" and "--tools" not in a
+
+        # An agent that can ask gets its questions answered here, whatever the level.
+        id, a = args(engine="claude")
+        check(asks(a) and mode(a) == "manual", ("default", a))
+        for level in ("edits", "commands", "full"):
+            a = args(id, approval_mode=level)[1]
+            check(asks(a) and mode(a) == "acceptEdits" and "--resume" in a, (level, a))
+        # A command replaced in the configuration that ignores o.ask is not trusted to ask.
+        old, a = args(engine="claude-old")
+        check(mode(a) == "dontAsk", ("old", a))
+        check(mode(args(old, approval_mode="edits")[1]) == "acceptEdits", "old edits")
+
+        # One that cannot ask: only edits, commands and full may give it edit permission.
+        def read_only(a):
+            return (a[a.index("--permission-mode") + 1] == "dontAsk" and "acceptEdits" not in a
+                    and a[a.index("--tools") + 1] == "Read,Grep,Glob" and "--strict-mcp-config" in a)
+        def edit(a):
+            return a[a.index("--permission-mode") + 1] == "acceptEdits" and "--tools" not in a
+
+        check(req("/api/home")[1]["approval_mode"] == "ask", "default preference")
+        id, a = args()
+        check(read_only(a), ("default", a))
+        check(read_only(args(id, approval_mode="ask")[1]), "ask")
+        for mode in ("edits", "commands", "full"):
+            a = args(id, approval_mode=mode)[1]
+            check(edit(a) and "--resume" in a, (mode, a))
+        a = args(id, approval_mode="ask")[1]
+        check(read_only(a) and "--resume" in a, ("back to ask", a))
+
+        # Without approval_mode in the request, the saved preference decides
+        check(req("/api/settings", {"permissions": {"approval_mode": "edits"}})[0] == 200, "set edits mode")
+        try:
+            check(edit(args(id)[1]), "preference edits")
+            check(read_only(args(id, approval_mode="ask")[1]), "request overrides preference")
+        finally:
+            req("/api/settings", {"permissions": {"approval_mode": "ask"}})
+
+    @test
+    def direct_cli_approvals():
+        go = PIDFILE + ".ask_go"
+        def ask(*asks, then="answer", **kw):
+            if os.path.exists(go): os.remove(go)
+            return send("ASKPERM " + json.dumps({"asks": asks, "then": then}), engine="claude", **kw)
+        def question(id): return until(id, lambda v: v.get("approval"), "no question")["approval"]
+        def answer(id, a, allow): return req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": allow})[0]
+        def got(id):
+            v = finish(id)
+            check(not v.get("error"), v)
+            return json.loads(v["items"][-1]["text"])
+        bash = {"tool_name": "Bash", "input": {"command": "rm -rf x\necho", "list": [], "obj": {}, "none": None, "n": 3}}
+        edit = {"tool_name": "Edit", "input": {"file_path": "/etc/x", "old_string": "a", "new_string": "b"}}
+
+        # Two questions at once: one at a time, and each answer reaches the request it is for.
+        id = ask(bash, edit)
+        a = question(id)
+        check("Allow claude to use Bash?" in a["question"] and "rm -rf x\necho" in a["question"], a)
+        check(answer(id, a, True) == 200, "allow")
+        b = until(id, lambda v: v.get("approval") and v["approval"]["id"] != a["id"], "second")["approval"]
+        check("use Edit?" in b["question"] and "/etc/x" in b["question"] and "--- old\na" in b["question"], b)
+        check(answer(id, a, True) == 409, "an old answer is not for the new question")
+        check(answer(id, b, False) == 200, "deny")
+        r = got(id)
+        check(r["r0"]["subtype"] == "success" and r["r0"]["response"] == {"behavior": "allow", "updatedInput": bash["input"]}, r)
+        check(r["r1"]["response"]["behavior"] == "deny" and "updatedInput" not in r["r1"]["response"], r)
+
+        # Levels: commands covers only commands; an edit that is still asked about is outside the project.
+        for level, req_, auto in (("edits", bash, False), ("edits", edit, False), ("commands", bash, True), ("commands", edit, False),
+                                  ("commands", {"tool_name": "mcp__x__y", "input": {}}, False), ("full", edit, True)):
+            id = ask(req_, approval_mode=level)
+            if not auto: check(answer(id, question(id), False) == 200, level)
+            check(got(id)["r0"]["response"]["behavior"] == ("allow" if auto else "deny"), (level, req_))
+
+        # What Allow or Deny cannot answer, and requests teia does not know, are refused without a question.
+        r = got(ask({"tool_name": "AskUserQuestion", "input": {}}, {"subtype": "other"}, approval_mode="full"))
+        check(r["r0"]["response"]["behavior"] == "deny" and r["r1"]["subtype"] == "error", r)
+
+        # A long input says that it was cut, before anything else; broken fields do not grant anything.
+        id = ask({"tool_name": "Bash", "input": {"command": "x" * 9000 + "HIDDEN"}})
+        a = question(id)
+        check("showing only the first 8000 of 9006 bytes" in a["question"] and "HIDDEN" not in a["question"], a["question"][:200])
+        answer(id, a, False); got(id)
+        id = ask({"tool_name": 5, "input": "junk"}, approval_mode="commands")
+        check(answer(id, question(id), False) == 200, "broken request")
+        check(got(id)["r0"]["response"]["behavior"] == "deny", "broken request")
+
+        # A request quoted in the text of the agent is not a request.
+        id = send('say {"type":"control_request","request_id":"r9","request":{"subtype":"can_use_tool","tool_name":"Bash"}}', engine="claude")
+        check(not finish(id).get("approval"), "quoted request")
+
+        # Taken back by the agent, also while another one waits.
+        id = ask(bash, edit, then="withdraw")
+        a = question(id); open(go, "w").close()
+        b = until(id, lambda v: v.get("approval") and v["approval"]["id"] != a["id"], "next question")["approval"]
+        check(answer(id, a, True) == 409, "withdrawn")
+        answer(id, b, True)
+        check(list(got(id)) == ["r1"], "only the open one is answered")
+
+        # The agent dies, or the user stops: no question stays behind.
+        id = ask(bash, edit, then="die")
+        a = question(id); open(go, "w").close()
+        v = finish(id)
+        check(v.get("error") and not v.get("approval") and answer(id, a, True) == 409, v)
+        id = ask(bash, edit)
+        a = question(id)
+        check(req("/api/chats/%d/cancel" % id, {})[0] == 200, "stop")
+        v = finish(id)
+        check(not v.get("approval") and answer(id, a, True) == 409, v)
+
+    @test
     def claude_and_opencode_subagent_viewer():
         # Claude Code direct CLI chat with Agent subagent + parent_tool_use_id child events
         go_flag = PIDFILE + ".claude_go"
@@ -1460,6 +1606,7 @@ try:
         check(st == 200 and created["slug"] == "api-cleanup" and created["title"] == "API Cleanup", created)
 
         # Duplicate title produces a unique slug.
+        time.sleep(0.05)  # file times are coarse; the list below is ordered by them
         st2, created2 = req("/api/bots/%d/plans" % bid, {
             "title": "API Cleanup",
             "content": "# API Cleanup v2\n\n## Goal\nSecond pass.\n",
@@ -1468,7 +1615,7 @@ try:
 
         # 2. List & read plans (both existing and not-yet-created).
         listed = req("/api/bots/%d/plans" % bid)[1]["plans"]
-        check([p["slug"] for p in listed] == ["api-cleanup", "api-cleanup-2"], listed)
+        check([p["slug"] for p in listed] == ["api-cleanup-2", "api-cleanup"], listed)  # newest first
         got = req("/api/bots/%d/plans/api-cleanup" % bid)[1]
         check(got["exists"] is True and got["title"] == "API Cleanup" and "Tidy endpoints." in got["text"], got)
         pending = req("/api/bots/%d/plans/not-written-yet" % bid)[1]
@@ -2060,11 +2207,17 @@ try:
         check(isinstance(mgroups, list) and len(mgroups) > 0, mcp_info)
         check(all(isinstance(g, dict) and isinstance(g.get("name"), str) and isinstance(g.get("enabled"), bool)
                   and isinstance(g.get("tools"), list) for g in mgroups), mgroups)
+        by_group = {g["name"]: g for g in mgroups}
+        check(by_group.get("plans", {}).get("tools") == ["save_plan", "list_plans", "read_plan"], by_group.get("plans"))
+        web_only = {"list_sketches", "read_sketch", "save_sketch", "list_widgets", "read_widget", "save_widget", "list_blocks", "save_block"}
+        for g in mgroups:
+            check(not (web_only & set(g.get("tools", []))), g)
         ntools = sres.get("native_tools")
         check(isinstance(ntools, list) and len(ntools) > 0, ntools)
         by_tool = {t.get("name"): t for t in ntools if isinstance(t, dict)}
         check(by_tool.get("read_file", {}).get("access") == "read", ntools)
         check(by_tool.get("edit_file", {}).get("access") == "write", ntools)
+        check("save_sketch" in by_tool and "save_widget" in by_tool and "save_block" in by_tool, ntools)
 
         # Validation errors return 400
         check(req("/api/settings", {})[0] == 400, "empty settings refused")

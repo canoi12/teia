@@ -134,8 +134,11 @@ work, search code/knowledge, and save bot plans without starting a second orches
 
 ```sh
 teia mcp --groups orchestration,plans,search
-teia mcp --bot 1 --groups orchestration,plans,search   # bot scope (adds save_plan / save_sketch)
+teia mcp --bot 1 --groups orchestration,plans,search   # bot scope (adds save_plan, list_plans, read_plan)
 ```
+
+The sketch, widget and canvas block tools of the `plans` group are part of `teia ui`; `teia mcp`
+does not offer them.
 
 Groups: `orchestration`, `plans` (bot mode), `search`, `user` (enabled by default, or via
 `mcp = { groups = { ... } }` in `config.lua`), plus opt-in `code`, `bot`, and `lua`. Approvals

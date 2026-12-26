@@ -124,7 +124,11 @@ the canvas.
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. New project or bot chats can also run directly against an ACP-capable
   agent (`agy`, `opencode`, `hermes`) or direct CLI JSONL agent (`claude`, `codex`, `pi`) via its
-  own model and persistent session with live tool calls and permission prompts. Multiple
+  own model and persistent session with live tool calls. ACP agents and `claude` show their
+  permission questions on the page. For `claude`, **Auto-edit** accepts edits in the project,
+  **Auto-cmd** also commands, and **Full** everything; the user's own Claude permission rules still
+  apply first. `codex` and `pi` cannot ask mid-turn: with **Ask** they run read-only, and the other
+  levels run them with the CLI's edit permissions. Multiple
   conversations can run concurrently; a top-bar button jumps to those waiting for an answer. Do not
   use the same conversation in the browser and terminal simultaneously.
 - **Tasks & Git Diffs:** the canvas shows the latest 100 tasks (script tasks are grouped under

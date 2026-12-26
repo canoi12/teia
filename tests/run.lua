@@ -24,6 +24,11 @@ local function throws(pat, fn, ...)
 end
 -- realpath() uses \ on Windows and files.resolve() returns /: compare in one form.
 local function fwd(p) return (tostring(p):gsub("\\", "/")) end
+-- stamp is ISO 8601; POSIX only. The check is on the result: os.execute does not raise.
+local function set_mtime(path, stamp, ms)
+  os.execute(("touch -d %s %q"):format(stamp, path))
+  eq(core.stat(path).mtime, ms)
+end
 
 -- The prompt is the sh script itself.
 teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt }, stdin = o.input } end })
@@ -149,6 +154,132 @@ test("cancel before starting", function()
   local a, b = sh("sleep 0.1"), sh("echo never")
   b:cancel(); eq(b:wait().status, "cancelled"); eq(b.result.text, nil)
   a:wait(); teia.set_parallel(4)
+end)
+
+teia.agent.register("bad_argv", { command = function() return { argv = { "sh", "-c", 1 } } end })
+
+-- With one slot, a leak leaves the good worker queued forever.
+local function slot_survives(agent, mode, text)
+  teia.set_parallel(1)
+  local bad = teia.spawn(agent, { prompt = "true", mode = mode })
+  local good = sh("echo good", { mode = mode })
+  local r = assert(bad:wait(5), "the bad worker never finished")
+  eq(r.status, "failed"); assert(r.error:find(text, 1, true), r.error)
+  eq(store.query("SELECT status FROM tasks WHERE id = ?", r.id)[1].status, "failed")
+  eq(require("teia.worker").live[r.id], nil)
+  eq(assert(good:wait(5), "the slot leaked").text, "good")
+  -- released once, not twice: the limit still holds
+  local a, b = sh("sleep 0.1"), sh("true")
+  eq(a.status, "running"); eq(b.status, "queued")
+  teia.wait_all({ a, b }); teia.set_parallel(4)
+end
+
+test("worker: a launch that raises frees its slot (read)", function()
+  slot_survives("bad_argv", "read", "argv must contain only strings")
+end)
+
+test("worker: a launch that raises frees its slot (edit)", function()
+  local changes = require("teia.changes")
+  local snapshot, taken = changes.snapshot, {}
+  changes.snapshot = function(cwd)
+    local snap = snapshot(cwd)
+    taken[#taken + 1] = snap
+    return snap
+  end
+  slot_survives("bad_argv", "edit", "argv must contain only strings")
+  changes.snapshot = snapshot
+  for _, snap in ipairs(taken) do eq(core.stat(snap.tmp), nil) end
+end)
+
+test("worker: a snapshot that raises frees its slot", function()
+  local changes = require("teia.changes")
+  local snapshot = changes.snapshot
+  changes.snapshot = function()
+    changes.snapshot = snapshot
+    error("no space left", 0)
+  end
+  slot_survives("sh", "edit", "no space left")
+end)
+
+test("worker: acp failing after the release frees one slot only", function()
+  teia.agent.register("bad_acp", { acp = { "teia-no-such-acp-server" }, command = function() return { argv = { "true" } } end })
+  teia.set_parallel(1)
+  local end_task, raised = store.end_task, false
+  store.end_task = function()
+    store.end_task, raised = end_task, true
+    error("disk full", 0)
+  end
+  local w = teia.spawn("bad_acp", { prompt = "x", acp = true })
+  for _ = 1, 100 do
+    if raised then break end
+    teia.sleep(0.01)
+  end
+  assert(raised)
+  assert(w:wait(5), "worker future must resolve when end_task throws")
+  local a, b = sh("sleep 0.1"), sh("true")
+  eq(a.status, "running"); eq(b.status, "queued")
+  teia.wait_all({ a, b }); teia.set_parallel(4)
+end)
+
+test("worker: resolves future when store.end_task or set_changes throws", function()
+  local worker = require("teia.worker")
+  local end_task = store.end_task
+  store.end_task = function()
+    store.end_task = end_task
+    error("disk full", 0)
+  end
+  local w1 = sh("echo ok-end-task")
+  local r1 = assert(w1:wait(5), "worker future stuck when store.end_task threw")
+  store.end_task = end_task
+  eq(r1.ok, true); eq(r1.text, "ok-end-task")
+  eq(worker.live[r1.id], nil)
+
+  local dir = tmp_root .. "/teia-test-set-changes-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  local git = function(...)
+    local argv = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t" }
+    for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+    assert(teia.exec(argv).ok)
+  end
+  git("init", "-q")
+  util.write_file(dir .. "/a.txt", "before\n")
+  git("add", "a.txt")
+  git("commit", "-qm", "init")
+
+  local set_changes = store.set_changes
+  store.set_changes = function()
+    store.set_changes = set_changes
+    error("changes write failed", 0)
+  end
+  local w2 = sh("echo after > a.txt && echo ok-changes", { cwd = dir, mode = "edit" })
+  local r2 = assert(w2:wait(5), "worker future stuck when store.set_changes threw")
+  store.set_changes = set_changes
+  eq(r2.ok, true); eq(r2.text, "ok-changes")
+  eq(worker.live[r2.id], nil)
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(dir)
+end)
+
+test("scheduler: an error in a callback does not stop it", function()
+  local future = require("teia.future")
+  local done, order = future.new(), {}
+  core.timer(0, function() -- outside any drain, like a request of `teia ui`
+    local f = future.new()
+    f:on_done(function() order[#order + 1] = "first"; error("callback boom", 0) end)
+    f:on_done(function() order[#order + 1] = "second" end)
+    local ok, err = pcall(f.resolve, f, true)
+    future.go(function() order[#order + 1] = "third" end)
+    done:resolve({ ok = ok, err = err })
+  end)
+  done:wait_done()
+  eq(done.value.ok, false); eq(done.value.err, "callback boom")
+  eq(table.concat(order, ","), "first,second,third")
 end)
 
 test("usage errors are clear", function()
@@ -654,6 +785,65 @@ test("changes: peek is non-destructive and since cleans up", function()
     os.remove(p)
   end
   rm(dir)
+end)
+
+test("changes: snapshot cleans up temp dir on failure or error", function()
+  local changes = require("teia.changes")
+  local dir = tmp_root .. "/teia-test-snap-cleanup-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  local function git(...)
+    local argv = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t" }
+    for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+    local r = teia.exec(argv)
+    assert(r.ok, r.stderr)
+    return r
+  end
+  git("init", "-q")
+  util.write_file(dir .. "/a.txt", "before\n")
+  git("add", "a.txt")
+  git("commit", "-qm", "init")
+
+  local orig_write = util.write_file
+  local orig_mkdir = core.mkdir
+  local seen_tmp_write, seen_tmp_mkdir
+  local ok, err = xpcall(function()
+    util.write_file = function(path, s)
+      seen_tmp_write = path:match("^(.*)/index$")
+      error("simulated write failure", 0)
+    end
+    local ok_w, err_w = pcall(changes.snapshot, dir)
+    util.write_file = orig_write
+    eq(ok_w, false)
+    assert(tostring(err_w):find("simulated write failure", 1, true), tostring(err_w))
+    assert(seen_tmp_write and seen_tmp_write ~= "")
+    eq(core.stat(seen_tmp_write), nil)
+
+    core.mkdir = function(path)
+      local base = path:match("^(.*)/objects$")
+      if base then
+        seen_tmp_mkdir = base
+        orig_mkdir(base)
+        return nil, "simulated mkdir failure"
+      end
+      return orig_mkdir(path)
+    end
+    local snap = changes.snapshot(dir)
+    core.mkdir = orig_mkdir
+    eq(snap, nil)
+    assert(seen_tmp_mkdir and seen_tmp_mkdir ~= "")
+    eq(core.stat(seen_tmp_mkdir), nil)
+  end, debug.traceback)
+  util.write_file = orig_write
+  core.mkdir = orig_mkdir
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(dir)
+  if not ok then error(err, 0) end
 end)
 
 test("changes: parse_worktrees and worktrees", function()
@@ -1615,10 +1805,18 @@ test("bots: plan storage helpers, symlinks, and prompt isolation", function()
 
     local list = bots.plans(bot)
     eq(#list, 2)
-    eq(list[1].slug, "auth-refactor")
-    eq(list[2].slug, "auth-refactor-2")
     assert(type(list[1].size) == "number" and list[1].size > 0)
-    assert(type(list[1].mtime) == "number")
+    -- Milliseconds since the epoch, like core.now(); the slack covers coarse file system clocks.
+    assert(math.abs(core.now() - list[1].mtime) < 60000, list[1].mtime)
+
+    if not util.is_windows then
+      -- Newest first, against the order of the slugs, down to fractions of a second.
+      set_mtime(bdir .. "/docs/plans/auth-refactor.md", "2020-01-02T00:00:00.250Z", 1577923200250)
+      set_mtime(bdir .. "/docs/plans/auth-refactor-2.md", "2020-01-02T00:00:00.500Z", 1577923200500)
+      list = bots.plans(bot)
+      eq(list[1].slug, "auth-refactor-2")
+      eq(list[2].slug, "auth-refactor")
+    end
 
     if not util.is_windows then
       throws("is a link", bots.read_plan, bot, "sym-plan")
@@ -1887,12 +2085,18 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
       assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.sketch.json", bdir .. "/docs/sketches/sym-sketch.sketch.json")))
     end
 
+    if not util.is_windows then
+      set_mtime(bdir .. "/docs/sketches/auth-flow.sketch.json", "2020-01-01T00:00:00Z", 1577836800000)
+      set_mtime(bdir .. "/docs/sketches/auth-flow-2.sketch.json", "2020-01-02T00:00:00Z", 1577923200000)
+    end
     local list = bot_assets.sketches(bot)
     eq(#list, 2)
-    eq(list[1].slug, "auth-flow")
-    eq(list[1].count, 4)
-    eq(list[2].slug, "auth-flow-2")
-    eq(list[2].count, 1)
+    if not util.is_windows then
+      eq(list[1].slug, "auth-flow-2")
+      eq(list[1].count, 1)
+      eq(list[2].slug, "auth-flow")
+      eq(list[2].count, 4)
+    end
 
     if not util.is_windows then
       throws("is a link", bot_assets.read_sketch, bot, "sym-sketch")
@@ -2067,10 +2271,16 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
       assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/leak.html", bdir .. "/docs/widgets/sym-widget.html")))
     end
 
+    if not util.is_windows then
+      set_mtime(bdir .. "/docs/widgets/metrics-board.html", "2020-01-01T00:00:00Z", 1577836800000)
+      set_mtime(bdir .. "/docs/widgets/metrics-board-2.html", "2020-01-02T00:00:00Z", 1577923200000)
+    end
     local list = bot_assets.widgets(bot)
     eq(#list, 2)
-    eq(list[1].slug, "metrics-board")
-    eq(list[2].slug, "metrics-board-2")
+    if not util.is_windows then
+      eq(list[1].slug, "metrics-board-2")
+      eq(list[2].slug, "metrics-board")
+    end
 
     if not util.is_windows then
       throws("is a link", bot_assets.read_widget, bot, "sym-widget")
@@ -3810,9 +4020,78 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
     mcp.handle_message(srv_bot, { jsonrpc = "2.0", id = 1, method = "tools/list" })
     local bot_names = {}
     for _, t in ipairs(bot_sent[1].result.tools) do bot_names[t.name] = true end
-    assert(bot_names.save_plan and bot_names.save_sketch and bot_names.save_widget and bot_names.user_demo_tool)
+    assert(bot_names.save_plan and bot_names.list_plans and bot_names.read_plan and bot_names.user_demo_tool)
+    eq(bot_names.list_sketches, nil)
+    eq(bot_names.read_sketch, nil)
+    eq(bot_names.save_sketch, nil)
+    eq(bot_names.list_widgets, nil)
+    eq(bot_names.read_widget, nil)
+    eq(bot_names.save_widget, nil)
+    eq(bot_names.list_blocks, nil)
+    eq(bot_names.save_block, nil)
     eq(bot_names.update_memory, nil)
+    mcp.handle_message(srv_bot, {
+      jsonrpc = "2.0", id = 2, method = "tools/call",
+      params = { name = "save_sketch", arguments = { slug = "x", elements = {} } },
+    })
+    eq(bot_sent[2].result.isError, true)
+    assert(bot_sent[2].result.content[1].text:find("disallowed tool", 1, true), bot_sent[2].result.content[1].text)
     tools.unregister("user_demo_tool")
+
+    -- A user = true tool named after a web-only tool in plans (e.g. save_sketch) must NOT be allowed
+    -- by tools.allowed or teia mcp when only plans is enabled without user.
+    local orig_save_sketch = tools.get("save_sketch")
+    tools.register({
+      name = "save_sketch",
+      description = "user tool shadowing web tool name",
+      user = true,
+      parameters = {},
+      required = {},
+      run = function() return "ran-user-save-sketch" end,
+    })
+    local ok_shadow, err_shadow = pcall(function()
+      local t_shadow = tools.get("save_sketch")
+      eq(tools.allowed(t_shadow, tools.resolve_groups({ "plans" })), false)
+      eq(tools.allowed(t_shadow, tools.resolve_groups({ "plans", "user" })), true)
+
+      local shadow_sent = {}
+      local srv_plans = mcp.new({
+        bot = bot,
+        groups = { "plans" },
+        write = function(m) shadow_sent[#shadow_sent + 1] = m end,
+      })
+      mcp.handle_message(srv_plans, { jsonrpc = "2.0", id = 1, method = "tools/list" })
+      local pnames = {}
+      for _, t in ipairs(shadow_sent[1].result.tools) do pnames[t.name] = true end
+      assert(pnames.save_plan and pnames.list_plans and pnames.read_plan)
+      eq(pnames.save_sketch, nil)
+      mcp.handle_message(srv_plans, {
+        jsonrpc = "2.0", id = 2, method = "tools/call",
+        params = { name = "save_sketch", arguments = {} },
+      })
+      eq(shadow_sent[2].result.isError, true)
+      assert(shadow_sent[2].result.content[1].text:find("disallowed tool", 1, true))
+
+      local user_sent = {}
+      local srv_user = mcp.new({
+        bot = bot,
+        groups = { "plans", "user" },
+        write = function(m) user_sent[#user_sent + 1] = m end,
+      })
+      mcp.handle_message(srv_user, { jsonrpc = "2.0", id = 1, method = "tools/list" })
+      local unames = {}
+      for _, t in ipairs(user_sent[1].result.tools) do unames[t.name] = true end
+      assert(unames.save_sketch)
+      local _, fu = mcp.handle_message(srv_user, {
+        jsonrpc = "2.0", id = 2, method = "tools/call",
+        params = { name = "save_sketch", arguments = {} },
+      })
+      if fu then fu:wait_done() end
+      eq(user_sent[2].result.isError, false)
+      eq(user_sent[2].result.content[1].text, "ran-user-save-sketch")
+    end)
+    if orig_save_sketch then tools.register(orig_save_sketch) else tools.unregister("save_sketch") end
+    if not ok_shadow then error(err_shadow, 0) end
 
     -- config.general().mcp.groups fallback when opts.groups is nil
     config.general = function() return { mcp = { groups = { "search" } } } end
@@ -4072,6 +4351,36 @@ if util.is_windows then
   end)
 end
 
+test("tools: every built-in declares its access", function()
+  local tools = require("teia.tools")
+  -- Found by reading the sources, so a new module that registers tools is covered too.
+  -- ctest runs from the build directory: find the repository from the path of this script.
+  local root = debug.getinfo(1, "S").source:match("^@(.-)tests[/\\][^/\\]*$") or ""
+  local found = 0
+  for _, sub in ipairs({ "", "web/" }) do
+    local dir = root .. "runtime/teia/" .. sub
+    for _, e in ipairs(assert(core.scandir(dir))) do
+      local mod = e.name:match("^([%w_]+)%.lua$")
+      if mod and util.read_file(dir .. e.name, 1024 * 1024):find("\ntools%.register%(") then
+        require("teia." .. sub:gsub("/", ".") .. mod)
+        found = found + 1
+      end
+    end
+  end
+  assert(found >= 10, found)
+  local seen = 0
+  for _, s in ipairs(tools.specs({ bot = true })) do
+    local t = tools.get(s["function"].name)
+    if not t.user then
+      assert(t.access, t.name .. " does not declare its access")
+      seen = seen + 1
+    end
+  end
+  assert(seen >= 30, seen)
+  throws("invalid tool access", tools.register, { name = "bad_access", access = "admin", run = function() end })
+  eq(tools.get("bad_access"), nil)
+end)
+
 test("tools: resolve_groups, specs filtering, and call rejection", function()
   require("teia.tools_fs")
   require("teia.tools_search")
@@ -4112,7 +4421,13 @@ test("tools: resolve_groups, specs filtering, and call rejection", function()
   local plan_specs = tools.specs({ bot = bot, allowed_tools = plans_filter })
   local plan_names = {}
   for _, s in ipairs(plan_specs) do plan_names[s["function"].name] = true end
-  assert(plan_names.save_plan and plan_names.list_plans and plan_names.read_plan and plan_names.save_sketch and plan_names.save_widget)
+  require("teia.web.blocks")
+  plan_names = {}
+  for _, s in ipairs(tools.specs({ bot = bot, allowed_tools = plans_filter })) do plan_names[s["function"].name] = true end
+  for _, name in ipairs(tools.GROUPS.plans) do assert(plan_names[name], name) end
+  for _, name in ipairs({ "list_widgets", "read_widget", "list_sketches", "read_sketch", "list_blocks", "save_block" }) do
+    assert(plan_names[name], name)
+  end
   eq(plan_names.read_file, nil)
   eq(plan_names.update_memory, nil)
 
@@ -4647,6 +4962,436 @@ test("opencode: subagent parser and task tool activity", function()
 
   local ro = opencode.read_subagent(c1)
   eq(ro.id, "ses_abc123"); eq(ro.tokens_in, 0); eq(ro.tokens_out, 0); eq(#ro.actions, 0); eq(ro.summary, "Found 3 routes.")
+end)
+
+test("webchat_subagents: caching, invalidation, copy safety, and forget", function()
+  local subagents = require("teia.web.webchat_subagents")
+  subagents.clear_cache()
+  local tmp = tmp_root .. "/teia-test-wsa-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function()
+    local log_path = tmp .. "/sub-1.jsonl"
+    local f = assert(io.open(log_path, "wb"))
+    f:write('{"step":1}\n')
+    f:close()
+
+    local counts = { load = 0, parse = 0, discover = 0, read = 0 }
+    local now_ms = 1000
+    local disc_list = {
+      { id = "sub-disc", role = "Discovered", log_path = log_path },
+    }
+    local fake_prof = {
+      parse_subagent_call = function(name, args, result, call_id, status)
+        counts.parse = counts.parse + 1
+        if name ~= "Agent" then return nil end
+        return { id = "sub-1", call_id = call_id, role = "Saved", log_path = log_path, status = status or "running" }
+      end,
+      discover_subagents = function(sid)
+        counts.discover = counts.discover + 1
+        return disc_list
+      end,
+      read_subagent = function(entry)
+        counts.read = counts.read + 1
+        local fh = assert(io.open(entry.log_path, "rb"))
+        local data = fh:read("*a")
+        fh:close()
+        return {
+          id = entry.id,
+          call_id = entry.call_id,
+          role = entry.role,
+          status = entry.status or "running",
+          steps = #data,
+          actions = core.json_array({ { name = "read", detail = "a", step = 1 } }),
+        }
+      end,
+    }
+    local items_data = {
+      { role = "tool", id = "call-1", name = "Agent", args = "{}", result = "ok" },
+    }
+    local function collect(overrides)
+      local o = {
+        chat_id = 77,
+        rev = "1-1",
+        engine = "fake-engine",
+        ext_session_id = "ext-1",
+        profile = fake_prof,
+        now_fn = function() return now_ms end,
+        discover_ttl_ms = 2000,
+        load_items = function()
+          counts.load = counts.load + 1
+          return items_data
+        end,
+      }
+      if overrides then
+        for k, v in pairs(overrides) do o[k] = v end
+      end
+      return subagents.collect(o)
+    end
+
+    -- First call populates saved, discover, and read caches.
+    local r1 = collect()
+    eq(#r1, 2)
+    eq(counts.load, 1)
+    eq(counts.parse, 1)
+    eq(counts.discover, 1)
+    eq(counts.read, 2) -- sub-1 and sub-disc
+
+    -- Second call with unchanged rev, unchanged file mtime/size, within TTL: zero reloads/reads!
+    now_ms = 1500
+    local r2 = collect()
+    eq(#r2, 2)
+    eq(counts.load, 1)
+    eq(counts.parse, 1)
+    eq(counts.discover, 1)
+    eq(counts.read, 2)
+
+    -- Live subagents overlay mutates returned result, NOT the cached snapshot.
+    local live_turn = {
+      busy = true,
+      live_subagents = {
+        { id = "sub-1", model = "live-model", steps = 999, actions = { { name = "edit", detail = "x", step = 2 } } },
+      },
+    }
+    local r_live = collect({ turn = live_turn })
+    eq(r_live[1].model, "live-model")
+    eq(r_live[1].steps, 999)
+    eq(counts.read, 2)
+    -- When turn finishes (no live overlay, busy=false), cached transcript object is intact.
+    local r_after = collect()
+    eq(r_after[1].model, nil)
+    eq(r_after[1].steps, 11)
+    eq(r_after[1].actions[1].name, "read")
+    eq(counts.read, 2)
+
+    -- Modifying transcript file on disk invalidates read cache immediately even with unchanged rev.
+    local f2 = assert(io.open(log_path, "ab"))
+    f2:write('{"step":2}\n')
+    f2:close()
+    local r3 = collect()
+    eq(r3[1].steps, 22)
+    eq(counts.load, 3) -- saved items still cached for busy=false
+    eq(counts.discover, 1) -- discovery still within TTL
+    eq(counts.read, 4) -- both entries re-read due to file size/mtime change
+
+    -- Advancing past TTL re-runs discovery without reloading saved items.
+    now_ms = 4000
+    local r4 = collect()
+    eq(#r4, 2)
+    eq(counts.load, 3)
+    eq(counts.discover, 2)
+    eq(counts.read, 4)
+
+    -- Changing rev invalidates both saved items cache and discovery cache.
+    items_data = {
+      { role = "tool", id = "call-1", name = "Agent", args = "{}", result = "done", status = "done" },
+    }
+    local r5 = collect({ rev = "2-2" })
+    eq(counts.load, 4)
+    eq(counts.parse, 4)
+    eq(counts.discover, 3)
+    -- sub-1 status changed ("running" -> "done"), so sub-1 is re-read; sub-disc metadata unchanged so cached!
+    eq(counts.read, 5)
+    eq(r5[1].status, "done")
+
+    -- forget(chat_id) drops cached state for that chat.
+    subagents.forget(77)
+    local r6 = collect({ rev = "2-2" })
+    eq(#r6, 2)
+    eq(counts.load, 5)
+    eq(counts.discover, 4)
+    eq(counts.read, 7)
+  end, debug.traceback)
+  subagents.clear_cache()
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("structured status errors: util, bots, bot_assets, and webchat controllers", function()
+  local bot_assets = require("teia.web.bot_assets")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local webchat = require("teia.web.webchat")
+
+  -- util.status_error / util.raise / tostring behavior
+  local se = util.status_error(403, "plain message")
+  eq(se.status, 403)
+  eq(se.message, "plain message")
+  eq(tostring(se), "plain message")
+  eq(util.is_status_error(se), true)
+  eq(util.is_status_error("plain"), false)
+  eq(util.is_status_error({ status = "400", message = "bad" }), false)
+  eq(util.is_status_error({ status = 400 }), false)
+
+  local function assert_status(expected_status, pat, fn, ...)
+    local ok, err = pcall(fn, ...)
+    eq(ok, false)
+    eq(util.is_status_error(err), true)
+    eq(err.status, expected_status)
+    if pat and pat ~= "" then
+      assert(tostring(err):find(pat, 1, true), "expected '" .. pat .. "' in: " .. tostring(err))
+    end
+    return err
+  end
+
+  assert_status(413, "too large", util.raise, 413, "too large")
+
+  local tmp = tmp_root .. "/teia-test-status-errors-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/outside"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "StatusBot")
+    local bot = store.bot(bid)
+    local bdir = bots.dir(bot)
+
+    -- bots.lua: 400, 404, 409, and 403
+    assert_status(400, "invalid plan slug", bots.read_plan, bot, "../escape")
+    assert_status(400, "plan content must be text", bots.save_plan, bot, "p1", 123)
+    assert_status(400, "up to", bots.save_plan, bot, "p1", ("x"):rep(bots.max_file + 1))
+    assert_status(400, "up to", bots.write, bot, "soul", ("s"):rep(bots.max_text + 1))
+
+    assert_status(404, "no such file", bots.file, bot, "docs/missing.md")
+    assert_status(404, "no such file", bots.remove_plan, bot, "missing-plan")
+
+    util.write_file(bdir .. "/soul.md", ("x"):rep(bots.max_file + 1))
+    assert_status(409, "cannot use", bots.read, bot, "soul")
+    os.remove(bdir .. "/soul.md")
+
+    assert(core.mkdir(bdir .. "/docs/plans"))
+    util.write_file(bdir .. "/docs/plans/big.md", ("x"):rep(bots.max_file + 1))
+    assert_status(409, "cannot use", bots.read_plan, bot, "big")
+
+    -- bot_assets.lua: 400, 404, 409, and 403
+    assert_status(400, "avatar image", bot_assets.write_avatar, bot, "not-an-image")
+    assert_status(400, "invalid sketch slug", bot_assets.read_sketch, bot, "../bad")
+    assert_status(400, "must be an array", bot_assets.save_sketch, bot, "s1", { elements = "bad" })
+    assert_status(400, "widget html", bot_assets.save_widget, bot, "w1", 123)
+    assert_status(400, "up to", bot_assets.save_widget, bot, "w1", ("a"):rep(bots.max_file + 1))
+
+    assert_status(404, "no such file", bot_assets.remove_sketch, bot, "missing-sketch")
+    assert_status(404, "no such file", bot_assets.remove_widget, bot, "missing-widget")
+
+    assert(core.mkdir(bdir .. "/docs/sketches"))
+    util.write_file(bdir .. "/docs/sketches/corrupt.sketch.json", "{not json")
+    assert_status(409, "invalid sketch JSON", bot_assets.read_sketch, bot, "corrupt")
+    util.write_file(bdir .. "/docs/sketches/big.sketch.json", ("x"):rep(bots.max_file + 1))
+    assert_status(409, "cannot use", bot_assets.read_sketch, bot, "big")
+
+    assert(core.mkdir(bdir .. "/docs/widgets"))
+    util.write_file(bdir .. "/docs/widgets/big.html", ("x"):rep(bots.max_file + 1))
+    assert_status(409, "cannot use", bot_assets.read_widget, bot, "big")
+
+    if not util.is_windows then
+      util.write_file(tmp .. "/outside/x.txt", "secret\n")
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/x.txt", bdir .. "/memory.md")))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/x.txt", bdir .. "/avatar.data")))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/x.txt", bdir .. "/docs/plans/sym.md")))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/x.txt", bdir .. "/docs/sketches/sym.sketch.json")))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside/x.txt", bdir .. "/docs/widgets/sym.html")))
+
+      assert_status(403, "is a link", bots.write, bot, "memory", "hi")
+      assert_status(403, "is a link", bot_assets.write_avatar, bot, "data:image/png;base64,AAAA")
+      assert_status(403, "is a link", bots.read_plan, bot, "sym")
+      assert_status(403, "is a link", bots.save_plan, bot, "sym", "# X")
+      assert_status(403, "is a link", bots.remove_plan, bot, "sym")
+      assert_status(403, "is a link", bot_assets.read_sketch, bot, "sym")
+      assert_status(403, "is a link", bot_assets.save_sketch, bot, "sym", { elements = {} })
+      assert_status(403, "is a link", bot_assets.remove_sketch, bot, "sym")
+      assert_status(403, "is a link", bot_assets.read_widget, bot, "sym")
+      assert_status(403, "is a link", bot_assets.save_widget, bot, "sym", "<h1>X</h1>")
+      assert_status(403, "is a link", bot_assets.remove_widget, bot, "sym")
+
+      -- webchat controller propagation without text matching
+      assert_status(403, "is a link", webchat.get_plan, bid, "sym")
+      assert_status(403, "is a link", webchat.get_sketch, bid, "sym")
+      assert_status(403, "is a link", webchat.get_widget, bid, "sym")
+      assert_status(403, "is a link", webchat.remove_plan, bid, "sym")
+      assert_status(403, "is a link", webchat.remove_sketch, bid, "sym")
+      assert_status(403, "is a link", webchat.remove_widget, bid, "sym")
+    end
+
+    assert_status(404, "no such file", webchat.remove_plan, bid, "missing-plan")
+    assert_status(404, "no such file", webchat.remove_sketch, bid, "missing-sketch")
+    assert_status(404, "no such file", webchat.remove_widget, bid, "missing-widget")
+    assert_status(400, "invalid plan slug", webchat.get_plan, bid, "../bad")
+    assert_status(400, "invalid sketch slug", webchat.get_sketch, bid, "../bad")
+    assert_status(400, "invalid widget slug", webchat.get_widget, bid, "../bad")
+    assert_status(409, "cannot use", webchat.get_plan, bid, "big")
+    assert_status(409, "cannot use", webchat.get_sketch, bid, "big")
+    assert_status(409, "cannot use", webchat.get_widget, bid, "big")
+
+    store.remove_bot(bid)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("webchat.home: mtime cache avoids re-reading unchanged bot files and invalidates on change", function()
+  local bot_assets = require("teia.web.bot_assets")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local webchat = require("teia.web.webchat")
+  webchat.clear_home_cache()
+
+  local tmp = tmp_root .. "/teia-test-home-cache-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  local orig_dir = config.dir
+  local orig_read_file = util.read_file
+  config.dir = function() return tmp .. "/conf" end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local bid = bots.create(ws, "CacheBot")
+    local bot = store.bot(bid)
+    local bdir = bots.dir(bot)
+    local png = "data:image/png;base64,iVBORw0KGgo="
+
+    bots.write(bot, "soul", "Be concise.")
+    bots.write(bot, "memory", "Remember tests.")
+    bot_assets.write_avatar(bot, png)
+    store.update_bot(bid, bot.name, bot.model, bot.color, "image", bot.style)
+    bots.save_plan(bot, "p1", "# Initial Plan\n- [ ] step 1\n")
+    bot_assets.save_sketch(bot, "s1", {
+      title = "Arch Diagram",
+      elements = { { id = "b1", type = "box", x = 10, y = 20, label = "API" } },
+    })
+    bot_assets.save_widget(bot, "w1", "<html><head><title>Metrics Widget</title></head><body>ok</body></html>")
+
+    local reads = {}
+    util.read_file = function(path, max)
+      if path:sub(1, #bdir) == bdir then
+        reads[path] = (reads[path] or 0) + 1
+      end
+      return orig_read_file(path, max)
+    end
+
+    local function find_bot(h)
+      for _, w in ipairs(h.workspaces) do
+        for _, b in ipairs(w.bots) do
+          if b.id == bid then return b end
+        end
+      end
+    end
+
+    local h1 = webchat.home()
+    local b1 = assert(find_bot(h1))
+    eq(b1.has_soul, true)
+    eq(b1.has_memory, true)
+    eq(b1.avatar_url, png)
+    eq(#b1.plans, 1); eq(b1.plans[1].title, "Initial Plan")
+    eq(#b1.sketches, 1); eq(b1.sketches[1].title, "Arch Diagram"); eq(b1.sketches[1].count, 1)
+    eq(#b1.widgets, 1); eq(b1.widgets[1].title, "Metrics Widget")
+
+    eq(reads[bdir .. "/soul.md"], 1)
+    eq(reads[bdir .. "/memory.md"], 1)
+    eq(reads[bdir .. "/avatar.data"], 1)
+    eq(reads[bdir .. "/docs/plans/p1.md"], 1)
+    eq(reads[bdir .. "/docs/sketches/s1.sketch.json"], 1)
+    eq(reads[bdir .. "/docs/widgets/w1.html"], 1)
+
+    -- Repeated call with unchanged files: zero re-reads, and caller mutations do not corrupt cache.
+    local h2 = webchat.home()
+    local b2 = assert(find_bot(h2))
+    eq(b2.plans[1].title, "Initial Plan")
+    b2.plans[1].title = "MUTATED"
+    b2.plans[2] = { slug = "fake" }
+    local h3 = webchat.home()
+    local b3 = assert(find_bot(h3))
+    eq(#b3.plans, 1)
+    eq(b3.plans[1].title, "Initial Plan")
+    eq(reads[bdir .. "/soul.md"], 1)
+    eq(reads[bdir .. "/memory.md"], 1)
+    eq(reads[bdir .. "/avatar.data"], 1)
+    eq(reads[bdir .. "/docs/plans/p1.md"], 1)
+    eq(reads[bdir .. "/docs/sketches/s1.sketch.json"], 1)
+    eq(reads[bdir .. "/docs/widgets/w1.html"], 1)
+
+    -- Updating one plan re-reads only that plan file.
+    bots.save_plan(bot, "p1", "# Updated Plan Title\n- [x] step 1\n")
+    local h4 = webchat.home()
+    local b4 = assert(find_bot(h4))
+    eq(b4.plans[1].title, "Updated Plan Title")
+    eq(reads[bdir .. "/docs/plans/p1.md"], 2)
+    eq(reads[bdir .. "/docs/sketches/s1.sketch.json"], 1)
+    eq(reads[bdir .. "/docs/widgets/w1.html"], 1)
+    eq(reads[bdir .. "/soul.md"], 1)
+
+    -- Modifying soul to whitespace and removing files invalidates cache cleanly and preserves empty json_arrays.
+    bots.write(bot, "soul", "   \n")
+    bot_assets.remove_sketch(bot, "s1")
+    bot_assets.remove_widget(bot, "w1")
+    bot_assets.remove_avatar(bot)
+    local h5 = webchat.home()
+    local b5 = assert(find_bot(h5))
+    eq(b5.has_soul, false)
+    eq(b5.avatar_url, nil)
+    eq(#b5.sketches, 0)
+    eq(#b5.widgets, 0)
+    eq(core.json_encode(b5.sketches), "[]")
+    eq(core.json_encode(b5.widgets), "[]")
+    eq(reads[bdir .. "/soul.md"], 2)
+    eq(reads[bdir .. "/avatar.data"], 1)
+
+    -- Subsequent call after deletions/whitespace still avoids re-reading unchanged files.
+    local h6 = webchat.home()
+    eq(find_bot(h6).has_soul, false)
+    eq(reads[bdir .. "/soul.md"], 2)
+    eq(reads[bdir .. "/docs/plans/p1.md"], 2)
+
+    webchat.remove_bot(bid)
+  end, debug.traceback)
+
+  util.read_file = orig_read_file
+  config.dir = orig_dir
+  webchat.clear_home_cache()
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("core.http: invalid option types error without leaking", function()
+  local noop = function() end
+  throws("number expected", core.http, {
+    url = "http://127.0.0.1:1/test",
+    method = "POST",
+    headers = { "X-Test: 1" },
+    body = "payload",
+    connect_ms = "bad",
+    on_data = noop,
+    on_done = noop,
+  })
+  throws("number expected", core.http, {
+    url = "http://127.0.0.1:1/test",
+    method = "POST",
+    headers = { "X-Test: 1" },
+    body = "payload",
+    idle_s = "bad",
+    on_data = noop,
+    on_done = noop,
+  })
 end)
 
 print(count .. " tests ok")
