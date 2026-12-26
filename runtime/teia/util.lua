@@ -105,6 +105,108 @@ function M.is_link(dir, name)
   return false
 end
 
+function M.decode_json_object(raw)
+  if type(raw) == "table" then return raw end
+  if type(raw) ~= "string" or raw == "" then return nil end
+  local direct = core.json_decode(raw)
+  if type(direct) == "table" then return direct end
+  local pos = 1
+  while true do
+    local s = raw:find("{", pos, true)
+    if not s then break end
+    local e = #raw
+    while e > s do
+      local close = raw:sub(1, e):find("}[^}]*$")
+      if not close or close < s then break end
+      local ok, decoded = pcall(core.json_decode, raw:sub(s, close))
+      if ok and type(decoded) == "table" then return decoded end
+      e = close - 1
+    end
+    pos = s + 1
+  end
+  return nil
+end
+
+function M.truncate_summary(s, max_len)
+  if type(s) ~= "string" then return nil end
+  local trimmed = s:match("^%s*(.-)%s*$")
+  if not trimmed or trimmed == "" then return nil end
+  local cut_s, was_cut = M.cut(M.utf8(trimmed), max_len or 500)
+  return was_cut and (cut_s .. "...") or cut_s
+end
+
+local function split_parent_base(path)
+  local dir, base = path:match("^(.*)[/\\]([^/\\]+)$")
+  if not dir then return nil, path end
+  if dir == "" then dir = "/" end
+  return dir, base
+end
+
+local function has_link_under(path, root_real)
+  local cur = path
+  while cur do
+    local cur_real = core.realpath(cur)
+    if cur_real and M.same_path(cur_real, root_real) then return false end
+    local dir, base = split_parent_base(cur)
+    if not dir or dir == cur then break end
+    if M.is_link(dir, base) then return true end
+    cur = dir
+  end
+  return false
+end
+
+-- Confines a log path inside allowed_root and rejects symlinks, traversal, or wrong filenames.
+function M.safe_subagent_path(log_path, allowed_root, pattern)
+  if type(log_path) ~= "string" or log_path == "" or type(allowed_root) ~= "string" or allowed_root == "" then
+    return nil, false
+  end
+  if log_path:find("\0", 1, true) then return nil, false end
+  if log_path:sub(1, 1) ~= "/" and not log_path:match("^[A-Za-z]:[/\\]") then return nil, false end
+  if pattern and not log_path:match(pattern) then return nil, false end
+  if ("/" .. log_path .. "/"):find("[/\\]%.%.[/\\]") then return nil, false end
+  local root_real = core.realpath(allowed_root)
+  if not root_real then return nil, false end
+  local st = core.stat(log_path)
+  if st then
+    if st.type ~= "file" then return nil, false end
+    local dir, base = split_parent_base(log_path)
+    if not dir or M.is_link(dir, base) then return nil, false end
+    local real_path = core.realpath(log_path)
+    if not real_path or not M.inside(real_path, root_real) then return nil, false end
+    if has_link_under(dir, root_real) then return nil, false end
+    return real_path, true, st.size
+  end
+  local anc = split_parent_base(log_path)
+  while anc do
+    local ast = core.stat(anc)
+    if ast then
+      if ast.type ~= "dir" then return nil, false end
+      local real_anc = core.realpath(anc)
+      if not real_anc or not M.inside(real_anc, root_real) then return nil, false end
+      if has_link_under(anc, root_real) then return nil, false end
+      return nil, true
+    end
+    local parent = split_parent_base(anc)
+    if not parent or parent == anc then break end
+    anc = parent
+  end
+  return nil, false
+end
+
+function M.read_tail(path, size, max_bytes)
+  if size <= max_bytes then
+    return M.read_file(path, max_bytes)
+  end
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  f:seek("set", size - max_bytes)
+  local s = f:read("*a")
+  f:close()
+  if not s then return nil end
+  local nl = s:find("\n", 1, true)
+  return nl and s:sub(nl + 1) or s
+end
+
 -- Joins chunks and delivers complete lines.
 function M.line_splitter(fn)
   local parts = {}

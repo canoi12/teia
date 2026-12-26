@@ -4420,4 +4420,233 @@ test("agy: subagent parser and transcript reader security", function()
   rm(tmp)
 end)
 
+test("claude: subagent parser, parent_tool_use_id, and transcript reader security", function()
+  local claude = require("teia.agents.claude")
+  local config = require("teia.config")
+  local worker = require("teia.worker")
+  worker.configure("claude-subagent-test", config.agents().claude)
+  local prof = worker.profile("claude-subagent-test")
+  assert(type(prof.parse_subagent_call) == "function")
+  assert(type(prof.parse_subagent_transcript) == "function")
+  assert(type(prof.read_subagent) == "function")
+
+  -- on_line: Agent/Task + parent_tool_use_id child events do not overwrite parent model
+  local r, evs = {}, {}
+  local function emit(ev) evs[#evs + 1] = ev end
+  local lines = {
+    '{"type":"system","subtype":"init","session_id":"cs1","model":"claude-sonnet-4-6"}',
+    '{"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[{"type":"tool_use","id":"tu-ag1","name":"Agent","input":{"description":"Explore parser","subagent_type":"Explore","model":"haiku","prompt":"Check parser"}}]}}',
+    '{"type":"assistant","parent_tool_use_id":"tu-ag1","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":100,"cache_creation_input_tokens":50,"cache_read_input_tokens":200,"output_tokens":30},"content":[{"type":"tool_use","id":"tu-ch1","name":"Read","input":{"file_path":"src/main.c"}},{"type":"text","text":"Checking main.c"}]}}',
+    '{"type":"user","parent_tool_use_id":"tu-ag1","message":{"content":[{"type":"tool_result","tool_use_id":"tu-ch1","content":"int main(){}"}]}}',
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-ag1","content":"Done checking."}]}}',
+    '{"type":"result","subtype":"success","is_error":false,"result":"All good"}',
+  }
+  for _, l in ipairs(lines) do claude.on_line(l, r, emit) end
+  eq(r.model, "claude-sonnet-4-6")
+  eq(r.text, "All good")
+  eq(#evs, 4) -- parent Agent, child Read, child text, parent tool_result (child user tool_result skipped)
+  eq(evs[1].id, "tu-ag1"); eq(evs[1].kind, "subagent"); eq(evs[1].role, "Explore parser"); eq(evs[1].model, "haiku")
+  eq(evs[2].parent_id, "tu-ag1"); eq(evs[2].id, "tu-ch1"); eq(evs[2].title, "Read"); eq(evs[2].detail, "src/main.c")
+  eq(evs[2].model, "claude-haiku-4-5"); eq(evs[2].tokens_in, 350); eq(evs[2].tokens_out, 30)
+  eq(evs[3].parent_id, "tu-ag1"); eq(evs[3].kind, "text"); eq(evs[3].input, "Checking main.c")
+  eq(evs[3].tokens_in, nil); eq(evs[3].tokens_out, nil)
+  eq(evs[4].id, "tu-ag1"); eq(evs[4].parent_id, nil); eq(evs[4].output, "Done checking."); eq(evs[4].status, "done")
+
+  -- parse_subagent_call: Agent/Task, background agentId/output_file, status, summary truncation
+  local long_res = ("x"):rep(600)
+  local c1 = claude.parse_subagent_call("Agent", '{"description":"Investigate","subagent_type":"Explore","model":"haiku"}', "  " .. long_res .. "  ", "tu-1", "done")
+  eq(c1.id, "tu-1"); eq(c1.role, "Investigate"); eq(c1.model, "haiku"); eq(c1.type_name, "Explore"); eq(c1.status, "done")
+  eq(#c1.summary, 503); assert(c1.summary:sub(-3) == "...")
+
+  local c2 = claude.parse_subagent_call("Task", '{"subagent_type":"general-purpose"}', '{"agentId":"a77","output_file":"/tmp/c/agent-a77.jsonl"}', "tu-2", "done")
+  eq(c2.id, "a77"); eq(c2.call_id, "tu-2"); eq(c2.role, "general-purpose"); eq(c2.log_path, "/tmp/c/agent-a77.jsonl")
+
+  eq(claude.parse_subagent_call("Agent", '{}', nil, "tu-3", nil).status, "running")
+  eq(claude.parse_subagent_call("Agent", '{}', "error: boom", "tu-4", nil).status, "error")
+  eq(claude.parse_subagent_call("Read", '{"file_path":"a"}', "ok", "tu-5", "done"), nil)
+  eq(claude.parse_subagent_call("Agent", '{}', "ok", nil, "done"), nil)
+
+  -- parse_subagent_transcript & read_subagent path confinement
+  local tmp = tmp_root .. "/teia-claude-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local cdir = tmp .. "/claude"
+  local outside = tmp .. "/outside"
+  local sub_dir = cdir .. "/projects/p1/s1/subagents"
+  assert(core.mkdir(cdir)); assert(core.mkdir(outside))
+  assert(core.mkdir(cdir .. "/projects")); assert(core.mkdir(cdir .. "/projects/p1"))
+  assert(core.mkdir(cdir .. "/projects/p1/s1")); assert(core.mkdir(sub_dir))
+  local tpath = sub_dir .. "/agent-a77.jsonl"
+  local lines_t = {}
+  for i = 1, 45 do
+    lines_t[#lines_t + 1] = ('{"type":"assistant","timestamp":"2026-12-26T06:00:%02dZ","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":100,"cache_read_input_tokens":50,"output_tokens":5},"content":[{"type":"tool_use","id":"t%d","name":"Read","input":{"file_path":"f%d.lua"}}]}}'):format(i % 60, i, i)
+    lines_t[#lines_t + 1] = ('{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t%d","content":"ok"}]}}'):format(i)
+  end
+  lines_t[#lines_t + 1] = '{"type":"assistant","timestamp":"2026-12-26T06:01:00Z","message":{"model":"claude-haiku-4-5","stop_reason":"end_turn","usage":{"input_tokens":200,"cache_read_input_tokens":100,"output_tokens":15},"content":[{"type":"text","text":"All 45 files inspected."}]}}'
+  util.write_file(tpath, table.concat(lines_t, "\n") .. "\n")
+  util.write_file(outside .. "/agent-evil.jsonl", '{"type":"result","result":"leak"}\n')
+
+  local r_sub = claude.read_subagent({ id = "a77", role = "Investigate", log_path = tpath }, { allowed_root = cdir })
+  eq(r_sub.status, "done")
+  eq(r_sub.model, "claude-haiku-4-5")
+  eq(r_sub.steps, 46)
+  eq(#r_sub.actions, 40)
+  eq(r_sub.actions[1].detail, "f6.lua")
+  eq(r_sub.actions[40].detail, "f45.lua")
+  eq(r_sub.tokens_in, 300)
+  eq(r_sub.tokens_out, 45 * 5 + 15)
+  eq(r_sub.summary, "All 45 files inspected.")
+
+  -- Missing file inside allowed_root -> running; synchronous entry without log_path -> structured info
+  eq(claude.read_subagent({ id = "a99", log_path = sub_dir .. "/agent-a99.jsonl" }, { allowed_root = cdir }).status, "running")
+  local sync_sub = claude.read_subagent({ id = "tu-1", role = "Investigate", status = "done", summary = "ok" })
+  eq(sync_sub.id, "tu-1"); eq(sync_sub.status, "done"); eq(#sync_sub.actions, 0)
+
+  -- Security checks
+  eq(claude.read_subagent({ id = "bad1", log_path = outside .. "/agent-evil.jsonl" }, { allowed_root = cdir }), nil)
+  eq(claude.read_subagent({ id = "bad2", log_path = cdir .. "/../outside/agent-evil.jsonl" }, { allowed_root = cdir }), nil)
+  eq(claude.read_subagent({ id = "bad3", log_path = sub_dir .. "/agent-a77.txt" }, { allowed_root = cdir }), nil)
+  if not util.is_windows then
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/agent-evil.jsonl", sub_dir .. "/sym-agent.jsonl")))
+    eq(claude.read_subagent({ id = "sym1", log_path = sub_dir .. "/sym-agent.jsonl" }, { allowed_root = cdir }), nil)
+    assert(os.execute(("ln -s %q %q"):format(outside, cdir .. "/sym-dir")))
+    eq(claude.read_subagent({ id = "sym2", log_path = cdir .. "/sym-dir/agent-evil.jsonl" }, { allowed_root = cdir }), nil)
+
+    -- Real Claude async /tasks/<id>.output symlink into allowed_root/.../subagents/agent-<id>.jsonl
+    local tasks_dir = tmp .. "/tasks"
+    assert(core.mkdir(tasks_dir))
+    assert(os.execute(("ln -s %q %q"):format(tpath, tasks_dir .. "/a77.output")))
+    local r_sym = claude.read_subagent({ id = "a77", role = "Investigate", log_path = tasks_dir .. "/a77.output" }, { allowed_root = cdir })
+    eq(r_sym.status, "done"); eq(r_sym.steps, 46); eq(r_sym.summary, "All 45 files inspected.")
+
+    -- Reject /tasks/<id>.output symlinks escaping allowed_root, regular files, traversal, missing, or wrong target pattern
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/agent-evil.jsonl", tasks_dir .. "/evil.output")))
+    eq(claude.read_subagent({ id = "bad4", log_path = tasks_dir .. "/evil.output" }, { allowed_root = cdir }), nil)
+    assert(os.execute(("ln -s %q %q"):format(sub_dir .. "/sym-agent.jsonl", tasks_dir .. "/chain.output")))
+    eq(claude.read_subagent({ id = "bad5", log_path = tasks_dir .. "/chain.output" }, { allowed_root = cdir }), nil)
+    util.write_file(sub_dir .. "/other.jsonl", '{"type":"result","result":"ok"}\n')
+    assert(os.execute(("ln -s %q %q"):format(sub_dir .. "/other.jsonl", tasks_dir .. "/wrongpat.output")))
+    eq(claude.read_subagent({ id = "bad6", log_path = tasks_dir .. "/wrongpat.output" }, { allowed_root = cdir }), nil)
+    util.write_file(tasks_dir .. "/plain.output", '{"type":"result","result":"leak"}\n')
+    eq(claude.read_subagent({ id = "bad7", log_path = tasks_dir .. "/plain.output" }, { allowed_root = cdir }), nil)
+    eq(claude.read_subagent({ id = "bad8", log_path = tasks_dir .. "/../tasks/a77.output" }, { allowed_root = cdir }), nil)
+    eq(claude.read_subagent({ id = "bad9", log_path = tasks_dir .. "/missing.output" }, { allowed_root = cdir }), nil)
+  end
+
+  -- Real Claude async launch on_line + task_notification + parse_subagent_call
+  local ra, aevs = {}, {}
+  local function aemit(ev) aevs[#aevs + 1] = ev end
+  local async_lines = {
+    '{"type":"system","subtype":"init","session_id":"cs2","model":"claude-sonnet-4-6"}',
+    '{"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[{"type":"tool_use","id":"tu-async","name":"Agent","input":{"description":"Async scan","subagent_type":"Explore","prompt":"Scan repo"}}]}}',
+    '{"type":"user","tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"aa11","resolvedModel":"claude-haiku-5-5","outputFile":"/tmp/claude-1000/p/tasks/aa11.output"},"message":{"content":[{"type":"tool_result","tool_use_id":"tu-async","content":"Async agent launched successfully.\\nagentId: aa11\\noutput_file: /tmp/claude-1000/p/tasks/aa11.output"}]}}',
+    '{"type":"system","subtype":"task_notification","task_id":"aa11","tool_use_id":"tu-async","status":"completed","output_file":"/tmp/claude-1000/p/tasks/aa11.output","summary":"Async scan finished."}',
+    '{"type":"system","subtype":"task_notification","task_id":"aa12","tool_use_id":"tu-fail","status":"failed","output_file":"/tmp/claude-1000/p/tasks/aa12.output","summary":"Subagent crashed."}',
+  }
+  for _, l in ipairs(async_lines) do claude.on_line(l, ra, aemit) end
+  eq(#aevs, 4)
+  eq(aevs[2].id, "tu-async"); eq(aevs[2].status, "running"); eq(aevs[2].subagent_async, true)
+  eq(aevs[2].subagent_id, "aa11"); eq(aevs[2].model, "claude-haiku-5-5")
+  eq(aevs[2].log_path, "/tmp/claude-1000/p/tasks/aa11.output")
+  eq(aevs[3].id, "tu-async"); eq(aevs[3].subagent_update, true); eq(aevs[3].subagent_id, "aa11")
+  eq(aevs[3].status, "done"); eq(aevs[3].summary, "Async scan finished.")
+  eq(aevs[4].id, "tu-fail"); eq(aevs[4].subagent_update, true); eq(aevs[4].status, "error")
+
+  local ca = claude.parse_subagent_call(
+    "Agent",
+    '{"description":"Async scan","subagent_type":"Explore"}',
+    "Async agent launched successfully.\nagentId: aa11\noutput_file: /tmp/claude-1000/p/tasks/aa11.output",
+    "tu-async",
+    "done"
+  )
+  eq(ca.id, "aa11"); eq(ca.call_id, "tu-async"); eq(ca.status, "running"); eq(ca.summary, nil)
+  eq(ca.log_path, "/tmp/claude-1000/p/tasks/aa11.output")
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+end)
+
+test("opencode: subagent parser and task tool activity", function()
+  local opencode = require("teia.agents.opencode")
+  local config = require("teia.config")
+  local worker = require("teia.worker")
+  worker.configure("opencode-subagent-test", config.agents().opencode)
+  local prof = worker.profile("opencode-subagent-test")
+  assert(type(prof.parse_subagent_call) == "function")
+  assert(type(prof.read_subagent) == "function")
+
+  local r, evs = {}, {}
+  opencode.on_line('{"type":"tool_use","sessionID":"s1","part":{"callID":"oc1","tool":"task","state":{"status":"completed","input":{"description":"Explore routes","subagent_type":"explore","model":"anthropic/claude-haiku","prompt":"Find routes"},"output":"task_id: ses_abc123\\n\\n<task_result>\\nFound 3 routes.\\n</task_result>","metadata":{"sessionId":"ses_abc123","summary":[{"tool":"grep","state":{"title":"routes","input":{"pattern":"route"}}}]}}}}', r, function(ev) evs[#evs + 1] = ev end)
+  eq(#evs, 1)
+  eq(evs[1].kind, "subagent"); eq(evs[1].role, "Explore routes"); eq(evs[1].model, "anthropic/claude-haiku")
+  eq(evs[1].subagent_id, "ses_abc123"); eq(#evs[1].actions, 1); eq(evs[1].actions[1].name, "grep")
+
+  local c1 = opencode.parse_subagent_call(
+    "task",
+    '{"description":"Explore routes","subagent_type":"explore","model":"anthropic/claude-haiku","prompt":"Find routes"}',
+    'task_id: ses_abc123 (for resuming)\n\n<task_result>\nFound 3 routes.\n</task_result>',
+    "oc1",
+    "completed"
+  )
+  eq(c1.id, "ses_abc123"); eq(c1.call_id, "oc1"); eq(c1.role, "Explore routes"); eq(c1.model, "anthropic/claude-haiku")
+  eq(c1.status, "done"); eq(c1.summary, "Found 3 routes.")
+
+  -- ACP description-title fallback when tool name is the description rather than "task"
+  local c2 = opencode.parse_subagent_call(
+    "Inspect auth flow",
+    '{"subagent_type":"general","prompt":"Check auth","description":"Inspect auth flow"}',
+    nil,
+    "tc-acp-1",
+    "running"
+  )
+  eq(c2.id, "tc-acp-1"); eq(c2.role, "Inspect auth flow"); eq(c2.status, "running"); eq(c2.summary, nil)
+
+  eq(opencode.parse_subagent_call("read", '{"filePath":"a.lua"}', "ok", "r1", "done"), nil)
+  eq(opencode.parse_subagent_call("task", '{}', "error: failed", "oc-err", nil).status, "error")
+
+  -- Real opencode v2.6.7 subagent tool (input.agent, nested metadata, background_wait -> step_start)
+  local r2, evs2 = {}, {}
+  local function emit2(ev) evs2[#evs2 + 1] = ev end
+  opencode.on_line('{"type":"tool_use","sessionID":"s2","part":{"callID":"oc2","tool":"subagent","state":{"status":"completed","input":{"agent":"explore","description":"Read README title","prompt":"Read README.md"},"output":"The subagent is working in the background (sessionID: ses_v267). You will be notified when it completes.","metadata":{"metadata":{"sessionID":"ses_v267","status":"running"}}}}}', r2, emit2)
+  eq(#evs2, 1)
+  eq(evs2[1].id, "oc2"); eq(evs2[1].kind, "subagent"); eq(evs2[1].role, "Read README title")
+  eq(evs2[1].status, "running"); eq(evs2[1].subagent_async, true); eq(evs2[1].subagent_id, "ses_v267")
+  opencode.on_line('{"type":"background_wait","jobs":[{"id":"ses_v267","kind":"subagent","title":"Read README title"}]}', r2, emit2)
+  eq(#evs2, 1)
+  opencode.on_line('{"type":"step_start","sessionID":"s2","part":{"providerID":"anthropic","modelID":"claude-sonnet"}}', r2, emit2)
+  eq(#evs2, 2)
+  eq(evs2[2].id, "oc2"); eq(evs2[2].subagent_update, true); eq(evs2[2].subagent_id, "ses_v267"); eq(evs2[2].status, "done")
+  opencode.on_line('{"type":"step_start","sessionID":"s2","part":{"providerID":"anthropic","modelID":"claude-sonnet"}}', r2, emit2)
+  eq(#evs2, 2)
+
+  local c3_live = opencode.parse_subagent_call(
+    "subagent",
+    '{"agent":"explore","description":"Read README title","prompt":"Read README.md"}',
+    "The subagent is working in the background (sessionID: ses_v267).",
+    "oc2",
+    "running"
+  )
+  eq(c3_live.id, "ses_v267"); eq(c3_live.call_id, "oc2"); eq(c3_live.role, "Read README title")
+  eq(c3_live.type_name, "explore"); eq(c3_live.status, "running"); eq(c3_live.summary, nil)
+
+  local c3_saved = opencode.parse_subagent_call(
+    "subagent",
+    '{"agent":"explore","description":"Read README title","prompt":"Read README.md"}',
+    "The subagent is working in the background (sessionID: ses_v267).",
+    "oc2",
+    nil
+  )
+  eq(c3_saved.id, "ses_v267"); eq(c3_saved.status, "done"); eq(c3_saved.summary, nil)
+
+  local c4 = opencode.parse_subagent_call("Custom title", '{"agent":"explore","prompt":"Check"}', nil, "oc3", "running")
+  eq(c4.id, "oc3"); eq(c4.role, "explore"); eq(c4.status, "running")
+
+  local ro = opencode.read_subagent(c1)
+  eq(ro.id, "ses_abc123"); eq(ro.tokens_in, 0); eq(ro.tokens_out, 0); eq(#ro.actions, 0); eq(ro.summary, "Found 3 routes.")
+end)
+
 print(count .. " tests ok")

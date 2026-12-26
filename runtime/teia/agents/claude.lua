@@ -84,20 +84,7 @@ local function parse_usage(body)
     end
   end
   if #windows == 0 and #metrics == 0 then return nil, "unrecognized claude usage response" end
-  local function extract_content(c)
-  if type(c) == "string" then return c end
-  if type(c) ~= "table" then return nil end
-  local parts = {}
-  for _, blk in ipairs(c) do
-    if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
-      parts[#parts + 1] = blk.text
-    end
-  end
-  if #parts > 0 then return table.concat(parts, "\n") end
-  return c
-end
-
-return { label = "Claude", windows = windows, metrics = metrics }
+  return { label = "Claude", windows = windows, metrics = metrics }
 end
 
 local function usage(opts)
@@ -116,6 +103,15 @@ local function usage(opts)
   return parse_usage(body)
 end
 
+local SUBAGENT_MAX_BYTES = 2 * 1024 * 1024
+local SUBAGENT_MAX_ACTIONS = 40
+local EDIT_TOOLS = { Edit = true, Write = true, MultiEdit = true, NotebookEdit = true }
+local SUBAGENT_TOOLS = { Agent = true, Task = true }
+
+local function non_empty(v)
+  return type(v) == "string" and v ~= "" and v or nil
+end
+
 local function extract_content(c)
   if type(c) == "string" then return c end
   if type(c) ~= "table" then return nil end
@@ -129,6 +125,237 @@ local function extract_content(c)
   return c
 end
 
+local function tool_kind(name)
+  if SUBAGENT_TOOLS[name] then return "subagent" end
+  if EDIT_TOOLS[name] then return "edit" end
+  if name == "Bash" then return "cmd" end
+  return "read"
+end
+
+local function tool_detail(inp)
+  if type(inp) ~= "table" then return nil end
+  return non_empty(inp.file_path) or non_empty(inp.path) or non_empty(inp.command)
+    or non_empty(inp.pattern) or non_empty(inp.query) or non_empty(inp.description)
+    or non_empty(inp.subagent_type) or non_empty(inp.url)
+end
+
+local function extract_subagent_ids(result_raw)
+  local agent_id, output_file
+  local res = util.decode_json_object(result_raw)
+  if type(res) == "table" then
+    agent_id = non_empty(res.agentId) or non_empty(res.agent_id)
+    output_file = non_empty(res.output_file) or non_empty(res.outputFile)
+  end
+  if type(result_raw) == "string" and result_raw ~= "" then
+    agent_id = agent_id
+      or result_raw:match('"agentId"%s*:%s*"([^"]+)"')
+      or result_raw:match('"agent_id"%s*:%s*"([^"]+)"')
+      or result_raw:match("agentId:%s*([%w_-]+)")
+    output_file = output_file
+      or result_raw:match('"output_file"%s*:%s*"([^"]+)"')
+      or result_raw:match('"outputFile"%s*:%s*"([^"]+)"')
+      or result_raw:match("output_file:%s*([^\r\n%s]+)")
+      or result_raw:match("([^\r\n%s]+[/\\]projects[/\\][^\r\n%s]+[/\\]subagents[/\\]agent%-[%w_-]+%.jsonl)")
+  end
+  return agent_id, output_file, res
+end
+
+local function parse_subagent_call(name, args_raw, result_raw, call_id, status)
+  if not SUBAGENT_TOOLS[name] then return nil end
+  local args = util.decode_json_object(args_raw) or {}
+  local role = non_empty(args.description) or non_empty(args.subagent_type) or name
+  local model = non_empty(args.model)
+  local type_name = non_empty(args.subagent_type)
+  local agent_id, output_file, res = extract_subagent_ids(result_raw)
+  local cid = non_empty(call_id)
+  local id = agent_id or cid
+  if not id then return nil end
+  local is_async_launch = type(result_raw) == "string"
+    and result_raw:match("^Async agent launched successfully") ~= nil
+  local res_status
+  if status == "error" or status == "failed" or (type(result_raw) == "string" and result_raw:match("^error:") ~= nil) then
+    res_status = "error"
+  elseif status == "running" or result_raw == nil or is_async_launch then
+    res_status = "running"
+  else
+    res_status = "done"
+  end
+  local summary
+  if (res_status == "done" or res_status == "error") and not is_async_launch then
+    if type(res) == "table" then
+      summary = util.truncate_summary(non_empty(res.summary) or non_empty(res.result) or non_empty(res.content) or non_empty(res.message))
+    end
+    if not summary and type(result_raw) == "string" then
+      summary = util.truncate_summary(result_raw)
+    end
+  end
+  return {
+    id = id,
+    call_id = cid,
+    role = role,
+    model = model,
+    type_name = type_name,
+    status = res_status,
+    summary = summary,
+    log_path = output_file,
+  }
+end
+
+local function parse_subagent_transcript(text, meta)
+  local model = meta and meta.model or nil
+  local started_at, updated_at
+  local steps = 0
+  local tokens_in, tokens_out = 0, 0
+  local actions, pending_tools = {}, {}
+  local summary = meta and meta.summary or nil
+  local result_done, result_error, last_ev = false, false, nil
+  for raw in ((text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local line = raw:gsub("\r$", "")
+    if line ~= "" then
+      local ok, ev = pcall(core.json_decode, line)
+      if ok and type(ev) == "table" then
+        last_ev = ev
+        local ts = non_empty(ev.timestamp) or non_empty(ev.created_at)
+        if ts then
+          if not started_at then started_at = ts end
+          updated_at = ts
+        end
+        if ev.type == "assistant" and type(ev.message) == "table" then
+          local msg_model = non_empty(ev.message.model)
+          if msg_model then model = msg_model end
+          if type(ev.message.usage) == "table" then
+            local u = ev.message.usage
+            local tin = (tonumber(u.input_tokens) or 0) + (tonumber(u.cache_creation_input_tokens) or 0) + (tonumber(u.cache_read_input_tokens) or 0)
+            if tin > 0 or u.input_tokens ~= nil then tokens_in = tin end
+            tokens_out = tokens_out + (tonumber(u.output_tokens) or 0)
+          end
+          if ev.isApiErrorMessage == true then result_error = true end
+          if type(ev.message.content) == "table" then
+            for _, b in ipairs(ev.message.content) do
+              if type(b) == "table" then
+                if b.type == "tool_use" then
+                  steps = steps + 1
+                  local bname = non_empty(b.name) or "tool"
+                  local d = tool_detail(b.input)
+                  actions[#actions + 1] = {
+                    name = util.utf8(util.oneline(bname, 60)),
+                    detail = d and util.utf8(util.oneline(d, 120)) or "",
+                    step = steps,
+                  }
+                  if non_empty(b.id) then pending_tools[b.id] = true end
+                elseif b.type == "text" then
+                  local sum = util.truncate_summary(b.text)
+                  if sum then
+                    steps = steps + 1
+                    summary = sum
+                  end
+                end
+              end
+            end
+          end
+        elseif ev.type == "user" and type(ev.message) == "table" and type(ev.message.content) == "table" then
+          for _, b in ipairs(ev.message.content) do
+            if type(b) == "table" and b.type == "tool_result" and non_empty(b.tool_use_id) then
+              pending_tools[b.tool_use_id] = nil
+            end
+          end
+        elseif ev.type == "result" then
+          result_done = true
+          local sum = util.truncate_summary(ev.result)
+          if sum then summary = sum end
+          if ev.is_error == true or (type(ev.subtype) == "string" and ev.subtype ~= "success") then
+            result_error = true
+          end
+        end
+      end
+    end
+  end
+  local last_action
+  if #actions > 0 then
+    local la = actions[#actions]
+    last_action = la.detail ~= "" and (la.name .. " " .. la.detail) or la.name
+  end
+  local recent_actions = {}
+  local first_idx = math.max(1, #actions - SUBAGENT_MAX_ACTIONS + 1)
+  for i = first_idx, #actions do
+    recent_actions[#recent_actions + 1] = actions[i]
+  end
+  local status = "running"
+  if result_error or (meta and meta.status == "error") then
+    status = "error"
+  elseif result_done
+    or (last_ev and last_ev.type == "assistant" and type(last_ev.message) == "table" and last_ev.message.stop_reason == "end_turn")
+    or (meta and meta.status == "done" and next(pending_tools) == nil) then
+    status = "done"
+  end
+  return {
+    id = meta and meta.id or nil,
+    call_id = meta and meta.call_id or nil,
+    role = meta and meta.role or nil,
+    model = model,
+    status = status,
+    started_at = started_at,
+    updated_at = updated_at,
+    steps = steps,
+    tokens_in = tokens_in,
+    tokens_out = tokens_out,
+    last_action = last_action,
+    actions = core.json_array(recent_actions),
+    summary = summary,
+  }
+end
+
+local function read_subagent(entry, opts)
+  if type(entry) ~= "table" then return nil end
+  if type(entry.log_path) == "string" and entry.log_path ~= "" then
+    local allowed_root = (opts and opts.allowed_root) or claude_dir()
+    local target, pattern = entry.log_path, "%.jsonl$"
+    -- Claude launches async subagents with a /tasks/<id>.output symlink pointing into ~/.claude/.../subagents/.
+    if target:match("[/\\]tasks[/\\][%w_-]+%.output$") then
+      if target:find("\0", 1, true)
+        or (target:sub(1, 1) ~= "/" and not target:match("^[A-Za-z]:[/\\]"))
+        or ("/" .. target .. "/"):find("[/\\]%.%.[/\\]") then
+        return nil
+      end
+      target = core.realpath(target)
+      if not target then return nil end
+      pattern = "[/\\]subagents[/\\]agent%-[%w_-]+%.jsonl$"
+    end
+    local real_path, allowed, size = util.safe_subagent_path(target, allowed_root, pattern)
+    if not allowed then return nil end
+    if not real_path then
+      return {
+        id = entry.id,
+        call_id = entry.call_id,
+        role = entry.role,
+        model = entry.model,
+        status = entry.status or "running",
+        steps = 0,
+        tokens_in = 0,
+        tokens_out = 0,
+        actions = core.json_array(),
+        summary = entry.summary,
+      }
+    end
+    local content = util.read_tail(real_path, size, SUBAGENT_MAX_BYTES)
+    if not content then return nil end
+    return parse_subagent_transcript(content, entry)
+  end
+  return {
+    id = entry.id,
+    call_id = entry.call_id,
+    role = entry.role,
+    model = entry.model,
+    status = entry.status or "done",
+    steps = entry.steps or 0,
+    tokens_in = entry.tokens_in or 0,
+    tokens_out = entry.tokens_out or 0,
+    last_action = entry.last_action,
+    actions = core.json_array(entry.actions or {}),
+    summary = entry.summary,
+  }
+end
+
 return {
   bin = "claude",
   description = "Claude Code; good at complex code, review and investigation",
@@ -136,6 +363,9 @@ return {
   models = models,
   parse_usage = parse_usage,
   usage = usage,
+  parse_subagent_call = parse_subagent_call,
+  parse_subagent_transcript = parse_subagent_transcript,
+  read_subagent = read_subagent,
   command = function(o)
     local argv = { "claude", "-p", "--output-format", "stream-json", "--verbose" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
@@ -147,54 +377,135 @@ return {
     if o.model then add("--model", o.model) end
     if o.session then add("--resume", o.session) end
     if o.max_cost_usd then add("--max-budget-usd", tostring(o.max_cost_usd)) end
-    local function extract_content(c)
-  if type(c) == "string" then return c end
-  if type(c) ~= "table" then return nil end
-  local parts = {}
-  for _, blk in ipairs(c) do
-    if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
-      parts[#parts + 1] = blk.text
-    end
-  end
-  if #parts > 0 then return table.concat(parts, "\n") end
-  return c
-end
-
-return { argv = argv, stdin = o.prompt }
+    return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)
     if type(ev) ~= "table" then return end
-    if type(ev.session_id) == "string" then r.session_id = ev.session_id end
-    if ev.type == "system" and ev.subtype == "init" and type(ev.model) == "string" and ev.model ~= "" then
+    local parent_id = non_empty(ev.parent_tool_use_id)
+    if not parent_id and type(ev.session_id) == "string" then r.session_id = ev.session_id end
+    if ev.type == "system" and ev.subtype == "init" and not parent_id and type(ev.model) == "string" and ev.model ~= "" then
       r.model = ev.model
-    elseif ev.type == "assistant" and type(ev.message) == "table" then
-      if type(ev.message.model) == "string" and ev.message.model ~= "" then
-        r.model = ev.message.model
+    elseif ev.type == "system" and ev.subtype == "task_notification" and not parent_id then
+      if emit and ev.tool_use_id then
+        emit({
+          id = ev.tool_use_id,
+          subagent_update = true,
+          subagent_id = non_empty(ev.task_id),
+          log_path = non_empty(ev.output_file) or non_empty(ev.outputFile),
+          status = (ev.status == "completed" or ev.status == "done") and "done" or "error",
+          summary = non_empty(ev.summary),
+        })
       end
-      if emit and type(ev.message.content) == "table" then
-        for _, b in ipairs(ev.message.content) do
-          if type(b) == "table" then
-            if b.type == "tool_use" then
-              local name = type(b.name) == "string" and b.name or "tool"
-              local kind = (name == "Edit" or name == "Write" or name == "MultiEdit" or name == "NotebookEdit") and "edit"
-                or name == "Bash" and "cmd" or "read"
-              local inp = type(b.input) == "table" and b.input or {}
-              local detail = inp.file_path or inp.path or inp.command or inp.pattern
-              emit({ id = b.id, kind = kind, title = name, detail = detail, input = b.input, status = "running" })
-            elseif b.type == "text" and type(b.text) == "string" and b.text ~= "" then
-              emit({ kind = "text", title = "response", detail = b.text, input = b.text, status = "done" })
+    elseif ev.type == "assistant" and type(ev.message) == "table" then
+      local msg_model = non_empty(ev.message.model)
+      if not parent_id and msg_model then
+        r.model = msg_model
+      end
+      if emit then
+        local tokens_in, tokens_out
+        if parent_id and type(ev.message.usage) == "table" then
+          local u = ev.message.usage
+          local tin = (tonumber(u.input_tokens) or 0) + (tonumber(u.cache_creation_input_tokens) or 0) + (tonumber(u.cache_read_input_tokens) or 0)
+          if tin > 0 or u.input_tokens ~= nil then tokens_in = tin end
+          tokens_out = tonumber(u.output_tokens)
+        end
+        local usage_sent = false
+        if type(ev.message.content) == "table" then
+          for _, b in ipairs(ev.message.content) do
+            if type(b) == "table" then
+              if b.type == "tool_use" then
+                local name = type(b.name) == "string" and b.name or "tool"
+                local inp = type(b.input) == "table" and b.input or {}
+                if parent_id then
+                  emit({
+                    parent_id = parent_id,
+                    id = b.id,
+                    kind = tool_kind(name),
+                    title = name,
+                    detail = tool_detail(inp),
+                    input = b.input,
+                    model = msg_model,
+                    tokens_in = not usage_sent and tokens_in or nil,
+                    tokens_out = not usage_sent and tokens_out or nil,
+                    status = "running",
+                  })
+                  usage_sent = true
+                elseif SUBAGENT_TOOLS[name] then
+                  local desc = non_empty(inp.description)
+                  local stype = non_empty(inp.subagent_type)
+                  local role = desc or stype or "Subagent"
+                  local detail = (desc and stype and #stype <= 24) and (stype .. ": " .. desc) or (desc or stype)
+                  emit({
+                    id = b.id,
+                    kind = "subagent",
+                    title = name,
+                    detail = detail,
+                    role = role,
+                    model = non_empty(inp.model),
+                    input = b.input,
+                    status = "running",
+                  })
+                else
+                  emit({
+                    id = b.id,
+                    kind = tool_kind(name),
+                    title = name,
+                    detail = inp.file_path or inp.path or inp.command or inp.pattern,
+                    input = b.input,
+                    status = "running",
+                  })
+                end
+              elseif b.type == "text" and type(b.text) == "string" and b.text ~= "" then
+                if parent_id then
+                  emit({
+                    parent_id = parent_id,
+                    kind = "text",
+                    title = "response",
+                    detail = b.text,
+                    input = b.text,
+                    model = msg_model,
+                    tokens_in = not usage_sent and tokens_in or nil,
+                    tokens_out = not usage_sent and tokens_out or nil,
+                    status = "done",
+                  })
+                  usage_sent = true
+                else
+                  emit({ kind = "text", title = "response", detail = b.text, input = b.text, status = "done" })
+                end
+              end
             end
           end
         end
-      end
-    elseif emit and ev.type == "user" and type(ev.message) == "table" and type(ev.message.content) == "table" then
-      for _, b in ipairs(ev.message.content) do
-        if type(b) == "table" and b.type == "tool_result" and b.tool_use_id then
-          emit({ id = b.tool_use_id, output = extract_content(b.content), status = b.is_error and "error" or "done" })
+        if parent_id and not usage_sent and (msg_model or tokens_in or tokens_out) then
+          emit({ parent_id = parent_id, model = msg_model, tokens_in = tokens_in, tokens_out = tokens_out })
         end
       end
-    elseif ev.type == "result" then
+    elseif emit and not parent_id and ev.type == "user" and type(ev.message) == "table" and type(ev.message.content) == "table" then
+      local tur = type(ev.tool_use_result) == "table" and ev.tool_use_result or nil
+      local tur_async = tur ~= nil and (tur.isAsync == true or tur.status == "async_launched")
+      local tur_agent = tur and (non_empty(tur.agentId) or non_empty(tur.agent_id)) or nil
+      local tur_file = tur and (non_empty(tur.outputFile) or non_empty(tur.output_file)) or nil
+      local tur_model = tur and non_empty(tur.resolvedModel) or nil
+      for _, b in ipairs(ev.message.content) do
+        if type(b) == "table" and b.type == "tool_result" and b.tool_use_id then
+          local out = extract_content(b.content)
+          local agent_id, output_file = extract_subagent_ids(out)
+          agent_id = tur_agent or agent_id
+          output_file = tur_file or output_file
+          local is_async = not b.is_error and (tur_async or (type(out) == "string" and out:match("^Async agent launched successfully") ~= nil))
+          emit({
+            id = b.tool_use_id,
+            output = out,
+            subagent_id = agent_id,
+            log_path = output_file,
+            model = tur_model,
+            subagent_async = is_async or nil,
+            status = b.is_error and "error" or (is_async and "running" or "done"),
+          })
+        end
+      end
+    elseif ev.type == "result" and not parent_id then
       if type(ev.result) == "string" then r.text = ev.result end
       r.cost_usd = tonumber(ev.total_cost_usd)
       if type(ev.usage) == "table" then

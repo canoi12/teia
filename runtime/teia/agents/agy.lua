@@ -90,28 +90,6 @@ local SUBAGENT_MAX_ACTIONS = 40
 local ACTION_DETAIL_KEYS = { "toolSummary", "Path", "CommandLine", "Recipient", "TargetFile", "Query", "Pattern",
   "path", "command", "query", "pattern" }
 
-local function decode_json_object(raw)
-  if type(raw) == "table" then return raw end
-  if type(raw) ~= "string" or raw == "" then return nil end
-  local direct = core.json_decode(raw)
-  if type(direct) == "table" then return direct end
-  local pos = 1
-  while true do
-    local s = raw:find("{", pos, true)
-    if not s then break end
-    local e = #raw
-    while e > s do
-      local close = raw:sub(1, e):find("}[^}]*$")
-      if not close or close < s then break end
-      local ok, decoded = pcall(core.json_decode, raw:sub(s, close))
-      if ok and type(decoded) == "table" then return decoded end
-      e = close - 1
-    end
-    pos = s + 1
-  end
-  return nil
-end
-
 local function uri_to_path(uri)
   if type(uri) ~= "string" or uri == "" then return nil end
   local path = uri:match("^file://localhost(/.*)$") or uri:match("^file://(/.*)$")
@@ -150,14 +128,14 @@ end
 
 local function parse_subagent_call(name, args_raw, result_raw)
   if not is_invoke_subagent(name) then return nil end
-  local res = decode_json_object(result_raw)
+  local res = util.decode_json_object(result_raw)
   if type(res) ~= "table" then return nil end
   local id = non_empty(res.conversationId)
   local log_uri = non_empty(res.logAbsoluteUri)
   if not id or not log_uri then return nil end
   local log_path = uri_to_path(log_uri)
   if not log_path then return nil end
-  local args = decode_json_object(args_raw) or {}
+  local args = util.decode_json_object(args_raw) or {}
   return {
     id = id,
     role = non_empty(unquote_arg(args.Role)),
@@ -212,13 +190,8 @@ local function parse_subagent_transcript(text, meta)
           if ev.input_tokens ~= nil or ev.cache_read_tokens ~= nil then
             tokens_in = (tonumber(ev.input_tokens) or 0) + (tonumber(ev.cache_read_tokens) or 0)
           end
-          if type(ev.content) == "string" then
-            local trimmed = ev.content:match("^%s*(.-)%s*$")
-            if trimmed and trimmed ~= "" then
-              local cut_s, was_cut = util.cut(util.utf8(trimmed), 500)
-              summary = was_cut and (cut_s .. "...") or cut_s
-            end
-          end
+          local sum = util.truncate_summary(ev.content)
+          if sum then summary = sum end
           if type(ev.tool_calls) == "table" then
             local step_num = step_idx or (parsed_lines - 1)
             for _, tc in ipairs(ev.tool_calls) do
@@ -278,83 +251,12 @@ local function parse_subagent_transcript(text, meta)
   }
 end
 
-local function split_parent_base(path)
-  local dir, base = path:match("^(.*)[/\\]([^/\\]+)$")
-  if not dir then return nil, path end
-  if dir == "" then dir = "/" end
-  return dir, base
-end
-
-local function has_link_under(path, root_real)
-  local cur = path
-  while cur do
-    local cur_real = core.realpath(cur)
-    if cur_real and util.same_path(cur_real, root_real) then return false end
-    local dir, base = split_parent_base(cur)
-    if not dir or dir == cur then break end
-    if util.is_link(dir, base) then return true end
-    cur = dir
-  end
-  return false
-end
-
-local function safe_subagent_path(log_path, allowed_root)
-  if type(log_path) ~= "string" or log_path == "" or type(allowed_root) ~= "string" or allowed_root == "" then
-    return nil, false
-  end
-  if log_path:find("\0", 1, true) then return nil, false end
-  if not log_path:match("[/\\]transcript%.jsonl$") then return nil, false end
-  if ("/" .. log_path .. "/"):find("[/\\]%.%.[/\\]") then return nil, false end
-  local root_real = core.realpath(allowed_root)
-  if not root_real then return nil, false end
-  local st = core.stat(log_path)
-  if st then
-    if st.type ~= "file" then return nil, false end
-    local dir, base = split_parent_base(log_path)
-    if not dir or util.is_link(dir, base) then return nil, false end
-    local real_path = core.realpath(log_path)
-    if not real_path or not util.inside(real_path, root_real) then return nil, false end
-    if has_link_under(dir, root_real) then return nil, false end
-    return real_path, true, st.size
-  end
-  -- File does not exist yet: verify the deepest existing ancestor is inside allowed_root and unlinked.
-  local anc = split_parent_base(log_path)
-  while anc do
-    local ast = core.stat(anc)
-    if ast then
-      if ast.type ~= "dir" then return nil, false end
-      local real_anc = core.realpath(anc)
-      if not real_anc or not util.inside(real_anc, root_real) then return nil, false end
-      if has_link_under(anc, root_real) then return nil, false end
-      return nil, true
-    end
-    local parent = split_parent_base(anc)
-    if not parent or parent == anc then break end
-    anc = parent
-  end
-  return nil, false
-end
-
-local function read_transcript_tail(path, size)
-  if size <= SUBAGENT_MAX_BYTES then
-    return util.read_file(path, SUBAGENT_MAX_BYTES)
-  end
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  f:seek("set", size - SUBAGENT_MAX_BYTES)
-  local s = f:read("*a")
-  f:close()
-  if not s then return nil end
-  local nl = s:find("\n", 1, true)
-  return nl and s:sub(nl + 1) or s
-end
-
 local function read_subagent(entry, opts)
   if type(entry) ~= "table" or type(entry.log_path) ~= "string" then return nil end
   local home = util.home()
   local allowed_root = (opts and opts.allowed_root) or (home and (home .. "/.gemini/antigravity-cli/brain"))
   if not allowed_root then return nil end
-  local real_path, allowed, size = safe_subagent_path(entry.log_path, allowed_root)
+  local real_path, allowed, size = util.safe_subagent_path(entry.log_path, allowed_root, "[/\\]transcript%.jsonl$")
   if not allowed then return nil end
   if not real_path then
     return {
@@ -366,7 +268,7 @@ local function read_subagent(entry, opts)
       actions = core.json_array(),
     }
   end
-  local content = read_transcript_tail(real_path, size)
+  local content = util.read_tail(real_path, size, SUBAGENT_MAX_BYTES)
   if not content then return nil end
   return parse_subagent_transcript(content, entry)
 end
@@ -379,10 +281,10 @@ local function discover_subagents(session_id, opts)
   local allowed_root = (opts and opts.allowed_root) or (home and (home .. "/.gemini/antigravity-cli/brain"))
   if not allowed_root or allowed_root == "" then return nil end
   local parent_log = allowed_root .. "/" .. session_id .. "/.system_generated/logs/transcript.jsonl"
-  local real_path, allowed, size = safe_subagent_path(parent_log, allowed_root)
+  local real_path, allowed, size = util.safe_subagent_path(parent_log, allowed_root, "[/\\]transcript%.jsonl$")
   if not allowed then return nil end
   if not real_path then return {} end
-  local content = read_transcript_tail(real_path, size)
+  local content = util.read_tail(real_path, size, SUBAGENT_MAX_BYTES)
   if not content then return nil end
   local pending, entries, seen = {}, {}, {}
   for raw in (content .. "\n"):gmatch("([^\n]*)\n") do
@@ -393,7 +295,7 @@ local function discover_subagents(session_id, opts)
         if ev.type == "PLANNER_RESPONSE" and type(ev.tool_calls) == "table" then
           for _, tc in ipairs(ev.tool_calls) do
             if type(tc) == "table" and is_invoke_subagent(tc.name) then
-              local args = decode_json_object(tc.args) or {}
+              local args = util.decode_json_object(tc.args) or {}
               pending[#pending + 1] = {
                 role = non_empty(unquote_arg(args.Role)),
                 model = non_empty(unquote_arg(args.Model)),
@@ -404,7 +306,7 @@ local function discover_subagents(session_id, opts)
         elseif ev.type == "GENERIC" and type(ev.content) == "string"
           and ev.content:find("conversationId", 1, true)
           and ev.content:find("logAbsoluteUri", 1, true) then
-          local res = decode_json_object(ev.content)
+          local res = util.decode_json_object(ev.content)
           if type(res) == "table" then
             local id = non_empty(res.conversationId)
             local log_path = uri_to_path(res.logAbsoluteUri)

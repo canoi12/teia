@@ -96,6 +96,8 @@ function M.new(deps)
       log = {},
       live_tools = {},
       live_tools_by_id = {},
+      live_subagents = {},
+      live_subagents_by_id = {},
       at = 0,
       approval_mode = approval_mode,
     }
@@ -106,9 +108,76 @@ function M.new(deps)
       local result, errtail = {}, ""
       local parse_error
       local seen_sid, seen_model = sid, chosen_model
+      local seen_child_tools = {}
+
+      local function subagent_status(st)
+        if st == "error" or st == "failed" then return "error" end
+        if st == "done" or st == "completed" then return "done" end
+        return "running"
+      end
+
+      local function ensure_live_subagent(sid_key)
+        local sa = t.live_subagents_by_id[sid_key]
+        if not sa then
+          sa = {
+            id = sid_key,
+            role = "Subagent",
+            status = "running",
+            steps = 0,
+            tokens_in = 0,
+            tokens_out = 0,
+            actions = core.json_array(),
+          }
+          t.live_subagents[#t.live_subagents + 1] = sa
+          t.live_subagents_by_id[sid_key] = sa
+        end
+        return sa
+      end
+
+      local function append_subagent_action(sa, act_name, act_detail)
+        sa.steps = (sa.steps or 0) + 1
+        local name_s = util.utf8(util.oneline(tostring(act_name), 60))
+        local detail_s = type(act_detail) == "string" and util.utf8(util.oneline(act_detail, 120)) or ""
+        sa.actions[#sa.actions + 1] = { name = name_s, detail = detail_s, step = sa.steps }
+        if #sa.actions > 40 then table.remove(sa.actions, 1) end
+        sa.last_action = detail_s ~= "" and (name_s .. " " .. detail_s) or name_s
+      end
+
+      local function clean_subagent_summary(output)
+        if type(output) ~= "string" or output == "" then return nil end
+        local inner = output:match("<task_result>(.-)</task_result>")
+        if not inner then
+          inner = output:gsub("</?task_result>", "")
+          inner = inner:gsub("task_id:%s*ses_[%w_-]+[^\r\n]*", "")
+        end
+        return util.truncate_summary(inner)
+      end
 
       local function emit(ev)
         if type(ev) ~= "table" then return end
+        if ev.parent_id ~= nil and ev.parent_id ~= "" then
+          local pid = tostring(ev.parent_id)
+          local sa = ensure_live_subagent(pid)
+          if type(ev.model) == "string" and ev.model ~= "" then sa.model = ev.model end
+          if tonumber(ev.tokens_in) then sa.tokens_in = tonumber(ev.tokens_in) end
+          if tonumber(ev.tokens_out) then sa.tokens_out = (sa.tokens_out or 0) + tonumber(ev.tokens_out) end
+          if ev.kind == "text" then
+            local chunk = type(ev.input) == "string" and ev.input
+              or (type(ev.detail) == "string" and ev.detail or nil)
+            local sum = util.truncate_summary(chunk)
+            if sum then
+              sa.summary = sum
+              sa.steps = (sa.steps or 0) + 1
+            end
+          elseif ev.title then
+            local child_key = ev.id ~= nil and (pid .. "\0" .. tostring(ev.id)) or nil
+            if not child_key or not seen_child_tools[child_key] then
+              if child_key then seen_child_tools[child_key] = true end
+              append_subagent_action(sa, ev.title, ev.detail)
+            end
+          end
+          return
+        end
         if ev.kind == "text" then
           local chunk = type(ev.input) == "string" and ev.input
             or (type(ev.detail) == "string" and ev.detail or nil)
@@ -124,6 +193,34 @@ function M.new(deps)
         end
         local now = core.now()
         local ev_id = ev.id ~= nil and tostring(ev.id) or nil
+        if ev.subagent_update == true then
+          local sa = ev_id and t.live_subagents_by_id[ev_id]
+          if not sa and ev_id then
+            for _, cand in ipairs(t.live_subagents) do
+              if cand.subagent_id == ev_id then
+                sa = cand
+                break
+              end
+            end
+          end
+          if sa then
+            if ev.status ~= nil then sa.status = subagent_status(ev.status) end
+            if type(ev.summary) == "string" and ev.summary ~= "" then
+              local sum = util.truncate_summary(ev.summary)
+              if sum then sa.summary = sum end
+            end
+            if type(ev.subagent_id) == "string" and ev.subagent_id ~= "" then sa.subagent_id = ev.subagent_id end
+            if type(ev.log_path) == "string" and ev.log_path ~= "" then sa.log_path = ev.log_path end
+            if type(ev.model) == "string" and ev.model ~= "" then sa.model = ev.model end
+          end
+          local tl_id = (sa and sa.id) or ev_id
+          local tl = tl_id and t.live_tools_by_id[tl_id]
+          if tl and ev.status ~= nil then
+            tl.status = ev.status
+            tl.at = now
+          end
+          return
+        end
         local tl = ev_id and t.live_tools_by_id[ev_id]
         if not tl then
           tl = {
@@ -149,6 +246,50 @@ function M.new(deps)
         local res_str = cli_result(ev.output, ev.status)
         if res_str ~= nil and (res_str ~= "" or tl.result == nil) then
           tl.result = res_str
+        end
+        if ev.kind == "subagent" then
+          local sa_id = ev_id or ("sa_" .. (#t.live_subagents + 1))
+          local sa = ensure_live_subagent(sa_id)
+          local role = ev.role or ev.detail or ev.title
+          if type(role) == "string" and role ~= "" and (sa.role == "Subagent" or type(ev.role) == "string") then
+            sa.role = util.utf8(util.oneline(role, 120))
+          end
+          if type(ev.model) == "string" and ev.model ~= "" and not sa.model then
+            sa.model = ev.model
+          end
+          if ev.status ~= nil then sa.status = subagent_status(ev.status) end
+          if type(ev.subagent_id) == "string" and ev.subagent_id ~= "" then sa.subagent_id = ev.subagent_id end
+          if type(ev.log_path) == "string" and ev.log_path ~= "" then sa.log_path = ev.log_path end
+          if type(ev.actions) == "table" and #ev.actions > 0 then
+            sa.actions = core.json_array()
+            sa.steps = 0
+            local first_idx = math.max(1, #ev.actions - 40 + 1)
+            for i = first_idx, #ev.actions do
+              local a = ev.actions[i]
+              if type(a) == "table" and a.name then
+                append_subagent_action(sa, a.name, a.detail)
+              end
+            end
+            sa.steps = #ev.actions
+          end
+          if not sa.summary and ev.subagent_async ~= true then
+            local sum = clean_subagent_summary(ev.output)
+            if sum then sa.summary = sum end
+          end
+        elseif ev_id and t.live_subagents_by_id[ev_id] then
+          local sa = t.live_subagents_by_id[ev_id]
+          if ev.subagent_async == true then
+            sa.status = "running"
+          else
+            sa.status = subagent_status(ev.status)
+            if not sa.summary then
+              local sum = clean_subagent_summary(ev.output)
+              if sum then sa.summary = sum end
+            end
+          end
+          if type(ev.model) == "string" and ev.model ~= "" then sa.model = ev.model end
+          if type(ev.subagent_id) == "string" and ev.subagent_id ~= "" then sa.subagent_id = ev.subagent_id end
+          if type(ev.log_path) == "string" and ev.log_path ~= "" then sa.log_path = ev.log_path end
         end
       end
 
@@ -260,7 +401,7 @@ function M.new(deps)
           store.set_chat_usage(id, tin, tout, nil)
         end
       end
-      t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil
+      t.busy, t.approval, t.live_tools, t.live_tools_by_id, t.live_subagents, t.live_subagents_by_id, t.text, t.thought = false, nil, nil, nil, nil, nil, nil, nil
       if on_turn_done then on_turn_done(id, t) end
     end)
 

@@ -546,7 +546,7 @@ local function items(id)
       end
       for _, c in ipairs(m.tool_calls or {}) do
         local f = c["function"]
-        local call = { role = "tool", name = f.name, args = util.cut(f.arguments, MAX_ARGS) }
+        local call = { role = "tool", id = c.id, name = f.name, args = util.cut(f.arguments, MAX_ARGS) }
         calls[c.id] = call
         out[#out + 1] = call
       end
@@ -594,35 +594,50 @@ function M.view(id, rev)
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
   if rev ~= now then out.items, out.title = items(id), title(id) end
+  local subagents, subagents_by_id = {}, {}
   local prof = c.engine and worker.profile(c.engine)
   if prof and type(prof.read_subagent) == "function"
     and (type(prof.parse_subagent_call) == "function" or type(prof.discover_subagents) == "function") then
     local entries, seen = {}, {}
     local function merge_entry(entry)
       if type(entry) ~= "table" or not entry.id then return end
-      local idx = seen[entry.id]
+      local idx = seen[entry.id] or (entry.call_id and seen[entry.call_id])
       if idx then
         local existing = entries[idx]
+        if entry.id and existing.id ~= entry.id and existing.call_id == entry.id then
+          existing.id = entry.id
+          seen[entry.id] = idx
+        end
+        if not existing.call_id and entry.call_id then
+          existing.call_id = entry.call_id
+          seen[entry.call_id] = idx
+        end
         if not existing.role and entry.role then existing.role = entry.role end
         if not existing.model and entry.model then existing.model = entry.model end
         if not existing.type_name and entry.type_name then existing.type_name = entry.type_name end
         if not existing.log_path and entry.log_path then existing.log_path = entry.log_path end
+        if entry.status then existing.status = entry.status end
+        if entry.summary then existing.summary = entry.summary end
       else
         entries[#entries + 1] = entry
         seen[entry.id] = #entries
+        if entry.call_id then seen[entry.call_id] = #entries end
       end
     end
     if type(prof.parse_subagent_call) == "function" then
       local saved = out.items or items(id)
-      local function add_subagent(name, args, result)
-        merge_entry(prof.parse_subagent_call(name, args, result))
+      local function add_subagent(name, args, result, call_id, status)
+        merge_entry(prof.parse_subagent_call(name, args, result, call_id, status))
       end
       for _, it in ipairs(saved) do
-        if it.role == "tool" then add_subagent(it.name, it.args, it.result) end
+        if it.role == "tool" then
+          local st = it.status or (it.result == nil and not (t and t.busy) and "error" or nil)
+          add_subagent(it.name, it.args, it.result, it.id, st)
+        end
       end
       if t and t.busy and type(t.live_tools) == "table" then
         for _, tl in ipairs(t.live_tools) do
-          add_subagent(tl.name, tl.args, tl.result)
+          add_subagent(tl.name, tl.args, tl.result, tl.id, tl.status)
         end
       end
     end
@@ -634,15 +649,50 @@ function M.view(id, rev)
         end
       end
     end
-    if #entries > 0 then
-      local subagents = {}
-      for _, entry in ipairs(entries) do
-        local ok, info = pcall(prof.read_subagent, entry)
-        if ok and type(info) == "table" then subagents[#subagents + 1] = info end
+    for _, entry in ipairs(entries) do
+      local ok, info = pcall(prof.read_subagent, entry)
+      if ok and type(info) == "table" then
+        subagents[#subagents + 1] = info
+        if info.id then subagents_by_id[info.id] = info end
+        if info.call_id then subagents_by_id[info.call_id] = info end
       end
-      if #subagents > 0 then out.subagents = core.json_array(subagents) end
     end
   end
+  if t and t.busy and type(t.live_subagents) == "table" then
+    for _, lsa in ipairs(t.live_subagents) do
+      if type(lsa) == "table" and lsa.id then
+        local existing = subagents_by_id[lsa.id] or (lsa.subagent_id and subagents_by_id[lsa.subagent_id])
+        if existing then
+          if type(lsa.model) == "string" and lsa.model ~= "" then existing.model = lsa.model end
+          if (lsa.steps or 0) > 0 then existing.steps = lsa.steps end
+          if type(lsa.actions) == "table" and #lsa.actions > 0 then
+            existing.actions = core.json_array(lsa.actions)
+          end
+          if (lsa.tokens_in or 0) > 0 then existing.tokens_in = lsa.tokens_in end
+          if (lsa.tokens_out or 0) > 0 then existing.tokens_out = lsa.tokens_out end
+          if type(lsa.last_action) == "string" and lsa.last_action ~= "" then existing.last_action = lsa.last_action end
+          if type(lsa.summary) == "string" and lsa.summary ~= "" and not existing.summary then existing.summary = lsa.summary end
+          if lsa.status and lsa.status ~= "running" then existing.status = lsa.status end
+        else
+          local copy = {
+            id = lsa.id,
+            role = lsa.role,
+            model = lsa.model,
+            status = lsa.status or "running",
+            steps = lsa.steps or 0,
+            tokens_in = lsa.tokens_in or 0,
+            tokens_out = lsa.tokens_out or 0,
+            last_action = lsa.last_action,
+            actions = core.json_array(lsa.actions or {}),
+            summary = lsa.summary,
+          }
+          subagents[#subagents + 1] = copy
+          subagents_by_id[copy.id] = copy
+        end
+      end
+    end
+  end
+  if #subagents > 0 then out.subagents = core.json_array(subagents) end
   if t then
     if t.acp or t.cli then
       out.live = t.busy and util.utf8(table.concat(t.text)) or nil

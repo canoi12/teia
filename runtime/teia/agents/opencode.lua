@@ -62,6 +62,114 @@ local function usage(opts)
   return parse_usage(r.stdout)
 end
 
+local function non_empty(v)
+  return type(v) == "string" and v ~= "" and v or nil
+end
+
+local function extract_metadata_actions(meta)
+  if type(meta) ~= "table" or type(meta.summary) ~= "table" then return nil end
+  local actions = {}
+  for _, s in ipairs(meta.summary) do
+    if type(s) == "table" then
+      local sname = non_empty(s.tool) or non_empty(s.name)
+      if sname then
+        local sst = type(s.state) == "table" and s.state or {}
+        local sinp = type(sst.input) == "table" and sst.input or {}
+        local sdetail = non_empty(sst.title) or non_empty(s.title)
+          or non_empty(sinp.filePath) or non_empty(sinp.path)
+          or non_empty(sinp.command) or non_empty(sinp.pattern) or ""
+        actions[#actions + 1] = {
+          name = util.utf8(util.oneline(sname, 60)),
+          detail = util.utf8(util.oneline(sdetail, 120)),
+          step = #actions + 1,
+        }
+      end
+    end
+  end
+  if #actions == 0 then return nil end
+  return actions
+end
+
+local function is_subagent_tool(name)
+  if type(name) ~= "string" then return false end
+  local low = name:lower()
+  return low == "task" or low == "subagent"
+end
+
+local function parse_subagent_call(name, args_raw, result_raw, call_id, status)
+  local args = util.decode_json_object(args_raw)
+  local is_task = is_subagent_tool(name)
+  local type_name = type(args) == "table" and (non_empty(args.subagent_type) or non_empty(args.agent)) or nil
+  local has_subagent_args = type(args) == "table" and type_name ~= nil and non_empty(args.prompt) ~= nil
+  if not is_task and not has_subagent_args then return nil end
+  args = type(args) == "table" and args or {}
+  local role = non_empty(args.description) or type_name or non_empty(name) or "task"
+  local model = non_empty(args.model)
+  local ses_id
+  local res = util.decode_json_object(result_raw)
+  if type(res) == "table" then
+    local nested = type(res.metadata) == "table" and res.metadata or nil
+    ses_id = non_empty(res.sessionId) or non_empty(res.sessionID) or non_empty(res.task_id)
+      or (nested and (non_empty(nested.sessionId) or non_empty(nested.sessionID)))
+  end
+  if not ses_id and type(result_raw) == "string" then
+    ses_id = result_raw:match("task_id:%s*(ses_[%w_-]+)")
+      or result_raw:match("sessionID:%s*(ses_[%w_-]+)")
+      or result_raw:match("sessionId:%s*(ses_[%w_-]+)")
+      or result_raw:match('"sessionId"%s*:%s*"([^"]+)"')
+      or result_raw:match('"sessionID"%s*:%s*"([^"]+)"')
+      or result_raw:match('"task_id"%s*:%s*"([^"]+)"')
+  end
+  local cid = non_empty(call_id)
+  local id = ses_id or cid
+  if not id then return nil end
+  local is_bg_launch = type(result_raw) == "string"
+    and result_raw:match("^The subagent is working in the background") ~= nil
+  local res_status
+  if status == "running" or result_raw == nil then
+    res_status = "running"
+  elseif status == "error" or status == "failed" or (type(result_raw) == "string" and result_raw:match("^error:") ~= nil) then
+    res_status = "error"
+  else
+    res_status = "done"
+  end
+  local summary
+  if (res_status == "done" or res_status == "error") and not is_bg_launch and type(result_raw) == "string" and result_raw ~= "" then
+    local inner = result_raw:match("<task_result>(.-)</task_result>")
+    if not inner then
+      inner = result_raw:gsub("</?task_result>", "")
+      inner = inner:gsub("task_id:%s*ses_[%w_-]+[^\r\n]*", "")
+    end
+    summary = util.truncate_summary(inner)
+  end
+  return {
+    id = id,
+    call_id = cid,
+    role = role,
+    model = model,
+    type_name = type_name,
+    status = res_status,
+    summary = summary,
+  }
+end
+
+local function read_subagent(entry)
+  if type(entry) ~= "table" then return nil end
+  return {
+    id = entry.id,
+    call_id = entry.call_id,
+    role = entry.role,
+    model = entry.model,
+    status = entry.status or "done",
+    steps = entry.steps or 0,
+    tokens_in = 0,
+    tokens_out = 0,
+    last_action = entry.last_action,
+    actions = core.json_array(entry.actions or {}),
+    summary = entry.summary,
+  }
+end
+
 return {
   bin = "opencode",
   acp = { "opencode", "acp" },
@@ -70,6 +178,8 @@ return {
   models = models,
   parse_usage = parse_usage,
   usage = usage,
+  parse_subagent_call = parse_subagent_call,
+  read_subagent = read_subagent,
   command = function(o)
     if o.max_cost_usd then error("opencode has no cost limit (max_cost_usd)", 0) end
     local argv = { "opencode", "run", "--format", "json" }
@@ -96,18 +206,75 @@ return {
     if model then r.model = model end
     if ev.type == "step_start" then
       r.text = nil -- only the last step's text is the final answer
+      if r._waiting_bg and #r._waiting_bg > 0 then
+        if emit then
+          for _, jid in ipairs(r._waiting_bg) do
+            local cid = (r._bg_subagents and r._bg_subagents[jid]) or jid
+            emit({ id = cid, subagent_update = true, subagent_id = jid, status = "done" })
+          end
+        end
+        r._waiting_bg = nil
+      end
+    elseif ev.type == "background_wait" then
+      if type(ev.jobs) == "table" then
+        r._waiting_bg = r._waiting_bg or {}
+        for _, job in ipairs(ev.jobs) do
+          if type(job) == "table" and (job.kind == nil or job.kind == "subagent") then
+            local jid = non_empty(job.id)
+            if jid then r._waiting_bg[#r._waiting_bg + 1] = jid end
+          end
+        end
+      end
     elseif ev.type == "tool_use" and type(ev.part) == "table" then
       if emit then
         local tool = type(part.tool) == "string" and part.tool or "tool"
         local st = type(part.state) == "table" and part.state or {}
         local inp = type(st.input) == "table" and st.input or {}
         local low = tool:lower()
+        local is_sub = (low == "task" or low == "subagent")
         local kind = (low == "edit" or low == "write" or low == "patch") and "edit"
-          or (low == "bash" or low == "shell") and "cmd" or "read"
+          or (low == "bash" or low == "shell") and "cmd"
+          or is_sub and "subagent" or "read"
         local detail = inp.filePath or inp.path or inp.command or inp.pattern
-        local status = st.status == "error" and "error" or st.status == "completed" and "done" or "running"
+          or (is_sub and (non_empty(inp.description) or non_empty(inp.subagent_type) or non_empty(inp.agent))) or nil
         local out = (st.output ~= nil and st.output ~= core.null) and st.output or st.error
-        emit({ id = part.callID or part.id, kind = kind, title = tool, detail = detail, input = st.input, output = out, status = status })
+        local meta = type(st.metadata) == "table" and st.metadata or nil
+        local nested_meta = meta and type(meta.metadata) == "table" and meta.metadata or nil
+        local is_bg = is_sub and ((type(out) == "string" and out:match("^The subagent is working in the background") ~= nil)
+          or (nested_meta ~= nil and nested_meta.status == "running"))
+        local status = st.status == "error" and "error"
+          or (is_bg and "running")
+          or (st.status == "completed" and "done")
+          or "running"
+        local call_id = part.callID or part.id
+        local ev_out = {
+          id = call_id,
+          kind = kind,
+          title = tool,
+          detail = detail,
+          input = st.input,
+          output = out,
+          status = status,
+        }
+        if is_sub then
+          ev_out.role = non_empty(inp.description) or non_empty(inp.subagent_type) or non_empty(inp.agent) or tool
+          ev_out.model = non_empty(inp.model)
+          if is_bg then ev_out.subagent_async = true end
+          local sub_id = (meta and (non_empty(meta.sessionId) or non_empty(meta.sessionID)))
+            or (nested_meta and (non_empty(nested_meta.sessionId) or non_empty(nested_meta.sessionID)))
+          if not sub_id and type(out) == "string" then
+            sub_id = out:match("sessionID:%s*(ses_[%w_-]+)")
+              or out:match("sessionId:%s*(ses_[%w_-]+)")
+              or out:match("task_id:%s*(ses_[%w_-]+)")
+          end
+          ev_out.subagent_id = sub_id
+          ev_out.actions = (meta and extract_metadata_actions(meta)) or (nested_meta and extract_metadata_actions(nested_meta)) or nil
+          if is_bg and call_id then
+            r._bg_subagents = r._bg_subagents or {}
+            if sub_id then r._bg_subagents[sub_id] = call_id end
+          end
+        end
+        emit(ev_out)
       end
     elseif ev.type == "text" and type(part.text) == "string" then
       r.text = r.text and (r.text .. "\n" .. part.text) or part.text

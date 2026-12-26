@@ -172,6 +172,27 @@ while True:
                     "rawOutput": "",
                 },
             }})
+        elif "OPENCODE_SUBAGENT" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-oc-sub",
+                    "title": "Inspect auth flow",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": {"subagent_type": "explore", "description": "Inspect auth flow", "prompt": "Check auth", "model": "anthropic/claude-haiku"},
+                },
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-oc-sub",
+                    "status": "completed",
+                    "rawOutput": "task_id: ses_oc123\\n\\n<task_result>\\nAuth flow is clean.\\n</task_result>",
+                },
+            }})
         elif "SUBAGENT" in text:
             home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
             tfile = os.path.join(home, ".gemini", "antigravity-cli", "brain", "sub-123", ".system_generated", "logs", "transcript.jsonl")
@@ -248,6 +269,26 @@ if "SLEEP" in p:
     open(pidfile, "w").write(str(os.getpid()))
     time.sleep(30)
     sys.exit(0)
+if "V2_SUBAGENT" in p:
+    emit({"type": "step_start", "sessionID": "s1", "part": {"providerID": "anthropic", "modelID": "claude-sonnet"}})
+    emit({"type": "tool_use", "sessionID": "s1", "part": {
+        "callID": "oc-v2-1",
+        "tool": "subagent",
+        "state": {
+            "status": "completed",
+            "input": {"agent": "explore", "description": "Read README title", "prompt": "Read README.md"},
+            "output": "The subagent is working in the background (sessionID: ses_v267). You will be notified when it completes.",
+            "metadata": {"metadata": {"sessionID": "ses_v267", "status": "running"}},
+        },
+    }})
+    emit({"type": "background_wait", "jobs": [{"id": "ses_v267", "kind": "subagent", "title": "Read README title"}]})
+    if pidfile:
+        while not os.path.exists(pidfile + ".opencode_go"):
+            time.sleep(0.05)
+    emit({"type": "step_start", "sessionID": "s1", "part": {"providerID": "anthropic", "modelID": "claude-sonnet"}})
+    emit({"type": "text", "sessionID": "s1", "part": {"text": "Title is teia."}})
+    emit({"type": "step_finish", "sessionID": "s1", "part": {"cost": 0.01, "tokens": {"input": 100, "output": 20}}})
+    sys.exit(0)
 if "LIVE" in p:
     emit({"type": "step_start", "sessionID": "s1", "part": {"providerID": "anthropic", "modelID": "claude-live"}})
     emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "t1", "tool": "edit", "state": {"status": "running", "input": {"filePath": "edited.txt"}}}})
@@ -281,6 +322,104 @@ def emit(obj):
     sys.stdout.flush()
 
 emit({"type": "system", "subtype": "init", "session_id": sid, "model": model})
+if "ASYNC_SUBAGENT" in prompt:
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+    sub_dir = os.path.join(home, ".claude", "projects", "p1", sid, "subagents")
+    os.makedirs(sub_dir, exist_ok=True)
+    jsonl_path = os.path.join(sub_dir, "agent-aa11.jsonl")
+    with open(jsonl_path, "w", newline="\\n") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": "2026-12-26T06:00:01Z", "message": {
+            "model": "claude-haiku-5-5",
+            "usage": {"input_tokens": 120, "output_tokens": 15},
+            "content": [{"type": "tool_use", "id": "tu-a-1", "name": "Read", "input": {"file_path": "src/main.c"}}],
+        }}) + "\\n")
+        f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-a-1", "content": "ok"}]}}) + "\\n")
+    tasks_dir = os.path.join(os.environ.get("TMPDIR") or "/tmp", "claude-test", "tasks")
+    os.makedirs(tasks_dir, exist_ok=True)
+    out_link = os.path.join(tasks_dir, "aa11.output")
+    if os.path.lexists(out_link):
+        os.remove(out_link)
+    os.symlink(jsonl_path, out_link)
+    emit({"type": "assistant", "message": {"model": model, "content": [
+        {"type": "tool_use", "id": "tu-async-1", "name": "Agent", "input": {
+            "description": "Async parser check", "subagent_type": "Explore", "prompt": "Check main.c"
+        }}
+    ]}})
+    emit({
+        "type": "user",
+        "tool_use_result": {
+            "isAsync": True,
+            "status": "async_launched",
+            "agentId": "aa11",
+            "resolvedModel": "claude-haiku-5-5",
+            "outputFile": out_link,
+        },
+        "message": {"content": [{
+            "type": "tool_result",
+            "tool_use_id": "tu-async-1",
+            "content": "Async agent launched successfully.\\nagentId: aa11\\noutput_file: " + out_link,
+        }]},
+    })
+    emit({"type": "assistant", "parent_tool_use_id": "tu-async-1", "message": {
+        "model": "claude-haiku-5-5",
+        "usage": {"input_tokens": 120, "output_tokens": 15},
+        "content": [{"type": "tool_use", "id": "tu-a-1", "name": "Read", "input": {"file_path": "src/main.c"}}],
+    }})
+    pidfile = os.environ.get("PIDFILE", "")
+    if pidfile:
+        while not os.path.exists(pidfile + ".claude_async_go"):
+            time.sleep(0.05)
+    with open(jsonl_path, "a", newline="\\n") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": "2026-12-26T06:00:05Z", "message": {
+            "model": "claude-haiku-5-5",
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 200, "output_tokens": 25},
+            "content": [{"type": "text", "text": "Async parser check complete."}],
+        }}) + "\\n")
+    emit({
+        "type": "system",
+        "subtype": "task_notification",
+        "task_id": "aa11",
+        "tool_use_id": "tu-async-1",
+        "status": "completed",
+        "output_file": out_link,
+        "summary": "Async parser check complete.",
+    })
+    reply = "cli-async-subagent(%s)" % sid
+    emit({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": reply}]}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid})
+    sys.exit(0)
+if "SUBAGENT" in prompt:
+    emit({"type": "assistant", "message": {"model": model, "content": [
+        {"type": "tool_use", "id": "tu-agent-1", "name": "Agent", "input": {
+            "description": "Investigate parser", "subagent_type": "Explore", "model": "haiku", "prompt": "Check main.c"
+        }}
+    ]}})
+    emit({"type": "assistant", "parent_tool_use_id": "tu-agent-1", "message": {
+        "model": "claude-haiku-test",
+        "usage": {"input_tokens": 300, "cache_read_input_tokens": 100, "output_tokens": 40},
+        "content": [{"type": "tool_use", "id": "tu-child-1", "name": "Read", "input": {"file_path": "src/main.c"}}]
+    }})
+    emit({"type": "user", "parent_tool_use_id": "tu-agent-1", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "tu-child-1", "content": "int main() {}"}
+    ]}})
+    emit({"type": "assistant", "parent_tool_use_id": "tu-agent-1", "message": {
+        "model": "claude-haiku-test",
+        "usage": {"input_tokens": 450, "output_tokens": 30},
+        "content": [{"type": "text", "text": "Found parser entry in main.c"}]
+    }})
+    pidfile = os.environ.get("PIDFILE", "")
+    if "LIVE_SUBAGENT" in prompt and pidfile:
+        while not os.path.exists(pidfile + ".claude_go"):
+            time.sleep(0.05)
+    emit({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "tu-agent-1", "content": "Parser check complete."}
+    ]}})
+    reply = "cli-subagent(%s,%s)" % (sid, model)
+    emit({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": reply}]}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid,
+          "usage": {"input_tokens": 200, "output_tokens": 20}})
+    sys.exit(0)
 emit({"type": "assistant", "message": {"model": model, "content": [
     {"type": "tool_use", "id": "tu1", "name": "Read", "input": {"file_path": "a.txt"}}
 ]}})
@@ -337,6 +476,7 @@ conf, PIDFILE = T.name + "/conf", T.name + "/pid"
 os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents"); os.makedirs(T.name + "/vtmp")
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
+put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false }')
 put(T.name + "/ggml-fake.bin", "fake-model")
 put_bin("whisper-cli", "py", """#!/usr/bin/env python3
 import sys
@@ -1168,6 +1308,80 @@ try:
         check(vb2["ext_session_id"] == bsid, vb2)
         check(vb2["items"][-1]["text"] == "cli(%s,resume=%s,claude-opus-test): follow up bot cli" % (bsid, bsid), vb2["items"])
         req("/api/bots/%d/remove" % b_cli, {})
+
+    @test
+    def claude_and_opencode_subagent_viewer():
+        # Claude Code direct CLI chat with Agent subagent + parent_tool_use_id child events
+        go_flag = PIDFILE + ".claude_go"
+        if os.path.exists(go_flag): os.remove(go_flag)
+        id = send("run LIVE_SUBAGENT", engine="claude")
+        try:
+            v_live = until(id, lambda x: (x.get("subagents") or [{}])[0].get("steps", 0) >= 2, "claude live subagent")
+        finally:
+            put(go_flag, "1")
+        check(v_live["model"] == "claude-sonnet-test", v_live)
+        check([tl["name"] for tl in v_live.get("live_tools") or []] == ["Agent"], v_live.get("live_tools"))
+        sa_live = v_live["subagents"][0]
+        check(sa_live["id"] == "tu-agent-1" and sa_live["status"] == "running", sa_live)
+        check(sa_live["role"] == "Investigate parser" and sa_live["model"] == "claude-haiku-test", sa_live)
+        check(sa_live["tokens_in"] == 450 and sa_live["tokens_out"] == 70, sa_live)
+        check(sa_live["last_action"] == "Read src/main.c" and sa_live["actions"][0]["name"] == "Read", sa_live)
+        check(sa_live["summary"] == "Found parser entry in main.c", sa_live)
+
+        v_done = finish(id)
+        if os.path.exists(go_flag): os.remove(go_flag)
+        check(v_done["model"] == "claude-sonnet-test", v_done)
+        agent_tool = next((it for it in v_done["items"] if it.get("role") == "tool" and it.get("name") == "Agent"), None)
+        check(agent_tool and agent_tool.get("id") == "tu-agent-1", v_done["items"])
+        check(not any(it.get("role") == "tool" and it.get("name") == "Read" for it in v_done["items"]), v_done["items"])
+        sa_done = (v_done.get("subagents") or [None])[0]
+        check(sa_done and sa_done["id"] == "tu-agent-1" and sa_done["status"] == "done", v_done)
+        check(sa_done["role"] == "Investigate parser" and sa_done["summary"] == "Parser check complete.", sa_done)
+
+        # OpenCode ACP subagent (description title fallback + <task_result> stripping)
+        oc_id = send("run OPENCODE_SUBAGENT", engine="opencode")
+        v_oc = finish(oc_id)
+        oc_tool = next((it for it in v_oc["items"] if it.get("role") == "tool" and it.get("id") == "tc-oc-sub"), None)
+        check(oc_tool and oc_tool.get("name") == "Inspect auth flow", v_oc["items"])
+        sa_oc = (v_oc.get("subagents") or [None])[0]
+        check(sa_oc and sa_oc["id"] == "ses_oc123" and sa_oc.get("call_id") == "tc-oc-sub", v_oc)
+        check(sa_oc["role"] == "Inspect auth flow" and sa_oc["model"] == "anthropic/claude-haiku", sa_oc)
+        check(sa_oc["status"] == "done" and sa_oc["summary"] == "Auth flow is clean.", sa_oc)
+
+        # Claude real-format async launch (isAsync + /tasks/<id>.output symlink + task_notification)
+        async_flag = PIDFILE + ".claude_async_go"
+        if os.path.exists(async_flag): os.remove(async_flag)
+        ca_id = send("run ASYNC_SUBAGENT", engine="claude")
+        try:
+            va_live = until(ca_id, lambda x: (x.get("subagents") or [{}])[0].get("steps", 0) >= 1, "claude async subagent")
+        finally:
+            put(async_flag, "1")
+        sa_al = va_live["subagents"][0]
+        check(sa_al["status"] == "running" and sa_al["model"] == "claude-haiku-5-5", sa_al)
+        check(not sa_al.get("summary") or "Async agent launched successfully" not in sa_al.get("summary", ""), sa_al)
+        va_done = finish(ca_id)
+        if os.path.exists(async_flag): os.remove(async_flag)
+        check([it.get("name") for it in va_done["items"] if it.get("role") == "tool"] == ["Agent"], va_done["items"])
+        sa_ad = (va_done.get("subagents") or [None])[0]
+        check(sa_ad and sa_ad["id"] == "aa11" and sa_ad["status"] == "done", va_done)
+        check(sa_ad["summary"] == "Async parser check complete.", sa_ad)
+
+        # OpenCode v2.6.7 real-format subagent tool (input.agent, nested metadata, background_wait -> step_start)
+        oc_flag = PIDFILE + ".opencode_go"
+        if os.path.exists(oc_flag): os.remove(oc_flag)
+        ov2_id = send("run V2_SUBAGENT", engine="opencode-cli")
+        try:
+            vo_live = until(ov2_id, lambda x: len(x.get("subagents") or []) == 1, "opencode v2 subagent")
+        finally:
+            put(oc_flag, "1")
+        sa_ol = vo_live["subagents"][0]
+        check(sa_ol["status"] == "running" and sa_ol["role"] == "Read README title", sa_ol)
+        check(not sa_ol.get("summary"), sa_ol)
+        vo_done = finish(ov2_id)
+        if os.path.exists(oc_flag): os.remove(oc_flag)
+        check([it.get("name") for it in vo_done["items"] if it.get("role") == "tool"] == ["subagent"], vo_done["items"])
+        sa_od = (vo_done.get("subagents") or [None])[0]
+        check(sa_od and sa_od["id"] == "ses_v267" and sa_od["status"] == "done" and not sa_od.get("summary"), vo_done)
 
     @test
     def delegate_acp_worker():

@@ -15,20 +15,30 @@ function summary({ name, args }) {
   try {
     const a = JSON.parse(args);
     if (name === "delegate" && Array.isArray(a.tasks)) return a.tasks.map(t => t.agent || "#" + t.continue_task).join(", ");
-    const v = a.path || a.file_path || a.command || a.cmd || a.query || a.name || (a.id && "#" + a.id) || "";
+    const v = a.path || a.file_path || a.command || a.cmd || a.query || a.description || a.subagent_type || a.agent || a.Role || a.name || (a.id && "#" + a.id) || "";
     return String(v).replace(/\s+/g, " ");
   } catch {
     return "";
   }
 }
 
-function isInvokeSubagent(name) {
-  const n = (name || "").toLowerCase();
-  return n === "invoke_subagent" || n.includes("invoke_subagent") || n.includes("invoke subagent");
+function isSubagentTool(item) {
+  if (!item) return false;
+  if ((item.kind || "").toLowerCase() === "subagent") return true;
+  const n = (item.name || "").toLowerCase();
+  if (n === "invoke_subagent" || n.includes("invoke_subagent") || n.includes("invoke subagent")) return true;
+  if (item.name === "Agent" || item.name === "Task" || n === "task" || n === "subagent") return true;
+  if (item.args) {
+    try {
+      const obj = typeof item.args === "string" ? JSON.parse(item.args) : item.args;
+      if (obj && typeof obj.prompt === "string" && ((typeof obj.subagent_type === "string" && obj.subagent_type) || (typeof obj.agent === "string" && obj.agent))) return true;
+    } catch {}
+  }
+  return false;
 }
 
 function toolKind(item) {
-  if (isInvokeSubagent(item.name)) return "subagent";
+  if (isSubagentTool(item)) return "subagent";
   const k = (item.kind || "").toLowerCase();
   if (k === "edit" || k === "delete" || k === "move") return "edit";
   if (k === "execute" || k === "cmd" || k === "bash") return "cmd";
@@ -68,7 +78,11 @@ function extractRoleArg(args) {
   if (!args) return null;
   try {
     const obj = typeof args === "string" ? JSON.parse(args) : args;
-    if (obj && typeof obj.Role === "string" && obj.Role) return obj.Role;
+    if (obj) {
+      for (const k of ["Role", "description", "subagent_type", "agent"]) {
+        if (typeof obj[k] === "string" && obj[k]) return obj[k];
+      }
+    }
   } catch {}
   return null;
 }
@@ -581,6 +595,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       if (sa && sa.id) {
         subagentsList.push(sa);
         subagentsById.set(sa.id, sa);
+        if (sa.call_id && !subagentsById.has(sa.call_id)) subagentsById.set(sa.call_id, sa);
       }
     }
   }
@@ -588,10 +603,15 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const renderItem = (item, key, busy, turnIndex) => {
     let sa = null;
     if (subagentsList.length > 0 && item.role !== "user" && item.role !== "assistant" && item.role !== "summary") {
-      const cid = extractConversationId(item.result);
-      if (cid) {
-        if (!renderedSubagents.has(cid)) sa = subagentsById.get(cid) || null;
-      } else if (isInvokeSubagent(item.name)) {
+      if (item.id && subagentsById.has(item.id)) {
+        const cand = subagentsById.get(item.id);
+        if (cand && !renderedSubagents.has(cand.id)) sa = cand;
+      }
+      if (!sa) {
+        const cid = extractConversationId(item.result);
+        if (cid && !renderedSubagents.has(cid)) sa = subagentsById.get(cid) || null;
+      }
+      if (!sa && isSubagentTool(item)) {
         const roleArg = extractRoleArg(item.args);
         if (roleArg) {
           sa = subagentsList.find(s => !renderedSubagents.has(s.id) && s.role === roleArg) || null;
@@ -625,7 +645,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
           ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
           ${chat.busy && (chat.live_tools || []).map((tl, i) => renderItem(
-            { role: "tool", name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result },
+            { role: "tool", id: tl.id, name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result },
             "lt" + (tl.id || i), chat.busy))}
           ${subagentsList.filter(sa => !renderedSubagents.has(sa.id)).map(sa =>
             html`<${SubagentCard} key=${"sa-extra-" + sa.id} subagent=${sa} />`)}
