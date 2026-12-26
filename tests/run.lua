@@ -6678,4 +6678,235 @@ test("core.http: invalid option types error without leaking", function()
   })
 end)
 
+test("policy: presets cover every capability and return fresh tables", function()
+  local policy = require("teia.policy")
+  local caps = {
+    "read_project", "write_project", "run_command", "write_home",
+    "write_prompt_state", "delegate_read", "delegate_edit", "read_outside",
+  }
+  local cap_count = 0
+  for _, c in ipairs(caps) do
+    eq(policy.CAPABILITIES[c], true)
+  end
+  for _ in pairs(policy.CAPABILITIES) do cap_count = cap_count + 1 end
+  eq(cap_count, #caps)
+
+  eq(policy.DECISIONS.allow, true)
+  eq(policy.DECISIONS.ask, true)
+  eq(policy.DECISIONS.deny, true)
+  local dec_count = 0
+  for _ in pairs(policy.DECISIONS) do dec_count = dec_count + 1 end
+  eq(dec_count, 3)
+
+  for _, level in ipairs({ "ask", "edits", "commands", "full" }) do
+    eq(policy.LEVELS[level], true)
+    local p = policy.preset(level)
+    local n = 0
+    for k, v in pairs(p) do
+      assert(policy.CAPABILITIES[k], ("unexpected capability %s in level %s"):format(tostring(k), level))
+      assert(policy.DECISIONS[v], ("invalid decision %s for %s in level %s"):format(tostring(v), k, level))
+      n = n + 1
+    end
+    for _, c in ipairs(caps) do
+      assert(p[c] ~= nil, ("missing capability %s in level %s"):format(c, level))
+    end
+    eq(n, #caps)
+
+    p.read_project = "deny"
+    p.write_project = "deny"
+    local fresh = policy.preset(level)
+    eq(fresh.read_project, "allow")
+    assert(fresh ~= p)
+  end
+
+  throws("unknown approval level", policy.preset, "unknown")
+  throws("unknown approval level", policy.preset, nil)
+end)
+
+test("policy: presets and intentional divergences from existing surfaces", function()
+  local policy = require("teia.policy")
+
+  -- Native chat spec (`webchat.lua` + `files.resolve` + `bots.lua` + `tools_user.lua` + `tools_agents.lua`).
+  -- Intentional divergences to reconcile in step 1b:
+  -- - `write_home` is `allow` in all presets (today `bots.lua` `write_own_file` asks when overwriting `@me/docs/`).
+  -- - `read_outside` is `ask` in all presets, including `full` (`full` used to approve reads outside the project; secrets keep asking).
+  local native_spec = {
+    ask = {
+      read_project = "allow",
+      write_project = "ask",
+      run_command = "ask",
+      write_home = "allow",
+      write_prompt_state = "ask",
+      delegate_read = "allow",
+      delegate_edit = "ask",
+      read_outside = "ask",
+    },
+    edits = {
+      read_project = "allow",
+      write_project = "allow",
+      run_command = "ask",
+      write_home = "allow",
+      write_prompt_state = "ask",
+      delegate_read = "allow",
+      delegate_edit = "allow",
+      read_outside = "ask",
+    },
+    commands = {
+      read_project = "allow",
+      write_project = "allow",
+      run_command = "allow",
+      write_home = "allow",
+      write_prompt_state = "ask",
+      delegate_read = "allow",
+      delegate_edit = "allow",
+      read_outside = "ask",
+    },
+    full = {
+      read_project = "allow",
+      write_project = "allow",
+      run_command = "allow",
+      write_home = "allow",
+      write_prompt_state = "ask",
+      delegate_read = "allow",
+      delegate_edit = "allow",
+      -- full used to approve reads outside the project; secrets keep asking
+      read_outside = "ask",
+    },
+  }
+
+  -- ACP chat spec (`webchat_acp.lua` should_auto_approve_acp).
+  -- Intentional divergences to reconcile in step 1b:
+  -- - `ask` currently returns false for all kinds (even `read`), whereas preset `read_project` is `allow`.
+  -- - `commands` currently approves `tc_kind ~= "delete"` (including unknown kinds and outside reads).
+  -- - `full` is currently path-blind and approves `read_outside`.
+  local acp_spec = {
+    ask = {
+      read_project = "allow",
+      write_project = "ask",
+      run_command = "ask",
+      read_outside = "ask",
+    },
+    edits = {
+      read_project = "allow",
+      write_project = "allow",
+      run_command = "ask",
+      read_outside = "ask",
+    },
+    commands = {
+      read_project = "allow",
+      write_project = "allow",
+      run_command = "allow",
+      read_outside = "ask",
+    },
+    full = {
+      read_project = "allow",
+      write_project = "allow",
+      run_command = "allow",
+      read_outside = "ask",
+    },
+  }
+
+  -- Worker spec (`worker.lua`: read mode allows READ_ONLY_KINDS; edit mode currently allows everything).
+  -- Intentional divergence to reconcile in step 1b/2: `edits` preset keeps `run_command = "ask"`.
+  local worker_spec = {
+    ask = { read_project = "allow" },
+    edits = { read_project = "allow", write_project = "allow", run_command = "ask" },
+    commands = { read_project = "allow", write_project = "allow", run_command = "allow" },
+    full = { read_project = "allow", write_project = "allow", run_command = "allow" },
+  }
+
+  -- Delegation (`delegation.lua`: authorize asks only for edit).
+  local delegation_spec = {
+    ask = { delegate_read = "allow", delegate_edit = "ask" },
+    edits = { delegate_read = "allow", delegate_edit = "allow" },
+    commands = { delegate_read = "allow", delegate_edit = "allow" },
+    full = { delegate_read = "allow", delegate_edit = "allow" },
+  }
+
+  -- Widgets (`webchat_widgets.lua`: write >= edits, cmd >= commands).
+  local widgets_spec = {
+    ask = { write_project = "ask", run_command = "ask" },
+    edits = { write_project = "allow", run_command = "ask" },
+    commands = { write_project = "allow", run_command = "allow" },
+    full = { write_project = "allow", run_command = "allow" },
+  }
+
+  local surfaces = {
+    { name = "native", matrix = native_spec },
+    { name = "acp", matrix = acp_spec },
+    { name = "worker", matrix = worker_spec },
+    { name = "delegation", matrix = delegation_spec },
+    { name = "widgets", matrix = widgets_spec },
+  }
+
+  for _, s in ipairs(surfaces) do
+    for _, level in ipairs({ "ask", "edits", "commands", "full" }) do
+      local preset = policy.preset(level)
+      for cap, want in pairs(s.matrix[level]) do
+        local got = policy.decide(preset, cap)
+        if got ~= want then
+          error(("%s mismatch at level %s for %s: expected %s, got %s"):format(
+            s.name, level, cap, tostring(want), tostring(got)), 2)
+        end
+      end
+    end
+  end
+
+  -- Pin the six intentional divergences to reconcile in step 1b so nobody "fixes" them back.
+  local intentional_divergences = {
+    -- 1. Native `write_home`: preset allows overwriting `@me/docs/` (`bots.lua` currently asks on overwrite).
+    { level = "ask", cap = "write_home", want = "allow" },
+    -- 2. Native `full` `read_outside`: `full` used to approve reads outside the project; secrets keep asking.
+    { level = "full", cap = "read_outside", want = "ask" },
+    -- 3. ACP `ask` `read_project`: preset allows project reads (`should_auto_approve_acp` returns false).
+    { level = "ask", cap = "read_project", want = "allow" },
+    -- 4. ACP `full` `read_outside`: preset asks (`should_auto_approve_acp` is path-blind and returns true).
+    { level = "full", cap = "read_outside", want = "ask" },
+    -- 5. ACP `commands` `read_outside`: preset asks (`should_auto_approve_acp` approves `tc_kind ~= "delete"`).
+    { level = "commands", cap = "read_outside", want = "ask" },
+    -- 6. Worker `edits` `run_command`: preset asks (`worker.lua` edit mode currently allows all permissions).
+    { level = "edits", cap = "run_command", want = "ask" },
+  }
+  for _, d in ipairs(intentional_divergences) do
+    eq(policy.decide(policy.preset(d.level), d.cap), d.want)
+  end
+end)
+
+test("policy: decide defaults to ask and rejects unknown capabilities", function()
+  local policy = require("teia.policy")
+  eq(policy.decide(nil, "read_project"), "ask")
+  eq(policy.decide({}, "write_project"), "ask")
+  eq(policy.decide({ write_project = "deny" }, "write_project"), "deny")
+  eq(policy.decide({ write_project = "deny" }, "read_project"), "ask")
+
+  throws("unknown capability", policy.decide, {}, "bogus")
+  throws("unknown capability", policy.decide, nil, "")
+  throws("unknown capability", policy.decide, {}, nil)
+  throws("invalid decision", policy.decide, { read_project = "maybe" }, "read_project")
+  throws("policy rules must be a table", policy.decide, "bad", "read_project")
+end)
+
+test("policy: merge tightens without mutating base", function()
+  local policy = require("teia.policy")
+  local base = policy.preset("edits")
+  local overrides = { write_project = "deny", run_command = "deny" }
+  local merged = policy.merge(base, overrides)
+
+  eq(base.write_project, "allow")
+  eq(base.run_command, "ask")
+  eq(merged.write_project, "deny")
+  eq(merged.run_command, "deny")
+  eq(merged.read_project, "allow")
+  eq(merged.delegate_edit, "allow")
+  assert(merged ~= base)
+
+  overrides.read_project = "deny"
+  eq(merged.read_project, "allow")
+
+  throws("unknown capability", policy.merge, base, { bogus = "deny" })
+  throws("unknown capability", policy.merge, { bogus = "deny" }, nil)
+  throws("invalid decision", policy.merge, base, { write_project = "nope" })
+  throws("invalid decision", policy.merge, { write_project = "nope" }, nil)
+end)
+
 print(count .. " tests ok")

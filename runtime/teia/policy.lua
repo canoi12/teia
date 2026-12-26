@@ -1,0 +1,126 @@
+-- Capability policies and presets for the four legacy approval levels.
+local M = {}
+
+M.CAPABILITIES = {
+  read_project = true,
+  write_project = true,
+  run_command = true,
+  write_home = true,
+  write_prompt_state = true,
+  delegate_read = true,
+  delegate_edit = true,
+  read_outside = true,
+}
+
+M.DECISIONS = {
+  allow = true,
+  ask = true,
+  deny = true,
+}
+
+M.LEVELS = {
+  ask = true,
+  edits = true,
+  commands = true,
+  full = true,
+}
+
+local PRESETS = {
+  ask = {
+    read_project = "allow",
+    write_project = "ask",
+    run_command = "ask",
+    write_home = "allow",
+    write_prompt_state = "ask",
+    delegate_read = "allow",
+    delegate_edit = "ask",
+    read_outside = "ask",
+  },
+  edits = {
+    read_project = "allow",
+    write_project = "allow",
+    run_command = "ask",
+    write_home = "allow",
+    write_prompt_state = "ask",
+    delegate_read = "allow",
+    delegate_edit = "allow",
+    read_outside = "ask",
+  },
+  commands = {
+    read_project = "allow",
+    write_project = "allow",
+    run_command = "allow",
+    write_home = "allow",
+    write_prompt_state = "ask",
+    delegate_read = "allow",
+    delegate_edit = "allow",
+    read_outside = "ask",
+  },
+  full = {
+    read_project = "allow",
+    write_project = "allow",
+    run_command = "allow",
+    write_home = "allow",
+    write_prompt_state = "ask",
+    delegate_read = "allow",
+    delegate_edit = "allow",
+    -- full used to approve reads outside the project; secrets keep asking
+    read_outside = "ask",
+  },
+}
+
+local function check_cap(capability)
+  if not M.CAPABILITIES[capability] then
+    error("unknown capability: " .. tostring(capability), 0)
+  end
+end
+
+local function check_decision(decision, capability)
+  if not M.DECISIONS[decision] then
+    error(("invalid decision %q for %s"):format(tostring(decision), capability), 0)
+  end
+end
+
+-- Returns a fresh capability -> decision table for a legacy approval level.
+function M.preset(level)
+  if not M.LEVELS[level] then error("unknown approval level: " .. tostring(level), 0) end
+  local out = {}
+  for cap, decision in pairs(PRESETS[level]) do out[cap] = decision end
+  return out
+end
+
+-- Resolves capability against rules, defaulting omitted capabilities to "ask".
+function M.decide(rules, capability)
+  check_cap(capability)
+  if rules ~= nil and type(rules) ~= "table" then
+    error("policy rules must be a table", 0)
+  end
+  local decision = rules and rules[capability]
+  if decision == nil then return "ask" end
+  check_decision(decision, capability)
+  return decision
+end
+
+-- Returns a new rule table with overrides applied on top of base.
+function M.merge(base, overrides)
+  if base ~= nil and type(base) ~= "table" then error("base policy must be a table", 0) end
+  if overrides ~= nil and type(overrides) ~= "table" then error("policy overrides must be a table", 0) end
+  local out = {}
+  if base then
+    for cap, decision in pairs(base) do
+      check_cap(cap)
+      check_decision(decision, cap)
+      out[cap] = decision
+    end
+  end
+  if overrides then
+    for cap, decision in pairs(overrides) do
+      check_cap(cap)
+      check_decision(decision, cap)
+      out[cap] = decision
+    end
+  end
+  return out
+end
+
+return M

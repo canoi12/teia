@@ -75,6 +75,7 @@ the real CLI and say so in your report.
 | `runtime/teia/config.lua` | Built-in plus user providers and agents |
 | `runtime/teia/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
 | `runtime/teia/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
+| `runtime/teia/policy.lua` | Capability presets and permission decisions (`allow`, `ask`, `deny`) |
 | `runtime/teia/tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua` | Model tools: FS/outline, direct code edits/commands, delegation/agents, models, FTS5 search, `run_lua` |
 | `runtime/teia/tools_user.lua` | Self-made tools: `save_tool`, loading, `teia tools` |
 | `runtime/teia/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` and self-made tools |
