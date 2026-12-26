@@ -139,6 +139,62 @@ local function tool_detail(inp)
     or non_empty(inp.subagent_type) or non_empty(inp.url)
 end
 
+-- Permission questions over stdin and stdout, the protocol of the Claude Agent SDK
+-- (--permission-prompt-tool stdio). Only a chat of `teia ui` uses it: see command().
+local MAX_QUESTION = 8000
+local approvals = {}
+
+-- Everything the user is about to allow: fields without a place of their own go as JSON.
+local function question_text(inp)
+  local rest, out = {}, {}
+  for k, v in pairs(inp) do rest[k] = v end
+  local function take(k, before)
+    local v = non_empty(inp[k])
+    if not v then return end
+    rest[k] = nil
+    out[#out + 1] = (before or "") .. v
+  end
+  take("command"); take("file_path"); take("notebook_path"); take("url")
+  take("old_string", "--- old\n"); take("new_string", "+++ new\n"); take("content")
+  if next(rest) ~= nil then out[#out + 1] = core.json_encode(rest) end
+  local text = table.concat(out, "\n")
+  if #text <= MAX_QUESTION then return text end
+  return ("(showing only the first %d of %d bytes)\n"):format(MAX_QUESTION, #text) .. util.cut(text, MAX_QUESTION)
+end
+
+-- One line of output -> nil, { finished = true }, { withdrawn = id } or a request:
+-- { id, name, kind, input, text }, with refuse = reason when nobody should be asked.
+function approvals.read(line)
+  if not line:find('"control_', 1, true) and not line:find('"result"', 1, true) then return nil end
+  local ev = core.json_decode(line)
+  if type(ev) ~= "table" then return nil end
+  if ev.type == "result" and not non_empty(ev.parent_tool_use_id) then return { finished = true } end
+  local id = non_empty(ev.request_id)
+  if not id then return nil end
+  if ev.type == "control_cancel_request" then return { withdrawn = id } end
+  if ev.type ~= "control_request" then return nil end
+  local q = type(ev.request) == "table" and ev.request or {}
+  if q.subtype ~= "can_use_tool" then return { id = id, unsupported = true, refuse = "not supported by teia" } end
+  local name = non_empty(q.tool_name)
+  local req = { id = id, name = name or "tool", kind = tool_kind(name), input = type(q.input) == "table" and q.input or {} }
+  -- Allow or Deny cannot answer it.
+  if name == "AskUserQuestion" then req.refuse = "Questions cannot be shown here: ask in your answer and stop." end
+  req.text = question_text(req.input)
+  return req
+end
+
+function approvals.answer(req, allow, why)
+  local response = { request_id = req.id }
+  if req.unsupported then
+    response.subtype, response.error = "error", why
+  else
+    response.subtype = "success"
+    response.response = allow and { behavior = "allow", updatedInput = req.input }
+      or { behavior = "deny", message = why or "The user denied this." }
+  end
+  return core.json_encode({ type = "control_response", response = response }) .. "\n"
+end
+
 local function extract_subagent_ids(result_raw)
   local agent_id, output_file
   local res = util.decode_json_object(result_raw)
@@ -366,10 +422,16 @@ return {
   parse_subagent_call = parse_subagent_call,
   parse_subagent_transcript = parse_subagent_transcript,
   read_subagent = read_subagent,
+  approvals = approvals,
+  -- o.ask ("ask" or "edits"): the caller answers questions; the result says so with approvals = true
+  -- and stdin is then only the first line of an input that must stay open.
   command = function(o)
     local argv = { "claude", "-p", "--output-format", "stream-json", "--verbose" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
-    if o.mode == "read" then
+    if o.ask then
+      add("--input-format", "stream-json", "--permission-prompt-tool", "stdio",
+        "--permission-mode", o.ask == "edits" and "acceptEdits" or "manual")
+    elseif o.mode == "read" then
       add("--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob", "--strict-mcp-config")
     else
       add("--permission-mode", "acceptEdits")
@@ -377,6 +439,10 @@ return {
     if o.model then add("--model", o.model) end
     if o.session then add("--resume", o.session) end
     if o.max_cost_usd then add("--max-budget-usd", tostring(o.max_cost_usd)) end
+    if o.ask then
+      local message = { type = "user", message = { role = "user", content = util.utf8(o.prompt) } }
+      return { argv = argv, stdin = core.json_encode(message) .. "\n", approvals = true }
+    end
     return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)

@@ -79,12 +79,7 @@ local function parse_usage(body)
     metrics[#metrics + 1] = { label = "Credits", value = tostring(d.credits.balance) }
   end
   if #windows == 0 and #metrics == 0 then return nil, "unrecognized codex usage response" end
-  local function non_empty(v)
-  if v == nil or v == core.null or v == "" then return nil end
-  return v
-end
-
-return {
+  return {
     label = "Codex",
     plan = type(d.plan_type) == "string" and d.plan_type ~= "" and d.plan_type or nil,
     windows = windows,
@@ -131,12 +126,7 @@ return {
     if o.model then argv[#argv + 1] = "--model"; argv[#argv + 1] = o.model end
     if o.session then argv[#argv + 1] = "resume"; argv[#argv + 1] = o.session end
     argv[#argv + 1] = "-" -- prompt on standard input
-    local function non_empty(v)
-  if v == nil or v == core.null or v == "" then return nil end
-  return v
-end
-
-return { argv = argv, stdin = (o.mode == "read" and READ_NOTE or "") .. o.prompt }
+    return { argv = argv, stdin = (o.mode == "read" and READ_NOTE or "") .. o.prompt }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)

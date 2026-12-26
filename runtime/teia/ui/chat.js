@@ -198,14 +198,18 @@ const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fi
   <path d="M8 1.75L13 3.75V7.5C13 10.85 10.85 13.45 8 14.35C5.15 13.45 3 10.85 3 7.5V3.75L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
 </svg>`;
 
-function PermissionSelect({ value, onSelect }) {
+// Some CLI agents (codex, pi) cannot ask mid-turn: the server runs them read-only instead.
+const NO_ASK_DESCS = { "": "Use global setting (Ask means read-only)", ask: "Read-only: this agent cannot ask mid-turn" };
+
+function PermissionSelect({ value, noAsk, onSelect }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
   const popRef = useRef();
   usePopoverClose(open, setOpen, rootRef);
   const effectiveDown = usePopoverPos(open, popRef, false);
 
-  const cur = APPROVAL_OPTIONS.find(o => o.value === value) || APPROVAL_OPTIONS[0];
+  const options = noAsk ? APPROVAL_OPTIONS.map(o => ({ ...o, desc: NO_ASK_DESCS[o.value] || o.desc })) : APPROVAL_OPTIONS;
+  const cur = options.find(o => o.value === value) || options[0];
   const tone = value === "edits" ? " perm-edits"
     : (value === "commands" || value === "full") ? " perm-elevated"
     : value === "ask" ? " perm-ask"
@@ -218,14 +222,14 @@ function PermissionSelect({ value, onSelect }) {
 
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill perm-pill" + tone} aria-label="Approval level"
-      aria-expanded=${open} title=${"Approval level: " + cur.title} onClick=${() => setOpen(o => !o)}>
+      aria-expanded=${open} title=${"Approval level: " + cur.title + (noAsk && value === "ask" ? " (read-only)" : "")} onClick=${() => setOpen(o => !o)}>
       <${ShieldIcon} />
       <span class="pill-text">${cur.label}</span>
       <${ChevronIcon} />
     </button>
     ${open && html`<div ref=${popRef} class=${"popover popover-narrow" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose approval level">
       <div class="popover-list">
-        ${APPROVAL_OPTIONS.map(o => html`<button type="button" key=${o.value || "default"}
+        ${options.map(o => html`<button type="button" key=${o.value || "default"}
           class=${"popover-item agent-item" + (value === o.value ? " active" : "")}
           title=${o.title + " — " + o.desc}
           onClick=${() => choose(o.value)}>
@@ -250,7 +254,7 @@ const TOOL_GROUPS = [
   { id: "orchestration", label: "orchestration", desc: "delegate, list_tasks, read_task, cancel_task, delete_task, list_models, manage_agents" },
   { id: "search", label: "search", desc: "search_knowledge, outline_file, read_file, list_dir, search_text, find_files" },
   { id: "code", label: "code", desc: "edit_file, write_file, run_command" },
-  { id: "plans", label: "plans", desc: "save_plan, list_plans, read_plan, save_sketch, save_widget" },
+  { id: "plans", label: "plans", desc: "list, read & save plans, sketches, widgets & canvas blocks" },
   { id: "bot", label: "bot", desc: "update_memory, write_own_file, delete_own_file" },
   { id: "lua", label: "lua", desc: "run_lua" },
   { id: "user", label: "user", desc: "custom saved tools" },
@@ -739,7 +743,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 listable=${agentModels.entry ? agentModels.entry.listable : true}
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
-          <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval} />
+          <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval}
+            noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)} />
           ${!chat.engine && !directEngine && html`<${ToolsSelect} value=${toolGroups}
             onChange=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }} />`}
         </div>

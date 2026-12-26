@@ -97,22 +97,7 @@ return {
     end
     if o.model then add("--model", o.model) end
     if o.session then add("--session", o.session) end
-    local function extract_result(res)
-  if type(res) == "string" then return res end
-  if type(res) ~= "table" then return nil end
-  if type(res.content) == "table" then
-    local parts = {}
-    for _, blk in ipairs(res.content) do
-      if type(blk) == "table" and blk.type == "text" and type(blk.text) == "string" then
-        parts[#parts + 1] = blk.text
-      end
-    end
-    if #parts > 0 then return table.concat(parts, "\n") end
-  end
-  return res
-end
-
-return { argv = argv, stdin = o.prompt }
+    return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)
