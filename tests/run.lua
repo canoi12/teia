@@ -5255,6 +5255,44 @@ end
 local function same_args() return "{}" end
 local function new_args(n) return ('{"n":%d}'):format(n) end
 
+test("agent: a repeated call is noted, then asked about", function()
+  local r = loop_turn({ max_steps = 0 }, same_args, 100, false)
+  eq(r.calls, 6); eq(#r.asked, 1); eq(r.asked[1].k, "steps"); eq(table.concat(r.notes, ","), "3")
+  assert(r.err and r.err:find("kept repeating the same call", 1, true), tostring(r.err))
+  r = loop_turn({ max_steps = 0 }, same_args, 13, true)
+  eq(r.answer, "done"); eq(#r.asked, 2); eq(table.concat(r.notes, ","), "3,9")
+  -- Different arguments, or a different result, is not a repetition.
+  r = loop_turn({ max_steps = 0 }, new_args, 50, false)
+  eq(r.answer, "done"); eq(#r.asked, 0); eq(#r.notes, 0)
+  r = loop_turn({ max_steps = 0 }, function(n) return n % 2 == 0 and "{}" or '{"path":"."}' end, 20, false)
+  eq(r.answer, "done"); eq(#r.notes, 0)
+end)
+
+test("agent: the step limit follows the session and the preference", function()
+  local prefs = require("teia.prefs")
+  local config = require("teia.config")
+  local orig_dir, tmp = config.dir, os.tmpname() .. "-steps"
+  config.dir = function() return tmp end
+  local ok, err = xpcall(function()
+    for _, bad in ipairs({ -1, 1001, 1.5, "40" }) do
+      throws("invalid permissions.max_steps", prefs.save, { permissions = { max_steps = bad } })
+    end
+    prefs.save({ permissions = { max_steps = 3, approval_mode = "full" } })
+    local r = loop_turn({}, new_args, 10, false)
+    eq(r.calls, 3); assert(r.asked[1].q:find("Reached 3 steps in this turn. Continue for 3 more steps?", 1, true), r.asked[1].q)
+    assert(r.err:find("limit of 3 steps", 1, true), r.err)
+    r = loop_turn({ max_steps = 5 }, new_args, 10, false)
+    eq(r.calls, 5)
+    eq(prefs.save({ permissions = { max_steps = 0 } }).permissions.approval_mode, "full")
+    r = loop_turn({}, new_args, 60, false)
+    eq(r.answer, "done"); eq(#r.asked, 0)
+    eq(prefs.save({ permissions = { max_steps = "" } }).permissions.max_steps, nil)
+  end, debug.traceback)
+  config.dir = orig_dir
+  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(tmp))
+  if not ok then error(err, 0) end
+end)
+
 test("agent.Session:run step limit asks before continuing", function()
   local agent = require("teia.agent")
   local llm = require("teia.llm")
@@ -5267,7 +5305,8 @@ test("agent.Session:run step limit asks before continuing", function()
       if calls <= 41 then
         return {
           role = "assistant",
-          tool_calls = { { id = "tc" .. calls, type = "function", ["function"] = { name = "list_dir", arguments = "{}" } } },
+          -- Arguments vary: identical steps are the repetition guard's business.
+          tool_calls = { { id = "tc" .. calls, type = "function", ["function"] = { name = "list_dir", arguments = ('{"n":%d}'):format(calls) } } },
         }, { finish = "tool_calls" }
       end
       return { role = "assistant", content = "done after 42" }, { finish = "stop" }

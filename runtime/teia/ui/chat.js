@@ -189,6 +189,8 @@ const EMPTY = { items: [] };
 let born; // the conversation just created here, whose window replaces the one being typed in
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
 const approvalModes = new Map(); // per-conversation approval mode override, keyed by chat id or window key
+const stepLimits = new Map(); // the same for the step limit of native conversations; 0 means no limit
+const STEP_OPTIONS = [["", "Default"], [40, "40"], [100, "100"], [0, "No limit"]];
 
 const APPROVAL_OPTIONS = [
   { value: "", label: "Default", title: "Default (Settings)", desc: "Use global setting" },
@@ -205,7 +207,7 @@ const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fi
 // Custom CLI agents with approvals = false cannot ask mid-turn: the server runs them read-only instead.
 const NO_ASK_DESCS = { "": "Use global setting (Ask means read-only)", ask: "Read-only: this agent cannot ask mid-turn" };
 
-function PermissionSelect({ value, noAsk, onSelect }) {
+function PermissionSelect({ value, noAsk, onSelect, steps, onSteps }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef();
   const popRef = useRef();
@@ -241,6 +243,14 @@ function PermissionSelect({ value, noAsk, onSelect }) {
           <small>${o.desc}</small>
         </button>`)}
       </div>
+      ${onSteps && html`<div class="popover-sep" />
+      <div class="popover-note">Step limit</div>
+      <div class="chips" role="group" aria-label="Step limit">
+        ${STEP_OPTIONS.map(([v, label]) => html`<button type="button" key=${label}
+          class=${"chip" + (steps === v ? " active" : "")} aria-pressed=${steps === v}
+          title=${v === "" ? "Use the setting" : "Model responses per turn before asking to go on"}
+          onClick=${() => { onSteps(v); setOpen(false); }}>${label}</button>`)}
+      </div>`}
     </div>`}
   </div>`;
 }
@@ -379,6 +389,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [delegateModel, setDelegateModel] = useState("");
   const [toolGroups, setToolGroups] = useState([]);
   const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
+  const [maxSteps, setMaxSteps] = useState(() => stepLimits.get(modeKey) ?? "");
   const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
   const [round, setRound] = useState(0); // restarts polling right after an action
@@ -393,6 +404,12 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
+  useEffect(() => { setMaxSteps(stepLimits.get(modeKey) ?? ""); }, [modeKey]);
+  const chooseSteps = n => {
+    if (n !== "") stepLimits.set(modeKey, n);
+    else stepLimits.delete(modeKey);
+    setMaxSteps(n);
+  };
   const setDraft = text => { drafts.set(key, text); setText(text); };
   const chooseApproval = m => {
     if (m) approvalModes.set(modeKey, m);
@@ -503,6 +520,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         body.engine = directEngine;
         if (delegateModel) body.model = delegateModel;
       } else {
+        if (maxSteps !== "") body.max_steps = maxSteps;
         if (model) body.model = model;
         if (delegateAgent) {
           body.delegate_agent = delegateAgent;
@@ -519,6 +537,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         if (!id) body.engine = directEngine;
         if (delegateModel) body.model = delegateModel;
       } else {
+        if (maxSteps !== "") body.max_steps = maxSteps;
         if (model) body.model = model;
         if (!id || delegateDirty.current) {
           if (delegateAgent || id) {
@@ -547,6 +566,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         const newId = r.chat_id ?? r.id;
         if (approvalMode) approvalModes.set("chat:" + newId, approvalMode);
         approvalModes.delete(key);
+        if (maxSteps !== "") stepLimits.set("chat:" + newId, maxSteps);
+        stepLimits.delete(key);
         born = newId;
         setSending(false);
         return onCreated && onCreated(newId);
@@ -748,7 +769,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
           <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval}
-            noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)} />
+            noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
+            steps=${maxSteps} onSteps=${!chat.engine && !directEngine ? chooseSteps : null} />
           ${!chat.engine && !directEngine && html`<${ToolsSelect} value=${toolGroups}
             onChange=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }} />`}
         </div>

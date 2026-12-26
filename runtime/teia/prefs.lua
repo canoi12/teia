@@ -7,7 +7,7 @@ local util = require("teia.util")
 local M = {}
 local MAX_BYTES = 64 * 1024
 local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = true, vad = true, bin = true }
-local PERMISSIONS_KEYS = { approval_mode = true }
+local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
 local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
 
 function M.expand_home(path)
@@ -58,6 +58,12 @@ local function validate_permissions_field(k, v)
     if is_unset(v) or v == "" then return nil end
     if type(v) ~= "string" or not APPROVAL_MODES[v] then
       error("invalid permissions.approval_mode: expected ask, edits, commands, or full", 0)
+    end
+    return v
+  elseif k == "max_steps" then
+    if is_unset(v) or v == "" then return nil end
+    if type(v) ~= "number" or v < 0 or v > 1000 or v % 1 ~= 0 then
+      error("invalid permissions.max_steps: expected integer between 0 (no limit) and 1000", 0)
     end
     return v
   end

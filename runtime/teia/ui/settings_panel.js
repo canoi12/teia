@@ -48,6 +48,7 @@ const McpIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill=
 
 const AranhaTabIcon = () => html`<${SpiderIcon} size=${16} />`;
 
+const STEP_LIMITS = ["20", "40", "100", "200", "0"];
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon },
   { id: "voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
@@ -95,6 +96,7 @@ export function SettingsPanel({ onClose, onSaved }) {
   const [saved, setSaved] = useState(false);
 
   const [approvalMode, setApprovalMode] = useState("ask");
+  const [maxSteps, setMaxSteps] = useState("40");
   const [model, setModel] = useState("");
   const [modelsDir, setModelsDir] = useState("");
   const [lang, setLang] = useState("auto");
@@ -110,6 +112,7 @@ export function SettingsPanel({ onClose, onSaved }) {
   const syncForm = res => {
     const perms = (res && res.permissions) || {};
     setApprovalMode(perms.approval_mode || "ask");
+    setMaxSteps(String(perms.max_steps ?? 40));
     const voice = (res && res.voice) || {};
     const prefs = voice.prefs || {};
     const status = voice.status || {};
@@ -172,6 +175,7 @@ export function SettingsPanel({ onClose, onSaved }) {
       const res = await api("/api/settings", {
         permissions: {
           approval_mode: approvalMode || "ask",
+          max_steps: Number(maxSteps),
         },
         voice: {
           model,
@@ -267,6 +271,16 @@ export function SettingsPanel({ onClose, onSaved }) {
               <option value="full">Full auto (edits, commands & reads)</option>
             </select>
             <small class="settings-hint">Bot memory, skills, and self-made tools always require explicit approval.</small>
+          </label>
+
+          <label class="settings-field">
+            <span>Step limit per turn</span>
+            <select value=${maxSteps} disabled=${loading && !data}
+              onChange=${e => { clearSaved(); setMaxSteps(e.currentTarget.value); }}>
+              ${!STEP_LIMITS.includes(maxSteps) && html`<option key=${maxSteps} value=${maxSteps}>${maxSteps} (saved)</option>`}
+              ${STEP_LIMITS.map(v => html`<option key=${v} value=${v}>${v === "0" ? "No limit" : v === "40" ? "40 (default)" : v}</option>`)}
+            </select>
+            <small class="settings-hint">A step is one model response, which may call several tools. The agent asks before going on past the limit.</small>
           </label>
         </div>
 

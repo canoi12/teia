@@ -962,6 +962,10 @@ local function parse_send(text, ref, opts)
     end
   end
   local req_approval = (type(opts.approval_mode) == "string" and opts.approval_mode ~= "") and opts.approval_mode or nil
+  local max_steps = opts.max_steps ~= core.null and opts.max_steps or nil
+  if max_steps ~= nil and not (type(max_steps) == "number" and max_steps >= 0 and max_steps <= 1000 and max_steps % 1 == 0) then
+    refuse(400, "max_steps must be an integer between 0 (no limit) and 1000")
+  end
   local policy_set, req_policy = false, nil
   if opts.policy ~= nil then
     policy_set = true
@@ -983,6 +987,7 @@ local function parse_send(text, ref, opts)
     tool_groups_set = tool_groups_set,
     tool_groups = tool_groups,
     approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask",
+    max_steps = max_steps,
     policy_set = policy_set,
     policy = req_policy,
   }
@@ -1104,6 +1109,7 @@ local function start_native_turn(id, target, text, req, pol)
     delegate_model = dm,
     tool_groups = req.tool_groups_set and req.tool_groups or nil,
     project_cwd = target.project_cwd,
+    max_steps = req.max_steps,
   })
   if target.joins then store.set_chat_workspace(id, target.workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end

@@ -41,6 +41,11 @@ credentials). Without a terminal (`teia ask`, scripts), the answer is no. This c
 tools; a delegated agent follows its own CLI's rules. Whatever teia reads is sent to the configured
 provider.
 
+After 40 steps (model responses) in one turn, teia asks before going on, at any approval level. The
+preference `permissions.max_steps` (Settings on the page, stored in `prefs.json`) changes the number;
+`0` removes the limit. It also applies to `teia chat` and `teia ask`. A model that repeats the same
+call with the same result is told so the 3rd time and stopped for a question the 6th.
+
 ## `run_lua` Isolation
 
 The script runs in a child process that, before receiving the code, uses seccomp to give up

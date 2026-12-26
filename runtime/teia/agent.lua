@@ -3,6 +3,7 @@ local bots = require("teia.bots")
 local core = require("teia.core")
 local future = require("teia.future")
 local llm = require("teia.llm")
+local prefs = require("teia.prefs")
 local skills = require("teia.skills")
 local store = require("teia.store")
 local tools = require("teia.tools")
@@ -10,7 +11,9 @@ local util = require("teia.util")
 local worker = require("teia.worker")
 
 local M = {}
-local MAX_STEPS = 40
+local DEFAULT_STEPS = 40
+-- Identical steps in a row before the model is told, and before the user is asked.
+local REPEAT_NOTE, REPEAT_ASK = 3, 6
 local Session = {}
 Session.__index = Session
 
@@ -110,11 +113,12 @@ local function normalize_tool_groups(groups)
   return #resolved.list > 0 and resolved.list or nil
 end
 
--- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model?, tool_groups? }
+-- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model?, tool_groups?, max_steps? }
+-- max_steps: 0 = no limit; nil = the preference
 function M.new(opts)
   local self = setmetatable({ provider = opts.provider, cwd = opts.cwd, bot = opts.bot,
     delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model,
-    tool_groups = normalize_tool_groups(opts.tool_groups),
+    tool_groups = normalize_tool_groups(opts.tool_groups), max_steps = opts.max_steps,
     messages = {}, totals = { input = 0, output = 0, cache_hit = 0 } }, Session)
   if opts.resume then
     self.chat_id = opts.resume
@@ -239,6 +243,17 @@ local function run_tools(self, calls, ctx, truncated)
   return pending
 end
 
+-- What a step did, to notice a model going in circles. Call ids and durations always differ.
+local function fingerprint(calls, args, results)
+  local out = {}
+  for i, call in ipairs(calls) do
+    for _, s in ipairs({ call["function"].name, args[i], results[i].content }) do
+      out[#out + 1] = #s .. ":" .. s
+    end
+  end
+  return table.concat(out)
+end
+
 -- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind) -> bool }
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
 function Session:run(input, turn, ui)
@@ -249,7 +264,13 @@ function Session:run(input, turn, ui)
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
     chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
     delegate_agent = self.delegate_agent, delegate_model = self.delegate_model, allowed_tools = allowed }
-  local step, limit = 0, MAX_STEPS
+  local per = self.max_steps or prefs.get("permissions").max_steps or DEFAULT_STEPS
+  local step, limit = 0, per
+  local last, same = nil, 0
+  local function interrupted()
+    append(self, { role = "assistant", content = "[interrupted by the user]" })
+    return nil, "cancelled"
+  end
   while true do
     step = step + 1
     local messages = { { role = "system", content = system_prompt(self, allowed) } }
@@ -284,20 +305,31 @@ function Session:run(input, turn, ui)
     if msg.reasoning_content then msg.teia_provider = self.provider.name end
     append(self, msg) -- before running: if teia dies midway, repair() completes it
     local row = self.last_row
+    local args = {} -- as the model sent them: run_tools replaces invalid ones
+    for i, call in ipairs(msg.tool_calls) do args[i] = call["function"].arguments end
     local results = run_tools(self, msg.tool_calls, ctx, info.finish == "length")
     store.update_message(row, assert(core.json_encode(msg)))
-    for _, r in ipairs(results) do append(self, r) end
-    if turn.cancelled then
-      append(self, { role = "assistant", content = "[interrupted by the user]" })
-      return nil, "cancelled"
+    local now = fingerprint(msg.tool_calls, args, results)
+    same, last = now == last and same + 1 or 1, now
+    if same == REPEAT_NOTE and not turn.cancelled then
+      local r = results[#results]
+      r.content = r.content .. ("\n[same call, same result %d times in a row: try something different, or answer with what you have]"):format(same)
     end
-    if step >= limit then
-      local more = ui.approve(("Reached %d steps in this turn. Continue for %d more steps?"):format(step, MAX_STEPS), "steps")
-      if turn.cancelled then
-        append(self, { role = "assistant", content = "[interrupted by the user]" })
-        return nil, "cancelled"
+    for _, r in ipairs(results) do append(self, r) end
+    if turn.cancelled then return interrupted() end
+    if same >= REPEAT_ASK then
+      local more = ui.approve(("The model made the same tool call %d times in a row with the same result. Continue?"):format(same), "steps")
+      if turn.cancelled then return interrupted() end
+      if not more then
+        append(self, { role = "assistant", content = "[stopped: repeated tool call]" })
+        return nil, ('the model kept repeating the same call (%d times); type "continue" to go on'):format(same)
       end
-      if more then limit = limit + MAX_STEPS else break end
+      same, last = 0, nil
+    end
+    if per > 0 and step >= limit then
+      local more = ui.approve(("Reached %d steps in this turn. Continue for %d more steps?"):format(step, per), "steps")
+      if turn.cancelled then return interrupted() end
+      if more then limit = limit + per else break end
     end
   end
   append(self, { role = "assistant", content = "[stopped: turn step limit]" })

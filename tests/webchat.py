@@ -2555,6 +2555,8 @@ try:
         check(req("/api/bots/%d/sketches/missing/ask" % bid, {"instruction": "Review"})[0] == 404, "ask missing sketch returns 404")
         check(req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": "Review", "approval_mode": "bogus"})[0] == 400,
               "ask rejects invalid approval_mode")
+        check(req("/api/bots/%d/sketches/service-flow/ask" % bid, {"instruction": "Review", "max_steps": -1})[0] == 400,
+              "ask passes the step limit on")
         st_a, a_res = req("/api/bots/%d/sketches/service-flow/ask" % bid, {
             "instruction": "Add a Redis cache box",
             "approval_mode": "edits",
@@ -2617,6 +2619,8 @@ try:
               "ask rejects invalid approval_mode")
         check(req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {"instruction": "Review", "action": {"name": ""}})[0] == 400,
               "ask rejects invalid action")
+        check(req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {"instruction": "Review", "max_steps": -1})[0] == 400,
+              "ask passes the step limit on")
         st_a, a_res = req("/api/bots/%d/widgets/latency-monitor/ask" % bid, {
             "instruction": "Handle ping action and add chart",
             "action": {"name": "ping", "payload": {"pings": 3}},
@@ -2967,7 +2971,7 @@ try:
         st, sres = req("/api/settings")
         check(st == 200 and isinstance(sres.get("voice"), dict), sres)
         check(isinstance(sres["voice"].get("models"), list) and "status" in sres["voice"], sres)
-        check(sres.get("permissions") == {"approval_mode": "ask"}, sres)
+        check(sres.get("permissions") == {"approval_mode": "ask", "max_steps": 40}, sres)
         check(sres.get("default_model") == "fake/m1", sres)
         provs = sres.get("providers")
         check(isinstance(provs, list) and len(provs) > 0, sres)
@@ -3055,9 +3059,9 @@ try:
 
             # Save permissions.approval_mode via POST /api/settings and verify persistence
             apst, apres = req("/api/settings", {"permissions": {"approval_mode": "commands"}}, at=sat)
-            check(apst == 200 and apres["permissions"] == {"approval_mode": "commands"}, apres)
+            check(apst == 200 and apres["permissions"] == {"approval_mode": "commands", "max_steps": 40}, apres)
             gst, gres = req("/api/settings", at=sat)
-            check(gst == 200 and gres["permissions"] == {"approval_mode": "commands"}, gres)
+            check(gst == 200 and gres["permissions"] == {"approval_mode": "commands", "max_steps": 40}, gres)
             check(gres.get("default_model") is None, gres)
             sec_p = [p for p in gres.get("providers", []) if p.get("name") == "secretp"]
             check(len(sec_p) == 1 and sec_p[0].get("ready") is True and sec_p[0].get("key_env") == "TEIA_TEST_SECRET", sec_p)
@@ -3413,6 +3417,46 @@ try:
             check(v.get("lost") == "bad-1\n\nbad-2" and "nope" in v.get("error", ""), v)
         finally:
             stall.set()
+
+    @test
+    def step_limit():
+        check(req("/api/settings")[1]["permissions"]["max_steps"] == 40, "default step limit")
+        url = "/api/workspaces/1/projects/1/chats"
+        for bad in (-1, 1001, 1.5, "5"):
+            check(req(url, {"text": "hi", "max_steps": bad})[0] == 400, bad)
+            check(req("/api/settings", {"permissions": {"max_steps": bad}})[0] == 400, bad)
+        def limit_asked(id):
+            v = until(id, lambda v: v.get("approval") or not v["busy"], "neither asked nor finished")
+            ap = v.get("approval")
+            if ap:
+                req("/api/chats/%d/approve" % id, {"approval": ap["id"], "allow": False})
+                v = finish(id)
+            return ap and ap["question"], v.get("error")
+        call = tool("list_dir", path=".")
+        q, err = limit_asked(send(call, max_steps=1, approval_mode="full"))
+        check(q and "Reached 1 steps" in q and "limit of 1 steps" in err, (q, err))
+        check(limit_asked(send(call, max_steps=None))[0] is None, "null uses the preference")
+        st, s = req("/api/settings", {"permissions": {"max_steps": 1}})
+        check(st == 200 and s["permissions"]["max_steps"] == 1, s)
+        try:
+            # Saving another permission keeps it.
+            s = req("/api/settings", {"permissions": {"approval_mode": "ask"}})[1]
+            check(s["permissions"]["max_steps"] == 1, s)
+            check("Reached 1 steps" in (limit_asked(send(call))[0] or ""), "preference")
+            check(limit_asked(send(call, max_steps=0))[0] is None, "no limit for this conversation")
+            # A queued message keeps its own limit.
+            stall.clear()
+            id = send("slow")
+            until(id, lambda v: v.get("live"), "live text")
+            st, r = req("/api/chats/%d" % id, {"text": call, "mode": "queue", "max_steps": 0})
+            check(st == 200 and r.get("queued"), r)
+            stall.set()
+            v = until(id, lambda v: v.get("approval") or not v["busy"] and not v.get("queue")
+                      and any(i["role"] == "tool" for i in v.get("items", [])), "queued message did not run")
+            check(not v.get("approval") and not v.get("error"), v)
+        finally:
+            stall.set()
+            check(req("/api/settings", {"permissions": {"max_steps": None}})[1]["permissions"]["max_steps"] == 40, "unset")
 
     @test
     def chat_tool_groups():

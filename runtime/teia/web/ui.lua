@@ -253,6 +253,7 @@ local function settings_payload()
     },
     permissions = {
       approval_mode = pp.approval_mode or "ask",
+      max_steps = pp.max_steps or 40,
     },
     default_model = ok and m.ref or nil,
     providers = core.json_array(config.providers()),
