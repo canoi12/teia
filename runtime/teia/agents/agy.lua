@@ -93,8 +93,10 @@ local ACTION_DETAIL_KEYS = { "toolSummary", "Path", "CommandLine", "Recipient", 
 local function uri_to_path(uri)
   if type(uri) ~= "string" or uri == "" then return nil end
   local path = uri:match("^file://localhost(/.*)$") or uri:match("^file://(/.*)$")
+    or (util.is_windows and uri:match("^file://([A-Za-z]:/.*)$"))
   if not path then return nil end
-  if util.is_windows and path:match("^/[A-Za-z]:/") then path = path:sub(2) end
+  -- Windows URIs arrive as file://D:/x, file:///D:/x or file://///D:/x (Python's pathname2url).
+  if util.is_windows then path = path:gsub("^/+([A-Za-z]:/)", "%1") end
   path = path:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
   if path:find("\0", 1, true) then return nil end
   return path
