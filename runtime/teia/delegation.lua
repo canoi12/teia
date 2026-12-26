@@ -2,10 +2,38 @@
 local core = require("teia.core")
 local files = require("teia.files")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local util = require("teia.util")
 local worker = require("teia.worker")
 local M = {}
+
+local function separates_shell(prof)
+  return prof ~= nil and (prof.separates_shell == true or (prof.defaults and prof.defaults.separates_shell == true))
+end
+
+local function effective_policy(pol, mode)
+  return policy.merge(pol, mode == "read" and { write_project = "deny", run_command = "deny" } or nil)
+end
+
+local function unenforced_capabilities(prof, pol, mode, is_acp)
+  if not pol then return {} end
+  local d_write = policy.decide(pol, "write_project")
+  local d_cmd = policy.decide(pol, "run_command")
+  local cant = {}
+  if mode == "read" then
+    if prof and prof.no_read_only then
+      if d_write == "deny" then cant[#cant + 1] = "write_project" end
+      if d_cmd == "deny" then cant[#cant + 1] = "run_command" end
+    end
+  else
+    if d_write == "deny" then cant[#cant + 1] = "write_project" end
+    if d_cmd == "deny" and (is_acp or not separates_shell(prof)) then
+      cant[#cant + 1] = "run_command"
+    end
+  end
+  return cant
+end
 
 local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string",
   continue_task = "number", timeout = "number", idle_timeout = "number", acp = "boolean" }
@@ -46,6 +74,31 @@ end
 
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
+  local pol = policy.for_ctx(ctx)
+  if pol ~= nil then
+    local cap = o.mode == "edit" and "delegate_edit" or "delegate_read"
+    local decision = policy.decide(pol, cap)
+    if decision == "deny" then
+      error(("policy denies %s: cannot delegate to %s in %s mode"):format(cap, o.agent, o.mode), 0)
+    end
+    if o.mode == "edit" then
+      local prof = worker.profile(o.agent)
+      if (o.acp or not separates_shell(prof)) and policy.decide(pol, "run_command") ~= "allow" then
+        error(("policy denies delegate_edit to %s: agent cannot separate edits from shell execution (requires run_command: allow)"):format(o.agent), 0)
+      end
+    end
+    o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
+    if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
+    o.policy = effective_policy(pol, o.mode)
+    if decision == "ask" then
+      local q = o.mode == "edit"
+        and ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
+        or ("Allow %s to read in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
+      local kind = o.mode == "edit" and "edit" or "read"
+      if not ctx.approve(q, kind) then return false end
+    end
+    return true
+  end
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
   if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
   return o.mode ~= "edit"
@@ -56,7 +109,16 @@ end
 function M.start(o, ctx)
   if ctx.turn.cancelled then error("cancelled", 0) end
   o.chat = ctx.chat -- not one of FIELDS: a model cannot choose it
+  local pol = o.policy or policy.for_ctx(ctx)
+  if pol ~= nil and o.policy == nil then
+    o.policy = effective_policy(pol, o.mode)
+  end
   local w = worker.spawn(o.agent, o)
+  local cant = unenforced_capabilities(w.profile, o.policy, o.mode, o.acp)
+  if #cant > 0 then
+    store.event(w.id, "stderr", ("teia: policy warning: %s (%s) cannot enforce %s"):format(
+      o.agent, o.acp and "acp" or o.mode, table.concat(cant, ", ")))
+  end
   local off = ctx.turn:on_cancel(function() w:cancel() end)
   ctx.notify(("-> #%d %s (%s): %s"):format(w.id, o.agent, o.mode, util.oneline(o.prompt, 90)))
   local limit = w.opts.quiet

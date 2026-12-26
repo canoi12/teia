@@ -2,7 +2,9 @@
 local acp = require("teia.acp")
 local bots = require("teia.bots")
 local core = require("teia.core")
+local files = require("teia.files")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local Turn = require("teia.turn")
 local util = require("teia.util")
@@ -77,6 +79,77 @@ return function(deps)
     return false
   end
 
+  local function separates_shell(prof)
+    return prof ~= nil and (prof.separates_shell == true or (prof.defaults and prof.defaults.separates_shell == true))
+  end
+
+  local function acp_mode_level(pol, prof)
+    local d_write = policy.decide(pol, "write_project")
+    local d_cmd = policy.decide(pol, "run_command")
+    local d_out = policy.decide(pol, "read_outside")
+    if d_write == "deny" and d_cmd == "deny" and not (prof and prof.no_read_only) then
+      return "read"
+    end
+    if d_write == "allow" and d_cmd == "allow" then
+      return d_out == "allow" and "full" or "commands"
+    end
+    if d_write == "allow" then return "edits" end
+    return "ask"
+  end
+
+  local function acp_unenforced(pol, prof, mode_level)
+    local cant = {}
+    local d_write = policy.decide(pol, "write_project")
+    local d_cmd = policy.decide(pol, "run_command")
+    local is_read = mode_level == "read" and worker.mode_id(prof, "read") ~= nil and not (prof and prof.no_read_only)
+    if not is_read then
+      if d_write == "deny" then cant[#cant + 1] = "write_project" end
+      if d_cmd == "deny" and not separates_shell(prof) then cant[#cant + 1] = "run_command" end
+    end
+    return cant
+  end
+
+  local function acp_param_path(params)
+    local tc = type(params) == "table" and type(params.toolCall) == "table" and params.toolCall or params
+    if type(tc) ~= "table" then return nil end
+    if type(tc.locations) == "table" then
+      for _, loc in ipairs(tc.locations) do
+        if type(loc) == "table" and type(loc.path) == "string" and loc.path ~= "" then return loc.path end
+      end
+    end
+    local inp = type(tc.rawInput) == "table" and tc.rawInput or (type(tc.input) == "table" and tc.input or nil)
+    if inp then
+      for _, k in ipairs({ "path", "file_path", "filePath", "target_file" }) do
+        if type(inp[k]) == "string" and inp[k] ~= "" then return inp[k] end
+      end
+    end
+    return nil
+  end
+
+  local function acp_policy_decision(pol, params, cwd)
+    local raw_kind = type(params) == "table" and ((type(params.toolCall) == "table" and params.toolCall.kind) or params.kind) or ""
+    local tc_kind = type(raw_kind) == "string" and raw_kind:lower() or ""
+    local path = acp_param_path(params)
+    local outside = path ~= nil and not files.in_project(path, cwd)
+    if tc_kind == "edit" or tc_kind == "delete" or tc_kind == "move" then
+      local d = policy.decide(pol, "write_project")
+      if d == "deny" then return "deny" end
+      if outside then
+        local do_out = policy.decide(pol, "read_outside")
+        if do_out == "deny" then return "deny" end
+        if d == "ask" or do_out == "ask" then return "ask" end
+        return "allow"
+      end
+      return d
+    elseif tc_kind == "execute" or tc_kind == "cmd" then
+      return policy.decide(pol, "run_command")
+    elseif tc_kind == "read" or tc_kind == "search" or tc_kind == "fetch" or tc_kind == "think" then
+      if outside then return policy.decide(pol, "read_outside") end
+      return policy.decide(pol, "read_project")
+    end
+    return "ask"
+  end
+
   -- Silence watchdog of one turn. core.timer has no handle, so a single timer rearms itself until
   -- `done`. An open approval question suspends both limits: a slow human is not a stuck agent.
   local function watch_silence(defaults)
@@ -113,7 +186,7 @@ return function(deps)
     return w
   end
 
-  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
+  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol)
     if not acp.supported(engine) then
       refuse(400, "agent " .. engine .. " does not support direct ACP chat")
     end
@@ -134,10 +207,17 @@ return function(deps)
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
     end
     local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
-    local t = { turn = Turn.new(), acp = true, cwd = cwd, busy = true, text = {}, thought = {}, log = {},
-      live_tools = {}, live_tools_by_id = {}, at = 0, approval_mode = approval_mode }
+    local turn = Turn.new()
+    turn.policy = pol
+    local t = { turn = turn, acp = true, cwd = cwd, busy = true, text = {}, thought = {}, log = {},
+      live_tools = {}, live_tools_by_id = {}, at = 0, approval_mode = approval_mode, policy = pol }
     turns[id] = t
     local ui = make_ui(t)
+    local mode_level = pol and acp_mode_level(pol, prof) or t.approval_mode
+    local cant = pol and acp_unenforced(pol, prof, mode_level) or {}
+    if #cant > 0 then
+      ui.notify(("! policy warning: %s cannot enforce %s"):format(engine, table.concat(cant, ", ")))
+    end
     local watch
     future.go(function()
       local client, err = acp.acquire(engine, cwd)
@@ -168,7 +248,7 @@ return function(deps)
       end
       -- On every turn, as the level may differ from the last one; before the model, so that the
       -- user's choice wins over one the mode brings.
-      local mode_id = worker.mode_id(prof, t.approval_mode)
+      local mode_id = worker.mode_id(prof, mode_level)
       if mode_id then
         local ok_mode, moerr = client:set_mode(sid, mode_id)
         local offered = client.session_modes[sid]
@@ -192,7 +272,14 @@ return function(deps)
       local function decide(params)
         -- The turn is being ended: a question asked now would outlive it.
         if watch.ended then return false end
-        if should_auto_approve_acp(t.approval_mode, params) then
+        if pol ~= nil then
+          local dec = acp_policy_decision(pol, params, cwd)
+          if dec == "deny" then return false end
+          if dec == "allow" then
+            if t.turn.cancelled then return false end
+            return true
+          end
+        elseif should_auto_approve_acp(t.approval_mode, params) then
           if t.turn.cancelled then return false end
           return true
         end

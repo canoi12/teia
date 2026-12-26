@@ -3,6 +3,7 @@ local bots = require("teia.bots")
 local core = require("teia.core")
 local files = require("teia.files")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local Turn = require("teia.turn")
 local util = require("teia.util")
@@ -36,6 +37,24 @@ function M.policy(approval_mode)
     sandbox = p.sandbox,
     sandboxPolicy = { type = p.sandboxType },
   }
+end
+
+local function separates_shell(prof)
+  return prof ~= nil and (prof.separates_shell == true or (prof.defaults and prof.defaults.separates_shell == true))
+end
+
+local function policy_for_rules(pol)
+  local d_write = policy.decide(pol, "write_project")
+  local d_cmd = policy.decide(pol, "run_command")
+  local d_out = policy.decide(pol, "read_outside")
+  if d_write == "deny" and d_cmd == "deny" then
+    return { approvalPolicy = "untrusted", sandbox = "read-only", sandboxPolicy = { type = "readOnly" } }
+  elseif d_write == "allow" and d_cmd == "allow" and d_out == "allow" then
+    return { approvalPolicy = "never", sandbox = "danger-full-access", sandboxPolicy = { type = "dangerFullAccess" } }
+  elseif d_write == "allow" and d_cmd == "allow" then
+    return { approvalPolicy = "on-request", sandbox = "workspace-write", sandboxPolicy = { type = "workspaceWrite" } }
+  end
+  return { approvalPolicy = "untrusted", sandbox = "workspace-write", sandboxPolicy = { type = "workspaceWrite" } }
 end
 
 local function non_empty(v)
@@ -201,7 +220,7 @@ function M.new(deps)
   local MAX_ARGS = deps.MAX_ARGS
   local MAX_RESULT = deps.MAX_RESULT
 
-  local function send_codex(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
+  local function send_codex(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol_rules)
     if not M.supported(engine) then
       refuse(400, "agent " .. tostring(engine) .. " does not support Codex app-server")
     end
@@ -215,7 +234,12 @@ function M.new(deps)
     local prof = worker.profile(engine)
     local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
     local sid = c and c.ext_session_id or nil
-    local pol = M.policy(approval_mode)
+    local pol = pol_rules and policy_for_rules(pol_rules) or M.policy(approval_mode)
+    local cant = {}
+    if pol_rules ~= nil and pol.sandbox ~= "read-only" and not separates_shell(prof) then
+      if policy.decide(pol_rules, "write_project") == "deny" then cant[#cant + 1] = "write_project" end
+      if policy.decide(pol_rules, "run_command") == "deny" then cant[#cant + 1] = "run_command" end
+    end
 
     ensure_run()
     if not id then
@@ -225,8 +249,10 @@ function M.new(deps)
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
     end
     local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
+    local turn = Turn.new()
+    turn.policy = pol_rules
     local t = {
-      turn = Turn.new(),
+      turn = turn,
       cli = true,
       cwd = cwd,
       busy = true,
@@ -236,9 +262,13 @@ function M.new(deps)
       live_tools_by_id = {},
       at = 0,
       approval_mode = approval_mode,
+      policy = pol_rules,
     }
     turns[id] = t
     local ui = make_ui(t)
+    if #cant > 0 then
+      ui.notify(("! policy warning: %s cannot enforce %s"):format(engine, table.concat(cant, ", ")))
+    end
 
     future.go(function()
       local next_id, pending, open = 0, {}, {}
@@ -354,13 +384,25 @@ function M.new(deps)
           if method == "item/commandExecution/requestApproval" then
             local is_human = params.kind == "humanCommand"
             local has_net = params.networkApprovalContext ~= nil and params.networkApprovalContext ~= core.null
-            local auto = not t.turn.cancelled and (
-              (approval_mode == "full" and not is_human)
-              or (approval_mode == "commands" and not is_human and not has_net)
-            )
-            local allow, skip = auto, false
-            if not auto then
-              allow, skip = ask_approval(req_id, format_cmd_question(engine, params))
+            local allow, skip = false, false
+            if pol_rules ~= nil then
+              local dec = policy.decide(pol_rules, "run_command")
+              if dec == "deny" then
+                allow = false
+              elseif dec == "allow" and not is_human and not has_net and not t.turn.cancelled then
+                allow = true
+              else
+                allow, skip = ask_approval(req_id, format_cmd_question(engine, params))
+              end
+            else
+              local auto = not t.turn.cancelled and (
+                (approval_mode == "full" and not is_human)
+                or (approval_mode == "commands" and not is_human and not has_net)
+              )
+              allow = auto
+              if not auto then
+                allow, skip = ask_approval(req_id, format_cmd_question(engine, params))
+              end
             end
             if not skip and not exited then
               send_msg({ id = req_id, result = { decision = allow and "accept" or "decline" } })
@@ -369,23 +411,57 @@ function M.new(deps)
             local item = params.itemId ~= nil and items_by_id[params.itemId] or nil
             local changes = type(item) == "table" and type(item.changes) == "table" and item.changes or nil
             local has_grant = params.grantRoot ~= nil and params.grantRoot ~= core.null and params.grantRoot ~= ""
-            local auto = not t.turn.cancelled and (
-              approval_mode == "full"
-              or ((approval_mode == "edits" or approval_mode == "commands")
-                and not has_grant and file_changes_in_project(changes, cwd))
-            )
-            local allow, skip = auto, false
-            if not auto then
-              allow, skip = ask_approval(req_id, format_file_question(engine, params, item))
+            local allow, skip = false, false
+            if pol_rules ~= nil then
+              local dec = policy.decide(pol_rules, "write_project")
+              local in_proj = not has_grant and file_changes_in_project(changes, cwd)
+              if dec == "deny" then
+                allow = false
+              elseif not in_proj then
+                local d_out = policy.decide(pol_rules, "read_outside")
+                if d_out == "deny" then
+                  allow = false
+                elseif dec == "allow" and d_out == "allow" and not t.turn.cancelled then
+                  allow = true
+                else
+                  allow, skip = ask_approval(req_id, format_file_question(engine, params, item))
+                end
+              elseif dec == "allow" and not t.turn.cancelled then
+                allow = true
+              else
+                allow, skip = ask_approval(req_id, format_file_question(engine, params, item))
+              end
+            else
+              local auto = not t.turn.cancelled and (
+                approval_mode == "full"
+                or ((approval_mode == "edits" or approval_mode == "commands")
+                  and not has_grant and file_changes_in_project(changes, cwd))
+              )
+              allow = auto
+              if not auto then
+                allow, skip = ask_approval(req_id, format_file_question(engine, params, item))
+              end
             end
             if not skip and not exited then
               send_msg({ id = req_id, result = { decision = allow and "accept" or "decline" } })
             end
           elseif method == "item/permissions/requestApproval" then
-            local auto = not t.turn.cancelled and approval_mode == "full"
-            local allow, skip = auto, false
-            if not auto then
-              allow, skip = ask_approval(req_id, format_permissions_question(engine, params))
+            local allow, skip = false, false
+            if pol_rules ~= nil then
+              local d_out = policy.decide(pol_rules, "read_outside")
+              if d_out == "deny" then
+                allow = false
+              elseif d_out == "allow" and not t.turn.cancelled then
+                allow = true
+              else
+                allow, skip = ask_approval(req_id, format_permissions_question(engine, params))
+              end
+            else
+              local auto = not t.turn.cancelled and approval_mode == "full"
+              allow = auto
+              if not auto then
+                allow, skip = ask_approval(req_id, format_permissions_question(engine, params))
+              end
             end
             if not skip and not exited then
               local granted = allow and (type(params.permissions) == "table" and params.permissions or {}) or {}

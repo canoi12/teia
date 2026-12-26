@@ -7131,4 +7131,337 @@ test("policy: run_lua enforces caller policy on read, outside read, and spawn", 
 end)
 end
 
+test("policy: BOT_ORCHESTRATOR preset matches spec and stays unattached", function()
+  local policy = require("teia.policy")
+  local o = policy.BOT_ORCHESTRATOR
+  assert(type(o) == "table", "BOT_ORCHESTRATOR must be exported")
+  eq(o.read_project, "allow")
+  eq(o.write_project, "deny")
+  eq(o.run_command, "deny")
+  eq(o.write_home, "allow")
+  eq(o.write_prompt_state, "ask")
+  eq(o.delegate_read, "allow")
+  eq(o.delegate_edit, "ask")
+  eq(o.read_outside, "deny")
+  eq(policy.LEVELS.BOT_ORCHESTRATOR, nil)
+  eq(policy.LEVELS.bot_orchestrator, nil)
+end)
+
+test("policy: bots.lua preserves nil-policy behaviour and enforces orchestrator/explicit policies", function()
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local policy = require("teia.policy")
+  local tools = require("teia.tools")
+  require("teia.tools_fs")
+  require("teia.tools_code")
+  require("teia.web.webchat")
+
+  local tmp = tmp_root .. "/teia-test-bot-pol-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/proj"))
+  util.write_file(tmp .. "/proj/a.txt", "repo\n")
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local pid = store.add_project(tmp .. "/proj")
+    local bid = bots.create(ws, "PolBot")
+    store.link_bot(bid, pid, true)
+    local bot = store.bot(bid)
+
+    local asked, kinds, allow = 0, {}, true
+    local function make_ctx(pol)
+      asked, kinds = 0, {}
+      return {
+        bot = bot,
+        home = bots.dir(bot),
+        roots = function() return bots.roots(bot) end,
+        turn = Turn.new(),
+        policy = pol,
+        approve = function(_, kind)
+          asked = asked + 1
+          kinds[#kinds + 1] = kind
+          return allow
+        end,
+      }
+    end
+
+    -- Without a policy: same behaviour as today
+    local nil_ctx = make_ctx(nil)
+    local res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/docs/n.md", content = "one\n" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 0); assert(res:find("saved @me/docs/n.md", 1, true), res)
+    -- Overwriting @me/docs/ asks when ctx.policy is nil
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/docs/n.md", content = "two\n" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 1); eq(kinds[1], "write")
+    -- skills/ asks
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/skills/s.md", content = "skill\n" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 2); eq(kinds[2], "write")
+    -- update_memory asks
+    res, call_ok = tools.call("update_memory", core.json_encode({ add = "note 1" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 3); eq(kinds[3], "memory")
+    -- delete_own_file asks
+    res, call_ok = tools.call("delete_own_file", core.json_encode({ path = "@me/docs/n.md" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 4); eq(kinds[4], "delete")
+    -- save_plan / save_sketch / save_widget do not ask
+    res, call_ok = tools.call("save_plan", core.json_encode({ slug = "p1", content = "# P1\n" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 4)
+    res, call_ok = tools.call("save_sketch", core.json_encode({ slug = "s1", elements = {} }), nil_ctx)
+    eq(call_ok, true); eq(asked, 4)
+    res, call_ok = tools.call("save_widget", core.json_encode({ slug = "w1", html = "<h1>w</h1>" }), nil_ctx)
+    eq(call_ok, true); eq(asked, 4)
+
+    -- With BOT_ORCHESTRATOR: repo write & command refused naming capability, @me/docs allowed (incl. overwrite), memory/skills ask
+    local orch_ctx = make_ctx(policy.BOT_ORCHESTRATOR)
+    local spec_names = {}
+    for _, s in ipairs(tools.specs(orch_ctx)) do spec_names[s["function"].name] = true end
+    eq(spec_names.edit_file, nil); eq(spec_names.write_file, nil); eq(spec_names.run_command, nil)
+    assert(spec_names.read_file and spec_names.write_own_file and spec_names.save_plan and spec_names.save_sketch and spec_names.save_widget and spec_names.update_memory)
+
+    res, call_ok = tools.call("write_file", core.json_encode({ path = "bad.txt", content = "no" }), orch_ctx)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_project", 1, true), res)
+    res, call_ok = tools.call("run_command", core.json_encode({ command = "echo no" }), orch_ctx)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("run_command", 1, true), res)
+
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/docs/orch.md", content = "v1\n" }), orch_ctx)
+    eq(call_ok, true); eq(asked, 0)
+    -- Decision (c): overwriting @me/docs/ is allowed without asking under write_home: allow
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/docs/orch.md", content = "v2\n" }), orch_ctx)
+    eq(call_ok, true); eq(asked, 0)
+    res, call_ok = tools.call("save_plan", core.json_encode({ slug = "p2", content = "# P2\n" }), orch_ctx)
+    eq(call_ok, true); eq(asked, 0)
+    res, call_ok = tools.call("save_sketch", core.json_encode({ slug = "s2", elements = {} }), orch_ctx)
+    eq(call_ok, true); eq(asked, 0)
+    res, call_ok = tools.call("save_widget", core.json_encode({ slug = "w2", html = "<h1>w2</h1>" }), orch_ctx)
+    eq(call_ok, true); eq(asked, 0)
+
+    -- memory.md and skills/ stay ask
+    res, call_ok = tools.call("update_memory", core.json_encode({ add = "note 2" }), orch_ctx)
+    eq(call_ok, true); eq(asked, 1); eq(kinds[1], "memory")
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/skills/s2.md", content = "s2\n" }), orch_ctx)
+    eq(call_ok, true); eq(asked, 2); eq(kinds[2], "write")
+
+    -- Explicit deny on write_home / write_prompt_state
+    local no_home = make_ctx({ write_home = "deny", write_prompt_state = "ask" })
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/docs/x.md", content = "x" }), no_home)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_home", 1, true), res)
+    res, call_ok = tools.call("save_plan", core.json_encode({ slug = "p3", content = "x" }), no_home)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_home", 1, true), res)
+    res, call_ok = tools.call("save_sketch", core.json_encode({ slug = "s3", elements = {} }), no_home)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_home", 1, true), res)
+    res, call_ok = tools.call("save_widget", core.json_encode({ slug = "w3", html = "x" }), no_home)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_home", 1, true), res)
+    res, call_ok = tools.call("delete_own_file", core.json_encode({ path = "@me/docs/orch.md" }), no_home)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_home", 1, true), res)
+
+    local no_prompt = make_ctx({ write_home = "ask", write_prompt_state = "deny" })
+    res, call_ok = tools.call("update_memory", core.json_encode({ add = "no" }), no_prompt)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_prompt_state", 1, true), res)
+    res, call_ok = tools.call("write_own_file", core.json_encode({ path = "@me/skills/no.md", content = "no" }), no_prompt)
+    eq(call_ok, false); eq(asked, 0); assert(res:find("write_prompt_state", 1, true), res)
+    res, call_ok = tools.call("save_plan", core.json_encode({ slug = "p4", content = "# Ask" }), no_prompt)
+    eq(call_ok, true); eq(asked, 1); eq(kinds[1], "write")
+  end, debug.traceback)
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("policy: delegation capability ceiling, separates_shell, and worker event warning", function()
+  local delegation = require("teia.delegation")
+  local policy = require("teia.policy")
+  local worker = require("teia.worker")
+
+  -- Agent classification from the code
+  local saved_profiles = {}
+  for _, n in ipairs(worker.names()) do saved_profiles[n] = worker.profile(n) end
+  local claude = require("teia.agents.claude")
+  local aranha = require("teia.agents.aranha")
+  local codex = require("teia.agents.codex")
+  local pi = require("teia.agents.pi")
+  local opencode = require("teia.agents.opencode")
+  local hermes = require("teia.agents.hermes")
+  local agy = require("teia.agents.agy")
+  eq(claude.separates_shell, true)
+  eq(aranha.separates_shell, true)
+  eq(codex.separates_shell, nil)
+  eq(pi.separates_shell, nil)
+  eq(opencode.separates_shell, nil)
+  eq(hermes.separates_shell, nil)
+  eq(agy.separates_shell, nil)
+
+  worker.configure("claude", claude)
+  worker.configure("opencode", opencode)
+  worker.configure("codex", codex)
+  worker.configure("sh-sep", {
+    separates_shell = true,
+    acp = { "echo" },
+    command = function(o) return { argv = { "echo", o.mode .. ":" .. o.prompt } } end,
+  })
+
+  with_policy_tmp(function(proj)
+    local ok, err = xpcall(function()
+      local asked = 0
+      local function make_ctx(pol)
+        asked = 0
+        return {
+          cwd = proj,
+          turn = Turn.new(),
+          notify = function() end,
+          policy = pol,
+          approve = function() asked = asked + 1; return true end,
+        }
+      end
+
+      -- Nil policy: legacy behaviour (allows edit delegation to non-separating agent with 1 approval, no o.policy)
+      local nil_ctx = make_ctx(nil)
+      local o_nil = delegation.plan({ agent = "opencode", prompt = "hi", mode = "edit" }, nil_ctx)
+      eq(delegation.authorize(o_nil, nil_ctx), true)
+      eq(asked, 1)
+      eq(o_nil.policy, nil)
+
+      -- BOT_ORCHESTRATOR: delegate_read allowed without asking; passes effective policy to worker
+      local orch_ctx = make_ctx(policy.BOT_ORCHESTRATOR)
+      local o_read = delegation.plan({ agent = "opencode", prompt = "inspect", mode = "read" }, orch_ctx)
+      eq(delegation.authorize(o_read, orch_ctx), true)
+      eq(asked, 0)
+      assert(type(o_read.policy) == "table")
+      eq(o_read.policy.write_project, "deny")
+      eq(o_read.policy.run_command, "deny")
+
+      -- Decision (d): delegate_edit to agent that cannot separate shell refuses without run_command: allow
+      local o_oc = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, orch_ctx)
+      local ok_oc, err_oc = pcall(delegation.authorize, o_oc, orch_ctx)
+      eq(ok_oc, false); eq(asked, 0)
+      assert(tostring(err_oc):find("delegate_edit", 1, true), tostring(err_oc))
+      assert(tostring(err_oc):find("run_command", 1, true), tostring(err_oc))
+      assert(tostring(err_oc):find("opencode", 1, true), tostring(err_oc))
+
+      -- ACP edit worker always sets on_permission -> true, so even a separating agent with acp=true refuses without run_command: allow
+      local o_acp_sep = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit", acp = true }, orch_ctx)
+      local ok_ac, err_ac = pcall(delegation.authorize, o_acp_sep, orch_ctx)
+      eq(ok_ac, false); eq(asked, 0)
+      assert(tostring(err_ac):find("delegate_edit", 1, true), tostring(err_ac))
+      assert(tostring(err_ac):find("run_command", 1, true), tostring(err_ac))
+      assert(tostring(err_ac):find("sh-sep", 1, true), tostring(err_ac))
+
+      -- Non-ACP claude CAN separate shell, so delegate_edit asks and proceeds when approved
+      local o_claude = delegation.plan({ agent = "claude", prompt = "edit", mode = "edit" }, orch_ctx)
+      eq(delegation.authorize(o_claude, orch_ctx), true)
+      eq(asked, 1)
+      eq(o_claude.policy.write_project, "deny")
+
+      -- With run_command: allow, non-separating agent proceeds
+      local cmd_ctx = make_ctx(policy.merge(policy.BOT_ORCHESTRATOR, { run_command = "allow" }))
+      local o_oc_ok = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, cmd_ctx)
+      eq(delegation.authorize(o_oc_ok, cmd_ctx), true)
+      eq(asked, 1)
+      eq(o_oc_ok.policy.run_command, "allow")
+
+      -- Decision (a): worker that cannot enforce a deny emits exactly one store.event warning and still runs
+      local warn_ctx = make_ctx({ delegate_edit = "allow", write_project = "allow", run_command = "deny" })
+      local o_sh = delegation.plan({ agent = "sh", prompt = "echo still-runs", mode = "edit" }, warn_ctx)
+      o_sh.policy = policy.merge(warn_ctx.policy)
+      local w_warn = delegation.start(o_sh, warn_ctx)
+      local r_warn = w_warn:wait()
+      eq(r_warn.status, "succeeded"); eq(r_warn.text, "still-runs")
+      local evs = store.query("SELECT stream, line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_warn.id)
+      eq(#evs, 1)
+      assert(evs[1].line:find("run_command", 1, true), evs[1].line)
+
+      -- Worker that CAN separate shell enforces run_command: deny without a warning
+      local o_sep = delegation.plan({ agent = "sh-sep", prompt = "ok", mode = "edit" }, warn_ctx)
+      eq(delegation.authorize(o_sep, warn_ctx), true)
+      local w_sep = delegation.start(o_sep, warn_ctx)
+      local r_sep = w_sep:wait()
+      eq(r_sep.status, "succeeded")
+      local evs_sep = store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_sep.id)
+      eq(#evs_sep, 0)
+    end, debug.traceback)
+    worker.reload(saved_profiles)
+    if not ok then error(err, 0) end
+  end)
+end)
+
+test("policy: webchat_widgets gates preserve nil-policy behaviour and enforce policy", function()
+  local bots = require("teia.bots")
+  local bot_assets = require("teia.web.bot_assets")
+  local config = require("teia.config")
+  local prefs = require("teia.prefs")
+  local webchat_widgets = require("teia.web.webchat_widgets")
+
+  local tmp = tmp_root .. "/teia-test-wpol-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/proj"))
+  util.write_file(tmp .. "/proj/a.txt", "hi\n")
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local pid = store.add_project(tmp .. "/proj")
+    local bid = bots.create(ws, "WPolBot")
+    store.link_bot(bid, pid, true)
+    local bot = store.bot(bid)
+    bot_assets.save_widget(bot, "w1", "<h1>w1</h1>")
+
+    local wmod = webchat_widgets.new({
+      bot = function(id) return assert(store.bot(id)) end,
+      send = function() end,
+    })
+
+    prefs.save({ permissions = { approval_mode = "ask" } })
+    -- Nil policy -> legacy "ask" requires confirmation
+    local ok1, e1 = pcall(wmod.widget_fs_write, bid, "w1", { path = "x.txt", text = "1" })
+    eq(ok1, false); eq(e1.status, 403); assert(tostring(e1):find("confirmation required", 1, true))
+    local ok2, e2 = pcall(wmod.run_widget_cmd, bid, "w1", { cmd = "echo hi" })
+    eq(ok2, false); eq(e2.status, 403); assert(tostring(e2):find("confirmation required", 1, true))
+
+    -- Explicit deny refuses even with confirmed = true and names capability
+    local ok3, e3 = pcall(wmod.widget_fs_write, bid, "w1", {
+      path = "x.txt", text = "1", confirmed = true, policy = { write_home = "deny" },
+    })
+    eq(ok3, false); eq(e3.status, 403); assert(tostring(e3):find("write_home", 1, true), tostring(e3))
+    local ok4, e4 = pcall(wmod.run_widget_cmd, bid, "w1", {
+      cmd = "echo hi", confirmed = true, policy = { run_command = "deny" },
+    })
+    eq(ok4, false); eq(e4.status, 403); assert(tostring(e4):find("run_command", 1, true), tostring(e4))
+
+    -- Explicit allow runs without confirmed = true even under global "ask"
+    local res_w = wmod.widget_fs_write(bid, "w1", {
+      path = "x.txt", text = "ok\n", policy = { write_home = "allow" },
+    })
+    eq(res_w.ok, true)
+    eq(util.read_file(tmp .. "/proj/x.txt", 1024), "ok\n")
+    local res_r = wmod.run_widget_cmd(bid, "w1", {
+      cmd = "printf widget-pol", policy = { run_command = "allow" },
+    })
+    eq(res_r.status, "running")
+    for _ = 1, 100 do
+      local st = wmod.get_widget_run(res_r.run_id)
+      if st.status == "done" then
+        eq(st.ok, true); eq(st.stdout, "widget-pol")
+        break
+      end
+      teia.sleep(0.02)
+    end
+  end, debug.traceback)
+  prefs.save({ permissions = { approval_mode = "ask" } })
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 print(count .. " tests ok")

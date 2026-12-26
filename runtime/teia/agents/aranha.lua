@@ -26,6 +26,8 @@ end
 return {
   description = "teia's native agent (Aranha): reads, edits, and runs tasks using your configured providers",
   models = models,
+  -- `teia ask --json --edit` auto-approves kind="edit" only, leaving run_command refused.
+  separates_shell = true,
   command = function(opts)
     if opts.max_cost_usd then error("aranha has no cost limit (max_cost_usd)", 0) end
     local argv = { assert(core.exepath()), "ask", "--json", "--stdin" }

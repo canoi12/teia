@@ -25,6 +25,20 @@ M.LEVELS = {
   full = true,
 }
 
+-- Bot-orchestrator preset: reads the project and writes in @me/docs/, delegates reads freely,
+-- asks for prompt state and edit delegations, and denies direct repo edits, commands, and outside reads.
+-- Exported here and attached nowhere by default.
+M.BOT_ORCHESTRATOR = {
+  read_project = "allow",
+  write_project = "deny",
+  run_command = "deny",
+  write_home = "allow",
+  write_prompt_state = "ask",
+  delegate_read = "allow",
+  delegate_edit = "ask",
+  read_outside = "deny",
+}
+
 local PRESETS = {
   ask = {
     read_project = "allow",
@@ -101,14 +115,23 @@ function M.decide(rules, capability)
   return decision
 end
 
--- Resolves capability against ctx.policy, or returns default ("allow") when no policy is attached.
+-- Returns the policy table attached to ctx (directly or via ctx.turn), or nil.
+function M.for_ctx(ctx)
+  if not ctx then return nil end
+  if ctx.policy ~= nil then return ctx.policy end
+  if type(ctx.turn) == "table" and ctx.turn.policy ~= nil then return ctx.turn.policy end
+  return nil
+end
+
+-- Resolves capability against ctx.policy (or ctx.turn.policy), or returns default ("allow") when none is attached.
 function M.decide_for(ctx, capability, default)
   check_cap(capability)
-  if not ctx or ctx.policy == nil then
+  local rules = M.for_ctx(ctx)
+  if rules == nil then
     if default ~= nil then check_decision(default, capability) end
     return default or "allow"
   end
-  return M.decide(ctx.policy, capability)
+  return M.decide(rules, capability)
 end
 
 -- Returns a new rule table with overrides applied on top of base.

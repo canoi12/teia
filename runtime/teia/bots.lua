@@ -7,6 +7,7 @@
 local changes = require("teia.changes")
 local config = require("teia.config")
 local core = require("teia.core")
+local policy = require("teia.policy")
 local skills_mod = require("teia.skills")
 local store = require("teia.store")
 local tools = require("teia.tools")
@@ -497,7 +498,7 @@ function M.acp_context(bot)
 end
 
 tools.register({
-  name = "update_memory", access = "write", bot = true,
+  name = "update_memory", access = "write", bot = true, capability = "write_prompt_state",
   description = "Adds a note to your memory, which you will see in every future conversation, removes one, "
     .. "or moves old ones to @me/history/, where they are kept but no longer seen in every conversation. Only when the user asks. The user approves each change.",
   parameters = {
@@ -506,6 +507,10 @@ tools.register({
     archive = { type = "array", items = { type = "string" }, description = "For each line to move to the history, part of its text" },
   },
   run = function(a, ctx)
+    local decision = policy.decide_for(ctx, "write_prompt_state", "ask")
+    if decision == "deny" then
+      error("policy denies write_prompt_state: cannot update memory", 0)
+    end
     local note = a.add and util.oneline(util.utf8(a.add), MAX_NOTE):match("^%s*(.-)%s*$")
     if note == "" then note = nil end
     local wanted = {} -- { text, archive? }
@@ -540,7 +545,7 @@ tools.register({
     end
     local text, forget, old = change()
     if #text > M.max_text then error("the memory is full; suggest to the user which notes to archive", 0) end
-    if not ctx.approve(("Change the memory of %s?%s%s%s"):format(ctx.bot.name,
+    if decision == "ask" and not ctx.approve(("Change the memory of %s?%s%s%s"):format(ctx.bot.name,
       forget ~= "" and "\nForget: " .. forget or "", old ~= "" and "\nMove to the history:\n" .. old or "", note and "\nRemember: " .. note or ""), "memory") then
       error("the user did not authorize the change; the memory is the same", 0)
     end
@@ -579,6 +584,12 @@ tools.register({
       if part == "" or part:sub(1, 1) == "." or part:find("%c") or #part > 100 then error("invalid path: " .. util.oneline(path, 200), 0) end
     end
     if kind ~= "docs" and kind ~= "skills" or depth > 5 then error("write in docs/ or skills/ (up to 5 levels)", 0) end
+    local pol = policy.for_ctx(ctx)
+    local cap = kind == "skills" and "write_prompt_state" or "write_home"
+    local decision = pol and policy.decide(pol, cap) or nil
+    if decision == "deny" then
+      error(("policy denies %s: cannot write @me/%s"):format(cap, path), 0)
+    end
     local function now()
       local full = M.dir(ctx.bot) .. "/" .. path
       if not core.stat(full) then
@@ -591,7 +602,8 @@ tools.register({
     local old = now()
     local new = a.append and old and old .. (old:sub(-1) == "\n" and "" or "\n") .. text or text
     if #new > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
-    if kind == "skills" or old and not a.append then
+    local ask = decision and decision == "ask" or (not decision and (kind == "skills" or old and not a.append))
+    if ask then
       if not ctx.approve(("%s %s of %s?\n%s"):format(old and "Replace" or "Save", path, ctx.bot.name, new), "write") then
         error("the user did not authorize it; nothing was written", 0)
       end
@@ -635,7 +647,7 @@ tools.register({
 })
 
 tools.register({
-  name = "save_plan", access = "write", bot = true,
+  name = "save_plan", access = "write", bot = true, capability = "write_home",
   description = "REQUIRED to create or update a Markdown plan in @me/docs/plans/<slug>.md. Call this tool directly instead of only pasting the plan in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"oauth-login\"" },
@@ -643,6 +655,10 @@ tools.register({
   },
   required = { "slug", "content" },
   run = function(a, ctx)
+    local decision = policy.decide_for(ctx, "write_home", "allow")
+    if decision == "deny" then
+      error("policy denies write_home: cannot save plan", 0)
+    end
     if not ctx.bot then error("save_plan is only available to bots", 0) end
     if type(a.slug) ~= "string" or not a.slug:match("[a-zA-Z0-9]") then
       error("invalid plan slug: provide a non-empty kebab-case name", 0)
@@ -651,19 +667,29 @@ tools.register({
     if slug == "" then error("invalid plan slug", 0) end
     local text = util.utf8(a.content)
     if #text > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
+    if decision == "ask" then
+      if not ctx.approve(("Save docs/plans/%s.md of %s?\n%s"):format(slug, ctx.bot.name, text), "write") then
+        error("the user did not authorize it; nothing was written", 0)
+      end
+      if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+    end
     M.save_plan(ctx.bot, slug, text)
     return "saved plan @me/docs/plans/" .. slug .. ".md"
   end,
 })
 
 tools.register({
-  name = "delete_own_file", access = "write", bot = true,
+  name = "delete_own_file", access = "write", bot = true, capability = "write_home",
   description = "Deletes a file of your own directory for good (docs, skills, history). The user approves it.",
   parameters = { path = { type = "string", description = "e.g. @me/history/2026-01.md" } },
   required = { "path" },
   run = function(a, ctx)
+    local decision = policy.decide_for(ctx, "write_home", "ask")
+    if decision == "deny" then
+      error("policy denies write_home: cannot delete own file", 0)
+    end
     local full, path = M.file(ctx.bot, a.path)
-    if not ctx.approve(("Delete %s of %s for good?"):format(path, ctx.bot.name), "delete") then
+    if decision == "ask" and not ctx.approve(("Delete %s of %s for good?"):format(path, ctx.bot.name), "delete") then
       error("the user did not authorize it; the file is still there", 0)
     end
     assert(os.remove(full))

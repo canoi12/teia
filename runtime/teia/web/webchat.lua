@@ -12,6 +12,7 @@ local delegation = require("teia.delegation")
 local future = require("teia.future")
 local llm = require("teia.llm")
 local models_mod = require("teia.models")
+local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
 local tools = require("teia.tools")
@@ -35,6 +36,7 @@ local MAX_HOME_BOT_CACHE = 100
 
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
+local chat_policies = {} -- chat id -> policy table (in-memory only; chats table has no policy column)
 local queues = {} -- chat id -> { items = { { id, place, text, ref, opts }, ... }, steer = nil }
 local queue_seq = 0
 local approvals, run = 0, nil
@@ -87,9 +89,36 @@ M.update_sketch = sketches.update_sketch
 M.ask_sketch = sketches.ask_sketch
 M.remove_sketch = sketches.remove_sketch
 
+-- Attach write_home policy gating to save_sketch/save_widget (registered in bot_assets.lua).
+for _, spec in ipairs({
+  { name = "save_sketch", label = "sketch", path = function(slug) return "docs/sketches/" .. slug .. ".sketch.json" end },
+  { name = "save_widget", label = "widget", path = function(slug) return "docs/widgets/" .. slug .. ".html" end },
+}) do
+  local t = tools.get(spec.name)
+  if t and not t.capability then
+    t.capability = "write_home"
+    local orig_run = t.run
+    t.run = function(a, ctx)
+      local decision = policy.decide_for(ctx, "write_home", "allow")
+      if decision == "deny" then
+        error("policy denies write_home: cannot save " .. spec.label, 0)
+      end
+      if decision == "ask" then
+        local slug = type(a.slug) == "string" and bots.slugify(a.slug, spec.label) or spec.label
+        if not ctx.approve(("Save %s of %s?"):format(spec.path(slug), ctx.bot and ctx.bot.name or "bot"), "write") then
+          error("the user did not authorize it; nothing was written", 0)
+        end
+        if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+      end
+      return orig_run(a, ctx)
+    end
+  end
+end
+
 local widgets = webchat_widgets.new({
   bot = bot,
   send = function(...) return M.send(...) end,
+  chat_policy = function(chat_id) return chat_policies[chat_id] end,
 })
 M.list_widgets = widgets.list_widgets
 M.get_widget = widgets.get_widget
@@ -720,7 +749,7 @@ local function make_ui(t)
   last:resolve(true)
   -- ask (optional): whoever asks can take the question back: ask.withdrawn = true, and resolve ask.future if set.
   function ui.approve(question, kind_or_options, ask)
-    if type(kind_or_options) == "string" and should_auto_approve(t.approval_mode, kind_or_options) then
+    if not t.policy and type(kind_or_options) == "string" and should_auto_approve(t.approval_mode, kind_or_options) then
       if t.turn.cancelled then return false end
       return true
     end
@@ -906,6 +935,19 @@ local function parse_send(text, ref, opts)
     end
   end
   local req_approval = (type(opts.approval_mode) == "string" and opts.approval_mode ~= "") and opts.approval_mode or nil
+  local policy_set, req_policy = false, nil
+  if opts.policy ~= nil then
+    policy_set = true
+    if opts.policy == core.null or opts.policy == "" then
+      req_policy = nil
+    elseif type(opts.policy) == "table" then
+      local ok_p, merged = pcall(policy.merge, nil, opts.policy)
+      if not ok_p then refuse(400, tostring(merged)) end
+      req_policy = merged
+    else
+      refuse(400, "policy must be an object")
+    end
+  end
   return {
     opts = opts,
     mode = req_mode,
@@ -914,6 +956,8 @@ local function parse_send(text, ref, opts)
     tool_groups_set = tool_groups_set,
     tool_groups = tool_groups,
     approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask",
+    policy_set = policy_set,
+    policy = req_policy,
   }
 end
 
@@ -1011,7 +1055,7 @@ local function resolve_delegation(c, opts)
   return da, dm
 end
 
-local function start_native_turn(id, target, text, req)
+local function start_native_turn(id, target, text, req, pol)
   local c, b = target.chat, target.bot
   local da, dm = resolve_delegation(c, req.opts)
   local provider = model(req.ref or c and c.model or b and b.model)
@@ -1037,8 +1081,10 @@ local function start_native_turn(id, target, text, req)
   end
   id = session.chat_id
   local before = #session.messages
+  local turn = Turn.new()
+  turn.policy = pol
   local t = {
-    turn = Turn.new(),
+    turn = turn,
     session = session,
     cwd = target.cwd,
     busy = true,
@@ -1046,6 +1092,7 @@ local function start_native_turn(id, target, text, req)
     log = {},
     at = -1,
     approval_mode = req.approval_mode,
+    policy = pol,
   }
   turns[id] = t
   future.go(session.run, session, text, t.turn, make_ui(t)):on_done(function(f)
@@ -1067,20 +1114,28 @@ function M.send(id, place, text, ref, opts)
   if id and turns[id] and turns[id].busy then
     return enqueue_send(id, place, text, req)
   end
+  local pol = req.policy_set and req.policy or (id and chat_policies[id] or nil)
+  local res
   if target.engine then
     if acp.supported(target.engine) then
-      return acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode)
+      res = acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol)
     elseif webchat_codex.supported(target.engine) then
-      return codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode)
+      res = codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol)
     elseif webchat_cli.supported(target.engine) then
-      return cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode)
+      res = cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol)
+    else
+      refuse(400, "agent " .. target.engine .. " is not available for direct chat")
     end
-    refuse(400, "agent " .. target.engine .. " is not available for direct chat")
+  else
+    res = start_native_turn(id, target, text, req, pol)
   end
-  return start_native_turn(id, target, text, req)
+  if req.policy_set and res and res.id then
+    chat_policies[res.id] = req.policy
+  end
+  return res
 end
 
 function M.cancel(id)
@@ -1252,6 +1307,7 @@ function M.remove_chat(id)
   chat(id)
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   turns[id] = nil
+  chat_policies[id] = nil
   queues[id] = nil
   webchat_subagents.forget(id)
   store.delete_chat(id)

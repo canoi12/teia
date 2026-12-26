@@ -3126,6 +3126,92 @@ try:
         check(not any("auto-approved" in l for l in va["log"]), va["log"])
 
     @test
+    def policy_and_engine_warnings():
+        last_tool = lambda v: [i for i in v["items"] if i["role"] == "tool"][-1]
+        orch_policy = {
+            "read_project": "allow",
+            "write_project": "deny",
+            "run_command": "deny",
+            "write_home": "allow",
+            "write_prompt_state": "ask",
+            "delegate_read": "allow",
+            "delegate_edit": "ask",
+            "read_outside": "deny",
+        }
+        bid = req("/api/workspaces/1/bots", {"name": "OrchBot"})[1]["id"]
+        try:
+            check(req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})[0] == 200, "link OrchBot")
+
+            # Invalid policy rejected with 400
+            check(req("/api/bots/%d/chats" % bid, {"text": "hi", "policy": "bad"})[0] == 400, "string policy")
+            check(req("/api/bots/%d/chats" % bid, {"text": "hi", "policy": {"bogus": "deny"}})[0] == 400, "unknown cap")
+
+            # Native bot chat with orchestrator policy: denied tools hidden & refused, @me/docs allowed, memory asks
+            r0 = req("/api/bots/%d/chats" % bid, {"text": "read check", "policy": orch_policy})
+            check(r0[0] == 200, r0)
+            cid = r0[1]["id"]
+            v0 = finish(cid)
+            advertised = {t["function"]["name"] for t in requests[-1].get("tools", [])}
+            check("read_file" in advertised and "write_own_file" in advertised and "delegate" in advertised, advertised)
+            check("edit_file" not in advertised and "write_file" not in advertised and "run_command" not in advertised, advertised)
+
+            # Follow-up turn keeps the in-memory conversation policy and enforces denials
+            req("/api/chats/%d" % cid, {"text": tool("write_file", path="nope.txt", content="x")})
+            v_w = finish(cid)
+            check("write_project" in last_tool(v_w)["result"], v_w["items"])
+            check(not os.path.exists(P + "/nope.txt"), "write_file blocked")
+
+            req("/api/chats/%d" % cid, {"text": tool("run_command", command="echo nope")})
+            v_c = finish(cid)
+            check("run_command" in last_tool(v_c)["result"], v_c["items"])
+
+            # Writing & overwriting @me/docs/ succeeds without asking
+            req("/api/chats/%d" % cid, {"text": tool("write_own_file", path="@me/docs/notes.md", content="v1\n")})
+            v_d1 = finish(cid)
+            check("saved @me/docs/notes.md" in last_tool(v_d1)["result"], v_d1["items"])
+            req("/api/chats/%d" % cid, {"text": tool("write_own_file", path="@me/docs/notes.md", content="v2\n")})
+            v_d2 = finish(cid)
+            check("saved @me/docs/notes.md" in last_tool(v_d2)["result"], v_d2["items"])
+
+            # update_memory still asks even with write_home: allow
+            req("/api/chats/%d" % cid, {"text": tool("update_memory", add="Orch note")})
+            vm = until(cid, lambda x: x.get("approval"), "update_memory asks under orch policy")
+            req("/api/chats/%d/approve" % cid, {"approval": vm["approval"]["id"], "allow": False})
+            finish(cid)
+
+            # delegate_edit to non-separating agent refuses naming both capabilities and agent
+            req("/api/chats/%d" % cid, {"text": tool("delegate", tasks=[{"agent": "opencode", "prompt": "e", "mode": "edit"}])})
+            v_del = finish(cid)
+            check("delegate_edit" in last_tool(v_del)["result"] and "run_command" in last_tool(v_del)["result"] and "opencode" in last_tool(v_del)["result"], v_del["items"])
+
+            # ACP engine that cannot enforce a deny (write_project=allow, run_command=deny on opencode) emits exactly 1 warning and still runs
+            r_warn = req("/api/workspaces/1/projects/1/chats", {
+                "text": "hello", "engine": "opencode", "model": "anthropic/claude-test",
+                "policy": {"read_project": "allow", "write_project": "allow", "run_command": "deny"},
+            })
+            check(r_warn[0] == 200, r_warn)
+            vw = finish(r_warn[1]["id"])
+            warns = [l for l in vw["log"] if "policy warning" in l]
+            check(len(warns) == 1 and "run_command" in warns[0], vw["log"])
+            check(any("hello" in i.get("text", "") for i in vw["items"] if i["role"] == "assistant"), vw["items"])
+
+            # ACP engine in read-only mode (write_project=deny, run_command=deny on opencode) enforces plan mode with 0 policy warnings
+            # and asks (does not fail open) on an unknown-kind permission request
+            r_ro = req("/api/workspaces/1/projects/1/chats", {
+                "text": "hello PERM", "engine": "opencode", "model": "anthropic/claude-test",
+                "policy": orch_policy,
+            })
+            check(r_ro[0] == 200, r_ro)
+            cid_ro = r_ro[1]["id"]
+            ap_ro = until(cid_ro, lambda x: x.get("approval"), "unknown kind asks under policy")["approval"]
+            check(req("/api/chats/%d/approve" % cid_ro, {"approval": ap_ro["id"], "option": "reject_once"})[0] == 200, "reject unknown kind")
+            vro = finish(cid_ro)
+            check(not any("policy warning" in l for l in vro["log"]), vro["log"])
+            check(vro["items"][-1]["text"].endswith("[perm:reject_once]"), vro["items"])
+        finally:
+            req("/api/bots/%d/remove" % bid, {})
+
+    @test
     def remove_chat():
         cid = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "kept task"}]))
         finish(cid)

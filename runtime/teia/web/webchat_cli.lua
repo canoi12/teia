@@ -1,7 +1,9 @@
 -- Direct CLI JSONL chat turns for `teia ui` (non-ACP agents such as claude, codex, pi).
 local bots = require("teia.bots")
 local core = require("teia.core")
+local files = require("teia.files")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local Turn = require("teia.turn")
 local util = require("teia.util")
@@ -56,7 +58,43 @@ function M.new(deps)
     return nil
   end
 
-  local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
+  local function separates_shell(prof)
+    return prof ~= nil and (prof.separates_shell == true or (prof.defaults and prof.defaults.separates_shell == true))
+  end
+
+  local function cli_input_path(q)
+    local inp = type(q) == "table" and type(q.input) == "table" and q.input or nil
+    if not inp then return nil end
+    for _, k in ipairs({ "file_path", "path", "notebook_path" }) do
+      if type(inp[k]) == "string" and inp[k] ~= "" then return inp[k] end
+    end
+    return nil
+  end
+
+  local function cli_policy_decision(pol, q, cwd)
+    local kind = type(q) == "table" and q.kind or nil
+    local path = cli_input_path(q)
+    local outside = path ~= nil and not files.in_project(path, cwd)
+    if kind == "edit" then
+      local d = policy.decide(pol, "write_project")
+      if d == "deny" then return "deny", "write_project" end
+      if outside then
+        local do_out = policy.decide(pol, "read_outside")
+        if do_out == "deny" then return "deny", "read_outside" end
+        if d == "ask" or do_out == "ask" then return "ask", "read_outside" end
+        return "allow", "write_project"
+      end
+      return d, "write_project"
+    elseif kind == "cmd" then
+      return policy.decide(pol, "run_command"), "run_command"
+    elseif kind == "read" then
+      if outside then return policy.decide(pol, "read_outside"), "read_outside" end
+      return policy.decide(pol, "read_project"), "read_project"
+    end
+    return "ask", "policy"
+  end
+
+  local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol)
     if not M.supported(engine) then
       refuse(400, "agent " .. tostring(engine) .. " is not available for direct chat")
     end
@@ -72,7 +110,6 @@ function M.new(deps)
     local sid = c and c.ext_session_id or nil
     local fresh_session = sid == nil
     local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
-    local edits = approval_mode == "edits" or approval_mode == "commands" or approval_mode == "full"
     local function command(mode, ask)
       local ok_cmd, cmd = pcall(prof.command, {
         prompt = prompt_text,
@@ -87,17 +124,38 @@ function M.new(deps)
       return cmd
     end
     local cmd
-    if type(prof.approvals) == "table" and (edits or approval_mode == "ask") then
-      cmd = command("edit", edits and "edits" or "ask")
-      -- A command replaced in the configuration may not know about questions.
-      if not cmd.approvals then
-        if type(cmd.cleanup) == "function" then pcall(cmd.cleanup) end
-        cmd = nil
+    local want_read = false
+    if pol ~= nil then
+      local d_write = policy.decide(pol, "write_project")
+      local d_cmd = policy.decide(pol, "run_command")
+      want_read = d_write == "deny" and d_cmd == "deny" and not (prof and prof.no_read_only)
+      if type(prof.approvals) == "table" and not want_read then
+        cmd = command("edit", d_write == "allow" and "edits" or "ask")
+        if not cmd.approvals then
+          if type(cmd.cleanup) == "function" then pcall(cmd.cleanup) end
+          cmd = nil
+        end
       end
+      cmd = cmd or command(want_read and "read" or "edit")
+    else
+      local edits = approval_mode == "edits" or approval_mode == "commands" or approval_mode == "full"
+      if type(prof.approvals) == "table" and (edits or approval_mode == "ask") then
+        cmd = command("edit", edits and "edits" or "ask")
+        -- A command replaced in the configuration may not know about questions.
+        if not cmd.approvals then
+          if type(cmd.cleanup) == "function" then pcall(cmd.cleanup) end
+          cmd = nil
+        end
+      end
+      -- Without questions, "ask" is read-only; so is anything unknown (fail safe).
+      cmd = cmd or command(edits and "edit" or "read")
     end
-    local asks = cmd ~= nil
-    -- Without questions, "ask" is read-only; so is anything unknown (fail safe).
-    cmd = cmd or command(edits and "edit" or "read")
+    local asks = cmd.approvals == true
+    local cant = {}
+    if pol ~= nil and not want_read and not asks then
+      if policy.decide(pol, "write_project") == "deny" then cant[#cant + 1] = "write_project" end
+      if policy.decide(pol, "run_command") == "deny" and not separates_shell(prof) then cant[#cant + 1] = "run_command" end
+    end
     local function cleanup_cmd()
       if cmd and type(cmd.cleanup) == "function" then
         local fn = cmd.cleanup
@@ -115,8 +173,10 @@ function M.new(deps)
         if ref and ref ~= c.model then store.set_chat_model(id, ref) end
       end
       local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
+      local turn = Turn.new()
+      turn.policy = pol
       local t = {
-        turn = Turn.new(),
+        turn = turn,
         cli = true,
         cwd = cwd,
         busy = true,
@@ -128,9 +188,13 @@ function M.new(deps)
         live_subagents_by_id = {},
         at = 0,
         approval_mode = approval_mode,
+        policy = pol,
       }
       turns[id] = t
       local ui = make_ui(t)
+      if #cant > 0 then
+        ui.notify(("! policy warning: %s cannot enforce %s"):format(engine, table.concat(cant, ", ")))
+      end
 
       future.go(function()
         local ok_run, r1, r2 = xpcall(function()
@@ -339,7 +403,13 @@ function M.new(deps)
             if q.withdrawn then return withdraw(q.withdrawn) end
             if q.refuse then return proc:write(prof.approvals.answer(q, false, q.refuse)) end
             local auto
-            if type(prof.approvals.auto_approve) == "function" then
+            if pol ~= nil then
+              local dec, cap = cli_policy_decision(pol, q, cwd)
+              if dec == "deny" then
+                return proc:write(prof.approvals.answer(q, false, "policy denies " .. cap))
+              end
+              auto = not t.turn.cancelled and dec == "allow"
+            elseif type(prof.approvals.auto_approve) == "function" then
               auto = not t.turn.cancelled and prof.approvals.auto_approve(q, approval_mode, cwd)
             else
               -- What the agent still asks with its edits accepted is outside the project or protected: only

@@ -425,6 +425,8 @@ return {
   parse_subagent_transcript = parse_subagent_transcript,
   read_subagent = read_subagent,
   approvals = approvals,
+  -- In a worker (no --permission-prompt-tool), --permission-mode acceptEdits accepts edits while leaving shell commands refused.
+  separates_shell = true,
   -- o.ask ("ask" or "edits"): the caller answers questions; the result says so with approvals = true
   -- and stdin is then only the first line of an input that must stay open.
   command = function(o)

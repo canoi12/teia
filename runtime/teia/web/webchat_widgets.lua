@@ -6,6 +6,7 @@ local core = require("teia.core")
 local exec = require("teia.exec")
 local files_api = require("teia.web.files_api")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
 local Turn = require("teia.turn")
@@ -181,6 +182,20 @@ function M.new(deps)
     return (base.read_existing(bot_id, slug))
   end
 
+  local function resolve_widget_policy(b)
+    local raw = b and b.policy
+    if raw ~= nil and raw ~= core.null then
+      if type(raw) ~= "table" then util.raise(400, "policy must be an object") end
+      local ok, merged = pcall(policy.merge, nil, raw)
+      if not ok then util.raise(400, tostring(merged)) end
+      return merged
+    end
+    if b and b.chat_id ~= nil and b.chat_id ~= core.null and deps and deps.chat_policy then
+      return deps.chat_policy(b.chat_id)
+    end
+    return nil
+  end
+
   local function resolve_widget_project(bot_row, proj_sel)
     local bot_projs = store.bot_projects(bot_row.id)
     if #bot_projs == 0 then
@@ -228,9 +243,16 @@ function M.new(deps)
     local proj = resolve_widget_project(bot_row, b.project)
     if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
     if type(b.text) ~= "string" then util.raise(400, "text must be a string") end
-    local mode = (prefs.get("permissions").approval_mode) or "ask"
-    if mode ~= "edits" and mode ~= "commands" and mode ~= "full" and b.confirmed ~= true then
-      util.raise(403, "confirmation required")
+    local pol = resolve_widget_policy(b)
+    if pol ~= nil then
+      local decision = policy.decide(pol, "write_home")
+      if decision == "deny" then util.raise(403, "policy denies write_home") end
+      if decision == "ask" and b.confirmed ~= true then util.raise(403, "confirmation required") end
+    else
+      local mode = (prefs.get("permissions").approval_mode) or "ask"
+      if mode ~= "edits" and mode ~= "commands" and mode ~= "full" and b.confirmed ~= true then
+        util.raise(403, "confirmation required")
+      end
     end
     return files_api.write("project", proj.id, proj.path, b.path, b.text)
   end
@@ -399,9 +421,16 @@ function M.new(deps)
       end
     end
 
-    local mode = (prefs.get("permissions").approval_mode) or "ask"
-    if mode ~= "commands" and mode ~= "full" and b.confirmed ~= true then
-      util.raise(403, "confirmation required")
+    local pol = resolve_widget_policy(b)
+    if pol ~= nil then
+      local decision = policy.decide(pol, "run_command")
+      if decision == "deny" then util.raise(403, "policy denies run_command") end
+      if decision == "ask" and b.confirmed ~= true then util.raise(403, "confirmation required") end
+    else
+      local mode = (prefs.get("permissions").approval_mode) or "ask"
+      if mode ~= "commands" and mode ~= "full" and b.confirmed ~= true then
+        util.raise(403, "confirmation required")
+      end
     end
 
     prune_runs()
