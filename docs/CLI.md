@@ -133,8 +133,9 @@ ACP needs an explicit `mode = "edit"`.
 
 ### Core Guarantees & Limitations
 
-- Each worker runs in its own process group; timeout, cancellation, `Ctrl-C`, and script end stop
-  the whole group (`SIGTERM` and, 2 s later, `SIGKILL`).
+- Each CLI worker has its own process group; timeout, cancellation, `Ctrl-C`, and script end stop
+  the whole group (`SIGTERM`, then `SIGKILL` 2 s later). Over ACP, timeout and cancellation end only
+  the turn: the pooled agent process stays until it is idle for 10 minutes or teia exits.
 - Ending an ACP prompt does not depend on the agent answering `session/cancel`: after 5 s teia ends
   it itself, records `cancelled`, `timeout` or `idle_timeout`, and no longer reuses that agent
   process, closing it at once if no other session is using it.
