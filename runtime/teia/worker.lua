@@ -39,7 +39,7 @@ function M.profile(name) return profiles[name] end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
-  usage = true, parse_usage = true, acp = true, approvals = true,
+  usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
   discover_subagents = true }
 local META = { name = true, enabled = true }
@@ -428,6 +428,17 @@ local function launch_acp(w)
     end
     result.session_id = sid
 
+    -- Applied on every run, since a resumed session keeps the mode it was left in; before the
+    -- model, so that an explicit model wins over one the mode brings. An agent that refuses still
+    -- runs, with READ_ONLY_KINDS answering whatever it asks permission for.
+    local mode_id = type(w.profile.modes) == "table" and w.profile.modes[opts.mode]
+    if mode_id then
+      if w.turn.cancelled then return nil, "cancelled" end
+      local ok_mode, moerr = client:set_mode(sid, mode_id)
+      store.event(w.id, "stderr", ok_mode and "teia: agent mode: " .. mode_id
+        or util.utf8(util.oneline(("teia: agent mode %s not applied: %s"):format(mode_id, tostring(moerr)), 500)))
+    end
+
     local session_model = extract_session_model(session_res)
     local model_applied = false
     if opts.model then
@@ -580,6 +591,10 @@ function M.validate(agent, opts)
     end
     if o.max_cost_usd then
       error(agent .. " over ACP has no cost limit (max_cost_usd)", 0)
+    end
+    -- command(opts), where a profile refuses what it cannot guarantee, does not run over ACP.
+    if o.mode == "read" and profile.no_read_only then
+      error(agent .. ' has no read-only mode over ACP; use mode = "edit"', 0)
     end
     return o, profile, nil
   end

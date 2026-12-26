@@ -18,6 +18,9 @@ local CMD_TOOLS = {
 return {
   bin = "hermes",
   acp = { "hermes", "acp" },
+  -- Its "file" toolset bundles write_file and patch with read_file, and over ACP teia can only
+  -- refuse what Hermes asks permission for.
+  no_read_only = true,
   description = "Hermes Agent; good at general coding, automation and tool-using tasks (edit mode only)",
   command = function(o)
     if o.max_cost_usd then error("hermes has no cost limit (max_cost_usd)", 0) end

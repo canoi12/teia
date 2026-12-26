@@ -1906,6 +1906,189 @@ for line in sys.stdin:
   acp.close_all()
 end)
 
+do
+  -- argv[1] says how a session's mode can be set: "method" (session/set_mode only), "config" (the
+  -- "mode" config option only), "none" (neither), "refuse" (set_mode fails for another reason).
+  -- A new session is in "initial" and a loaded one in "plan". Every prompt is answered with the mode
+  -- in force and the number of requests to set it that arrived since the previous prompt.
+  local server_py = [[
+import json, sys
+
+kind = sys.argv[1]
+modes = {}
+asked = 0
+sessions = 0
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def fail(mid, code, message):
+    send({"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}})
+
+def say(sid, text):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": sid,
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    sid = params.get("sessionId")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/new":
+        sessions += 1
+        sid = "mode-%d" % sessions
+        modes[sid] = "initial"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/load":
+        modes[sid] = "plan"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/set_mode":
+        asked += 1
+        if kind == "method":
+            modes[sid] = params.get("modeId")
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif kind == "refuse":
+            fail(mid, -32602, "unknown mode")
+        else:
+            fail(mid, -32601, "Method not found")
+    elif method == "session/set_config_option" and params.get("configId") == "mode":
+        asked += 1
+        if kind in ("config", "refuse"):
+            modes[sid] = params.get("value")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}})
+        else:
+            fail(mid, -32601, "Method not found")
+    elif method == "session/prompt":
+        if params.get("prompt", [{}])[0].get("text", "") == "write":
+            send({"jsonrpc": "2.0", "id": "perm", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "tc", "title": "write_file", "kind": "edit"},
+                "options": [
+                    {"optionId": "opt-reject", "name": "Reject", "kind": "reject_once"},
+                    {"optionId": "opt-allow", "name": "Allow", "kind": "allow_once"}]}})
+            say(sid, json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"] + " ")
+        say(sid, "mode=%s asked=%d" % (modes.get(sid), asked))
+        asked = 0
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        fail(mid, -32601, "Method not found")
+]]
+  local acp = require("teia.acp")
+  local worker = require("teia.worker")
+  local MODES = { read = "plan", edit = "build" }
+
+  local function agent(name, kind, extra)
+    local conf = {
+      bin = "python3",
+      acp = { "python3", "-u", "-c", server_py, kind },
+      command = function() error("CLI command should not be called when acp = true") end,
+    }
+    for k, v in pairs(extra or {}) do conf[k] = v end
+    worker.configure(name, conf)
+    return name
+  end
+  local function run(name, mode, o)
+    o = o or {}
+    o.mode, o.acp, o.prompt = mode, true, o.prompt or "who"
+    local w = worker.spawn(name, o)
+    local r = w:wait()
+    eq(r.error, nil)
+    eq(r.status, "succeeded")
+    return r, w
+  end
+  local function logged(w)
+    local out = {}
+    for i, row in ipairs(store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stderr' ORDER BY id", w.id)) do
+      out[i] = row.line
+    end
+    return table.concat(out, "\n")
+  end
+
+  test("acp: the worker's mode sets the agent's own mode", function()
+    local name = agent("mode-method-acp", "method", { modes = MODES })
+    eq(worker.profile(name).modes, MODES)
+    eq(worker.profile(name).defaults.modes, nil)
+    local r, w = run(name, "read")
+    eq(r.text, "mode=plan asked=1")
+    eq(logged(w), "teia: agent mode: plan")
+    eq(run(name, "edit").text, "mode=build asked=1")
+    local opencode = require("teia.config").agents().opencode
+    eq(opencode.modes.read, "plan")
+    eq(opencode.modes.edit, "build")
+    acp.close_all()
+  end)
+
+  test("acp: the mode falls back to the config option", function()
+    local name = agent("mode-config-acp", "config", { modes = MODES })
+    eq(run(name, "read").text, "mode=plan asked=2")
+    eq(run(name, "edit").text, "mode=build asked=2")
+    acp.close_all()
+  end)
+
+  test("acp: a mode the agent cannot set does not fail a turn", function()
+    local none = agent("mode-none-acp", "none", { modes = MODES })
+    local r, w = run(none, "read", { prompt = "write" })
+    eq(r.text, "opt-reject mode=initial asked=2") -- read stays guarded by the permission answers
+    assert(logged(w):find("agent mode plan not applied", 1, true), logged(w))
+    assert(logged(w):find("session/set_mode and session/set_config_option both failed", 1, true), logged(w))
+    eq(run(none, "edit", { prompt = "write" }).text, "opt-allow mode=initial asked=2")
+
+    -- A refusal that is not "method not found" is final: no fallback.
+    local refuse = agent("mode-refuse-acp", "refuse", { modes = MODES })
+    local rr, wr = run(refuse, "read")
+    eq(rr.text, "mode=initial asked=1")
+    assert(logged(wr):find("unknown mode", 1, true), logged(wr))
+    acp.close_all()
+  end)
+
+  test("acp: a resumed session gets the mode applied again", function()
+    local name = agent("mode-resume-acp", "method", { modes = MODES })
+    local first = run(name, "read")
+    eq(first.text, "mode=plan asked=1")
+    local second = run(name, "edit", { session = first.session_id })
+    eq(second.session_id, first.session_id)
+    eq(second.text, "mode=build asked=1")
+    -- Loaded in "plan" again after teia itself last chose "build".
+    eq(run(name, "edit", { session = first.session_id }).text, "mode=build asked=1")
+    acp.close_all()
+  end)
+
+  test("acp: an agent without modes is not switched", function()
+    local name = agent("mode-absent-acp", "method")
+    local r, w = run(name, "read")
+    eq(r.text, "mode=initial asked=0")
+    eq(logged(w), "")
+    eq(run(name, "edit").text, "mode=initial asked=0")
+    -- A teia mode the table does not map is left alone too.
+    local partial = agent("mode-partial-acp", "method", { modes = { read = "plan" } })
+    eq(run(partial, "edit").text, "mode=initial asked=0")
+    acp.close_all()
+  end)
+
+  test("acp: read is refused without a read-only mode", function()
+    local name = agent("mode-noread-acp", "method", { no_read_only = true })
+    eq(worker.profile(name).defaults.no_read_only, nil)
+    local refusal = 'no read%-only mode over ACP; use mode = "edit"'
+    worker.configure("builtin-hermes-acp", require("teia.config").agents().hermes)
+    for _, a in ipairs({ name, "builtin-hermes-acp" }) do
+      throws(refusal, worker.validate, a, { prompt = "x", acp = true, mode = "read" })
+      throws(refusal, worker.validate, a, { prompt = "x", acp = true }) -- read is the default
+      throws(refusal, worker.spawn, a, { prompt = "x", acp = true })
+      eq(worker.validate(a, { prompt = "x", acp = true, mode = "edit" }).mode, "edit")
+    end
+    eq(run(name, "edit").text, "mode=initial asked=0")
+    acp.close_all()
+  end)
+end
+
 test("acp: cancel grace ends a prompt the agent ignores", function()
   local acp = require("teia.acp")
   local worker = require("teia.worker")

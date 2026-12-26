@@ -173,6 +173,7 @@ end
 return {
   bin = "opencode",
   acp = { "opencode", "acp" },
+  modes = { read = "plan", edit = "build" }, -- its own ACP mode ids for teia's modes
   description = "OpenCode; good at implementation and general coding tasks",
   parse_models = parse_models,
   models = models,

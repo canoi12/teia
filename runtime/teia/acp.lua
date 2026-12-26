@@ -334,23 +334,21 @@ function Client:set_config_option(session_id, config_id, value)
   })
 end
 
--- Newer agents dropped session/set_model in favour of the "model" config option.
-function Client:set_model(session_id, model_id)
-  local res, err = self:request("session/set_model", {
-    sessionId = session_id,
-    modelId = model_id,
-  })
+-- Agents may offer a setting only as a config option and not through its own method.
+local function set_or_config(client, method, params, config_id, value)
+  local res, err = client:request(method, params)
   if res or not (err and err:lower():find("method not found", 1, true)) then return res, err end
-  local res2, err2 = self:set_config_option(session_id, "model", model_id)
+  local res2, err2 = client:set_config_option(params.sessionId, config_id, value)
   if res2 then return res2, nil end
-  return nil, ("session/set_model and session/set_config_option both failed: %s; %s"):format(err, tostring(err2))
+  return nil, ("%s and session/set_config_option both failed: %s; %s"):format(method, err, tostring(err2))
+end
+
+function Client:set_model(session_id, model_id)
+  return set_or_config(self, "session/set_model", { sessionId = session_id, modelId = model_id }, "model", model_id)
 end
 
 function Client:set_mode(session_id, mode_id)
-  return self:request("session/set_mode", {
-    sessionId = session_id,
-    modeId = mode_id,
-  })
+  return set_or_config(self, "session/set_mode", { sessionId = session_id, modeId = mode_id }, "mode", mode_id)
 end
 
 -- Ends the pending prompt of a session for the caller's own reason (opts.turn already covers
