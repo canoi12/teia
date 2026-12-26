@@ -123,13 +123,17 @@ and `pi` (with MCP disabled), the `plan` agent in `opencode`, `--mode plan` in `
 which approves everything your configuration does not deny. teia passes these options along but does
 not isolate workers itself yet.
 
-Over ACP, a profile's `modes` maps `mode` to the agent's own (`opencode`: `read` is `plan`, `edit`
-is `build`). teia applies it on every run, before the model, since a resumed session keeps the mode
-it was left in, and records the outcome in the task events. Without a mapping, or if the agent
-refuses it, the turn still runs. Either way teia keeps answering permission requests, and in `read`
-it approves only reads, searches, fetches and thinking; that covers only what the agent asks about.
-A profile with `no_read_only` (`hermes`) is refused for `mode = "read"`, so delegating to it over
-ACP needs an explicit `mode = "edit"`.
+Over ACP, a profile's `modes` maps levels to the agent's own mode ids: the page's approval level
+(`ask`, `edits`, `commands`, `full`) and the worker's `read`/`edit` (`opencode`: `read` is `plan`,
+`edit` is `build`). teia applies it on every run, before the model, since a resumed session keeps the
+mode it was left in, and records the outcome in the task events. It reads the modes the agent
+advertises when the session opens and refuses to send an id that is not among them. Without a
+mapping, or if the id is refused, the turn still runs. Either way teia keeps answering permission
+requests, and in `read` it approves only reads, searches, fetches and thinking; refusing an edit is
+only enough for an agent that asks before everything that writes (`hermes` asks before edits, not
+before terminal commands). An agent that cannot enforce read-only sets `no_read_only` in its
+profile, which makes teia refuse `mode = "read"` (so delegating to `hermes` over ACP needs an
+explicit `mode = "edit"`).
 
 ### Core Guarantees & Limitations
 

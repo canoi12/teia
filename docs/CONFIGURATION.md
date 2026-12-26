@@ -60,8 +60,9 @@ as `--effort`.
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.
 
-Two profile fields concern ACP: `modes = { read = "plan", edit = "build" }` maps teia's modes to the
-agent's own mode ids, and `no_read_only = true` declares that the agent cannot run read-only over ACP.
+Two profile fields concern ACP: `modes = { read = "plan", edit = "build" }` maps teia's `read`/`edit`
+and the page's approval levels (`ask`, `edits`, `commands`, `full`) to the agent's own mode ids, and
+`no_read_only = true` declares that the agent cannot be kept read-only over ACP.
 An agent file may also set `quiet`, `idle_timeout` and `cancel_grace` (in seconds), and `false`
 disables the corresponding limit.
 

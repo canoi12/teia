@@ -2070,7 +2070,20 @@ for line in sys.stdin:
         else:
             fail(mid, -32601, "Method not found")
     elif method == "session/prompt":
-        if params.get("prompt", [{}])[0].get("text", "") == "write":
+        if params.get("prompt", [{}])[0].get("text", "") == "patch":
+            def tool(**update):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": update}})
+            tool(sessionUpdate="tool_call", toolCallId="tc", title="patch", kind="edit", status="pending")
+            send({"jsonrpc": "2.0", "id": "perm", "method": "session/request_permission", "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "tc", "title": "patch", "kind": "edit"},
+                "options": [
+                    {"optionId": "opt-reject", "name": "Reject", "kind": "reject_once"},
+                    {"optionId": "opt-allow", "name": "Allow", "kind": "allow_once"}]}})
+            allowed = json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"] == "opt-allow"
+            tool(sessionUpdate="tool_call_update", toolCallId="tc", status="completed" if allowed else "failed")
+            say(sid, "written " if allowed else "refused ")
+        elif params.get("prompt", [{}])[0].get("text", "") == "write":
             send({"jsonrpc": "2.0", "id": "perm", "method": "session/request_permission", "params": {
                 "sessionId": sid,
                 "toolCall": {"toolCallId": "tc", "title": "write_file", "kind": "edit"},
@@ -2188,6 +2201,26 @@ for line in sys.stdin:
       eq(worker.validate(a, { prompt = "x", acp = true, mode = "edit" }).mode, "edit")
     end
     eq(run(name, "edit").text, "mode=initial asked=0")
+    acp.close_all()
+  end)
+
+  test("acp: a refused edit is not recorded as done", function()
+    local name = agent("mode-refused-edit-acp", "method", { modes = MODES })
+    local function patch(mode)
+      local r, w = run(name, mode, { prompt = "patch" })
+      local edits = {}
+      for _, a in ipairs(worker.activity(w.id)) do
+        if a.kind == "edit" then edits[#edits + 1] = a.status end
+      end
+      return r.text, table.concat(edits, ",")
+    end
+    local text, status = patch("read")
+    eq(text, "refused mode=plan asked=1")
+    eq(status, "error")
+    -- Allowed in edit mode, so the refusal above is teia's answer and not the fake's.
+    text, status = patch("edit")
+    eq(text, "written mode=build asked=1")
+    eq(status, "done")
     acp.close_all()
   end)
 

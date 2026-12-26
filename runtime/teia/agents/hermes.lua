@@ -19,8 +19,8 @@ return {
   bin = "hermes",
   acp = { "hermes", "acp" },
   modes = { ask = "default", edits = "accept_edits", commands = "dont_ask", full = "dont_ask" }, -- its own ACP mode ids
-  -- Its "file" toolset bundles write_file and patch with read_file, and over ACP teia can only
-  -- refuse what Hermes asks permission for.
+  -- In "default" it asks before edits and not before terminal commands, and teia can only refuse
+  -- what the agent asks about, so denying edits does not stop a shell write.
   no_read_only = true,
   description = "Hermes Agent; good at general coding, automation and tool-using tasks (edit mode only)",
   command = function(o)
