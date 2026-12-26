@@ -5,6 +5,10 @@ M.is_windows = (os and os.getenv and os.getenv("OS") == "Windows_NT") or false
 M.is_macos = (not M.is_windows) and core.stat ~= nil and (core.stat("/System/Library") ~= nil)
 
 function M.home()
+  if M.is_windows then
+    local u = os.getenv("USERPROFILE")
+    if u and u ~= "" then return u end
+  end
   local h = os.getenv("HOME")
   if h and h ~= "" then return h end
   local u = os.getenv("USERPROFILE")
@@ -13,7 +17,8 @@ function M.home()
 end
 
 function M.tmpdir()
-  for _, k in ipairs({ "TMPDIR", "TEMP", "TMP" }) do
+  local keys = M.is_windows and { "TEMP", "TMP", "TMPDIR" } or { "TMPDIR", "TEMP", "TMP" }
+  for _, k in ipairs(keys) do
     local v = os.getenv(k)
     if v and v ~= "" then return v end
   end

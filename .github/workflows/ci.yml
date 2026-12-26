@@ -73,8 +73,8 @@ jobs:
         with:
           msystem: UCRT64
           update: false
+          path-type: inherit
           install: >-
-            git
             make
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake

@@ -11,7 +11,7 @@ def normp(p):
 def fwd(p):
     return p.replace("\\", "/")
 def put(path, s, mode=0o644):
-    with open(path, "w") as f: f.write(s)
+    with open(path, "w", newline="\n") as f: f.write(s)
     os.chmod(path, mode)
 def put_bin(name, kind, body):
     if os.name == "nt":
@@ -179,12 +179,12 @@ if "SLEEP" in p:
 if "LIVE" in p:
     emit({"type": "step_start", "sessionID": "s1", "part": {"providerID": "anthropic", "modelID": "claude-live"}})
     emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "t1", "tool": "edit", "state": {"status": "running", "input": {"filePath": "edited.txt"}}}})
-    open("edited.txt", "w").write("live-edit\\n")
+    open("edited.txt", "w", newline="\\n").write("live-edit\\n")
     while not os.path.exists(pidfile + ".go"): time.sleep(0.05)
     emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "t1", "tool": "edit", "state": {"status": "completed", "input": {"filePath": "edited.txt"}, "output": "live output"}}})
 elif "EDIT" in p:
     emit({"type": "tool_use", "sessionID": "s1", "part": {"callID": "e1", "tool": "edit", "state": {"status": "completed", "input": {"filePath": "edited.txt"}, "output": "updated edited.txt"}}})
-    open("edited.txt", "w").write("ok\\n")
+    open("edited.txt", "w", newline="\\n").write("ok\\n")
 emit({"type": "text", "sessionID": "s1", "part": {"text": "done by the worker"}})
 """)
 put_bin("claude", "py", """#!/usr/bin/env python3
@@ -693,13 +693,13 @@ try:
         v = until(c, lambda v: v.get("approval"), "approval"); req("/api/chats/%d/approve" % c, {"approval": v["approval"]["id"], "allow": True})
         v = finish(c); check("changes in the repository meanwhile: 1 file, +1 -1" in v["items"][1]["result"], v["items"][1])
         edit = last(); d = req("/api/tasks/%d" % edit["id"])[1]
-        check(edit["changes"] == "1 file, +1 -1" and "-before\n+ok\n" in d["diff"] and "not committed" not in d["diff"], d)
+        check(edit["changes"] == "1 file, +1 -1" and "-before\n+ok\n" in d["diff"].replace("\r\n", "\n") and "not committed" not in d["diff"], d)
         check([(a["kind"], a["title"], a["status"]) for a in d["activity"]] == [("edit", "edit", "done"), ("text", "response", "done")], d)
         check(d["activity"][0]["detail"] == "edited.txt" and d["activity"][1]["detail"] == "done by the worker", d)
         check(json.loads(d["activity"][0]["input"]) == {"filePath": "edited.txt"} and d["activity"][0]["output"] == "updated edited.txt", d["activity"])
         check(d["activity"][1]["input"] == "done by the worker" and d["activity"][0]["started_at"] <= d["activity"][0]["at"], d["activity"])
         diff_res = finish(send(tool("read_task", id=edit["id"], section="diff"), c))["items"][-2]["result"]
-        check("1 file, +1 -1" in diff_res and "-before\n+ok\n" in diff_res, diff_res)
+        check("1 file, +1 -1" in diff_res and "-before\n+ok\n" in diff_res.replace("\r\n", "\n"), diff_res)
         check((git("status", "--porcelain").replace(" M edited.txt\n", ""), git("count-objects")) == before and temporary() == left, "leaves no traces")
         # Again, from the page: no question, in the same conversation, whose model is told.
         s, r = act(edit["id"], "repeat"); check(s == 200, r); t = ended(r["id"], changes=True)
