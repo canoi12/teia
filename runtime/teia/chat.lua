@@ -209,22 +209,78 @@ function M.chat(args)
   if tty then io.stdout:write("\n") end
 end
 
+local function make_json_ui(opts)
+  local function emit(ev)
+    io.stdout:write(assert(core.json_encode(ev)), "\n")
+    io.stdout:flush()
+  end
+  local ui = {
+    emit = emit,
+    info = function() end,
+    notify = function() end,
+    text = function() end,
+    finish = function() end,
+    retry = function() end,
+  }
+  function ui.tool(name, args)
+    emit({ type = "tool", name = util.utf8(tostring(name or "")), args = util.utf8(tostring(args or "")) })
+  end
+  function ui.tool_error(name, msg)
+    emit({ type = "tool_error", name = util.utf8(tostring(name or "")), error = util.utf8(tostring(msg or "")) })
+  end
+  function ui.approve(question, kind)
+    return kind == "edit" and opts.approve_edits == true
+  end
+  return ui
+end
+
 -- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit.
 function M.ask(args)
-  local words, approve_edits, ref = {}, false, nil
+  local words, approve_edits, ref, use_stdin, json_mode, resume_id = {}, false, nil, false, false, nil
   local i = 2
   while args[i] do
     if args[i] == "--edit" then approve_edits = true
+    elseif args[i] == "--stdin" then use_stdin = true
+    elseif args[i] == "--json" then json_mode = true
+    elseif args[i] == "--session" then
+      i = i + 1
+      local raw = args[i] or error("--session needs a conversation id", 0)
+      resume_id = tonumber(raw)
+      if not resume_id or resume_id < 1 or resume_id ~= math.floor(resume_id) then
+        error("invalid --session id: " .. tostring(raw), 0)
+      end
     elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
     else words[#words + 1] = args[i] end
     i = i + 1
   end
-  local prompt = table.concat(words, " ")
-  if prompt == "" then error("usage: teia ask [-m provider/model] [--edit] \"question\"", 0) end
-  local ui = make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
+  local prompt = use_stdin and (io.stdin:read("*a") or ""):match("^%s*(.-)%s*$") or table.concat(words, " ")
+  if prompt == "" then error("usage: teia ask [-m provider/model] [--edit] [--stdin] [--session <id>] [--json] \"question\"", 0) end
+  local ui = json_mode
+    and make_json_ui({ approve_edits = approve_edits })
+    or make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
   tools_user.load_all(function(s) ui.info("! " .. s) end)
-  local session = agent.new({ provider = config.model(ref), cwd = core.cwd() })
+  local provider = config.model(ref)
+  local session = agent.new({ provider = provider, cwd = core.cwd(), resume = resume_id })
   interrupts()
+  if json_mode then
+    ui.emit({ type = "init", session_id = tostring(session.chat_id), model = provider.ref })
+    current = Turn.new()
+    local turn = current
+    local call_ok, text, err = pcall(session.run, session, prompt, turn, ui)
+    current = nil
+    local ok = call_ok and text ~= nil
+    if not call_ok then err = tostring(text); text = nil end
+    ui.emit({
+      type = "result",
+      ok = ok,
+      text = util.utf8(text or ""),
+      error = err ~= nil and util.utf8(tostring(err)) or nil,
+      session_id = tostring(session.chat_id),
+      model = session.provider and session.provider.ref or provider.ref,
+      usage = session.totals or session.usage,
+    })
+    return ok and 0 or 1
+  end
   return run_turn(session, prompt, ui) and 0 or 1
 end
 

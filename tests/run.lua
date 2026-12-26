@@ -477,6 +477,70 @@ test("command and parser: hermes", function()
   eq(r_err3.error, "auth failed")
 end)
 
+test("command and parser: aranha", function()
+  local aranha = require("teia.agents.aranha")
+  local config = require("teia.config")
+  local worker = require("teia.worker")
+  local function has_pair(argv, flag, val)
+    for i = 1, #argv - 1 do
+      if argv[i] == flag and argv[i + 1] == val then return true end
+    end
+    return false
+  end
+  local function has(argv, flag)
+    for i = 1, #argv do if argv[i] == flag then return true end end
+    return false
+  end
+
+  assert(config.builtin_agents().aranha, "aranha must be in builtin_agents")
+  assert(config.agents().aranha, "aranha must be in config.agents()")
+  assert(aranha.bin == nil, "aranha must not define bin so it is always available")
+  local saved_profiles = {}
+  for _, n in ipairs(worker.names()) do saved_profiles[n] = worker.profile(n) end
+  worker.configure("aranha", config.agents().aranha)
+  local avail = false
+  for _, a in ipairs(worker.available()) do
+    if a.name == "aranha" then avail = true end
+  end
+  assert(avail, "worker.available() must include aranha")
+  worker.reload(saved_profiles)
+
+  throws("max_cost_usd", aranha.command, { mode = "read", prompt = "hi", max_cost_usd = 1 })
+
+  local cr = aranha.command({ mode = "read", prompt = "check files" })
+  eq(cr.stdin, "check files")
+  eq(cr.argv[1], core.exepath())
+  assert(has(cr.argv, "ask"))
+  assert(has(cr.argv, "--json"))
+  assert(has(cr.argv, "--stdin"))
+  assert(not has(cr.argv, "--edit"))
+
+  local ce = aranha.command({ mode = "edit", prompt = "fix bug", model = "openai/gpt-5", session = "42" })
+  eq(ce.stdin, "fix bug")
+  assert(has(ce.argv, "--edit"))
+  assert(has_pair(ce.argv, "-m", "openai/gpt-5"))
+  assert(has_pair(ce.argv, "--session", "42"))
+
+  local r, evs = {}, {}
+  local function emit(ev) evs[#evs + 1] = ev end
+  for _, l in ipairs({
+    "not json",
+    '{"type":"init","session_id":"42","model":"openai/gpt-5"}',
+    '{"type":"tool","name":"read_file","args":"{\\"path\\":\\"a.lua\\"}"}',
+    '{"type":"tool_error","name":"edit_file","error":"permission denied"}',
+    '{"type":"result","ok":true,"text":"all done","session_id":"42","model":"openai/gpt-5","usage":{"input":10,"output":4}}',
+  }) do aranha.on_line(l, r, emit) end
+  eq(r.session_id, "42"); eq(r.model, "openai/gpt-5"); eq(r.text, "all done"); eq(r.error, nil)
+  eq(r.usage.input, 10); eq(r.usage.output, 4)
+  eq(#evs, 2)
+  eq(evs[1].kind, "tool"); eq(evs[1].name, "read_file"); assert(evs[1].detail:find("a.lua", 1, true))
+  eq(evs[2].kind, "error"); eq(evs[2].text, "edit_file: permission denied")
+
+  local r_err = {}
+  aranha.on_line('{"type":"result","ok":false,"text":"","error":"provider failed"}', r_err)
+  eq(r_err.error, "provider failed")
+end)
+
 test("models: agent parsers", function()
   local pi = require("teia.agents.pi")
   local pm, pe = pi.parse_models("\27[1mprovider    model                  context\27[0m\r\nclinepass   cline-pass/deepseek    1M\r\nanthropic   claude-sonnet-4        200K\r\nclinepass   cline-pass/deepseek    1M\r\n")

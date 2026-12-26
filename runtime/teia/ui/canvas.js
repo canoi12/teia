@@ -14,7 +14,7 @@ export const silent = t => { const s = Math.round(t.quiet / 1000); return "no ou
 export const nameOf = path => path.split("/").pop() || path || "other tasks";
 const ACTIVITY = { waiting: "waiting for your answer", busy: "working" };
 export const shortModel = id => (id ? id.split("/").pop() : "");
-const AGENTS = new Set(["claude", "codex", "opencode", "pi", "agy", "hermes"]);
+const AGENTS = new Set(["aranha", "claude", "codex", "opencode", "pi", "agy", "hermes"]);
 export const agentClass = a => "agent-tag" + (AGENTS.has(a) ? " agent-" + a : "");
 
 const BOT_HUES = [210, 165, 275, 32, 335, 190, 145, 245];

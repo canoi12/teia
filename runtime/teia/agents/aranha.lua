@@ -1,0 +1,80 @@
+-- Aranha: teia's native agent via `teia ask --json --stdin`.
+local core = require("teia.core")
+local util = require("teia.util")
+
+local function models(opts)
+  local config = require("teia.config")
+  local models_mod = require("teia.models")
+  local out, seen = {}, {}
+  for _, p in ipairs(config.providers()) do
+    if p.ready then
+      local ids = models_mod.of_provider(p.name, opts)
+      if type(ids) == "table" then
+        for _, id in ipairs(ids) do
+          if not seen[id] then
+            seen[id] = true
+            out[#out + 1] = id
+          end
+        end
+      end
+    end
+  end
+  if #out == 0 then return nil, "no ready providers with listed models" end
+  return out
+end
+
+return {
+  description = "teia's native agent (Aranha): reads, edits, and runs tasks using your configured providers",
+  models = models,
+  command = function(opts)
+    if opts.max_cost_usd then error("aranha has no cost limit (max_cost_usd)", 0) end
+    local argv = { assert(core.exepath()), "ask", "--json", "--stdin" }
+    if opts.mode == "edit" then argv[#argv + 1] = "--edit" end
+    if opts.model and opts.model ~= "" then
+      argv[#argv + 1] = "-m"
+      argv[#argv + 1] = opts.model
+    end
+    if opts.session and opts.session ~= "" then
+      argv[#argv + 1] = "--session"
+      argv[#argv + 1] = tostring(opts.session)
+    end
+    return { argv = argv, stdin = opts.prompt }
+  end,
+  on_line = function(line, r, emit)
+    local d = core.json_decode(line)
+    if type(d) ~= "table" then return end
+    if d.type == "init" then
+      if type(d.session_id) == "string" and d.session_id ~= "" then r.session_id = d.session_id end
+      if type(d.model) == "string" and d.model ~= "" then r.model = d.model end
+    elseif d.type == "tool" and emit then
+      local name = type(d.name) == "string" and d.name ~= "" and d.name or "tool"
+      emit({
+        kind = "tool",
+        name = name,
+        title = name,
+        detail = util.oneline(tostring(d.args or ""), 120),
+        input = d.args,
+        status = "done",
+      })
+    elseif d.type == "tool_error" and emit then
+      local name = type(d.name) == "string" and d.name ~= "" and d.name or "tool"
+      local msg = name .. ": " .. tostring(d.error or "")
+      emit({
+        kind = "error",
+        title = name,
+        detail = msg,
+        output = d.error,
+        text = msg,
+        status = "error",
+      })
+    elseif d.type == "result" then
+      if type(d.text) == "string" then r.text = d.text end
+      if type(d.session_id) == "string" and d.session_id ~= "" then r.session_id = d.session_id end
+      if type(d.model) == "string" and d.model ~= "" then r.model = d.model end
+      if type(d.usage) == "table" then r.usage = d.usage end
+      if d.error ~= nil and d.error ~= core.null and d.error ~= "" then
+        r.error = tostring(d.error)
+      end
+    end
+  end,
+}

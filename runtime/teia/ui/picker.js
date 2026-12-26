@@ -222,7 +222,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
           </div>
           <small>Native orchestrator (auto-delegates)</small>
         </button>
-        ${(agents || []).map(a => html`<button type="button" key=${a.name}
+        ${(agents || []).filter(a => a.name !== "aranha").map(a => html`<button type="button" key=${a.name}
           class=${"popover-item agent-item" + (value === a.name ? " active" : "")}
           title=${a.description ? `${a.name} — ${a.description}` : a.name}
           onClick=${() => choose(a.name)}>
