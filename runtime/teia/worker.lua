@@ -37,6 +37,11 @@ end
 
 function M.profile(name) return profiles[name] end
 
+-- Seconds, or false for no forced end; nil leaves the ACP client's default.
+local function valid_grace(v)
+  return v == nil or v == false or (type(v) == "number" and v >= 0)
+end
+
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
   usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true,
@@ -56,6 +61,8 @@ local function build_profile(name, conf)
       profile.defaults[k] = v
     end
   end
+  -- Dropped here because the page reads profile.defaults without going through validate().
+  if not valid_grace(profile.defaults.cancel_grace) then profile.defaults.cancel_grace = nil end
   if type(profile.command) ~= "function" then
     error(('agent %s: define command(opts) or, for example, base = "claude"'):format(name), 0)
   end
@@ -456,6 +463,7 @@ local function launch_acp(w)
     if w.turn.cancelled then return nil, "cancelled" end
     return client:prompt(sid, opts.prompt, {
       turn = w.turn,
+      cancel_grace = opts.cancel_grace,
       -- Any update is a sign of life: a long tool may send only kinds teia does not read.
       on_any_update = function()
         w.heard = core.hrtime()
@@ -589,6 +597,8 @@ function M.validate(agent, opts)
   if o.timeout == nil then o.timeout = 1800 end -- `false` disables it
   if o.idle_timeout == nil then o.idle_timeout = 600 end
   if o.quiet == nil then o.quiet = M.QUIET end -- only a warning
+  if opts and not valid_grace(opts.cancel_grace) then error("cancel_grace must be a number >= 0 or false", 0) end
+  if not valid_grace(o.cancel_grace) then o.cancel_grace = nil end -- from a profile: unset
   if o.acp ~= nil and type(o.acp) ~= "boolean" then error("acp must be a boolean", 0) end
   if o.acp == true then
     if type(profile.acp) ~= "table" or type(profile.acp[1]) ~= "string" or profile.acp[1] == "" then

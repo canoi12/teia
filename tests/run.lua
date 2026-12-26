@@ -2265,6 +2265,112 @@ for line in sys.stdin:
 end)
 
 do
+  -- Never answers a prompt, not even after session/cancel, except "now".
+  local server_py = [[
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "deaf-1"}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": params.get("sessionId"),
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "got it"}}}})
+        if params.get("prompt", [{}])[0].get("text", "") == "now":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
+]]
+  local acp = require("teia.acp")
+  local worker = require("teia.worker")
+  local argv = { "python3", "-u", "-c", server_py }
+
+  local function agent(name, grace)
+    worker.configure(name, {
+      bin = "python3",
+      acp = argv,
+      cancel_grace = grace,
+      command = function() return { argv = { "true" } } end,
+    })
+    return name
+  end
+  -- Returns once the agent has the prompt.
+  local function spawn(name, o)
+    o = o or {}
+    o.prompt, o.acp = o.prompt or "hang", true
+    local w = worker.spawn(name, o)
+    local deadline = core.hrtime() + 10000
+    while not worker.activity(w.id)[1] and not w.result and core.hrtime() < deadline do teia.sleep(0.01) end
+    assert(worker.activity(w.id)[1], "the fake agent did not get the prompt")
+    return w
+  end
+  -- Milliseconds from cancel() to the result.
+  local function cancel(w)
+    local t0 = core.hrtime()
+    eq(w:cancel("stop"), true)
+    local r = assert(w:wait(3), "the worker did not end")
+    eq(r.status, "cancelled")
+    return core.hrtime() - t0
+  end
+
+  test("acp: a worker takes cancel_grace from its profile", function()
+    local waited = cancel(spawn(agent("grace-profile-acp", 0.2)))
+    assert(waited >= 150 and waited < 1000, "waited " .. waited .. " ms")
+    acp.close_all()
+  end)
+
+  test("acp: cancel_grace of the spawn wins over the profile", function()
+    local waited = cancel(spawn(agent("grace-override-acp", 1), { cancel_grace = 0.1 }))
+    assert(waited >= 50 and waited < 800, "waited " .. waited .. " ms")
+    acp.close_all()
+  end)
+
+  test("acp: cancel_grace = false keeps a worker waiting", function()
+    local w = spawn(agent("grace-false-acp", 0.1), { cancel_grace = false })
+    eq(w:cancel("stop"), true)
+    teia.sleep(0.4) -- well past the profile's grace
+    eq(w.result, nil)
+    acp.close_all()
+    eq(assert(w:wait(3), "the worker did not end").status, "cancelled")
+  end)
+
+  test("acp: a bad cancel_grace is refused or ignored", function()
+    local name = agent("grace-valid-acp")
+    for _, bad in ipairs({ "soon", "1", -1, true, 0 / 0 }) do
+      throws("cancel_grace must be", worker.spawn, name, { prompt = "x", acp = true, cancel_grace = bad })
+      local from_profile = agent("grace-bad-acp", bad)
+      eq(worker.profile(from_profile).defaults.cancel_grace, nil) -- what the page reads
+      eq(worker.validate(from_profile, { prompt = "x", acp = true }).cancel_grace, nil)
+    end
+    eq(worker.validate(name, { prompt = "x", acp = true, cancel_grace = 0 }).cancel_grace, 0)
+    -- A profile registered directly skips the build: validate() still drops the value.
+    worker.register("grace-raw-acp", {
+      acp = argv,
+      defaults = { cancel_grace = "soon" },
+      command = function() return { argv = { "true" } } end,
+    })
+    eq(worker.validate("grace-raw-acp", { prompt = "x", acp = true }).cancel_grace, nil)
+    local r = assert(spawn("grace-raw-acp", { prompt = "now" }):wait(3))
+    eq(r.error, nil)
+    eq(r.status, "succeeded")
+    acp.close_all()
+  end)
+end
+
+do
   -- The prompt names what the agent sends before it answers. argv[1] is a file that holds the
   -- answer of "switch" back until the test has looked at the running task.
   local server_py = [[

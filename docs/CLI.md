@@ -103,7 +103,9 @@ teia events 12            # the agent's raw output
   (1800 s), `idle_timeout` (600 s without output), `max_cost_usd` (claude only), `acp` (`true` to
   run over ACP instead of CLI JSONL for agents that support it, e.g. `agy`, `opencode`, `hermes`),
   `on_line`, `quiet` (60 s without output gives a warning in conversations and on the page; `false`
-  turns it off).
+  turns it off), `cancel_grace` (ACP only: 5 s for the agent to answer `session/cancel` before teia
+  ends the prompt itself; `false` disables that, and then a worker whose agent ignores the cancel
+  waits until the agent answers or exits, since its `timeout` only sends the same cancel).
 - **Result:** `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,
   `cancelled`), `text`, `error`, `session_id`, `cost_usd`, `usage`, `duration`. In edit mode inside
   a git repository, also `changes` (a summary such as `2 files, +10 -3`) and `diff`.
