@@ -77,6 +77,42 @@ return function(deps)
     return false
   end
 
+  -- Silence watchdog of one turn. core.timer has no handle, so a single timer rearms itself until
+  -- `done`. An open approval question suspends both limits: a slow human is not a stuck agent.
+  local function watch_silence(defaults)
+    local quiet, idle = defaults.quiet, defaults.idle_timeout
+    if quiet == nil then quiet = worker.QUIET end
+    if idle == nil then idle = 600 end
+    local w = { asking = 0, done = false, ended = false, idle = idle }
+    local quiet_ms, idle_ms = quiet and quiet * 1000, idle and idle * 1000
+
+    function w.heard() w.at = core.hrtime() end
+
+    function w.start(turn, on_quiet, on_idle)
+      if not (quiet_ms or idle_ms) then return end
+      local warned = false
+      local function arm()
+        if w.done or turn.cancelled or core.stopping() then return end
+        local silent = w.asking == 0 and core.hrtime() - w.at or 0
+        if idle_ms and silent >= idle_ms then
+          w.ended = true
+          return on_idle()
+        end
+        if quiet_ms and not warned and silent >= quiet_ms then
+          warned = true
+          on_quiet(silent / 1000)
+        end
+        local limit = idle_ms
+        if not warned and quiet_ms then limit = math.min(quiet_ms, idle_ms or quiet_ms) end
+        if limit then core.timer(math.max(1, limit - silent), arm) end
+      end
+      w.heard()
+      arm()
+    end
+
+    return w
+  end
+
   local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode)
     if not acp.supported(engine) then
       refuse(400, "agent " .. engine .. " does not support direct ACP chat")
@@ -102,6 +138,7 @@ return function(deps)
       live_tools = {}, live_tools_by_id = {}, at = 0, approval_mode = approval_mode }
     turns[id] = t
     local ui = make_ui(t)
+    local watch
     future.go(function()
       local client, err = acp.acquire(engine, cwd)
       if not client then return nil, err end
@@ -138,11 +175,48 @@ return function(deps)
         end
       end
       local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
+      local defaults = prof and prof.defaults or {}
+      watch = watch_silence(defaults)
+      local function decide(params)
+        -- The turn is being ended: a question asked now would outlive it.
+        if watch.ended then return false end
+        if should_auto_approve_acp(t.approval_mode, params) then
+          if t.turn.cancelled then return false end
+          return true
+        end
+        local perm_options = {}
+        if type(params.options) == "table" then
+          for _, o in ipairs(params.options) do
+            if type(o) == "table" and type(o.optionId) == "string" and o.optionId ~= "" then
+              perm_options[#perm_options + 1] = {
+                id = util.utf8(o.optionId),
+                label = util.utf8(util.oneline(o.name or o.kind or o.optionId, 60)),
+                kind = type(o.kind) == "string" and o.kind or nil,
+              }
+            end
+          end
+        end
+        return ui.approve(acp_permission_question(engine, params), #perm_options > 0 and perm_options or nil)
+      end
+      watch.start(t.turn, function(seconds)
+        local ending = watch.idle and ("; stops by itself after %s seconds without output"):format(tostring(watch.idle))
+        ui.notify(("! no output from %s for %.0fs, it may be stuck%s"):format(engine, seconds, ending or ""))
+      end, function()
+        client:abort(sid, "idle_timeout")
+      end)
       local res, perr = client:prompt(sid, prompt_text, {
         turn = t.turn,
-        on_text = function(s) t.text[#t.text + 1] = util.printable(s) end,
-        on_thought = function(s) t.thought[#t.thought + 1] = util.printable(s) end,
+        cancel_grace = defaults.cancel_grace,
+        on_text = function(s)
+          watch.heard()
+          t.text[#t.text + 1] = util.printable(s)
+        end,
+        on_thought = function(s)
+          watch.heard()
+          t.thought[#t.thought + 1] = util.printable(s)
+        end,
         on_tool = function(ev)
+          watch.heard()
           local now = core.now()
           local tl = ev.id and t.live_tools_by_id[ev.id]
           if not tl then
@@ -170,28 +244,23 @@ return function(deps)
           end
         end,
         on_permission = function(params)
-          if should_auto_approve_acp(t.approval_mode, params) then
-            if t.turn.cancelled then return false end
-            return true
-          end
-          local perm_options = {}
-          if type(params.options) == "table" then
-            for _, o in ipairs(params.options) do
-              if type(o) == "table" and type(o.optionId) == "string" and o.optionId ~= "" then
-                perm_options[#perm_options + 1] = {
-                  id = util.utf8(o.optionId),
-                  label = util.utf8(util.oneline(o.name or o.kind or o.optionId, 60)),
-                  kind = type(o.kind) == "string" and o.kind or nil,
-                }
-              end
-            end
-          end
-          return ui.approve(acp_permission_question(engine, params), #perm_options > 0 and perm_options or nil)
+          watch.asking = watch.asking + 1
+          local ok, decision = pcall(decide, params)
+          watch.asking = watch.asking - 1
+          watch.heard()
+          if not ok then error(decision, 0) end
+          return decision
         end,
       })
+      -- An agent that obeys our session/cancel answers "cancelled": that is still the idle end,
+      -- and must not be recorded as the user's interrupt. A real answer in time is kept.
+      if watch.ended and (not res or res.stop_reason == "cancelled") then
+        return nil, ("stopped after %s seconds without output"):format(tostring(watch.idle))
+      end
       if not res then return nil, perr end
       return res
     end):on_done(function(f)
+      if watch then watch.done = true end
       finish_direct_turn(id, t, f, {
         call_prefix = "acp_",
         user_row = user_row,

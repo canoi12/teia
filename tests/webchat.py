@@ -121,6 +121,15 @@ while True:
             outcome = (resps.pop(srv_id, {}).get("result") or {}).get("outcome") or {}
             pending.pop(srv_id, None)
             perm_note = " [perm:" + str(outcome.get("optionId")) + "]"
+        if "HANG" in text:
+            # One update, then silence: the prompt is never answered and session/cancel is ignored.
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial "}},
+            }})
+            continue
+        if "LATE" in text:
+            cancel_ev.wait(10)
         if "SLOW" in text:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": sid,
@@ -824,6 +833,10 @@ os.makedirs(conf + "/providers"); os.makedirs(conf + "/agents"); os.makedirs(T.n
 put(conf + "/config.lua", 'return { model = "fake/m1" }')
 put(conf + "/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
 put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false }')
+# Small silence limits, so the watchdog of the page chat is tested without waiting for real.
+for name, limits in (("watch", "quiet = 0.4, idle_timeout = 0.8"), ("watch-noend", "quiet = 0.2, idle_timeout = false"),
+                     ("watch-noquiet", "quiet = false, idle_timeout = 0.5")):
+    put(conf + "/agents/%s.lua" % name, 'return { base = "opencode", cancel_grace = 0.2, %s }' % limits)
 put(conf + "/agents/claude-mute.lua", 'return { base = "claude", approvals = false }')
 put(conf + "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }')
 put(conf + "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }')
@@ -1533,6 +1546,79 @@ try:
 
         req("/api/bots/%d/remove" % b_acp, {})
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "nope"})[0] == 400, "unsupported acp engine")
+
+    def silent_log(v):
+        return [l for l in v.get("log", []) if "no output from" in l]
+
+    def check_idle_end(v, limit):
+        check(v["error"] == "stopped after %s seconds without output" % limit, v)
+        check(not any("interrupted" in (i.get("text") or "") for i in v["items"]), v["items"])
+
+    @test
+    def acp_silent_turn_warns_and_ends():
+        # The agent ignores session/cancel: the grace of the client ends the prompt.
+        id = send("HANG", engine="watch")
+        v = finish(id)
+        check_idle_end(v, "0.8")
+        check(v["items"][-1]["text"] == "partial ", v["items"])
+        check(len(silent_log(v)) == 1 and "stops by itself after 0.8 seconds" in silent_log(v)[0], v["log"])
+        send("hello again", id)
+        v = finish(id)
+        check(v.get("error") is None and v["items"][-1]["text"].endswith("hello again"), v)
+
+        # The agent obeys session/cancel and answers "cancelled": same message, not an interrupt.
+        send("SLOW", id)
+        v = finish(id)
+        check_idle_end(v, "0.8")
+        check(v["items"][-1]["text"] == "partial " and len(silent_log(v)) == 1, v)
+
+        # A real answer within the grace is kept, without an error.
+        send("LATE", id)
+        v = finish(id)
+        check(v.get("error") is None and v["items"][-1]["text"].endswith("LATE"), v)
+
+    @test
+    def acp_answered_turn_never_warns():
+        id = send("hello watch", engine="watch")
+        finish(id)
+        time.sleep(1.0)  # past both limits: the timer of a finished turn does nothing
+        v = req("/api/chats/%d" % id)[1]
+        check(v.get("error") is None and not silent_log(v) and v["items"][-1]["text"].endswith("hello watch"), v)
+
+    @test
+    def acp_approval_suspends_silence_limits():
+        for text in ("PERM held", "PERM HANG"):
+            id = send(text, engine="watch")
+            until(id, lambda x: x.get("approval"), "watch approval")
+            time.sleep(1.2)  # past both limits
+            v = req("/api/chats/%d" % id)[1]
+            check(v["busy"] and v.get("approval") and not silent_log(v) and v.get("error") is None, v)
+            check(req("/api/chats/%d/approve" % id, {"approval": v["approval"]["id"], "allow": True})[0] == 200, "approve")
+            v = finish(id)
+            if text == "PERM held":
+                check(v.get("error") is None and not silent_log(v) and "[perm:allow_once]" in v["items"][-1]["text"], v)
+            else:  # the clock restarts once the question is answered
+                check_idle_end(v, "0.8")
+                check(len(silent_log(v)) == 1, v["log"])
+
+        # A question answered by the approval level is not counted as still open.
+        v = finish(send("PERM HANG", engine="watch", approval_mode="full"))
+        check_idle_end(v, "0.8")
+
+    @test
+    def acp_silence_limits_can_be_disabled():
+        id = send("HANG", engine="watch-noend")
+        until(id, silent_log, "warning without an end")
+        time.sleep(0.8)
+        v = req("/api/chats/%d" % id)[1]
+        check(v["busy"] and len(silent_log(v)) == 1 and "stops by itself" not in silent_log(v)[0], v)
+        req("/api/chats/%d/cancel" % id, {})
+        v = finish(id)
+        check(v["error"] == "interrupted" and "interrupted by the user" in v["items"][-1]["text"], v)
+
+        v = finish(send("HANG", engine="watch-noquiet"))
+        check_idle_end(v, "0.5")
+        check(not silent_log(v), v["log"])
 
     @test
     def agy_subagent_viewer():
