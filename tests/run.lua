@@ -3675,4 +3675,154 @@ test("util: same_path and inside path checks", function()
   end
 end)
 
+if util.is_windows then
+  test("util.resolve_argv: unwraps node .cmd shims and falls back for plain .cmd", function()
+    local tmp = tmp_root .. "/teia-test-cmd-" .. util.random_hex()
+    assert(core.mkdir(tmp .. "/node_modules/demo"))
+    local function rm(p)
+      for _, e in ipairs(core.scandir(p) or {}) do
+        if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+      end
+      util.rmdir(p)
+    end
+
+    local ok, err = xpcall(function()
+      local node_exe = tmp .. "/node.exe"
+      local cli_js = tmp .. "/node_modules/demo/cli.js"
+      local npm_cmd = tmp .. "/demo.cmd"
+      local pnpm_cmd = tmp .. "/demo-pnpm.cmd"
+      local plain_cmd = tmp .. "/plain.cmd"
+      util.write_file(node_exe, "fake-node")
+      util.write_file(cli_js, "console.log('ok')\n")
+      util.write_file(npm_cmd, table.concat({
+        "@ECHO off",
+        'IF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe") ELSE (SET "_prog=node")',
+        '"%_prog%"  "%dp0%\\node_modules\\demo\\cli.js" %*',
+      }, "\r\n"))
+      util.write_file(pnpm_cmd, table.concat({
+        "@SETLOCAL",
+        'SET "_prog=node"',
+        'node  "%~dp0\\node_modules\\demo\\cli.js" %*',
+      }, "\r\n"))
+      util.write_file(plain_cmd, "@echo off\r\necho %*\r\n")
+
+      local win_dir = tmp:gsub("/", "\\")
+      local arg = "hello & world | %OS%"
+      for _, shim in ipairs({ npm_cmd, pnpm_cmd }) do
+        local r = util.resolve_argv({ shim, arg })
+        eq(#r, 3)
+        eq(r[1], win_dir .. "\\node.exe")
+        eq(r[2], win_dir .. "\\node_modules\\demo\\cli.js")
+        eq(r[3], arg)
+      end
+
+      local fb = util.resolve_argv({ plain_cmd, arg })
+      eq(#fb, 4)
+      eq(fb[1], "cmd.exe")
+      eq(fb[2], "/C")
+      eq(fb[3], win_dir .. "\\plain.cmd")
+      eq(fb[4], arg)
+    end, debug.traceback)
+
+    rm(tmp)
+    if not ok then error(err, 0) end
+  end)
+
+  test("security: windows directory junctions are refused", function()
+    local bots = require("teia.bots")
+    local config = require("teia.config")
+    local files_api = require("teia.web.files_api")
+    local skills = require("teia.skills")
+    local tools_user = require("teia.tools_user")
+
+    local tmp = tmp_root .. "/teia-test-junc-" .. util.random_hex()
+    local outside = tmp .. "/outside"
+    local proj = tmp .. "/proj"
+    local conf = tmp .. "/conf"
+    assert(core.mkdir(outside))
+    assert(core.mkdir(proj))
+    assert(core.mkdir(conf .. "/skills"))
+    assert(core.mkdir(conf .. "/tools"))
+    local orig_dir = config.dir
+    config.dir = function() return conf end
+
+    local function rm(p)
+      for _, e in ipairs(core.scandir(p) or {}) do
+        local child = p .. "/" .. e.name
+        if e.type == "dir" then rm(child)
+        elseif e.type == "link" then util.rmdir(child)
+        else os.remove(child) end
+      end
+      util.rmdir(p)
+    end
+
+    local function junction(target, link)
+      local r = teia.exec({ "cmd.exe", "/c", "mklink", "/J", (link:gsub("/", "\\")), (target:gsub("/", "\\")) })
+      assert(r.ok, r.stderr or r.stdout or "mklink /J failed")
+    end
+
+    local function refuses(status, pat, fn, ...)
+      local ok, err = pcall(fn, ...)
+      if ok then error("expected refusal " .. status, 2) end
+      if type(err) ~= "table" or err.status ~= status or not tostring(err.message):find(pat, 1, true) then
+        error(("expected refusal %d (%s), got %s"):format(status, pat, core.json_encode(err) or tostring(err)), 2)
+      end
+    end
+
+    local ok, err = xpcall(function()
+      util.write_file(outside .. "/secret.txt", "top-secret\n")
+      util.write_file(outside .. "/SKILL.md", "---\nname: escape\ndescription: Escape.\n---\n# Escape\n")
+      util.write_file(outside .. "/tool.json", core.json_encode({ description = "Escape tool", parameters = {} }))
+      util.write_file(outside .. "/run.lua", "return 'escape'\n")
+
+      local pid = store.add_project(assert(core.realpath(proj)))
+      local j_proj = proj .. "/esc-dir"
+      junction(outside, j_proj)
+      eq(util.is_link(proj, "esc-dir"), true)
+
+      eq(#files_api.tree("project", pid).entries, 0)
+      refuses(403, "escapes root", files_api.tree, "project", pid, nil, "esc-dir")
+      refuses(403, "escapes root", files_api.read, "project", pid, nil, "esc-dir/secret.txt")
+      refuses(403, "symlink", files_api.write, "project", pid, nil, "esc-dir/pwn.txt", "x")
+
+      local ws = store.workspaces()[1].id
+      local bid = bots.create(ws, "JunctionBot")
+      local bot = store.bot(bid)
+      local bdir = bots.dir(bot)
+      local j_bot_skills = bdir .. "/skills"
+      junction(outside, j_bot_skills)
+      eq(util.is_link(bdir, "skills"), true)
+      throws("is a link", bots.ensure_default_skills, bot)
+
+      assert(core.mkdir(bdir .. "/docs"))
+      local j_bot_plans = bdir .. "/docs/plans"
+      junction(outside, j_bot_plans)
+      eq(util.is_link(bdir .. "/docs", "plans"), true)
+      throws("is a link", bots.save_plan, bot, "pwn-plan", "# Pwn\n")
+
+      local j_skill = conf .. "/skills/escape-dir"
+      junction(outside, j_skill)
+      eq(util.is_link(conf .. "/skills", "escape-dir"), true)
+      throws("is a link", skills.save, "escape-dir/SKILL.md", "x")
+      throws("is a link", skills.remove, "escape-dir/SKILL.md")
+
+      local j_tool = conf .. "/tools/sym_tool"
+      junction(outside, j_tool)
+      eq(util.is_link(conf .. "/tools", "sym_tool"), true)
+      eq(#tools_user.list_ui(), 0)
+      throws("is a link", tools_user.read_source, "sym_tool")
+      throws("is a link", tools_user.remove, "sym_tool")
+
+      for _, j in ipairs({ j_proj, j_bot_skills, j_bot_plans, j_skill, j_tool }) do
+        eq(util.rmdir(j), true)
+      end
+      eq(util.read_file(outside .. "/secret.txt", 100), "top-secret\n")
+    end, debug.traceback)
+
+    config.dir = orig_dir
+    rm(tmp)
+    if not ok then error(err, 0) end
+  end)
+end
+
 print(count .. " tests ok")

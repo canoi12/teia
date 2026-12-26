@@ -147,6 +147,40 @@ function M.which(bin)
   end
 end
 
+local function unwrap_node_cmd(cmd_path)
+  local s = M.read_file(cmd_path, 4096)
+  if not s or not s:lower():find("node", 1, true) then return nil end
+  local lower = s:lower()
+  local rel
+  for _, pat in ipairs({
+    '"%%_prog%%"%s+"%%~?dp0%%?[/\\]()([^"\r\n]+%.[cm]?js)()"%s+%%%*',
+    '[%s&|@]node%s+"%%~?dp0%%?[/\\]()([^"\r\n]+%.[cm]?js)()"%s+%%%*',
+    '^node%s+"%%~?dp0%%?[/\\]()([^"\r\n]+%.[cm]?js)()"%s+%%%*',
+    '[%s&|@]node%.exe%s+"%%~?dp0%%?[/\\]()([^"\r\n]+%.[cm]?js)()"%s+%%%*',
+    '^node%.exe%s+"%%~?dp0%%?[/\\]()([^"\r\n]+%.[cm]?js)()"%s+%%%*',
+    '"[^"\r\n]*[/\\]node%.exe"%s+"%%~?dp0%%?[/\\]()([^"\r\n]+%.[cm]?js)()"%s+%%%*',
+  }) do
+    local _, e, p1, _, p2 = lower:find(pat)
+    if p1 and p2 then
+      local after = lower:sub(e + 1, e + 1)
+      if after == "" or after == " " or after == "\t" or after == "\r" or after == "\n" then
+        rel = s:sub(p1, p2 - 1)
+        break
+      end
+    end
+  end
+  if not rel then return nil end
+  local dir = (cmd_path:match("^(.*)[/\\][^/\\]+$") or "."):gsub("[/\\]+$", "")
+  local script = (dir .. "\\" .. rel):gsub("/", "\\")
+  local st = core.stat(script)
+  if not st or st.type ~= "file" then return nil end
+  local node_bin = (dir .. "\\node.exe"):gsub("/", "\\")
+  local nst = core.stat(node_bin)
+  if not nst or nst.type ~= "file" then node_bin = M.which("node") end
+  if not node_bin then return nil end
+  return node_bin, script
+end
+
 -- On Windows, uv_spawn does not search PATHEXT or run .cmd/.bat directly.
 function M.resolve_argv(argv)
   if not M.is_windows or type(argv) ~= "table" or type(argv[1]) ~= "string" or argv[1] == "" then
@@ -155,7 +189,8 @@ function M.resolve_argv(argv)
   local bin = argv[1]
   local resolved = (not bin:find("[/\\]")) and M.which(bin) or bin
   if resolved:lower():match("%.cmd$") or resolved:lower():match("%.bat$") then
-    local out = { "cmd.exe", "/C", (resolved:gsub("/", "\\")) }
+    local node_bin, script = unwrap_node_cmd(resolved)
+    local out = node_bin and { node_bin, script } or { "cmd.exe", "/C", (resolved:gsub("/", "\\")) }
     for i = 2, #argv do out[#out + 1] = argv[i] end
     return out
   end
