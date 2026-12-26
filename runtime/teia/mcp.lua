@@ -136,9 +136,8 @@ end
 
 local function is_allowed(srv, name)
   local t = tools.get(name)
-  if not t or (t.bot and not srv.ctx.bot) then return false end
-  if srv.allowed.names[name] then return true end
-  return srv.allowed.user and t.user == true
+  if not t or t.web == true or (t.bot and not srv.ctx.bot) then return false end
+  return tools.allowed(t, srv.allowed)
 end
 
 function M.allowed_specs(srv)

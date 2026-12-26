@@ -32,18 +32,18 @@ function M.dir(bot) return config.dir() .. "/bots/" .. bot.dir end
 function M.read(bot, what)
   local path = M.dir(bot) .. "/" .. what .. ".md"
   if not core.stat(path) then return "" end
-  return util.utf8(util.read_file(path, MAX_FILE) or error("cannot use " .. path .. " (not a file, or too large)", 0))
+  return util.utf8(util.read_file(path, MAX_FILE) or util.raise(409, "cannot use " .. path .. " (not a file, or too large)"))
 end
 
 function M.write(bot, what, text)
-  if #text > M.max_text then error(("the %s can have up to %d bytes"):format(what, M.max_text), 0) end
+  if #text > M.max_text then util.raise(400, ("the %s can have up to %d bytes"):format(what, M.max_text)) end
   local base = M.dir(bot)
   assert(core.mkdir(base))
   local name = what .. ".md"
-  if util.is_link(base, name) then error(name .. " is a link", 0) end
+  if util.is_link(base, name) then util.raise(403, name .. " is a link") end
   local path = base .. "/" .. name
   local home, real = core.realpath(base), core.realpath(path)
-  if real and (not home or not util.same_path(real, home .. "/" .. name)) then error(name .. " is a link", 0) end
+  if real and (not home or not util.same_path(real, home .. "/" .. name)) then util.raise(403, name .. " is a link") end
   util.write_file(path, text)
 end
 
@@ -86,7 +86,7 @@ function M.file(bot, path)
   for _, f in ipairs(M.files(bot)) do
     if f.path == path then return M.dir(bot) .. "/" .. path, path end
   end
-  error("no such file in the directory of the bot: " .. path, 0)
+  util.raise(404, "no such file in the directory of the bot: " .. path)
 end
 
 -- path is relative, already checked. Creates the directories.
@@ -97,19 +97,19 @@ local function save(bot, path, text)
   local dir = M.dir(bot) .. "/" .. dir_rel
   local at = home
   for part in dir_rel:gmatch("[^/]+") do -- a link must not take the write elsewhere
-    if util.is_link(at, part) then error(dir .. " is a link; the bot does not write through links", 0) end
+    if util.is_link(at, part) then util.raise(403, dir .. " is a link; the bot does not write through links") end
     at = at .. "/" .. part
     local real = core.realpath(at)
-    if real and not util.same_path(real, at) then error(dir .. " is a link; the bot does not write through links", 0) end
+    if real and not util.same_path(real, at) then util.raise(403, dir .. " is a link; the bot does not write through links") end
   end
   assert(core.mkdir(dir))
   local parent = home .. "/" .. dir_rel
   local full = home .. "/" .. path
   if util.is_link(parent, leaf) or util.is_link(parent, leaf .. ".tmp") then
-    error(path .. " is a link; the bot does not write through links", 0)
+    util.raise(403, path .. " is a link; the bot does not write through links")
   end
   local real_full = core.realpath(full)
-  if real_full and not util.same_path(real_full, full) then error(path .. " is a link; the bot does not write through links", 0) end
+  if real_full and not util.same_path(real_full, full) then util.raise(403, path .. " is a link; the bot does not write through links") end
   util.write_file(full, text)
 end
 
@@ -119,16 +119,16 @@ end
 
 function M.check_doc_slug(slug, kind)
   if type(slug) ~= "string" or #slug < 1 or #slug > 60 or not slug:match("^[%w_-]+$") then
-    error("invalid " .. kind .. " slug", 0)
+    util.raise(400, "invalid " .. kind .. " slug")
   end
 end
 
 function M.check_doc_links(bot, subroot, ext, slug)
   local base = M.dir(bot)
-  if util.is_link(base, "docs") then error("docs is a link", 0) end
-  if util.is_link(base .. "/docs", subroot) then error("docs/" .. subroot .. " is a link", 0) end
+  if util.is_link(base, "docs") then util.raise(403, "docs is a link") end
+  if util.is_link(base .. "/docs", subroot) then util.raise(403, "docs/" .. subroot .. " is a link") end
   if slug and util.is_link(base .. "/docs/" .. subroot, slug .. ext) then
-    error("docs/" .. subroot .. "/" .. slug .. ext .. " is a link", 0)
+    util.raise(403, "docs/" .. subroot .. "/" .. slug .. ext .. " is a link")
   end
   local home = core.realpath(base)
   if not home then return end
@@ -137,7 +137,7 @@ function M.check_doc_links(bot, subroot, ext, slug)
   for _, sub in ipairs(checks) do
     local full = base .. "/" .. sub
     if core.stat(full) and not util.same_path(core.realpath(full), home .. "/" .. sub) then
-      error(sub .. " is a link", 0)
+      util.raise(403, sub .. " is a link")
     end
   end
 end
@@ -206,21 +206,35 @@ function M.plan_progress(text)
   return { total = total, done = done, current_section = current_section }
 end
 
-function M.plans(bot, files_list)
+local function copy_item(item)
   local out = {}
+  for k, v in pairs(item) do out[k] = v end
+  return out
+end
+
+function M.scan_docs(bot, files_list, pattern, parse_fn, cache)
+  local out = {}
+  local base = M.dir(bot)
   for _, f in ipairs(files_list or M.files(bot)) do
-    local slug = f.path:match("^docs/plans/([%w_-]+)%.md$")
+    local slug = f.path:match(pattern)
     if slug and #slug <= 60 then
-      local full = M.dir(bot) .. "/" .. f.path
+      local full = base .. "/" .. f.path
       local st = core.stat(full)
-      local text = util.utf8(util.read_file(full, MAX_FILE) or "")
-      out[#out + 1] = {
-        slug = slug,
-        path = f.path,
-        title = M.plan_title(text, slug),
-        size = (st and st.size) or f.size or 0,
-        mtime = (st and st.mtime) or 0,
-      }
+      local c = cache and st and st.type == "file" and cache[full]
+      local item
+      if c and c.mtime == st.mtime and c.size == st.size then
+        item = copy_item(c.item)
+      else
+        item = parse_fn(full, f, slug, st)
+        if cache then
+          if st and st.type == "file" and item then
+            cache[full] = { mtime = st.mtime, size = st.size, item = copy_item(item) }
+          else
+            cache[full] = nil
+          end
+        end
+      end
+      out[#out + 1] = item
     end
   end
   table.sort(out, function(a, b)
@@ -228,6 +242,19 @@ function M.plans(bot, files_list)
     return a.slug < b.slug
   end)
   return out
+end
+
+function M.plans(bot, files_list, cache)
+  return M.scan_docs(bot, files_list, "^docs/plans/([%w_-]+)%.md$", function(full, f, slug, st)
+    local text = util.utf8(util.read_file(full, MAX_FILE) or "")
+    return {
+      slug = slug,
+      path = f.path,
+      title = M.plan_title(text, slug),
+      size = (st and st.size) or f.size or 0,
+      mtime = (st and st.mtime) or 0,
+    }
+  end, cache)
 end
 
 function M.unique_plan_slug(bot, text)
@@ -242,15 +269,15 @@ function M.read_plan(bot, slug)
   if not core.stat(full) then
     return { slug = slug, path = rel, title = M.plan_title("", slug), text = "", exists = false }
   end
-  local text = util.utf8(util.read_file(full, MAX_FILE) or error("cannot use " .. rel .. " (not a file, or too large)", 0))
+  local text = util.utf8(util.read_file(full, MAX_FILE) or util.raise(409, "cannot use " .. rel .. " (not a file, or too large)"))
   return { slug = slug, path = rel, title = M.plan_title(text, slug), text = text, exists = true }
 end
 
 function M.save_plan(bot, slug, text)
   M.check_doc_slug(slug, "plan")
-  if type(text) ~= "string" then error("plan content must be text", 0) end
+  if type(text) ~= "string" then util.raise(400, "plan content must be text") end
   local utf8_text = util.utf8(text)
-  if #utf8_text > MAX_FILE then error(("a file can have up to %d bytes"):format(MAX_FILE), 0) end
+  if #utf8_text > MAX_FILE then util.raise(400, ("a file can have up to %d bytes"):format(MAX_FILE)) end
   assert(core.mkdir(M.dir(bot)))
   M.check_doc_links(bot, "plans", ".md", slug)
   local rel = "docs/plans/" .. slug .. ".md"
@@ -470,7 +497,7 @@ function M.acp_context(bot)
 end
 
 tools.register({
-  name = "update_memory", bot = true,
+  name = "update_memory", access = "write", bot = true,
   description = "Adds a note to your memory, which you will see in every future conversation, removes one, "
     .. "or moves old ones to @me/history/, where they are kept but no longer seen in every conversation. Only when the user asks. The user approves each change.",
   parameters = {
@@ -534,7 +561,7 @@ tools.register({
 })
 
 tools.register({
-  name = "write_own_file", bot = true,
+  name = "write_own_file", access = "write", bot = true,
   description = "Writes a text file in your own directory: docs/... for documents, or skills/<name>.md for instructions "
     .. "you will follow later (start it with a line that says when to use it). It cannot write in projects. "
     .. "The user approves skills and replacing a file.",
@@ -577,7 +604,7 @@ tools.register({
 })
 
 tools.register({
-  name = "list_plans", bot = true,
+  name = "list_plans", access = "read", bot = true,
   description = "Lists your existing Markdown plans in @me/docs/plans/ (slug, title, path).",
   parameters = {},
   run = function(_, ctx)
@@ -593,7 +620,7 @@ tools.register({
 })
 
 tools.register({
-  name = "read_plan", bot = true,
+  name = "read_plan", access = "read", bot = true,
   description = "Reads the Markdown content of a plan in @me/docs/plans/<slug>.md.",
   parameters = {
     slug = { type = "string", description = "Plan slug, e.g. \"oauth-login\"" },
@@ -608,7 +635,7 @@ tools.register({
 })
 
 tools.register({
-  name = "save_plan", bot = true,
+  name = "save_plan", access = "write", bot = true,
   description = "REQUIRED to create or update a Markdown plan in @me/docs/plans/<slug>.md. Call this tool directly instead of only pasting the plan in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"oauth-login\"" },
@@ -630,7 +657,7 @@ tools.register({
 })
 
 tools.register({
-  name = "delete_own_file", bot = true,
+  name = "delete_own_file", access = "write", bot = true,
   description = "Deletes a file of your own directory for good (docs, skills, history). The user approves it.",
   parameters = { path = { type = "string", description = "e.g. @me/history/2026-01.md" } },
   required = { "path" },

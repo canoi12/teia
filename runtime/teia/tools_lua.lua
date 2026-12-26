@@ -2,7 +2,7 @@ local runlua = require("teia.runlua")
 local tools = require("teia.tools")
 
 tools.register({
-  name = "run_lua",
+  name = "run_lua", access = "orchestrate",
   description = [[Runs a Lua 5.1 script in an isolated process and returns what it prints plus its return value (tables come out as JSON).
 Use it when the work needs logic: steps that depend on earlier ones, loops, retries, many files, filtering large results. For standalone tasks, delegate is enough.
 The script cannot access files, the network or commands directly; it only has Lua's pure libraries (string, table, math...) and:

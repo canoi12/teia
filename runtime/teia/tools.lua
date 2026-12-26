@@ -2,11 +2,14 @@
 local core = require("teia.core")
 local M = {}
 local tools, order = {}, {}
+local ACCESS = { read = true, write = true, orchestrate = true }
 
 M.GROUPS = {
   dispatch = { "delegate", "read_task", "list_tasks" },
   orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
-  plans = { "save_plan", "list_plans", "read_plan", "save_sketch", "save_widget" },
+  -- The sketch, widget and block tools exist only where the web modules are loaded.
+  plans = { "save_plan", "list_plans", "read_plan", "list_sketches", "read_sketch", "save_sketch",
+    "list_widgets", "read_widget", "save_widget", "list_blocks", "save_block" },
   search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
   code = { "edit_file", "write_file", "run_command" },
   bot = { "update_memory", "write_own_file", "delete_own_file" },
@@ -65,15 +68,19 @@ end
 function M.allowed(t, filter)
   if not t then return false end
   if not filter then return true end
-  return (t.user == true and filter.user == true) or filter.names[t.name] == true
+  if t.user == true then return filter.user == true end
+  return filter.names[t.name] == true
 end
 
 -- t = { name, description, parameters = {name = {type, description, ...}}, required = {...},
---       run = function(args, ctx) -> text, bot = true? }   bot: only offered to bots
+--       run = function(args, ctx) -> text, access, bot = true? }   bot: only offered to bots
+-- access: "read", "write" or "orchestrate". Every built-in declares it; self-made tools do not.
+-- The settings only show it: approvals are asked by run.
 -- An error("...", 0) inside run goes back to the model as an error message.
 function M.register(t)
   assert(type(t.name) == "string" and t.name:match("^[%w_-]+$"), "invalid tool name")
   assert(type(t.run) == "function", "tool needs run")
+  assert(t.access == nil or ACCESS[t.access], "invalid tool access")
   if not tools[t.name] then order[#order + 1] = t.name end
   tools[t.name] = t
 end

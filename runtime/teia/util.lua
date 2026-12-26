@@ -1,6 +1,23 @@
 local core = require("teia.core")
 local M = {}
 
+local status_error_mt = {
+  __tostring = function(self) return self.message end,
+}
+
+-- Structured error carrying an HTTP status while stringifying as a plain message.
+function M.status_error(status, message)
+  return setmetatable({ status = status, message = tostring(message) }, status_error_mt)
+end
+
+function M.raise(status, message)
+  error(M.status_error(status, message), 0)
+end
+
+function M.is_status_error(err)
+  return type(err) == "table" and type(err.status) == "number" and type(err.message) == "string"
+end
+
 M.is_windows = (os and os.getenv and os.getenv("OS") == "Windows_NT") or false
 M.is_macos = (not M.is_windows) and core.stat ~= nil and (core.stat("/System/Library") ~= nil)
 

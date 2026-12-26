@@ -21,16 +21,28 @@ local function enqueue(fn, arg)
   ready[tail] = { fn = fn, arg = arg }
 end
 
-local function drain()
-  if draining then return end
-  draining = true
+-- A message without "file:line:" came from error(msg, 0): it is for the user, no traceback.
+local function trace(e)
+  if type(e) ~= "string" or not e:find("^[^\n]-:%d+: ") then return e end
+  return debug.traceback(e, 2)
+end
+
+local function run_ready()
   while head <= tail and not core.stopping() do
     local item = ready[head]
     ready[head] = nil
     head = head + 1
     item.fn(item.arg)
   end
+end
+
+local function drain()
+  if draining then return end
+  draining = true
+  -- The caller may be under a pcall and go on living: never leave `draining` set.
+  local ok, err = xpcall(run_ready, trace)
   draining = false
+  if not ok then error(err, 0) end
 end
 
 function Future:on_done(fn)
@@ -83,11 +95,7 @@ end
 function M.go(fn, ...)
   local future, args, n = M.new(), { ... }, select("#", ...)
   local co = coroutine.create(function()
-    future:resolve({ xpcall(function() return fn(unpack(args, 1, n)) end, function(e)
-      -- A message without "file:line:" came from error(msg, 0): it is for the user, no traceback.
-      if type(e) ~= "string" or not e:find("^[^\n]-:%d+: ") then return e end
-      return debug.traceback(e, 2)
-    end) })
+    future:resolve({ xpcall(function() return fn(unpack(args, 1, n)) end, trace) })
   end)
   tasks[co] = true
   enqueue(function() M.resume(co) end)

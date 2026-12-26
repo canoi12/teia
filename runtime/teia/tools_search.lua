@@ -19,7 +19,7 @@ local function merge_hits(a, b, limit)
 end
 
 tools.register({
-  name = "search_knowledge",
+  name = "search_knowledge", access = "read",
   description = "BM25 full-text search (SQLite FTS5) across project code/docs and, for bots, @me/ memory, docs, plans, history, and skills. Use this for conceptual or multi-word queries to find relevant file sections and line ranges before reading files.",
   parameters = {
     query = { type = "string", description = "Natural-language keywords or identifiers to search for" },

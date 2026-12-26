@@ -15,7 +15,7 @@ local function is_skills_path(p)
 end
 
 tools.register({
-  name = "read_file",
+  name = "read_file", access = "read",
   description = "Reads a text file and returns numbered lines.",
   parameters = {
     path = { type = "string", description = "Path, absolute or relative to the project (or @skills/...)" },
@@ -47,7 +47,7 @@ tools.register({
 })
 
 tools.register({
-  name = "list_dir",
+  name = "list_dir", access = "read",
   description = "Lists a directory. Directories end in /.",
   parameters = { path = { type = "string", description = "Directory (default: project root)" } },
   run = function(a, ctx)
@@ -62,7 +62,7 @@ tools.register({
 })
 
 tools.register({
-  name = "find_files",
+  name = "find_files", access = "read",
   description = "Finds files whose path contains the given text (case-insensitive). Skips .git, node_modules, build and the like.",
   parameters = {
     name = { type = "string", description = "Part of the name or path, e.g. parser or .lua" },
@@ -77,7 +77,7 @@ tools.register({
 })
 
 tools.register({
-  name = "search_text",
+  name = "search_text", access = "read",
   description = "Searches file contents for literal text. Returns file:line: content.",
   parameters = {
     query = { type = "string", description = "Literal text (not a regex)" },
@@ -99,7 +99,7 @@ tools.register({
 })
 
 tools.register({
-  name = "outline_file",
+  name = "outline_file", access = "read",
   description = "Lists functions, classes, types, or headings in a file with 1-based line numbers. Use this before read_file on large files to jump directly to the lines you need.",
   parameters = {
     path = { type = "string", description = "File path" },

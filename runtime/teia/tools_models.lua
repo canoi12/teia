@@ -3,7 +3,7 @@ local models = require("teia.models")
 local tools = require("teia.tools")
 
 tools.register({
-  name = "list_models",
+  name = "list_models", access = "read",
   description = "Lists available models for teia's LLM providers or external agents. "
     .. "Call with no arguments to see configured providers and installed agents, "
     .. "or pass agent and/or provider (and optional query) to list model IDs.",

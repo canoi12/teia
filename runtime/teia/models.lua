@@ -123,6 +123,7 @@ function M.overview()
       listable = p ~= nil and p.models ~= nil,
       acp = has_acp,
       direct = has_acp or has_cli,
+      asks = has_acp or p ~= nil and type(p.approvals) == "table", -- can ask for approval in the middle of a turn
     }
   end
   return { providers = config.providers(), agents = agents }

@@ -39,7 +39,7 @@ function M.profile(name) return profiles[name] end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
-  usage = true, parse_usage = true, acp = true,
+  usage = true, parse_usage = true, acp = true, approvals = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
   discover_subagents = true }
 local META = { name = true, enabled = true }
@@ -115,12 +115,34 @@ local function finish(w, result)
   result.ok = result.status == "succeeded"
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
   w.status, w.result = result.status, result
-  store.end_task(w.id, result)
+  local ok, err = pcall(store.end_task, w.id, result)
+  if not ok then io.stderr:write("teia: end_task: ", tostring(err), "\n") end
   if not w.before or core.stopping() then return resolve(w) end
   future.go(function()
     result.changes, result.diff = changes.since(w.before)
     if result.changes then store.set_changes(w.id, result.changes, result.diff) end
-  end):on_done(function() resolve(w) end)
+  end):on_done(function(f)
+    if not f.value[1] then io.stderr:write("teia: changes: ", tostring(f.value[2]), "\n") end
+    resolve(w)
+  end)
+end
+
+-- Every path that ends a started worker may call this; only the first one counts.
+local function release(w)
+  if not w.slot then return end
+  w.slot = false
+  running = running - 1
+end
+
+-- Something raised while starting or ending w. Nothing to do for the result if it already has one.
+local function fail(w, err)
+  release(w)
+  if w.result then return end
+  local before = w.before
+  w.before = nil
+  -- In a task of its own: discard waits if live_diff is still reading the snapshot.
+  if before then future.go(changes.discard, before) end
+  finish(w, { status = "failed", error = tostring(err) })
 end
 
 local function clean_str(s)
@@ -239,8 +261,8 @@ local function launch(w)
     on_stdout = function(s) w.heard = core.hrtime(); on_out(s) end,
     on_stderr = function(s) w.heard = core.hrtime(); on_err(s) end,
     on_exit = function(code, signal, reason)
+      release(w)
       flush_out(); flush_err()
-      running = running - 1
       result.exit_code = code
       if not profile.on_line then result.text = table.concat(plain, "\n") end
       if reason then
@@ -264,7 +286,7 @@ local function launch(w)
     end,
   })
   if not proc then
-    running = running - 1
+    release(w)
     return finish(w, { status = "failed", error = err })
   end
   w.proc = proc
@@ -456,7 +478,7 @@ local function launch_acp(w)
   future.go(function()
     local res, err = run_acp()
     finished = true
-    running = running - 1
+    release(w)
     if res then
       result.text = res.text or table.concat(chunks)
       if type(res.usage) == "table" then
@@ -487,18 +509,13 @@ local function launch_acp(w)
   end):on_done(function(f)
     finished = true
     if not f.value[1] then
-      running = running - 1
-      if not w.result then
-        finish(w, { status = "failed", error = tostring(f.value[2]) })
-      end
+      fail(w, f.value[2])
       pump()
     end
   end)
 end
 
-local function start(w)
-  running = running + 1
-  w.status = "running"
+local function begin(w)
   store.start_task(w.id)
   local run = w.opts.acp and launch_acp or launch
   if w.opts.mode ~= "edit" then return run(w) end
@@ -506,15 +523,31 @@ local function start(w)
     local before = changes.snapshot(w.opts.cwd)
     if w.result then -- cancelled meanwhile
       if before then changes.discard(before) end
-      running = running - 1
+      release(w)
     else
       w.before = before
       run(w)
     end
     pump()
   end):on_done(function(f)
-    if not f.value[1] then finish(w, { status = "failed", error = tostring(f.value[2]) }) end
+    if not f.value[1] then
+      fail(w, f.value[2])
+      pump()
+    end
   end)
+end
+
+local function start(w)
+  running, w.slot = running + 1, true
+  w.status = "running"
+  local ok, err = pcall(begin, w)
+  if ok then return end
+  -- Raised after the result was stored (a callback of the future, say): not a failure to start.
+  if w.result then
+    release(w)
+    error(err, 0)
+  end
+  fail(w, err)
 end
 
 function pump()

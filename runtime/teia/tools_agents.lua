@@ -37,7 +37,7 @@ local function describe(r)
 end
 
 tools.register({
-  name = "delegate",
+  name = "delegate", access = "orchestrate",
   description = "Hands tasks to external coding agents, in parallel, and waits for all of them to finish. "
     .. "Each agent starts knowing nothing about this conversation: the prompt must be complete.",
   parameters = {
@@ -80,7 +80,7 @@ tools.register({
 })
 
 tools.register({
-  name = "read_task",
+  name = "read_task", access = "read",
   description = "Reads the answer, diff, raw output events, or status of a delegated task.",
   parameters = {
     id = { type = "integer", description = "Task id" },
@@ -135,7 +135,7 @@ tools.register({
 })
 
 tools.register({
-  name = "list_tasks",
+  name = "list_tasks", access = "read",
   description = "Lists recent and active delegated tasks (workers), with status, duration, changes summary and prompt preview.",
   parameters = {
     limit = { type = "integer", description = "Maximum number of tasks to list (default 20, 1..50)" },
@@ -190,7 +190,7 @@ tools.register({
 })
 
 tools.register({
-  name = "cancel_task",
+  name = "cancel_task", access = "write",
   description = "Cancels a running or queued delegated task (worker) by id.",
   parameters = {
     id = { type = "integer", description = "Task id" },
@@ -212,7 +212,7 @@ tools.register({
 })
 
 tools.register({
-  name = "delete_task",
+  name = "delete_task", access = "write",
   description = "Permanently deletes one or more finished delegated tasks (workers) and their recorded events. Always asks the user for approval once per call.",
   parameters = {
     id = { type = "integer", description = "Single task id (backwards-compatible shorthand)" },
@@ -323,7 +323,7 @@ local function reload_agents()
 end
 
 tools.register({
-  name = "manage_agents",
+  name = "manage_agents", access = "write",
   description = "Lists configured agents/workers, or creates, updates, or removes declarative agent profiles in <config>/agents/<name>.lua (always requires user approval for save/remove).",
   parameters = {
     action = { type = "string", enum = { "list", "save", "remove" }, description = "Action: list, save, or remove" },

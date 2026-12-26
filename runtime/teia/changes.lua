@@ -80,15 +80,20 @@ function M.snapshot(cwd)
   local top, index, objects = r.stdout:match("^([^\n]+)\n([^\n]+)\n([^\n]+)\n$")
   if not r.ok or not top then return nil end
   local tmp = util.tmpdir() .. "/teia-" .. util.random_hex()
-  if not core.mkdir(tmp .. "/objects") then return nil end
   local snap = { top = top, tmp = tmp, env = {
     GIT_INDEX_FILE = tmp .. "/index", GIT_OBJECT_DIRECTORY = tmp .. "/objects", GIT_ALTERNATE_OBJECT_DIRECTORIES = objects,
   } }
-  local known = util.read_file(index, MAX_INDEX) -- saves reading the files that did not change
-  if known then util.write_file(tmp .. "/index", known) end
-  snap.tree = tree(snap, 10)
-  if snap.tree then return snap end
+  local ok, res = pcall(function()
+    if not core.mkdir(tmp .. "/objects") then return nil end
+    local known = util.read_file(index, MAX_INDEX) -- saves reading the files that did not change
+    if known then util.write_file(tmp .. "/index", known) end
+    snap.tree = tree(snap, 10)
+    return snap.tree and snap or nil
+  end)
+  if ok and res then return res end
   M.discard(snap)
+  if not ok then error(res, 0) end
+  return nil
 end
 
 -- Returns a summary and the diff (nil if nothing changed), or nil. The snapshot cannot be used again.

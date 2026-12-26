@@ -112,7 +112,7 @@ local function cap_text(s, limit)
 end
 
 tools.register({
-  name = "edit_file",
+  name = "edit_file", access = "write",
   description = "Replaces exact literal text in an existing file. Asks approval with a diff preview.",
   parameters = {
     path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
@@ -152,7 +152,7 @@ tools.register({
 })
 
 tools.register({
-  name = "write_file",
+  name = "write_file", access = "write",
   description = "Creates or overwrites a file. Asks approval with a preview or diff.",
   parameters = {
     path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
@@ -199,7 +199,7 @@ tools.register({
 })
 
 tools.register({
-  name = "run_command",
+  name = "run_command", access = "write",
   description = "Runs a shell command in the project directory after user approval.",
   parameters = {
     command = { type = "string", description = "Shell command to execute" },
