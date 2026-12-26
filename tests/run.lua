@@ -445,6 +445,22 @@ test("parser: pi", function()
   local trunc = parse("pi", { '{"type":"message_end","message":{"role":"assistant","stopReason":"length","content":[{"type":"text","text":"half"}]}}' })
   eq(trunc.text, "half"); assert(trunc.error:find("truncated"))
   eq(parse("pi", { '{"type":"agent_settled","aborted":true}' }).error, "pi aborted")
+
+  local pi = require("teia.agents.pi")
+  local r_rpc, evs = {}, {}
+  local function emit(ev) evs[#evs + 1] = ev end
+  pi.on_line('{"id":"teia-state","type":"response","command":"get_state","success":true,"data":{"sessionId":"pi-s99"}}', r_rpc, emit)
+  eq(r_rpc.session_id, "pi-s99")
+  pi.on_line('{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hel"}}', r_rpc, emit)
+  pi.on_line('{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"lo"}}', r_rpc, emit)
+  eq(#evs, 2)
+  eq(evs[1].kind, "text"); eq(evs[1].detail, "hel"); eq(evs[1].input, "hel"); eq(evs[1].append, true)
+  eq(evs[2].kind, "text"); eq(evs[2].detail, "lo"); eq(evs[2].append, true)
+  pi.on_line('{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"hello"}]}}', r_rpc, emit)
+  eq(r_rpc.text, "hello"); eq(evs[3].kind, "text"); eq(evs[3].append, nil); eq(evs[3].detail, "hello")
+  local r_perr = {}
+  pi.on_line('{"id":"teia-prompt","type":"response","command":"prompt","success":false,"error":"bad prompt"}', r_perr)
+  eq(r_perr.error, "bad prompt")
 end)
 test("command: pi", function()
   local pi = require("teia.agents.pi")
@@ -464,6 +480,7 @@ test("command: pi", function()
   assert(has_pair(c.argv, "--tools", "read,grep,find,ls"))
   assert(has(c.argv, "--no-mcp"))
   assert(has_pair(c.argv, "--exclude-tools", "mcp__*"))
+  assert(not c.approvals and not c.cleanup)
   local ce = pi.command({ mode = "edit", prompt = "edit" })
   assert(not has(ce.argv, "--tools") and not has(ce.argv, "--no-mcp"))
   local cr = pi.command({ mode = "edit", session = "s1", model = "provider/m", prompt = "cont" })
@@ -472,6 +489,181 @@ test("command: pi", function()
   assert(has_pair(cr.argv, "--model", "provider/m"))
   local ok, err = pcall(pi.command, { mode = "read", prompt = "hi", max_cost_usd = 1 })
   assert(not ok and tostring(err):find("max_cost_usd"))
+
+  local ca = pi.command({ mode = "edit", ask = "ask", prompt = "hello rpc", model = "anthropic/claude-sonnet", session = "s2" })
+  eq(ca.approvals, true)
+  assert(type(ca.cleanup) == "function")
+  assert(has_pair(ca.argv, "--mode", "rpc"))
+  assert(has_pair(ca.argv, "--tools", "+read,+bash,+edit,+write"))
+  assert(has_pair(ca.argv, "--model", "anthropic/claude-sonnet"))
+  assert(has_pair(ca.argv, "--session", "s2"))
+  local ext_path
+  for i = 1, #ca.argv - 1 do
+    if ca.argv[i] == "-e" then ext_path = ca.argv[i + 1] end
+  end
+  assert(ext_path and ext_path:find("pi_approval%.js$"))
+  local ext_dir = ext_path:match("^(.*)/[^/]+$")
+  assert(core.stat(ext_path) and core.stat(ext_path).type == "file")
+  assert(util.read_file(ext_path, 8192):find("ctx.ui.confirm", 1, true))
+  local lines = {}
+  for l in ca.stdin:gmatch("([^\n]+)\n") do lines[#lines + 1] = core.json_decode(l) end
+  eq(#lines, 2)
+  eq(lines[1].id, "teia-state"); eq(lines[1].type, "get_state")
+  eq(lines[2].id, "teia-prompt"); eq(lines[2].type, "prompt"); eq(lines[2].message, "hello rpc")
+  ca.cleanup()
+  eq(core.stat(ext_path), nil)
+  eq(core.stat(ext_dir), nil)
+end)
+
+test("approvals: pi", function()
+  local pi = require("teia.agents.pi")
+  local ap = pi.approvals
+
+  -- read() lifecycle, methods, classification, and answer()
+  eq(ap.read('{"type":"agent_settled"}').finished, true)
+  eq(ap.read('{"type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}').finished, true)
+  eq(ap.read('{"type":"response","command":"prompt","success":false,"error":"nope"}').finished, true)
+  eq(ap.read('{"type":"response","command":"prompt","success":true}'), nil)
+  eq(ap.read('{"type":"extension_ui_request","id":"u1","method":"notify","message":"hi"}'), nil)
+  eq(ap.read('{"type":"extension_ui_request","id":"u2","method":"setStatus","statusText":"ok"}'), nil)
+  eq(ap.read('{"type":"extension_ui_request","id":"u3","method":"setWidget"}'), nil)
+  eq(ap.read('{"type":"extension_ui_request","id":"u4","method":"setTitle"}'), nil)
+  eq(ap.read('{"type":"extension_ui_request","id":"u5","method":"set_editor_text"}'), nil)
+  eq(ap.read('not json'), nil)
+
+  local q_edit = ap.read('{"type":"extension_ui_request","id":"c1","method":"confirm","title":"edit","message":"{\\"path\\":\\"a.lua\\",\\"oldText\\":\\"a\\",\\"newText\\":\\"b\\"}"}')
+  eq(q_edit.id, "c1"); eq(q_edit.name, "edit"); eq(q_edit.kind, "edit"); eq(q_edit.input.path, "a.lua")
+  assert(q_edit.text:find("a.lua", 1, true) and q_edit.text:find("--- old\na", 1, true) and q_edit.text:find("+++ new\nb", 1, true))
+  local ans_yes = core.json_decode(ap.answer(q_edit, true))
+  eq(ans_yes.type, "extension_ui_response"); eq(ans_yes.id, "c1"); eq(ans_yes.confirmed, true)
+  local ans_no = core.json_decode(ap.answer(q_edit, false))
+  eq(ans_no.type, "extension_ui_response"); eq(ans_no.id, "c1"); eq(ans_no.confirmed, false)
+
+  local q_mcp = ap.read('{"type":"extension_ui_request","id":"c2","method":"confirm","title":"mcp__foo__bar","message":"{\\"x\\":1}"}')
+  eq(q_mcp.kind, "tool")
+  local q_bash = ap.read('{"type":"extension_ui_request","id":"c3","method":"confirm","title":"bash","message":"{\\"command\\":\\"ls\\"}"}')
+  eq(q_bash.kind, "cmd")
+  local q_read = ap.read('{"type":"extension_ui_request","id":"c4","method":"confirm","title":"read","message":"{\\"path\\":\\"a.txt\\"}"}')
+  eq(q_read.kind, "read")
+
+  for _, m in ipairs({ "select", "input", "editor" }) do
+    local qu = ap.read(('{"type":"extension_ui_request","id":"u_%s","method":"%s","title":"x"}'):format(m, m))
+    eq(qu.unsupported, true); assert(qu.refuse)
+    local au = core.json_decode(ap.answer(qu, true))
+    eq(au.type, "extension_ui_response"); eq(au.id, "u_" .. m); eq(au.cancelled, true)
+  end
+
+  -- auto_approve() matrix and path safety
+  local root = tmp_root .. "/teia-pi-ap-" .. util.random_hex()
+  local outside = tmp_root .. "/teia-pi-out-" .. util.random_hex()
+  assert(core.mkdir(root .. "/sub"))
+  assert(core.mkdir(root .. "/.ssh"))
+  assert(core.mkdir(outside))
+  util.write_file(root .. "/ok.txt", "ok\n")
+  util.write_file(root .. "/.env", "SECRET=1\n")
+  util.write_file(root .. "/.env.example", "SECRET=demo\n")
+  util.write_file(root .. "/key.pem", "pem\n")
+  util.write_file(root .. "/secret.key", "key\n")
+  util.write_file(root .. "/id_rsa", "id\n")
+  util.write_file(root .. "/credentials.json", "{}\n")
+  util.write_file(root .. "/.ssh/config", "host\n")
+  util.write_file(outside .. "/ext.txt", "ext\n")
+  local sym_ok = true
+  if not util.is_windows then
+    assert(os.execute(("ln -s %q %q"):format(outside .. "/ext.txt", root .. "/sym_file")))
+    assert(os.execute(("ln -s %q %q"):format(outside, root .. "/sym_dir")))
+  else
+    sym_ok = false
+  end
+
+  local function rq(name, input)
+    return { id = "q", method = "confirm", name = name, kind = name == "edit" and "edit" or name == "bash" and "cmd" or "read", input = input }
+  end
+  -- Read tools
+  eq(ap.auto_approve(rq("read", { path = "ok.txt" }), "ask", root), true)
+  eq(ap.auto_approve(rq("read", { path = root .. "/ok.txt" }), "ask", root), true)
+  eq(ap.auto_approve(rq("read", { path = ".env.example" }), "ask", root), true)
+  eq(ap.auto_approve(rq("ls", {}), "ask", root), true)
+  eq(ap.auto_approve(rq("find", { pattern = "*.lua" }), "ask", root), true)
+  eq(ap.auto_approve(rq("grep", { pattern = "x" }), "ask", root), true)
+  eq(ap.auto_approve(rq("read", {}), "ask", root), false)
+  eq(ap.auto_approve(rq("read", { path = "ok\0.txt" }), "ask", root), false)
+  eq(ap.auto_approve(rq("read", { path = "@ok.txt" }), "ask", root), false)
+  eq(ap.auto_approve(rq("read", { path = "../" .. util.basename(outside) .. "/ext.txt" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = "sub/../../" .. util.basename(outside) .. "/new.txt" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = ".env" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = "key.pem" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = "secret.key" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = "id_rsa" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = "credentials.json" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = ".ssh/config" }), "commands", root), false)
+  eq(ap.auto_approve(rq("ls", { path = ".ssh" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = ".gnupg/pubring.kbx" }), "commands", root), false)
+  eq(ap.auto_approve(rq("read", { path = ".aws/credentials" }), "commands", root), false)
+  if sym_ok then
+    eq(ap.auto_approve(rq("read", { path = "sym_file" }), "commands", root), false)
+    eq(ap.auto_approve(rq("write", { path = "sym_dir/new.txt" }), "commands", root), false)
+  end
+
+  -- Edit/write tools
+  eq(ap.auto_approve(rq("edit", { path = "ok.txt" }), "ask", root), false)
+  eq(ap.auto_approve(rq("write", { path = "new_dir/new.txt" }), "edits", root), true)
+  eq(ap.auto_approve(rq("edit", { path = "ok.txt" }), "edits", root), true)
+  eq(ap.auto_approve(rq("write", { path = "../escape.txt" }), "commands", root), false)
+  eq(ap.auto_approve(rq("write", { path = ".env" }), "commands", root), false)
+  eq(ap.auto_approve(rq("edit", { path = "ok.txt" }), "full", root), true)
+  eq(ap.auto_approve(rq("write", { path = "../escape.txt" }), "full", root), true)
+
+  -- Command & MCP/custom tools
+  eq(ap.auto_approve(rq("bash", { command = "ls" }), "ask", root), false)
+  eq(ap.auto_approve(rq("bash", { command = "ls" }), "edits", root), false)
+  eq(ap.auto_approve(rq("bash", { command = "ls" }), "commands", root), true)
+  eq(ap.auto_approve(rq("powershell", { command = "dir" }), "commands", root), true)
+  eq(ap.auto_approve({ id = "m1", method = "confirm", name = "mcp__foo__bar", kind = "tool", input = {} }, "commands", root), false)
+  eq(ap.auto_approve({ id = "m1", method = "confirm", name = "mcp__foo__bar", kind = "tool", input = {} }, "full", root), true)
+
+  local function rm_tree(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm_tree(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    util.rmdir(p)
+  end
+  rm_tree(root); rm_tree(outside)
+end)
+
+test("models.overview: pi asks = true and override approvals = false", function()
+  local config = require("teia.config")
+  local models = require("teia.models")
+  local worker = require("teia.worker")
+  local orig_dir = config.dir
+  local orig_which = util.which
+  local saved_profiles = {}
+  for _, name in ipairs(worker.names()) do saved_profiles[name] = worker.profile(name) end
+  local tmp = tmp_root .. "/teia-pi-ov-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/agents"))
+  util.write_file(tmp .. "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }\n')
+  config.dir = function() return tmp end
+  util.which = function(bin) return bin == "pi" and "/usr/bin/pi" or orig_which(bin) end
+
+  local ok, err = pcall(function()
+    worker.reload(config.reload_agents())
+    local ov = models.overview()
+    local by_name = {}
+    for _, a in ipairs(ov.agents) do by_name[a.name] = a end
+    assert(by_name.pi, "pi present in overview")
+    eq(by_name.pi.asks, true)
+    assert(by_name["pi-mute"], "pi-mute present in overview")
+    eq(by_name["pi-mute"].asks, false)
+  end)
+
+  util.which = orig_which
+  config.dir = orig_dir
+  config.reload_agents()
+  worker.reload(saved_profiles)
+  os.remove(tmp .. "/agents/pi-mute.lua")
+  util.rmdir(tmp .. "/agents")
+  util.rmdir(tmp)
+  if not ok then error(err, 0) end
 end)
 
 test("command and parser: agy", function()

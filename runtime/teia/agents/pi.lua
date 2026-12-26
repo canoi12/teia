@@ -1,7 +1,226 @@
--- Pi: pi --mode json
+-- Pi: pi --mode json (headless) and pi --mode rpc (interactive approvals in `teia ui`)
 local core = require("teia.core")
 local exec = require("teia.exec")
+local files = require("teia.files")
 local util = require("teia.util")
+
+local MAX_QUESTION = 8000
+local EDIT_TOOLS = { edit = true, write = true }
+local CMD_TOOLS = { bash = true, powershell = true }
+local READ_TOOLS = { read = true, grep = true, find = true, ls = true }
+local IGNORE_UI_METHODS = {
+  notify = true,
+  setStatus = true,
+  setWidget = true,
+  setTitle = true,
+  set_editor_text = true,
+}
+
+local function non_empty(v)
+  return type(v) == "string" and v ~= "" and v or nil
+end
+
+local function tool_kind(name)
+  local low = (name or ""):lower()
+  if EDIT_TOOLS[low] then return "edit" end
+  if CMD_TOOLS[low] then return "cmd" end
+  if READ_TOOLS[low] then return "read" end
+  return "tool"
+end
+
+local function cap_text(text)
+  if #text <= MAX_QUESTION then return text end
+  return ("(showing only the first %d of %d bytes)\n"):format(MAX_QUESTION, #text) .. util.cut(text, MAX_QUESTION)
+end
+
+local function question_text(inp)
+  local rest, out = {}, {}
+  for k, v in pairs(inp) do rest[k] = v end
+  local function take(k, before)
+    local v = non_empty(inp[k])
+    if not v then return end
+    rest[k] = nil
+    out[#out + 1] = (before or "") .. v
+  end
+  take("command"); take("path"); take("file_path"); take("url")
+  take("oldText", "--- old\n"); take("newText", "+++ new\n")
+  take("old_string", "--- old\n"); take("new_string", "+++ new\n")
+  take("content")
+  if next(rest) ~= nil then out[#out + 1] = core.json_encode(rest) end
+  return cap_text(table.concat(out, "\n"))
+end
+
+local function strip_trailing_slash(p)
+  if p == "/" then return p end
+  if util.is_windows and p:match("^[A-Za-z]:[/\\]$") then return p end
+  return (p:gsub("[/\\]+$", ""))
+end
+
+local function split_parent_base(p)
+  local dir, base = p:match("^(.*)[/\\]([^/\\]+)$")
+  if not dir then return nil, p end
+  if dir == "" then dir = "/" end
+  return dir, base
+end
+
+local function is_secret_path(p)
+  local clean = strip_trailing_slash(p)
+  if files.secret(clean) then return true end
+  local norm_p = util.is_windows and clean:gsub("\\", "/"):lower() or clean
+  return (norm_p .. "/"):find("/.ssh/", 1, true) ~= nil
+    or (norm_p .. "/"):find("/.gnupg/", 1, true) ~= nil
+    or (norm_p .. "/"):find("/.aws/", 1, true) ~= nil
+end
+
+local function in_project(path, cwd)
+  if type(path) ~= "string" or path == "" or path:find("\0", 1, true) then return false end
+  if type(cwd) ~= "string" or cwd == "" or cwd:find("\0", 1, true) then return false end
+  if path:sub(1, 1) == "@" or path == "~" or path:sub(1, 2) == "~/" or path:sub(1, 2) == "~\\" then
+    return false
+  end
+  local root = core.realpath(cwd)
+  if not root then return false end
+
+  local is_abs = path:sub(1, 1) == "/" or (util.is_windows and path:match("^[A-Za-z]:[/\\]"))
+  local cand = strip_trailing_slash(is_abs and path or (root .. "/" .. path))
+
+  local real = core.realpath(cand)
+  if real then
+    return util.inside(real, root) and not is_secret_path(real) and not is_secret_path(cand)
+  end
+
+  local slash_path = cand:gsub("\\", "/")
+  local prefix, rest = "", slash_path
+  if util.is_windows and slash_path:match("^[A-Za-z]:/") then
+    prefix = slash_path:sub(1, 3)
+    rest = slash_path:sub(4)
+  elseif slash_path:sub(1, 1) == "/" then
+    prefix = "/"
+    rest = slash_path:sub(2)
+  end
+  local parts = {}
+  for seg in rest:gmatch("[^/]+") do
+    if seg == ".." then
+      if #parts == 0 then return false end
+      local cur = prefix .. table.concat(parts, "/")
+      local pdir, pbase = split_parent_base(cur)
+      if pdir and pbase and util.is_link(pdir, pbase) then return false end
+      local cur_real = core.realpath(cur)
+      if cur_real and not util.inside(cur_real, root) then return false end
+      parts[#parts] = nil
+    elseif seg ~= "." then
+      parts[#parts + 1] = seg
+    end
+  end
+  local norm_cand = strip_trailing_slash(prefix .. table.concat(parts, "/"))
+
+  local cur, tail = norm_cand, {}
+  while cur and cur ~= "" do
+    local pdir, pbase = split_parent_base(cur)
+    if pdir and pbase and util.is_link(pdir, pbase) then return false end
+    if core.stat(cur) then
+      local real_anc = core.realpath(cur)
+      if not real_anc or not util.inside(real_anc, root) then return false end
+      local full_real = #tail > 0 and (strip_trailing_slash(real_anc) .. "/" .. table.concat(tail, "/")) or real_anc
+      return not is_secret_path(full_real) and not is_secret_path(norm_cand)
+    end
+    if not pdir or cur == pdir then break end
+    table.insert(tail, 1, pbase)
+    cur = pdir
+  end
+  return false
+end
+
+local approvals = {}
+
+function approvals.read(line)
+  if not line:find('"extension_ui_request"', 1, true)
+    and not line:find('"agent_settled"', 1, true)
+    and not line:find('"response"', 1, true) then
+    return nil
+  end
+  local ev = core.json_decode(line)
+  if type(ev) ~= "table" then return nil end
+  if ev.type == "agent_settled" then return { finished = true } end
+  if ev.type == "response" and ev.command == "prompt"
+    and (ev.success == false or (type(ev.data) == "table" and ev.data.disposition == "handled")) then
+    return { finished = true }
+  end
+  if ev.type ~= "extension_ui_request" then return nil end
+  if IGNORE_UI_METHODS[ev.method] then return nil end
+  local id = non_empty(ev.id)
+  if not id then return nil end
+  if ev.method == "confirm" then
+    local name = non_empty(ev.title) or "tool"
+    local input_tbl, text = {}, ""
+    if type(ev.message) == "string" and ev.message ~= "" then
+      local decoded = ev.message:match("^%s*{") and core.json_decode(ev.message) or nil
+      if type(decoded) == "table" then
+        input_tbl = decoded
+        text = question_text(input_tbl)
+      else
+        text = cap_text(util.utf8(ev.message))
+      end
+    end
+    return {
+      id = id,
+      method = "confirm",
+      name = name,
+      kind = tool_kind(name),
+      input = input_tbl,
+      text = text,
+    }
+  elseif ev.method == "select" or ev.method == "input" or ev.method == "editor" then
+    return {
+      id = id,
+      method = ev.method,
+      unsupported = true,
+      refuse = "not supported by teia",
+    }
+  end
+  return nil
+end
+
+function approvals.answer(req, allow, _why)
+  if req.unsupported then
+    return core.json_encode({ type = "extension_ui_response", id = req.id, cancelled = true }) .. "\n"
+  end
+  return core.json_encode({ type = "extension_ui_response", id = req.id, confirmed = allow == true }) .. "\n"
+end
+
+function approvals.auto_approve(q, mode, cwd)
+  if type(q) ~= "table" or q.refuse or q.unsupported then return false end
+  if mode == "full" then return true end
+  if mode ~= "ask" and mode ~= "edits" and mode ~= "commands" then return false end
+  local name = type(q.name) == "string" and q.name:lower() or ""
+  local inp = type(q.input) == "table" and q.input or {}
+  if READ_TOOLS[name] then
+    local p = inp.path
+    if (p == nil or p == "") and (name == "grep" or name == "find" or name == "ls") then
+      p = cwd
+    end
+    return in_project(p, cwd)
+  end
+  if EDIT_TOOLS[name] then
+    return (mode == "edits" or mode == "commands") and in_project(inp.path, cwd)
+  end
+  if CMD_TOOLS[name] then
+    return mode == "commands"
+  end
+  return false
+end
+
+function approvals.cancel(proc, is_done)
+  pcall(function()
+    proc:write(core.json_encode({ id = "teia-abort", type = "abort" }) .. "\n")
+    proc:close_stdin()
+  end)
+  core.timer(500, function()
+    if is_done and is_done() then return end
+    if type(proc.pid) == "function" and not proc:pid() then return end
+    pcall(function() proc:kill() end)
+  end)
+end
 
 local function add_usage(r, u)
   if type(u) ~= "table" then return end
@@ -84,19 +303,51 @@ return {
   description = "Pi; good at implementation, investigation and general coding tasks",
   parse_models = parse_models,
   models = models,
+  approvals = approvals,
   command = function(o)
     if o.max_cost_usd then error("pi has no cost limit (max_cost_usd)", 0) end
+    local function add(argv, ...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
+    if o.ask then
+      local src = assert(core.asset("pi_approval.js"))
+      local dir
+      for _ = 1, 5 do
+        local cand = util.tmpdir():gsub("[/\\]+$", "") .. "/teia-pi-" .. util.random_hex()
+        if not core.stat(cand) then dir = cand; break end
+      end
+      assert(dir, "failed to create temp directory for pi_approval.js")
+      assert(core.mkdir(dir))
+      local ext_path = dir .. "/pi_approval.js"
+      local function cleanup()
+        os.remove(ext_path)
+        os.remove(ext_path .. ".tmp")
+        util.rmdir(dir)
+      end
+      local ok, err = pcall(util.write_file, ext_path, src)
+      if not ok then
+        cleanup()
+        error(err, 0)
+      end
+      local argv = { "pi", "--mode", "rpc", "-e", ext_path }
+      if o.session then
+        -- Resuming a read-mode session restores its read-only tool loadout unless edit tools are re-added.
+        add(argv, "--tools", "+read,+bash,+edit,+write")
+      end
+      if o.model then add(argv, "--model", o.model) end
+      if o.session then add(argv, "--session", o.session) end
+      local stdin = core.json_encode({ id = "teia-state", type = "get_state" }) .. "\n"
+        .. core.json_encode({ id = "teia-prompt", type = "prompt", message = util.utf8(o.prompt) }) .. "\n"
+      return { argv = argv, stdin = stdin, approvals = true, cleanup = cleanup }
+    end
     local argv = { "pi", "--mode", "json" }
-    local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
     if o.mode == "read" then
       -- Only read-only built-in tools; disable MCP too, since --tools alone leaves MCP tools registered.
-      add("--tools", "read,grep,find,ls", "--no-mcp", "--exclude-tools", "mcp__*")
+      add(argv, "--tools", "read,grep,find,ls", "--no-mcp", "--exclude-tools", "mcp__*")
     elseif o.session then
       -- Resuming a read-mode session restores its read-only tool loadout unless edit tools are re-added.
-      add("--tools", "+read,+bash,+edit,+write")
+      add(argv, "--tools", "+read,+bash,+edit,+write")
     end
-    if o.model then add("--model", o.model) end
-    if o.session then add("--session", o.session) end
+    if o.model then add(argv, "--model", o.model) end
+    if o.session then add(argv, "--session", o.session) end
     return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)
@@ -104,15 +355,29 @@ return {
     if type(ev) ~= "table" then return end
     if ev.type == "session" and type(ev.id) == "string" then
       r.session_id = ev.id
+    elseif ev.type == "response" then
+      if ev.command == "get_state" and ev.success == true and type(ev.data) == "table"
+        and type(ev.data.sessionId) == "string" and ev.data.sessionId ~= "" then
+        r.session_id = ev.data.sessionId
+      elseif ev.command == "prompt" and ev.success == false then
+        local err = type(ev.error) == "string" and ev.error ~= "" and ev.error
+          or (ev.error ~= nil and type(ev.error) ~= "string" and tostring(ev.error))
+        r.error = err or "pi prompt failed"
+      end
+    elseif ev.type == "message_update" then
+      if emit and type(ev.assistantMessageEvent) == "table"
+        and ev.assistantMessageEvent.type == "text_delta"
+        and type(ev.assistantMessageEvent.delta) == "string"
+        and ev.assistantMessageEvent.delta ~= "" then
+        local delta = ev.assistantMessageEvent.delta
+        emit({ kind = "text", detail = delta, input = delta, append = true, status = "running" })
+      end
     elseif ev.type == "tool_execution_start" then
       if emit then
         local name = type(ev.toolName) == "string" and ev.toolName or "tool"
-        local low = name:lower()
-        local kind = (low == "edit" or low == "write") and "edit"
-          or (low == "bash" or low == "powershell") and "cmd" or "read"
         local args = type(ev.args) == "table" and ev.args or {}
         local detail = args.path or args.command or args.pattern
-        emit({ id = ev.toolCallId, kind = kind, title = name, detail = detail, input = ev.args, status = "running" })
+        emit({ id = ev.toolCallId, kind = tool_kind(name), title = name, detail = detail, input = ev.args, status = "running" })
       end
     elseif ev.type == "tool_execution_end" then
       if emit then

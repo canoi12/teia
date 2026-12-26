@@ -43,7 +43,8 @@ set(TEIA_ASSETS
   "highlight.js=teia/ui/highlight.js"
   "markdown.js=teia/ui/markdown.js"
   "voice.js=teia/ui/voice.js"
-  "preact.js=../third_party/htm/standalone.module.js")
+  "preact.js=../third_party/htm/standalone.module.js"
+  "pi_approval.js=teia/agents/pi_approval.js")
 set(TEIA_ASSET_ABS ${TEIA_ASSETS})
 list(TRANSFORM TEIA_ASSET_ABS REPLACE "^[^=]*=" "${CMAKE_SOURCE_DIR}/runtime/")
 string(REPLACE ";" "|" TEIA_ASSET_ARG "${TEIA_ASSETS}")

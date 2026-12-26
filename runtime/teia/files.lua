@@ -23,6 +23,8 @@ local function secret(path)
     or path:find("/.ssh/", 1, true) or path:find("/.gnupg/", 1, true) or path:find("/.aws/", 1, true)
 end
 
+M.secret = secret
+
 local inside = util.inside
 
 -- A relative path is relative to the project. With several (a bot), it starts with the name of one;

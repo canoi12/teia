@@ -261,7 +261,7 @@ export function SettingsPanel({ onClose, onSaved }) {
             <span>Default approval level</span>
             <select value=${approvalMode} disabled=${loading && !data}
               onChange=${e => { clearSaved(); setApprovalMode(e.currentTarget.value); }}>
-              <option value="ask">Ask every time (safest; Codex and Pi: read-only)</option>
+              <option value="ask">Ask every time (safest; Codex: read-only)</option>
               <option value="edits">Auto-approve file edits</option>
               <option value="commands">Auto-approve edits & commands</option>
               <option value="full">Full auto (edits, commands & reads)</option>
