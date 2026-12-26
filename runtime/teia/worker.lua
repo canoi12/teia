@@ -625,8 +625,24 @@ function M.activity(id)
   return (M.live[id] and M.live[id].activity) or (recent[id] and recent[id].activity) or nil
 end
 
-function M.replay_activity(agent_name, lines)
-  local profile = profiles[agent_name]
+local REPLAY_SEP = { ["-"] = true, ["_"] = true, [":"] = true }
+
+local function resolve_replay_profile(agent_name)
+  local exact = profiles[agent_name]
+  if exact then return exact end
+  if type(agent_name) ~= "string" then return nil end
+  local best, best_len = nil, 0
+  for k, p in pairs(profiles) do
+    if p.on_line and #agent_name > #k and #k > best_len
+      and agent_name:sub(1, #k) == k
+      and REPLAY_SEP[agent_name:sub(#k + 1, #k + 1)] then
+      best, best_len = p, #k
+    end
+  end
+  return best
+end
+
+local function replay_lines(profile, lines)
   local fake = { activity = {}, activity_by_id = {} }
   local r = {}
   local function emit(ev) record_activity(fake, ev) end
@@ -640,8 +656,22 @@ function M.replay_activity(agent_name, lines)
       pcall(profile.on_line, line, r, emit)
     end
   end
-  if not has_acp and (not profile or not profile.on_line) then return nil end
-  return fake.activity
+  return fake.activity, has_acp
+end
+
+function M.replay_activity(agent_name, lines)
+  local profile = resolve_replay_profile(agent_name)
+  local activity, has_acp = replay_lines(profile, lines)
+  if has_acp or (profile and profile.on_line) then return activity end
+  if profile then return nil end
+  for _, name in ipairs(M.names()) do
+    local p = profiles[name]
+    if p and p.on_line then
+      local detected = replay_lines(p, lines)
+      if #detected > 0 then return detected end
+    end
+  end
+  return nil
 end
 
 function M.forget(id)

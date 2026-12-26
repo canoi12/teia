@@ -1243,16 +1243,50 @@ test("worker: replay_activity and clean_body", function()
 
   eq(worker.replay_activity("missing", { "{}" }), nil)
   eq(worker.replay_activity("sh", { "{}" }), nil)
+  eq(worker.replay_activity("unknown-agent", { "not json" }), nil)
 
-  local c_act = worker.replay_activity("claude", {
+  local claude_lines = {
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"echo hi"}},{"type":"tool_use","id":"c2","name":"Read","input":{}}]}}',
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"hi\\n","is_error":false}]}}',
-  })
+  }
+  local c_act = worker.replay_activity("claude", claude_lines)
   eq(#c_act, 2)
   eq(c_act[1].id, "c1"); eq(c_act[1].status, "done")
   assert(c_act[1].input:find('"command":"echo hi"'))
   eq(c_act[1].output, "hi\n")
   eq(c_act[2].id, "c2"); eq(c_act[2].input, nil)
+
+  local prefix_act = worker.replay_activity("claude-sonnet-high", claude_lines)
+  eq(#prefix_act, 2)
+  eq(prefix_act[1].id, "c1"); eq(prefix_act[1].status, "done")
+  eq(prefix_act[1].output, "hi\n")
+  eq(prefix_act[2].id, "c2"); eq(prefix_act[2].input, nil)
+  eq(#worker.replay_activity("claude-sonnet-high", { "{}" }), 0)
+
+  local auto_act = worker.replay_activity("ephemeral-reviewer", claude_lines)
+  eq(#auto_act, 2)
+  eq(auto_act[1].id, "c1"); eq(auto_act[1].status, "done")
+  eq(auto_act[1].output, "hi\n")
+  eq(auto_act[2].id, "c2"); eq(auto_act[2].input, nil)
+
+  local codex_lines = {
+    '{"type":"item.completed","item":{"id":"x1","type":"command_execution","command":"ls","aggregated_output":"a\\n","exit_code":0,"status":"completed"}}',
+  }
+  local codex_prefix = worker.replay_activity("codex_fast", codex_lines)
+  eq(#codex_prefix, 1)
+  eq(codex_prefix[1].id, "x1"); eq(codex_prefix[1].kind, "cmd"); eq(codex_prefix[1].status, "done")
+
+  -- Longest prefix wins when both a shorter and longer profile match.
+  local claude_prof = worker.profile("claude")
+  worker.register("claude-sonnet", {
+    command = claude_prof.command,
+    on_line = function(line, _, emit)
+      if line == "custom" then emit({ kind = "text", title = "sonnet", detail = "hit", status = "done" }) end
+    end,
+  })
+  local longest_act = worker.replay_activity("claude-sonnet:high", { "custom" })
+  eq(#longest_act, 1)
+  eq(longest_act[1].title, "sonnet")
 
   local big = ("ç"):rep(4500) -- 9000 UTF-8 bytes
   local a_act = worker.replay_activity("agy", {
