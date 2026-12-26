@@ -347,6 +347,9 @@ local function extract_session_model(res)
   end
   if type(res.model) == "string" and res.model ~= "" then return res.model end
   if type(res.modelId) == "string" and res.modelId ~= "" then return res.modelId end
+  if type(res.configOptions) == "table" then
+    return require("teia.acp").config_model(res.configOptions)
+  end
   return nil
 end
 
@@ -430,11 +433,8 @@ local function launch_acp(w)
     if opts.model then
       if w.turn.cancelled then return nil, "cancelled" end
       local ok_m, merr = client:set_model(sid, opts.model)
-      if ok_m then
-        model_applied = true
-      elseif merr and not merr:lower():find("method not found", 1, true) then
-        return nil, merr
-      end
+      if not ok_m then return nil, merr or "failed to set the ACP model" end
+      model_applied = true
     end
     if not model_applied and session_model and session_model ~= w.seen_model then
       w.seen_model = session_model

@@ -130,7 +130,9 @@ the canvas.
   apply first. `codex` and `pi` cannot ask mid-turn: with **Ask** they run read-only, and the other
   levels run them with the CLI's edit permissions. Multiple
   conversations can run concurrently; a top-bar button jumps to those waiting for an answer. Do not
-  use the same conversation in the browser and terminal simultaneously.
+  use the same conversation in the browser and terminal simultaneously. ACP agents that do not
+  implement `session/set_model` are switched through `session/set_config_option` with
+  `configId = "model"`; a model that cannot be applied shows as a `! model:` error in the turn.
 - **Tasks & Git Diffs:** the canvas shows the latest 100 tasks (script tasks are grouped under
   "from scripts"). Click a card for prompt, answer, diff, and raw output. A card turns yellow when
   its agent has been silent for a minute. You can cancel a running task, repeat it, continue its

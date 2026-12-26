@@ -131,7 +131,7 @@ return function(deps)
       end
       if chosen_model and client.session_models[sid] ~= chosen_model then
         local ok_m, merr = client:set_model(sid, chosen_model)
-        if ok_m or (merr and merr:lower():find("method not found", 1, true)) then
+        if ok_m then
           client.session_models[sid] = chosen_model
         else
           ui.notify("! model: " .. tostring(merr))

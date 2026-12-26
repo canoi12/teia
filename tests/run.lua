@@ -1538,6 +1538,117 @@ while True:
   acp.close_all()
 end)
 
+test("acp: model selection through config options", function()
+  local acp = require("teia.acp")
+  local worker = require("teia.worker")
+
+  -- argv[1] = "config": only session/set_config_option exists; "none": neither method exists.
+  local server_py = [[
+import json, sys
+
+mode = sys.argv[1]
+model = "default-m"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def options():
+    return [{"id": "model", "name": "Model", "type": "select", "currentValue": model,
+             "options": [{"value": "default-m", "name": "D"}, {"value": "m-x", "name": "X"}]}]
+
+def not_found(mid, method):
+    send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": '"Method not found": ' + method}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "cfg-1", "configOptions": options()}})
+    elif method == "session/set_model":
+        not_found(mid, method)
+    elif method == "session/set_config_option":
+        if mode != "config":
+            not_found(mid, method)
+        elif params.get("configId") == "model":
+            model = params.get("value")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": options()}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown option"}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "model=" + model}}
+        }})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+]]
+
+  -- 1. Pure helper.
+  eq(acp.config_model({ { id = "mode", currentValue = "x" }, { id = "model", currentValue = "a/b" } }), "a/b")
+  eq(acp.config_model({ configOptions = { { id = "model", currentValue = "c" } } }), "c")
+  eq(acp.config_model({ { id = "mode", currentValue = "x" } }), nil)
+  eq(acp.config_model("nope"), nil)
+
+  -- 2. Fallback applies the model and session/new reports configOptions.
+  local client, err = acp.connect({ "python3", "-u", "-c", server_py, "config" }, { cwd = core.cwd() })
+  assert(client, err)
+  assert(client:initialize())
+  local sid, nres = client:new_session(core.cwd())
+  eq(sid, "cfg-1")
+  eq(acp.config_model(nres), "default-m")
+  local ok, merr = client:set_model(sid, "m-x")
+  assert(ok, merr)
+  eq(acp.config_model(ok), "m-x")
+  local pres = assert(client:prompt(sid, "who"))
+  eq(pres.text, "model=m-x")
+  local ores, oerr = client:set_config_option(sid, "other", "v")
+  eq(ores, nil)
+  assert(oerr:find("unknown option", 1, true))
+  client:close()
+
+  -- 3. Neither method exists: an error naming both, never success.
+  local c2, e2 = acp.connect({ "python3", "-u", "-c", server_py, "none" }, { cwd = core.cwd() })
+  assert(c2, e2)
+  assert(c2:initialize())
+  local sid2 = assert(c2:new_session(core.cwd()))
+  local r2, err2 = c2:set_model(sid2, "m-x")
+  eq(r2, nil)
+  assert(err2:find("session/set_model", 1, true) and err2:find("session/set_config_option", 1, true), err2)
+  c2:close()
+
+  -- 4. Worker: the model is applied, or the task fails; configOptions give the session model.
+  worker.configure("cfg-worker-acp", {
+    bin = "python3",
+    acp = { "python3", "-u", "-c", server_py, "config" },
+    command = function() error("CLI command should not be called when acp = true") end,
+  })
+  worker.configure("nocfg-worker-acp", {
+    bin = "python3",
+    acp = { "python3", "-u", "-c", server_py, "none" },
+    command = function() error("CLI command should not be called when acp = true") end,
+  })
+  local r_def = worker.spawn("cfg-worker-acp", { prompt = "who", acp = true }):wait()
+  eq(r_def.ok, true)
+  eq(r_def.model, "default-m")
+  eq(r_def.text, "model=default-m")
+  local r_set = worker.spawn("cfg-worker-acp", { prompt = "who", acp = true, model = "m-x" }):wait()
+  eq(r_set.ok, true)
+  eq(r_set.text, "model=m-x")
+  local r_bad = worker.spawn("nocfg-worker-acp", { prompt = "who", acp = true, model = "m-x" }):wait()
+  eq(r_bad.ok, false)
+  assert(r_bad.error and r_bad.error:find("session/set_config_option", 1, true), tostring(r_bad.error))
+
+  acp.close_all()
+end)
+
 test("bots: ensure_default_skills and acp_context", function()
   local bots = require("teia.bots")
   local config = require("teia.config")

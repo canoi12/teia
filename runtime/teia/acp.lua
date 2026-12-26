@@ -297,11 +297,37 @@ function Client:load_session(session_id, cwd, mcp_servers)
   })
 end
 
+-- The model a `configOptions` array (or a `config_option_update` update) reports: the entry
+-- with id "model", its currentValue.
+function M.config_model(x)
+  local list = type(x) == "table" and (x.configOptions or x) or nil
+  if type(list) ~= "table" then return nil end
+  for _, o in ipairs(list) do
+    if type(o) == "table" and o.id == "model" and type(o.currentValue) == "string" and o.currentValue ~= "" then
+      return o.currentValue
+    end
+  end
+  return nil
+end
+
+function Client:set_config_option(session_id, config_id, value)
+  return self:request("session/set_config_option", {
+    sessionId = session_id,
+    configId = config_id,
+    value = value,
+  })
+end
+
+-- Newer agents dropped session/set_model in favour of the "model" config option.
 function Client:set_model(session_id, model_id)
-  return self:request("session/set_model", {
+  local res, err = self:request("session/set_model", {
     sessionId = session_id,
     modelId = model_id,
   })
+  if res or not (err and err:lower():find("method not found", 1, true)) then return res, err end
+  local res2, err2 = self:set_config_option(session_id, "model", model_id)
+  if res2 then return res2, nil end
+  return nil, ("session/set_model and session/set_config_option both failed: %s; %s"):format(err, tostring(err2))
 end
 
 function Client:set_mode(session_id, mode_id)
