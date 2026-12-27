@@ -27,7 +27,7 @@ teia ask "..."                           # a single question; --edit approves de
 | `outline_file` | Lists functions, classes, types, or headings with line numbers before reading large files |
 | `search_knowledge` | BM25 full-text search (SQLite FTS5) across project files and bot `@me/` knowledge |
 | `edit_file`, `write_file`, `run_command` | Direct file edits (with diff preview), file writes, and shell commands after approval |
-| `delegate` | Up to 8 parallel tasks for `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes` |
+| `delegate` | Up to 8 parallel tasks for `aranha` (teia itself, always available), `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes` |
 | `read_task` | Answer, diff, raw output events, or status of a delegated task |
 | `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
 | `cancel_task` | Cancels a running or queued delegated task by id |

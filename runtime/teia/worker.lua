@@ -103,12 +103,12 @@ function M.reload(agents_map)
   profiles = next_profiles
 end
 
--- Agents whose binary exists on this machine.
+-- Agents whose binary exists on this machine. An aranha worker cannot start another (agents/aranha.lua).
 function M.available()
-  local out = {}
+  local out, nested = {}, os.getenv("TEIA_ARANHA_WORKER") ~= nil
   for _, name in ipairs(M.names()) do
     local p = profiles[name]
-    if not p.bin or util.which(p.bin) then out[#out + 1] = { name = name, description = p.description, bin = p.bin, defaults = p.defaults } end
+    if not (nested and name == "aranha") and (not p.bin or util.which(p.bin)) then out[#out + 1] = { name = name, description = p.description, bin = p.bin, defaults = p.defaults } end
   end
   return out
 end

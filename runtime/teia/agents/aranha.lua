@@ -35,11 +35,15 @@ local function models(opts)
 end
 
 return {
-  description = "teia's native agent (Aranha): reads, edits, and runs tasks using your configured providers",
+  description = "teia's own agent (Aranha), always available; good at general reading, coding and commands with any configured provider's model",
   models = models,
   -- `teia ask --json --edit` auto-approves kind="edit" only, leaving run_command refused.
   separates_shell = true,
   command = function(opts)
+    -- A worker is teia again, with these same tools: a model could go on delegating without end.
+    if os.getenv("TEIA_ARANHA_WORKER") then
+      error("aranha cannot be used here: you are an aranha worker; do the work yourself", 0)
+    end
     if opts.max_cost_usd then error("aranha has no cost limit (max_cost_usd)", 0) end
     local argv = { assert(core.exepath()), "ask", "--json", "--stdin" }
     if opts.mode == "edit" then argv[#argv + 1] = "--edit" end
@@ -52,7 +56,7 @@ return {
       argv[#argv + 1] = "--session"
       argv[#argv + 1] = tostring(opts.session)
     end
-    return { argv = argv, stdin = opts.prompt }
+    return { argv = argv, stdin = opts.prompt, env = { TEIA_ARANHA_WORKER = "1" } }
   end,
   on_line = function(line, r, emit)
     local d = core.json_decode(line)

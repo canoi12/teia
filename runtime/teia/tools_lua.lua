@@ -17,7 +17,7 @@ The script cannot access files, the network or commands directly; it only has Lu
 Failures in teia.* functions are Lua errors (use pcall); a worker's failure shows in r.ok and r.error. Workers still running when the script ends are cancelled. State does not persist between scripts.
 Example:
   local a = teia.spawn("claude", { prompt = "List the likely causes of bug X in src/" })
-  local b = teia.spawn("codex", { prompt = "List the likely causes of bug X in src/" })
+  local b = teia.spawn("aranha", { prompt = "List the likely causes of bug X in src/" })
   for _, r in ipairs(teia.wait_all({ a, b })) do print(r.agent, r.ok and r.text or r.error) end]],
   parameters = { code = { type = "string", description = "Lua code" } },
   required = { "code" },

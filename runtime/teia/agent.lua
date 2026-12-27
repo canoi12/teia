@@ -649,7 +649,7 @@ function Session:run(input, turn, ui)
   local fresh = true
   local bot = self.bot
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
-    chat = self.chat_id, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
+    chat = self.chat_id, model = self.provider.ref, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
     delegate_agent = self.delegate_agent, delegate_model = self.delegate_model }
   local allowed = choose_tools(self, ctx, turn)
   ctx.allowed_tools = allowed

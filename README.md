@@ -12,8 +12,8 @@ commands to external coding agents via CLI or ACP, headless over CLI/MCP or visu
 
 - **Terminal chat & Lua scripting:** `teia chat` and `teia ask` with streaming, approvals, and
   composable Lua orchestration scripts (`teia.spawn`, `wait_all`, `wait_any`, `teia.go`).
-- **Multi-agent delegation:** Run up to 8 parallel tasks across `claude`, `codex`, `opencode`, `pi`,
-  `agy`, and `hermes` (CLI JSONL or ACP).
+- **Multi-agent delegation:** Run up to 8 parallel tasks across teia's own `aranha` (always available),
+  `claude`, `codex`, `opencode`, `pi`, `agy`, and `hermes` (CLI JSONL or ACP).
 - **Sandboxed `run_lua` & self-made tools:** Scripts and model-created tools (`save_tool`) execute
   in a seccomp-isolated child process on Linux with strict CPU, memory, and worker limits.
 - **Visual Web IDE & Organic Canvas:** Manage workspaces, projects, git worktrees, and persistent

@@ -335,7 +335,7 @@ tools.register({
   parameters = {
     action = { type = "string", enum = { "list", "save", "remove" }, description = "Action: list, save, or remove" },
     name = { type = "string", description = "Agent name (required for save/remove; lowercase letters, digits, _ or -, max 40 chars)" },
-    base = { type = "string", description = "Base agent to inherit from (e.g. pi, opencode, codex, claude); required when creating a custom agent" },
+    base = { type = "string", description = "Base agent to inherit from (e.g. aranha, pi, codex, claude); required when creating a custom agent" },
     model = { type = "string", description = "Default model for this agent" },
     description = { type = "string", description = "Short description (up to 500 bytes)" },
     mode = { type = "string", enum = { "read", "edit" }, description = "Default delegation mode" },

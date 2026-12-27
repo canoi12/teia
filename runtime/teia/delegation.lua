@@ -1,4 +1,5 @@
 -- Delegation rules, shared by the delegate tool and run_lua.
+local config = require("teia.config")
 local core = require("teia.core")
 local files = require("teia.files")
 local future = require("teia.future")
@@ -72,6 +73,11 @@ function M.plan(t, ctx)
   else
     if not o.agent and ctx and ctx.delegate_agent then o.agent = ctx.delegate_agent end
     if not o.model and ctx and ctx.delegate_model and o.agent == ctx.delegate_agent then o.model = ctx.delegate_model end
+  end
+  -- Aranha has no model of its own: with no default configured, it works with the conversation's.
+  if o.agent == "aranha" and not o.model and ctx.model and not (worker.profile("aranha") or { defaults = {} }).defaults.model
+    and not pcall(config.model) then
+    o.model = ctx.model
   end
   o.cwd = files.absolute(o.cwd, ctx)
   worker.validate(o.agent, o)

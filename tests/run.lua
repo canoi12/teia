@@ -8846,6 +8846,30 @@ test("agents and providers are told apart", function()
   if not ok then error(err, 0) end
 end)
 
+test("aranha: a worker without a model, and no worker inside a worker", function()
+  local worker, config = require("teia.worker"), require("teia.config")
+  local delegation, saved = require("teia.delegation"), {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  local orig_model, orig_getenv = config.model, os.getenv
+  worker.configure("aranha", config.agents().aranha)
+  local ok, err = xpcall(function()
+    local ctx = { cwd = core.cwd(), model = "ollama/chat-model" }
+    local function plan(t) t.agent, t.prompt = "aranha", "x"; return delegation.plan(t, ctx).model end
+    config.model = function() error("choose a model", 0) end
+    eq(plan({}), "ollama/chat-model"); eq(plan({ model = "ollama/other" }), "ollama/other")
+    config.model = function() return {} end
+    eq(plan({}), nil)
+    local cmd = worker.profile("aranha").command({ mode = "read", prompt = "x" })
+    eq(cmd.env.TEIA_ARANHA_WORKER, "1")
+    os.getenv = function(k) if k == "TEIA_ARANHA_WORKER" then return "1" end return orig_getenv(k) end
+    for _, a in ipairs(worker.available()) do assert(a.name ~= "aranha") end
+    throws("do the work yourself", delegation.plan, { agent = "aranha", prompt = "x" }, ctx)
+  end, debug.traceback)
+  config.model, os.getenv = orig_model, orig_getenv
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
 test("agent: the prompt says that providers are not agents", function()
   local worker, config = require("teia.worker"), require("teia.config")
   local saved = {}
