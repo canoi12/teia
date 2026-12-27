@@ -229,6 +229,8 @@ local POST = {
   { "^/api/workspaces/(%d+)/layout$", function(b, w) return webchat.save_layout(tonumber(w), b.items) end },
   { "^/api/workspaces/(%d+)/blocks$", function(b, w) return webchat.create_block(tonumber(w), b) end },
   { "^/api/workspaces/(%d+)/blocks/clear$", function(b, w) return webchat.clear_blocks(tonumber(w), b.parent_key) end },
+  { "^/api/workspaces/(%d+)/extensions$", function(b, w) return webchat.create_extension(tonumber(w), b) end },
+  { "^/api/extensions/(%d+)$", function(b, id) return webchat.update_extension(tonumber(id), b) end },
   { "^/api/blocks/(%d+)$", function(b, id) return webchat.update_block(tonumber(id), b) end },
   { "^/api/blocks/(%d+)/remove$", function(_, id) return webchat.remove_block(tonumber(id)) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/remove$", function(_, w, p) return webchat.remove_project(tonumber(w), tonumber(p)) end },
@@ -276,7 +278,7 @@ local POST = {
   { "^/api/chats/(%d+)/queue/remove$", function(b, c) return webchat.remove_queued(tonumber(c), b.queue_id) end },
   { "^/api/chats/(%d+)/queue/steer$", function(b, c) return webchat.promote_queued(tonumber(c), b.queue_id) end },
   { "^/api/chats/(%d+)/compact$", function(b, id) return webchat.compact(tonumber(id), b.focus) end },
-  { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option) end },
+  { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option, b.form) end },
   { "^/api/chats/(%d+)/remove$", function(b, id) return webchat.remove_chat(tonumber(id), b.workers) end },
   { "^/api/fs/write$", function(b)
     return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)

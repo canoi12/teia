@@ -3942,6 +3942,129 @@ try:
             req("/api/bots/%d/remove" % bid, {})
 
     @test
+    def model_filter():
+        bid = req("/api/workspaces/1/bots", {"name": "Filter Bot"})[1]["id"]
+        req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})
+        def new(**kw): return req("/api/workspaces/1/extensions", {"type": "model-filter", **kw})
+        def edit(id, **kw): return req("/api/extensions/%d" % id, kw)
+        def opt(agent, model=""): return {"agent": agent, "model": model}
+        def kinds(*l): return {"types": [{"name": n, "when": "when " + n, "options": o} for n, o in l]}
+        def ask(bot=True, id=None, **task):
+            return ask_many([{"prompt": "x", **task}], bot, id)
+        def ask_many(tasks, bot=True, id=None):
+            text = tool("delegate", tasks=tasks)
+            if id: return send(text, id)
+            return req("/api/bots/%d/chats" % bid, {"text": text})[1]["id"] if bot else send(text)
+        def question(id): return until(id, lambda v: v.get("approval") or not v["busy"], "question").get("approval")
+        def answer(id, q, *picks, **kw):
+            return req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": True, "form": list(picks), **kw})
+        def pick(kind, agent, model="", **kw): return {"kind": kind, "agent": agent, "model": model, **kw}
+        def result(id): return next(i for i in reversed(finish(id)["items"]) if i["role"] == "tool")["result"]
+        def newest(): return req("/api/state")[1]["tasks"][-1]
+        def schema(): return next(t["function"]["parameters"]["properties"]["tasks"]["items"] for t in requests[-1]["tools"] if t["function"]["name"] == "delegate")
+        made = []
+        try:
+            # Nothing changes until one is connected and filled in.
+            c = req("/api/bots/%d/chats" % bid, {"text": tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}])})[1]["id"]
+            check("succeeded" in result(c) and "kind" not in schema()["properties"], "no filter")
+            s, f = new(); made.append(f["id"])
+            check(s == 200 and f["kind"] == "extension" and f["parent_key"] == "workspace:1", f)
+            check(edit(f["id"], parent_key="bot:%d" % bid)[1]["parent_key"] == "bot:%d" % bid, "connect")
+            check(all(t["options"] == [] for t in f["meta"]["settings"]["types"]), "no model comes with it")
+            check("succeeded" in result(ask(agent="opencode")), "empty: off")
+
+            # What it refuses to save.
+            for bad in ({}, {"types": "x"}, kinds(("", [])), kinds(("A", []), ("a", [])), kinds(("A", [opt("nope")])),
+                        kinds(("A", [opt("opencode")] * 2)), kinds(("A", [opt("opencode", str(i)) for i in range(4)])),
+                        kinds(*[("k%d" % i, []) for i in range(9)]), {"types": [{"name": "A", "options": [], "always": 1}]}):
+                check(edit(f["id"], settings=bad)[0] == 400, bad)
+            check(new(parent_key="bot:%d" % bid)[0] == 409, "one for each bot")
+            check(new(parent_key="bot:99999")[0] == 400 and new(parent_key="project:1")[0] == 400, "only bots and conversations")
+            check(req("/api/workspaces/1/extensions", {"type": "nope"})[0] == 400, "unknown type")
+            check(req("/api/workspaces/1/extensions", {"type": "model-filter"}, {"X-Teia-Token": None})[0] == 403, "token")
+
+            # Neither the blocks API nor the tools of a bot write one.
+            full = kinds(("Plan", [opt("opencode", "big"), opt("opencode", "mid")]), ("Small", [opt("opencode", "tiny")]))
+            check(edit(f["id"], settings=full)[0] == 200, "save")
+            check(req("/api/blocks/%d" % f["id"], {"meta": {}})[0] == 403, "blocks API")
+            check(req("/api/workspaces/1/blocks", {"parent_key": "bot:%d" % bid, "kind": "extension", "title": "x"})[0] == 400, "blocks API")
+            req("/api/workspaces/1/blocks/clear", {"parent_key": "bot:%d" % bid})
+            r = result(req("/api/bots/%d/chats" % bid, {"text": tool("save_block", id=f["id"], title="mine", meta={"type": "x"})})[1]["id"])
+            check("only the user changes an extension" in r, r)
+            now = next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["id"] == f["id"])
+            check(now["title"] == "Model filter" and now["meta"]["settings"]["types"][0]["options"][0]["model"] == "big", now)
+
+            # Old conversations of the bot get it too. The kind is part of the tool, and a wrong one is explained.
+            r = result(ask(id=c, agent="opencode", kind="huge"))
+            check('no kind "huge"' in r and '"Plan" (when Plan)' in r and '"Small"' in r, r)
+            check(schema()["properties"]["kind"]["enum"] == ["Plan", "Small"] and "kind" in schema()["required"], schema())
+
+            # The user picks, whatever the model asked for.
+            before = newest()["id"]
+            id = ask(agent="claude", model="opus", kind="plan", mode="edit"); q = question(id)
+            check(q["form"]["tasks"][0]["kind"] == "Plan" and [o["model"] for o in q["form"]["kinds"][0]["options"]] == ["big", "mid"], q)
+            home = next(x for x in req("/api/home")[1]["active"] if x["chat"] == id)
+            check(home["form"] == q["form"], home)
+            for wrong in ([], [pick("Plan", "claude", "opus")], [pick("Small", "opencode", "big")], ["x"], [pick("Plan", "opencode", "big")] * 2):
+                check(answer(id, q, *wrong)[0] == 400, wrong)
+            check(req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": True})[0] == 400, "allowing is not choosing")
+            check(newest()["id"] == before, "nothing started")
+            check(answer(id, q, pick("Small", "opencode", "tiny"))[0] == 200, "another kind")
+            q2 = question(id) # an edit still asks for itself
+            check("Allow opencode to edit" in q2["question"] and not q2.get("form"), q2)
+            req("/api/chats/%d/approve" % id, {"approval": q2["id"], "allow": True})
+            check("succeeded" in result(id) and newest()["agent"] == "opencode", newest())
+            t = req("/api/tasks/%d" % newest()["id"])[1]
+
+            # Refusing starts none; several tasks are one question.
+            before = newest()["id"]
+            id = ask_many([{"prompt": "a", "kind": "Plan"}, {"prompt": "b", "kind": "Small"}]); q = question(id)
+            check(len(q["form"]["tasks"]) == 2, q)
+            req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": False})
+            check("did not authorize" in result(id) and newest()["id"] == before, "refused")
+            id = ask_many([{"prompt": "a", "kind": "Plan"}, {"prompt": "b", "kind": "Small"}])
+            answer(id, question(id), pick("Plan", "opencode", "mid"), pick("Small", "opencode", "tiny", always=True))
+            check(result(id).count("succeeded") == 2, "both ran")
+
+            # "Always" stops the question for that kind only.
+            id = ask(kind="Small"); check(question(id) is None and "succeeded" in result(id), "always")
+            id = ask(kind="Plan"); check(question(id)["form"], "the other still asks")
+            req("/api/chats/%d/cancel" % id, {}); finish(id)
+
+            # A request that is wrong is told before asking; scripts go through it as well.
+            for wrong in ({"mode": "bogus"}, {"continue_task": 99999}):
+                id = ask(kind="Plan", **wrong); check(question(id) is None, "told first")
+            id = req("/api/bots/%d/chats" % bid, {"text": tool("run_lua", code='return teia.spawn("claude", { prompt = "x" }):wait().text')})[1]["id"]
+            check(question(id) is None and "does not say its kind" in result(id), "scripts")
+
+            # A session goes on only with its agent; what the user starts on the page is not asked.
+            id = ask(id=c, continue_task=t["id"], kind="Plan") if t.get("session_id") else None
+            if id:
+                r = question(id); check(r is None or r["form"]["tasks"][0]["only"] == "opencode", r)
+                if r: answer(id, r, pick("Plan", "opencode", "big"))
+                finish(id)
+            check(req("/api/tasks/%d/repeat" % t["id"], {})[0] == 200, "the user repeats")
+
+            # With one in the conversation too, its options, and only those the bot also has.
+            s, g = new(parent_key="chat:%d" % c, settings=kinds(("Mine", [opt("claude", "opus"), opt("opencode", "mid")]))); made.append(g["id"])
+            check(s == 200, g)
+            q = question(ask(id=c, kind="Mine")); check(q["form"]["kinds"] == [{"name": "Mine", "when": "when Mine", "options": [opt("opencode", "mid")]}], q)
+            check(answer(c, q, pick("Mine", "claude", "opus"))[0] == 400, "the bot does not list it")
+            answer(c, q, pick("Mine", "opencode", "mid")); finish(c)
+            edit(g["id"], settings=kinds(("Mine", [opt("claude", "opus")])))
+            check("no model in common" in result(ask(id=c, kind="Mine")), "nothing in common")
+
+            # Off again, and what is left when the conversation and the bot go.
+            check(edit(g["id"], parent_key="")[1]["parent_key"] == "workspace:1", "disconnect")
+            edit(g["id"], parent_key="chat:%d" % c); check(req("/api/chats/%d/remove" % c, {})[0] == 200, "remove")
+            check(next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["id"] == g["id"])["parent_key"] == "workspace:1", "kept, off")
+        finally:
+            r = req("/api/bots/%d/remove" % bid, {})
+            left = {b["id"]: b["parent_key"] for b in req("/api/workspaces/1/blocks")[1]["blocks"]}
+            check(r[0] != 200 or all(left[i] == "workspace:1" for i in made), left)
+            for i in made: req("/api/blocks/%d/remove" % i, {})
+
+    @test
     def queue_and_steer():
         check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "mode": "bogus"})[0] == 400, "invalid mode")
         stall.clear()

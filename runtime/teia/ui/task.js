@@ -1,4 +1,5 @@
 // The panel of a task: what it did, and starting it again or going on from it.
+import { WorkersForm } from "./extensions.js";
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { seconds, silent, shortModel } from "./canvas.js";
@@ -9,13 +10,15 @@ const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
 
 // The answers to a question of a conversation: those the agent gave, or Allow and Deny. partial: the question is
-// not all on screen, so it can only be denied or opened. onAnswer(allow, option) resolves to false if it failed.
-export function ApprovalButtons({ options, partial, onAnswer, onOpen }) {
+// not all on screen, so it can only be denied or opened. form: the question of an extension, answered with what the
+// user chose. onAnswer(allow, option, picks) resolves to false if it failed.
+export function ApprovalButtons({ options, form, partial, onAnswer, onOpen }) {
   const [busy, setBusy] = useState(false);
-  const answer = async (allow, option) => {
+  const answer = async (allow, option, picks) => {
     setBusy(true);
-    if (!await onAnswer(allow, option)) setBusy(false);
+    if (!await onAnswer(allow, option, picks)) setBusy(false);
   };
+  if (form && !partial) return html`<${WorkersForm} form=${form} busy=${busy} onAnswer=${(allow, picks) => answer(allow, undefined, picks)} />`;
   const named = !partial && Array.isArray(options) && options.length > 0;
   return html`<div class="approval-actions">
     ${named ? options.map(opt => {

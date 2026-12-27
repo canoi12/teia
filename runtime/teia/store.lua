@@ -358,9 +358,14 @@ function M.update_bot(id, name, model, color, avatar, style, policy)
   conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ?, policy = ? WHERE id = ?", name, model, color, avatar, style, policy, id)
 end
 -- Its conversations keep the id, which is never used again, so nothing else can continue them.
+-- They keep their settings, connected to nothing: ids of conversations are used again.
+local function disconnect_extensions(parent_key)
+  db:query("UPDATE blocks SET parent_key = 'workspace:' || workspace_id WHERE parent_key = ? AND kind = 'extension'", parent_key)
+end
 function M.remove_bot(id)
   transaction(function()
     db:query("DELETE FROM bot_projects WHERE bot_id = ?", id)
+    disconnect_extensions("bot:" .. id)
     db:query("DELETE FROM bots WHERE id = ?", id)
   end)
 end
@@ -411,8 +416,12 @@ function M.delete_block(id)
 end
 
 function M.delete_blocks_by_parent(workspace_id, parent_key)
-  conn():query("DELETE FROM blocks WHERE workspace_id = ? AND parent_key = ?", workspace_id, parent_key)
+  conn():query("DELETE FROM blocks WHERE workspace_id = ? AND parent_key = ? AND kind <> 'extension'", workspace_id, parent_key)
 end
+function M.extensions_of(parent_key)
+  return conn():query("SELECT id, workspace_id, title, meta FROM blocks WHERE parent_key = ? AND kind = 'extension' ORDER BY id", parent_key)
+end
+function M.move_block(id, parent_key) conn():query("UPDATE blocks SET parent_key = ? WHERE id = ?", parent_key, id) end
 function M.save_layout(workspace, items)
   transaction(function()
     for key, json in pairs(items) do
@@ -559,6 +568,7 @@ function M.delete_chat(id)
     db:query("DELETE FROM messages WHERE chat_id = ?", id)
     db:query("DELETE FROM images WHERE chat_id = ?", id)
     db:query("DELETE FROM canvas WHERE key = ?", "chat:" .. id)
+    disconnect_extensions("chat:" .. id)
     db:query("DELETE FROM chats WHERE id = ?", id)
   end)
 end

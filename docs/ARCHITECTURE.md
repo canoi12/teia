@@ -39,9 +39,10 @@ loads them only for `teia ui`, `teia daemon`, `teia open` and `teia phone`. Runn
   where it allows nothing.
 - `instructions.register_builder`, `skills.register`, `bots.register_prompt_hook`: the role those tools give
   a conversation, the skill that teaches them, and lines for the prompt of a bot.
-- `delegation.gate`: called before a worker starts, with its plan. It may wait, and refuses with
-  `error("reason", 0)`; the reason goes to who asked. It never approves: policy and questions still apply.
-  Nothing sets it yet.
+- `delegation.kinds`, `delegation.choose`, `delegation.gate`: the kinds of task that `delegate` asks for; the
+  requests of one call together, whose agent and model may be replaced; each plan, before it starts. They may
+  wait, and refuse with `error("reason", 0)`; the reason goes to who asked. None approves: policy and
+  questions still apply. `service/model_filter.lua` sets them.
 
 ### 2. Editor Service (`runtime/teia/service/`)
 
@@ -53,6 +54,8 @@ loads them only for `teia ui`, `teia daemon`, `teia open` and `teia phone`. Runn
 - `canvas_tools.lua` — what the editor adds to the agent: groups, role and skills of the canvas
 - `bot_assets.lua` — avatar, sketches and widgets of a bot, and the sketch and widget tools
 - `blocks.lua` — canvas blocks of a workspace, project, bot or widget, and their tools
+- `extensions.lua`, `model_filter.lua` — extensions: a type registers its settings and what it does; each use is
+  a block of kind `extension` with its own settings, connected to a bot or a conversation. The model filter is the first
 - `files_api.lua`, `images_api.lua` — files for the explorer and widgets; images of the messages in pieces
 - `voice.lua`, `voice_live.lua`, `whisper_server.lua` — speech to text on this computer
 

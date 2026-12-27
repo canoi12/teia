@@ -840,8 +840,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     });
     if (input.current) input.current.focus({ preventScroll: true });
   };
-  const answer = (allow, option) => act(`/api/chats/${id}/approve`,
-    option !== undefined ? { approval: chat.approval.id, allow, option } : { approval: chat.approval.id, allow });
+  const answer = (allow, option, form) => act(`/api/chats/${id}/approve`, { approval: chat.approval.id, allow, option, form }); // undefined is not sent
   const current = chat.model || defaults.model;
   const effectiveModel = model || (chat.model && chat.model !== defaults.model ? chat.model : "");
   let switchedModel = "";
@@ -963,7 +962,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${chat.live && html`<${Markdown} text=${chat.live} />`}
           ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
             <pre>${chat.approval.question}</pre>
-            <${ApprovalButtons} key=${chat.approval.id} options=${chat.approval.options} onAnswer=${answer} />
+            <${ApprovalButtons} key=${chat.approval.id} options=${chat.approval.options} form=${chat.approval.form} onAnswer=${answer} />
           </div>`}
           ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
           ${chat.error && html`<div class="problem">${chat.error}</div>`}

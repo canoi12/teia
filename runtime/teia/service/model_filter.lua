@@ -1,0 +1,229 @@
+-- The model filter, an extension: before a worker starts, the user picks its agent and model among those listed
+-- for that kind of task. The model that delegates only says the kind. With no filter connected nothing changes.
+-- settings = { types = { { name, when, options = { { agent, model }, ... }, always = index of an option? }, ... } }
+local core = require("teia.core")
+local delegation = require("teia.delegation")
+local extensions = require("teia.service.extensions")
+local util = require("teia.util")
+local worker = require("teia.worker")
+
+local M = {}
+local NAME = "model-filter"
+local MAX_TYPES, MAX_OPTIONS, MAX_NAME, MAX_WHEN, MAX_PROMPT = 8, 3, 40, 200, 1500
+local TRIES = 2 -- wrong kinds told to the model in a turn before the user is asked instead
+local refuse = util.raise
+
+local function text(v, what, max)
+  if v == nil or v == core.null then return "" end
+  if type(v) ~= "string" then refuse(400, what .. " must be text") end
+  v = util.oneline(util.utf8(v), #v + 3):match("^%s*(.-)%s*$")
+  if #v > max then refuse(400, ("%s can have up to %d bytes"):format(what, max)) end
+  return v
+end
+
+local function check(s)
+  if type(s) ~= "table" or type(s.types) ~= "table" then refuse(400, "types must be a list") end
+  if #s.types > MAX_TYPES then refuse(400, ("up to %d kinds of task"):format(MAX_TYPES)) end
+  local out, seen = core.json_array(), {}
+  for i, t in ipairs(s.types) do
+    if type(t) ~= "table" then refuse(400, "each kind must be an object") end
+    local name = text(t.name, "the name of a kind", MAX_NAME)
+    if name == "" then refuse(400, "each kind of task needs a name") end
+    if seen[name:lower()] then refuse(400, ('there are two kinds called "%s"'):format(name)) end
+    seen[name:lower()] = true
+    local list, has = t.options ~= nil and t.options ~= core.null and t.options or {}, {}
+    if type(list) ~= "table" or #list > MAX_OPTIONS then refuse(400, ("up to %d options for each kind"):format(MAX_OPTIONS)) end
+    local options = core.json_array()
+    for j, o in ipairs(list) do
+      if type(o) ~= "table" then refuse(400, "each option must be an object") end
+      local agent, model = text(o.agent, "the agent", 80), text(o.model, "the model", 200)
+      local ok, err = pcall(worker.validate, agent, { prompt = "x", mode = "edit", model = model ~= "" and model or nil })
+      if not ok then refuse(400, ("%s: %s"):format(name, type(err) == "table" and err.message or tostring(err))) end
+      local key = agent .. "\n" .. model
+      if has[key] then refuse(400, ("%s: the same option twice"):format(name)) end
+      has[key] = true
+      options[j] = { agent = agent, model = model }
+    end
+    local always = t.always ~= core.null and t.always or nil
+    if always ~= nil and not options[always] then refuse(400, name .. ": the option always used is not in its list") end
+    out[i] = { name = name, when = text(t.when, "when to use a kind", MAX_WHEN), options = options, always = always }
+  end
+  return { types = out }
+end
+
+extensions.register({ name = NAME, title = "Model filter", check = check,
+  defaults = function()
+    return { types = {
+      { name = "Planning", when = "think, compare options or design before changing anything" },
+      { name = "Simple change", when = "small, well described and in few files" },
+      { name = "Complex change", when = "many files, or needs judgement" },
+    } }
+  end })
+
+local function filled(ext)
+  for _, t in ipairs(ext and ext.settings.types or {}) do
+    if #t.options > 0 then return ext end
+  end
+end
+
+local function lists(ext, agent, model)
+  for _, t in ipairs(ext.settings.types) do
+    for _, o in ipairs(t.options) do
+      if o.agent == agent and o.model == model then return true end
+    end
+  end
+  return false
+end
+
+-- What applies to a conversation: { id, types }, or nil. Its own filter, else that of its bot; with both, only
+-- what is in the two. Each option keeps its place, which `always` refers to.
+local function active(ctx)
+  if ctx.by_user then return nil end
+  local chat = ctx.chat and filled(extensions.of("chat:" .. ctx.chat, NAME))
+  local bot = type(ctx.bot) == "table" and filled(extensions.of("bot:" .. ctx.bot.id, NAME))
+  local own = chat or bot
+  if not own then return nil end
+  local types = {}
+  for i, t in ipairs(own.settings.types) do
+    local options = core.json_array()
+    for j, o in ipairs(t.options) do
+      if own == bot or not bot or lists(bot, o.agent, o.model) then
+        options[#options + 1] = { agent = o.agent, model = o.model, always = t.always == j or nil }
+      end
+    end
+    if #options > 0 then types[#types + 1] = { name = t.name, when = t.when, options = options, place = i } end
+  end
+  return { id = own.id, types = types }
+end
+
+local function find_kind(types, name)
+  if type(name) ~= "string" then return #types == 1 and types[1] or nil end
+  name = name:match("^%s*(.-)%s*$"):lower()
+  for _, t in ipairs(types) do
+    if t.name:lower() == name then return t end
+  end
+end
+
+local function find_option(kind, agent, model)
+  for _, o in ipairs(kind.options) do
+    if o.agent == agent and o.model == model then return o end
+  end
+end
+
+local function with(t, o)
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  out.agent, out.model = o.agent, o.model ~= "" and o.model or nil
+  return out
+end
+
+local wrong = setmetatable({}, { __mode = "k" }) -- turn -> kinds that did not exist
+
+local function kind_error(i, name, types)
+  local names = {}
+  for j, t in ipairs(types) do names[j] = ('"%s"%s'):format(t.name, t.when ~= "" and " (" .. t.when .. ")" or "") end
+  return ("task %d: %s. Send the same request again with kind set to one of: %s"):format(i,
+    type(name) == "string" and ('there is no kind "%s"'):format(util.oneline(name, 60)) or "it does not say its kind", table.concat(names, "; "))
+end
+
+-- "Always use this one for this kind", said in the answer to a question.
+local function remember(id, kind, o)
+  local r = require("teia.store").block(id)
+  local meta = r and core.json_decode(r.meta)
+  local t = meta and meta.settings.types[kind.place]
+  if not t or t.name ~= kind.name then return end -- edited meanwhile
+  for j, x in ipairs(t.options) do
+    if x.agent == o.agent and x.model == o.model then t.always = j end
+  end
+  extensions.update(id, { settings = meta.settings })
+end
+
+function delegation.kinds(ctx)
+  local ok, f = pcall(active, ctx)
+  return ok and f and f.types or nil -- one that cannot be read refuses in choose
+end
+
+function delegation.choose(tasks, ctx)
+  local f = active(ctx)
+  if not f then return tasks end
+  if #f.types == 0 then
+    error("the model filters of this conversation and of its bot have no model in common: ask the user to change one of them", 0)
+  end
+  local out, asked, view = {}, {}, core.json_array()
+  for i, t in ipairs(tasks) do
+    if type(t) ~= "table" then error("each task must be an object", 0) end
+    local kind = find_kind(f.types, t.kind)
+    if not kind then
+      local n = (wrong[ctx.turn] or 0) + 1
+      wrong[ctx.turn] = n
+      if n <= TRIES then error(kind_error(i, t.kind, f.types), 0) end
+    end
+    -- A session goes on with the agent that began it.
+    local only = type(t.continue_task) == "number" and delegation.task(t.continue_task, ctx).agent or nil
+    -- What is wrong with the request itself is said before asking the user anything.
+    local possible, problem = false, nil
+    for _, k in ipairs(kind and { kind } or f.types) do
+      for _, o in ipairs(k.options) do
+        if not possible and (not only or o.agent == only) then
+          local ok, err = pcall(delegation.plan, with(t, o), ctx)
+          possible, problem = ok, not ok and tostring(err) or nil
+        end
+      end
+    end
+    if not possible then
+      error(("task %d: %s"):format(i, problem or ("the model filter does not list %s for this kind: start a new task"):format(only)), 0)
+    end
+    for _, o in ipairs(kind and kind.options or {}) do
+      if o.always and (not only or o.agent == only) then out[i] = with(t, o) end
+    end
+    if not out[i] then
+      asked[#asked + 1] = { i = i, only = only }
+      local prompt, cut = util.cut(util.utf8(t.prompt), MAX_PROMPT)
+      view[#view + 1] = { prompt = prompt, cut = cut or nil, kind = kind and kind.name or nil, only = only,
+        mode = t.mode == "edit" and "edit" or nil,
+        agent = type(t.agent) == "string" and util.utf8(t.agent) or nil, model = type(t.model) == "string" and util.utf8(t.model) or nil }
+    end
+  end
+  if #asked == 0 then return out end
+
+  local function read(answer)
+    if type(answer) ~= "table" or #answer ~= #asked then refuse(400, "choose for every task") end
+    local picks = {}
+    for n, a in ipairs(answer) do
+      local kind = type(a) == "table" and type(a.kind) == "string" and find_kind(f.types, a.kind)
+      local o = kind and find_option(kind, a.agent, a.model)
+      if not o or asked[n].only and o.agent ~= asked[n].only then refuse(400, "choose one of the options") end
+      picks[n] = { kind = kind, option = o, always = a.always == true }
+    end
+    return picks
+  end
+  local kinds = core.json_array()
+  for j, k in ipairs(f.types) do
+    kinds[j] = { name = k.name, when = k.when, options = k.options }
+  end
+  local picks = ctx.approve(#asked == 1 and "Who does this task?" or ("Who does these %d tasks?"):format(#asked),
+    { form = { view = { type = NAME, kinds = kinds, tasks = view }, read = read } })
+  if type(picks) ~= "table" then error("the user did not authorize the workers; none were started", 0) end
+  for n, p in ipairs(picks) do
+    if p.always then remember(f.id, p.kind, p.option) end
+    out[asked[n].i] = with(tasks[asked[n].i], p.option)
+  end
+  return out
+end
+
+-- The last word, over the plan itself: whatever got here must be in the list.
+function delegation.gate(o, ctx)
+  local f = active(ctx)
+  if not f then return end
+  for _, k in ipairs(f.types) do
+    for _, x in ipairs(k.options) do
+      if x.agent == o.agent and (x.model == "" or x.model == o.model) then
+        o.alone = true -- its own workers would be out of reach
+        return
+      end
+    end
+  end
+  error(("the model filter does not list %s%s"):format(o.agent, o.model and " with " .. o.model or ""), 0)
+end
+
+return M

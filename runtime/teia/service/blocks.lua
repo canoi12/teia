@@ -16,6 +16,9 @@ local MAX_META = 8000
 local KINDS = { card = true, note = true, link = true, media = true, checklist = true }
 local PARENT_KINDS = { bot = true, project = true, widget = true, sketch = true, block = true, workspace = true }
 
+-- An extension (extensions.lua) is a block that only its own functions may write: neither tools nor widgets.
+local EXTENSION = "extension"
+
 local refuse = util.raise
 
 local function workspace(id) return store.workspace(id) or refuse(404, "workspace not found") end
@@ -72,6 +75,8 @@ local function format(r)
   }
 end
 
+M.format = format
+
 function M.list(workspace_id)
   workspace(workspace_id)
   local out = {}
@@ -79,12 +84,13 @@ function M.list(workspace_id)
   return { blocks = core.json_array(out) }
 end
 
-function M.create(workspace_id, b)
+-- extension: called by extensions.lua, which checked the rest.
+function M.create(workspace_id, b, extension)
   workspace(workspace_id)
   b = type(b) == "table" and b or {}
   if #store.blocks(workspace_id) >= MAX_PER_WS then refuse(400, "too many blocks in workspace") end
-  local parent_key = validate_parent_key(b.parent_key)
-  local kind = (b.kind == nil or b.kind == core.null) and "card" or validate_kind(b.kind)
+  local parent_key = extension and b.parent_key or validate_parent_key(b.parent_key)
+  local kind = extension and EXTENSION or (b.kind == nil or b.kind == core.null) and "card" or validate_kind(b.kind)
   local title = validate_title(b.title)
   local body = validate_body(b.body)
   local meta_json = validate_meta(b.meta)
@@ -92,10 +98,11 @@ function M.create(workspace_id, b)
   return format(store.block(id))
 end
 
-function M.update(id, b)
+function M.update(id, b, extension)
   local r = store.block(id) or refuse(404, "block not found")
   b = type(b) == "table" and b or {}
-  local kind = (b.kind ~= nil and b.kind ~= core.null) and validate_kind(b.kind) or r.kind
+  if r.kind == EXTENSION and not extension then refuse(403, "only the user changes an extension, in its own form") end
+  local kind = not extension and (b.kind ~= nil and b.kind ~= core.null) and validate_kind(b.kind) or r.kind
   local title = (b.title ~= nil and b.title ~= core.null) and validate_title(b.title) or r.title
   local body = r.body
   if b.body ~= nil then body = validate_body(b.body) end

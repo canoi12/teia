@@ -87,7 +87,7 @@ return {
       argv[#argv + 1] = "--max-steps"
       argv[#argv + 1] = ("%d"):format(steps)
     end
-    return { argv = argv, env = { TEIA_ARANHA_WORKER = "1" }, approvals = opts.ask and true or nil,
+    return { argv = argv, env = { TEIA_ARANHA_WORKER = "1", TEIA_WORKER_ALONE = opts.alone and "1" or nil }, approvals = opts.ask and true or nil,
       stdin = opts.ask and core.json_encode({ prompt = util.utf8(opts.prompt) }) .. "\n" or opts.prompt }
   end,
   on_line = function(line, r, emit)

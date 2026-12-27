@@ -79,7 +79,7 @@ function M.run(job, ctx)
     if job.test then error("tests cannot start agents; replace teia.spawn with a stub", 0) end
     if spawned >= MAX_SPAWNS then error(("limit of %d workers per script"):format(MAX_SPAWNS), 0) end
     spawned = spawned + 1
-    local o = delegation.plan(a, ctx)
+    local o = delegation.plan(delegation.requests({ a }, ctx)[1], ctx)
     if not delegation.authorize(o, ctx) then
       error(o.mode == "edit" and "the user did not authorize the edit" or "the user did not authorize the delegation", 0)
     end

@@ -1465,6 +1465,23 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .g-block-check input { margin-top:2px; accent-color:var(--accent); cursor:pointer; flex:none; }
 .g-block-check.done span { color:var(--muted); text-decoration:line-through; }
 .g-block-text { font-size:12.5px; line-height:1.45; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+.g-block.extension .g-block-inline { width:380px; max-height:480px; }
+.ext-form, .ext-ask { display:flex; flex-direction:column; gap:9px; }
+.ext-form .hint { margin:0; font-size:12px; }
+.ext-form > .link, .ext-type > .link { align-self:flex-start; }
+.ext-field { display:flex; align-items:center; gap:8px; font-size:12.5px; }
+.ext-field > span { flex:none; color:var(--muted); }
+.ext-field select { flex:1; min-width:0; }
+.ext-field select, .ext-type input { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; font-size:12.5px; }
+.ext-type { display:flex; flex-direction:column; gap:6px; min-width:0; margin:0; padding:9px; border:1px solid var(--edge); border-radius:10px; }
+.ext-type-head, .ext-option { display:flex; align-items:center; gap:6px; min-width:0; }
+.ext-type-head input { flex:1; min-width:0; font-weight:600; }
+.ext-option .icon { margin-left:auto; }
+.ext-ask-task { display:flex; flex-direction:column; gap:7px; padding-top:8px; border-top:1px solid var(--edge); }
+.ext-ask-task pre { max-height:120px; overflow:auto; margin:0; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ext-ask-options { display:flex; flex-wrap:wrap; gap:6px; }
+.ext-ask-options .pill { max-width:100%; }
+.ext-always { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--muted); }
 .g-block-inline-foot { padding-top:4px; border-top:1px solid var(--edge); display:flex; align-items:center; gap:6px; }
 .g-bot-inline { width:300px; display:flex; flex-direction:column; cursor:default; user-select:text;
   border-radius:16px; background:color-mix(in srgb, var(--bg) 90%, transparent);

@@ -37,8 +37,32 @@ local function describe(r, max)
   return head .. (text ~= "" and "\n\n" .. text or "")
 end
 
+local function copy(t)
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+
+-- With kinds of task to tell apart, each one says its own.
+local function with_kinds(params, ctx)
+  local kinds = delegation.kinds and delegation.kinds(ctx)
+  if not kinds or #kinds == 0 then return params end
+  local names, lines = {}, {}
+  for i, k in ipairs(kinds) do
+    names[i] = k.name
+    lines[i] = k.name .. (k.when and k.when ~= "" and ": " .. k.when or "")
+  end
+  local tasks = copy(params.tasks)
+  tasks.items = copy(tasks.items)
+  tasks.items.properties = copy(tasks.items.properties)
+  tasks.items.properties.kind = { type = "string", enum = names,
+    description = "Kind of the task. The user picks the agent and the model by it; yours are only suggestions.\n" .. table.concat(lines, "\n") }
+  tasks.items.required = { "prompt", "kind" }
+  return { tasks = tasks }
+end
+
 tools.register({
-  name = "delegate", access = "orchestrate",
+  name = "delegate", access = "orchestrate", adapt = with_kinds,
   description = "Runs tasks on coding agents (not model providers), in parallel, and waits for all to finish. "
     .. "Each agent starts knowing nothing about this conversation: the prompt must be complete.",
   parameters = {
@@ -63,7 +87,7 @@ tools.register({
     if #a.tasks < 1 or #a.tasks > MAX_TASKS then error("send 1 to " .. MAX_TASKS .. " tasks", 0) end
     -- Validate and approve everything before starting any of them.
     local plans = {}
-    for i, t in ipairs(a.tasks) do
+    for i, t in ipairs(delegation.requests(a.tasks, ctx)) do
       local ok, o = pcall(delegation.plan, t, ctx)
       if not ok then error(("task %d: %s"):format(i, tostring(o)), 0) end
       plans[i] = o

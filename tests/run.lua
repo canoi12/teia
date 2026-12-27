@@ -9355,13 +9355,14 @@ test("delegation: the gate refuses a worker before any question", function()
   local ctx = { cwd = core.cwd(), turn = Turn.new(), notify = function() end, chat = 7,
     approve = function() asked = asked + 1; return true end }
   local o = { agent = "aranha", mode = "edit", cwd = core.cwd(), prompt = "p", model = "f/m" }
+  local before = delegation.gate
   delegation.gate = function(plan, c) seen = { plan.model, c.chat }; error("model not in the list; use f/n", 0) end
   local ok, err = pcall(delegation.authorize, o, ctx)
   eq(ok, false); eq(err, "model not in the list; use f/n"); eq(asked, 0)
   eq(seen[1], "f/m"); eq(seen[2], 7)
   delegation.gate = function() return true end -- letting it through answers nothing for the user
   eq(delegation.authorize(o, ctx), true); eq(asked, 1)
-  delegation.gate = nil
+  delegation.gate = before
 end)
 
 test("agent: the prompt names only the families whose tools are offered", function()
@@ -9901,6 +9902,54 @@ test("aranha: a worker without a model, and no worker inside a worker", function
     throws("do the work yourself", delegation.plan, { agent = "aranha", prompt = "x" }, ctx)
   end, debug.traceback)
   config.model, os.getenv = orig_model, orig_getenv
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
+test("model filter: wrong kinds end in the user, and what cannot be read refuses", function()
+  require("teia.service.model_filter")
+  local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
+  local extensions, worker = require("teia.service.extensions"), require("teia.worker")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("mf-agent", { command = function() return { argv = { "true" } } end })
+  local orig_getenv = os.getenv
+  local ok, err = xpcall(function()
+    local ws = store.create_workspace("mf-ws")
+    local chat = store.create_chat(core.cwd(), "m", ws)
+    local options = { { agent = "mf-agent", model = "big" } }
+    local f = extensions.create(ws, { type = "model-filter", parent_key = "chat:" .. chat,
+      settings = { types = { { name = "A", options = options }, { name = "B", options = options } } } })
+    local forms = 0
+    local ctx = { cwd = core.cwd(), chat = chat, turn = Turn.new(), notify = function() end, approve = function(_, o)
+      forms = forms + 1
+      eq(o.form.view.tasks[1].kind, nil)
+      return o.form.read({ { kind = "B", agent = "mf-agent", model = "big" } })
+    end }
+    local function ask() return delegation.requests({ { prompt = "x", kind = "zzz", agent = "other" } }, ctx) end
+    throws('no kind "zzz"', ask); throws('"A"; "B"', ask); eq(forms, 0)
+    local t = ask()[1]
+    eq(forms, 1); eq(t.agent, "mf-agent"); eq(t.model, "big")
+
+    -- The gate looks at the plan again, and its workers start no others.
+    local o = delegation.plan(t, ctx)
+    eq(delegation.authorize(o, ctx), true); eq(o.alone, true)
+    o.model = "other"
+    throws("does not list mf%-agent with other", delegation.authorize, o, ctx)
+    local cmd = require("teia.agents.aranha").command({ mode = "read", prompt = "x", alone = true })
+    eq(cmd.env.TEIA_WORKER_ALONE, "1")
+    os.getenv = function(k) if k == "TEIA_WORKER_ALONE" then return "1" end return orig_getenv(k) end
+    throws("cannot start others", delegation.plan, { agent = "mf-agent", prompt = "x" }, ctx)
+    os.getenv = orig_getenv
+
+    -- A rule that broke is not a rule that is off.
+    store.update_block(f.id, "extension", "F", nil, "{broken")
+    throws("cannot be read", ask); throws("cannot be read", delegation.authorize, o, ctx)
+    eq(delegation.kinds(ctx), nil)
+    store.delete_chat(chat)
+    eq(store.block(f.id).parent_key, "workspace:" .. ws)
+  end, debug.traceback)
+  os.getenv = orig_getenv
   worker.reload(saved)
   if not ok then error(err, 0) end
 end)

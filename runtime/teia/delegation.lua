@@ -67,6 +67,7 @@ end
 
 -- Model request -> worker.spawn options. Only what is in FIELDS gets through.
 function M.plan(t, ctx)
+  if os.getenv("TEIA_WORKER_ALONE") then error("this worker cannot start others: do the work yourself", 0) end
   if type(t) ~= "table" then error("each task must be an object", 0) end
   local o = {}
   for k, want in pairs(FIELDS) do
@@ -97,10 +98,18 @@ function M.plan(t, ctx)
   return o
 end
 
--- Whoever runs the agent may refuse a worker before it starts: gate(o, ctx), which may wait and refuses
--- with error("reason", 0), told to who asked. o is the plan; ctx.by_user, that the user started it on the
--- page. It only refuses: the policy and the questions below still apply.
-M.gate = nil
+-- Whoever runs the agent may have a say in its workers. All three may be nil.
+-- kinds(ctx) lists the kinds of task to tell apart, { { name, when }, ... }; delegate then asks for one.
+-- choose(tasks, ctx) gets the requests of one call together before they are planned and returns them, maybe
+-- with another agent and model. gate(o, ctx) sees each plan; o.alone = true keeps an aranha worker from
+-- starting others. Both may wait, and refuse with error("reason", 0), told to who asked. ctx.by_user: the
+-- user started it on the page. Neither lets anything through: the policy and the questions below still apply.
+M.kinds, M.choose, M.gate = nil, nil, nil
+
+-- Every request of a model goes through here before M.plan.
+function M.requests(tasks, ctx)
+  return M.choose and M.choose(tasks, ctx) or tasks
+end
 
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)

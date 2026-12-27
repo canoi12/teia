@@ -126,6 +126,7 @@ end
 --       run = function(args, ctx) -> text, access, bot = true? }   bot: only offered to bots
 -- access: "read", "write" or "orchestrate". Every built-in declares it; self-made tools do not.
 -- The settings only show it: approvals are asked by run.
+-- adapt: optional function(parameters, ctx) -> the parameters to offer in that conversation.
 -- advice: optional text for the model after the tool fails several times in a row.
 -- An error("...", 0) inside run goes back to the model as an error message.
 function M.register(t)
@@ -182,7 +183,7 @@ function M.specs(ctx)
     if is_visible(ctx, t, ctx.allowed_tools) then
       out[#out + 1] = { type = "function", ["function"] = {
         name = name, description = t.description,
-        parameters = { type = "object", properties = t.parameters or {}, required = core.json_array(t.required or {}) },
+        parameters = { type = "object", properties = t.adapt and t.adapt(t.parameters, ctx) or t.parameters or {}, required = core.json_array(t.required or {}) },
       } }
     end
   end

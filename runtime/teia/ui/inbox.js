@@ -89,8 +89,8 @@ export function Inbox({ asks, broken, now, show, act, onGo, onClose }) {
             <div key=${key} class="approval" role="group" aria-label=${"Question of " + a.title}>
               <pre tabindex="0">${a.question}</pre>
               ${a.cut && html`<small class="muted">This question is too long to show whole here. Open the conversation to allow it.</small>`}
-              <${ApprovalButtons} options=${a.options} partial=${a.cut || !a.approval} onOpen=${open}
-                onAnswer=${(allow, option) => act.answerChat(a.chat, { approval: a.approval, allow, ...(option === undefined ? {} : { option }) })} />
+              <${ApprovalButtons} options=${a.options} form=${a.form} partial=${a.cut || !a.approval} onOpen=${open}
+                onAnswer=${(allow, option, form) => act.answerChat(a.chat, { approval: a.approval, allow, option, form })} />
             </div>
           </${Row}>`;
         })}</ul>`}

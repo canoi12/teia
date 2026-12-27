@@ -3,6 +3,7 @@
 local acp = require("teia.acp")
 local agent = require("teia.agent")
 local blocks_mod = require("teia.service.blocks")
+local extensions = require("teia.service.extensions")
 local bot_assets = require("teia.service.bot_assets")
 local bots = require("teia.bots")
 local changes = require("teia.changes")
@@ -31,6 +32,7 @@ local webchat_plans = require("teia.service.webchat_plans")
 local webchat_sketches = require("teia.service.webchat_sketches")
 local webchat_suggest = require("teia.service.webchat_suggest")
 local webchat_subagents = require("teia.service.webchat_subagents")
+require("teia.service.model_filter")
 local webchat_widgets = require("teia.service.webchat_widgets")
 local worker = require("teia.worker")
 
@@ -145,6 +147,8 @@ M.create_block = blocks_mod.create
 M.update_block = blocks_mod.update
 M.remove_block = blocks_mod.remove
 M.clear_blocks = blocks_mod.clear_parent
+M.create_extension = extensions.create
+M.update_extension = extensions.update
 -- A project is only used from a workspace that holds it.
 local function placed(workspace_id, project_id)
   workspace(workspace_id)
@@ -287,6 +291,7 @@ function M.active()
       if t.approval then
         local q, cut = util.cut(t.approval.question, MAX_HOME_QUESTION)
         item.approval, item.question, item.options, item.since = t.approval.id, q, t.approval.options, t.approval.at
+        item.form = t.approval.form and t.approval.form.view
         item.cut = cut or util.is_capped(q) or nil -- nobody may allow there what is not all there
       end
       active[#active + 1] = item
@@ -779,7 +784,7 @@ function M.view(id, rev)
       out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
     end
     out.log, out.error, out.lost, out.lost_images = core.json_array(t.log), t.error, t.lost, t.lost_images
-    if t.approval then out.approval = { id = t.approval.id, question = t.approval.question, options = t.approval.options } end
+    if t.approval then out.approval = { id = t.approval.id, question = t.approval.question, options = t.approval.options, form = t.approval.form and t.approval.form.view } end
   end
   return out
 end
@@ -802,6 +807,8 @@ local function make_ui(t)
   -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
   last:resolve(true)
+  -- options: { id, label, kind }, answered with an id. Or { form = { view, read } }: the page shows view and
+  -- answers with what read(answer) accepts and turns into the result.
   -- ask (optional): whoever asks can take the question back: ask.withdrawn = true, and resolve ask.future if set.
   function ui.approve(question, kind_or_options, ask)
     if not t.policy and policy.auto_approves(t.approval_mode, kind_or_options) then
@@ -817,7 +824,8 @@ local function make_ui(t)
       local f = future.new()
       if ask then ask.future = f end
       local opts = type(kind_or_options) == "table" and #kind_or_options > 0 and kind_or_options or nil
-      t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, future = f, at = core.now() }
+      local form = type(kind_or_options) == "table" and kind_or_options.form or nil
+      t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, form = form, future = f, at = core.now() }
       local off = t.turn:on_cancel(function() f:resolve(false) end)
       f:wait_done()
       off()
@@ -1360,7 +1368,7 @@ function M.compact(id, focus)
   return { id = id }
 end
 
-function M.approve(id, approval, allow, option_id)
+function M.approve(id, approval, allow, option_id, form)
   chat(id)
   local a = turns[id] and turns[id].approval
   if not a or a.id ~= approval then refuse(409, "this question is no longer open") end
@@ -1378,7 +1386,7 @@ function M.approve(id, approval, allow, option_id)
     a.future:resolve(option_id)
   else
     if type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
-    a.future:resolve(allow)
+    a.future:resolve(allow and a.form and a.form.read(form) or allow)
   end
   return { ok = true }
 end

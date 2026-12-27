@@ -201,7 +201,7 @@ export function SceneView(props) {
       ${open.map(n => html`<div key=${"window " + n.key} data-at=${n.key} class="scene-window" style=${{ zIndex: 20 + (order[n.key] || 0) }}>
         <${GraphNode} node=${n} pos=${{ x: 0, y: 0, r: n.r }} now=${now} selected=${n.key === selected} actionActive=${false}
           expanded=${true} zOrder=${0} workspaceId=${workspaceId} bots=${bots} projects=${projects} again=${again} onChat=${onChat}
-          planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
+          planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} chats=${chats}
           approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} camera=${UNMOVED} act=${act} />
       </div>`)}
     </div>

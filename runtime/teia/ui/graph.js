@@ -22,6 +22,7 @@ import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { ClosedButton, Countdown, isLeaving } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
+import { ModelFilterForm, extensionSummary } from "./extensions.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
 export function buildGraph({
@@ -331,7 +332,7 @@ export function buildGraph({
     const hasParent = !!(bl.parent_key && nodeMap.has(bl.parent_key));
     pushNode({
       key: bk, kind: "block", block: bl, parent: hasParent ? bl.parent_key : null,
-      expanded: bExpanded, r: bExpanded ? 170 : 44, mass: bExpanded ? 2.1 : 0.95,
+      expanded: bExpanded, r: bExpanded ? (bl.kind === "extension" ? 235 : 170) : 44, mass: bExpanded ? 2.1 : 0.95,
     });
     if (hasParent) {
       edges.push({ a: bl.parent_key, b: bk, rest: bExpanded ? 260 : 190, strength: 0.07, cls: "block-link", active: false });
@@ -455,7 +456,7 @@ const ExpandModalIcon = () => html`<${Svg} name="expand" size=${14} />`;
 
 const CollapseIcon = () => html`<${Svg} name="minus" size=${14} />`;
 
-const BLOCK_ICONS = ["checklist", "link", "media", "card"];
+const BLOCK_ICONS = ["checklist", "link", "media", "card", "extension"];
 const BlockKindIcon = ({ kind }) => html`<${Svg} name=${"block-" + (BLOCK_ICONS.includes(kind) ? kind : "note")} size=${13} />`;
 
 function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
@@ -609,6 +610,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
         { label: "Create plan", icon: "plan", onSelect: () => setPlanPopoverBot && setPlanPopoverBot(node.id) },
         { label: "New sketch", icon: "sketch", onSelect: () => act.createSketch(node.id) },
         { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
+        { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
         { sep: true },
         { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "bot", id: node.id, title: node.name }) },
         { label: "Open soul", icon: "soul", onSelect: () => act.openDoc(node.id, "soul") },
@@ -648,6 +650,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
       items.push({ label: "Close window", icon: "close", onSelect: () => act.closeChat(node.key) });
       if (node.chatId) {
         items.push(
+          { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
           { sep: true },
           { label: "Delete conversation", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeChat(node.chatId) }
         );
@@ -675,7 +678,8 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
       ];
     case "block": {
       const items = [];
-      if (act.startChatFromBlock) items.push({ label: "Start chat from block", icon: "chat-new", onSelect: () => act.startChatFromBlock(node.block) });
+      if (node.block.kind === "extension") items.push({ label: "Duplicate", icon: "copy", onSelect: () => act.duplicateExtension(node.block) });
+      else if (act.startChatFromBlock) items.push({ label: "Start chat from block", icon: "chat-new", onSelect: () => act.startChatFromBlock(node.block) });
       if (act.removeBlock) items.push({ label: "Delete block", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeBlock(node.block.id) });
       return items;
     }
@@ -689,6 +693,7 @@ export function canvasMenuItems(act, opts = {}) {
   if (act.createBot) items.push({ label: "New bot", icon: "bot-bot", onSelect: () => act.createBot() });
   if (act.addProject) items.push({ label: "Add project", icon: "project", onSelect: () => act.addProject() });
   if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
+  if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter") });
   items.push({ sep: true });
   if (act.fitView) items.push({ label: "See everything", icon: "fit-view", onSelect: () => act.fitView() });
   if (act.tidy) items.push({ label: "Tidy up", icon: "tidy-up", onSelect: () => act.tidy() });
@@ -696,7 +701,7 @@ export function canvasMenuItems(act, opts = {}) {
   return items;
 }
 
-export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act, camera }) {
+export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, chats, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
   const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot }));
   if (node.kind === "bot") {
@@ -1022,7 +1027,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           : it);
         act.updateBlock(bl.id, { meta: { ...meta, items: nextItems } });
       };
-      return html`<div class=${"g-node g-block expanded" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
+      const extension = kind === "extension";
+      return html`<div class=${"g-node g-block expanded" + (extension ? " extension" : "") + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
           data-gnode=${node.key}
           style=${{ ...blockStyle, zIndex: 20 + zOrder }}
           onContextMenu=${onCtx}
@@ -1039,6 +1045,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             </div>
           </div>
           <div class="g-block-inline-body" onPointerDown=${e => e.stopPropagation()} onWheel=${e => e.stopPropagation()}>
+            ${extension && html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`}
             ${(meta.tag || meta.source) && html`<div class="g-block-tags">
               ${meta.tag && html`<span class="g-block-tag">${String(meta.tag)}</span>`}
               ${meta.source && html`<span class="g-block-tag muted">${String(meta.source)}</span>`}
@@ -1055,11 +1062,11 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
               })}
             </div>`}
             ${bl.body && html`<div class="g-block-text">${bl.body}</div>`}
-            <div class="g-block-inline-foot">
+            ${!extension && html`<div class="g-block-inline-foot">
               <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.startChatFromBlock(bl); }}>
                 <${ChatPlusIcon} /><span>New chat from block</span>
               </button>
-            </div>
+            </div>`}
           </div>
         </div>
       </div>`;
@@ -1076,6 +1083,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <div class="g-block-title">${bl.title || "Untitled"}</div>
         ${items
           ? html`<div class="g-block-preview">${doneCount}/${items.length} done</div>`
+          : kind === "extension" ? html`<div class="g-block-preview">${extensionSummary(bl)}</div>`
           : (bl.body ? html`<div class="g-block-preview">${bl.body}</div>` : null)}
       </div>
     </div>`;
@@ -1479,7 +1487,7 @@ export function GraphCanvas({
           again=${again} onChat=${onChat}
           planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
           defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
-          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} camera=${camera} act=${act} />` : null;
+          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} chats=${chats} camera=${camera} act=${act} />` : null;
       })}
     </div>
     ${activeNode && activePos && !planBot && !(activeNode.kind === "bot" && expandedBots[activeNode.key]) && html`<${ActionPill} node=${activeNode} pos=${activePos} camera=${camera} viewEl=${view.current}

@@ -400,6 +400,29 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       collapseBlock("block:" + blockId);
       return true;
     },
+    // Opens the one connected to parentKey, or makes one there; without parentKey, a new one that is off.
+    openExtension: async (type, parentKey = "") => {
+      const there = parentKey && blocks.find(b => b.kind === "extension" && b.parent_key === parentKey && b.meta && b.meta.type === type);
+      const block = there || await act.createExtension({ type, parent_key: parentKey });
+      if (!block) return;
+      expandBlock("block:" + block.id);
+      setTimeout(() => act.fitView(), 500); // its form is tall: once the canvas made room for it
+    },
+    createExtension: async payload => {
+      try {
+        const created = await api(`/api/workspaces/${id}/extensions`, payload);
+        setBlocks(prev => [...prev.filter(b => b.id !== created.id), created]);
+        return created;
+      } catch (e) { onProblem(e.message); return null; }
+    },
+    duplicateExtension: async block => {
+      const copy = await act.createExtension({ type: block.meta.type, title: block.title, settings: block.meta.settings });
+      if (copy) expandBlock("block:" + copy.id);
+    },
+    updateExtension: async (blockId, patch) => { // whoever calls it shows what went wrong
+      const updated = await api(`/api/extensions/${blockId}`, patch);
+      setBlocks(prev => prev.map(b => b.id === blockId ? updated : b));
+    },
     startChatFromBlock: block => {
       const pk = block && typeof block.parent_key === "string" ? block.parent_key : "";
       let board = null;
