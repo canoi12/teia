@@ -210,8 +210,9 @@ body.resizing iframe { pointer-events:none !important; }
 .side-subhead h3 { margin:0; font-size:12px; color:var(--muted); text-transform:uppercase; }
 .side section { margin-bottom:10px; }
 .workspace { border-radius:8px; margin-bottom:4px; padding:2px; }
-.workspace.current { background:var(--accent-3); padding-bottom:8px; }
-.workspace.current > .row { border-bottom:1px solid var(--edge); margin-bottom:6px; }
+.workspace.current { background:var(--accent-3); }
+.workspace.expanded { padding-bottom:8px; }
+.workspace.expanded > .row { border-bottom:1px solid var(--edge); margin-bottom:6px; }
 .workspace > form { margin:0 8px 6px; }
 .side > form { margin:0 8px 8px; }
 .edit { display:flex; flex-direction:column; gap:6px; padding:4px 8px 10px; }
@@ -235,8 +236,12 @@ body.resizing iframe { pointer-events:none !important; }
 .side .side-chat-del.confirm-del-btn { width:auto; height:22px; padding:0 6px; font-size:12px; border-color:var(--err-36); background:var(--err-7); color:var(--failed); }
 .side .side-chat-del.confirm-del-btn:hover:not(:disabled) { background:var(--err-14); border-color:var(--failed); }
 .side-wt { margin:3px 0 4px 18px; padding-left:8px; border-left:1px solid var(--edge); }
-.side-wt-head { display:flex; align-items:center; gap:5px; min-width:0; padding:2px 0; color:var(--muted); font-size:12px; }
-.side-wt-head > svg { flex:none; opacity:.8; }
+.side-wt-head { display:flex; align-items:center; gap:2px; min-width:0; padding:2px 0; color:var(--muted); font-size:12px; }
+.side-wt-fold { width:20px; height:20px; padding:0; flex:none; }
+.side-wt-toggle { display:flex; align-items:center; gap:5px; flex:1; min-width:0; padding:2px 4px; border:0; border-radius:5px; background:none; color:var(--muted); font-size:12px; text-align:left; }
+.side-wt-toggle:hover { background:var(--card); }
+.side-wt-toggle > svg { flex:none; opacity:.8; }
+.side-wt-toggle .dot { margin-right:0; }
 .side-wt-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg); font-weight:500; }
 .side-wt-add { width:22px; height:22px; }
 .side-wt-chats { display:flex; flex-direction:column; }

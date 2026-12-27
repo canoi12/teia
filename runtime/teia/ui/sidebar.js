@@ -40,6 +40,38 @@ function Ask({ open = true, field, placeholder, value, action, options, submit, 
   </form>`;
 }
 
+function WorktreeGroup({ board, wt, chats, active, go, renderChatRow }) {
+  const key = "fold wt:" + board + ":" + wt.path;
+  const [open, setOpen] = useState(localStorage.getItem(key) !== "1");
+  const toggle = () => { localStorage.setItem(key, open ? "1" : "0"); setOpen(!open); };
+  const wtActivity = summary(active.filter(a => chats.some(c => c.id === a.chat)));
+  return html`<div class="side-wt">
+    <div class="side-wt-head" title=${wtTitle(wt)}
+      onContextMenu=${e => openContextMenu(e, [
+        { label: open ? "Collapse" : "Expand", icon: open ? "chevron-down" : "chevron-right", onSelect: toggle },
+        { label: "New conversation in " + wtLabel(wt), icon: "chat-new", onSelect: () => go({ cwd: wt.path, create: true }) },
+        { label: "Copy path", icon: "file", onSelect: () => copyText(wt.path) },
+      ])}>
+      <${Icon} cls="side-wt-fold" label=${open ? "Collapse worktree" : "Expand worktree"} onClick=${toggle}>
+        <${ChevronIcon} open=${open} />
+      </${Icon}>
+      <button type="button" class="side-wt-toggle" onClick=${toggle}>
+        <${BranchIcon} />
+        <span class="side-wt-name">${wtLabel(wt)}</span>
+        ${wt.main && html`<span class="wt-main-tag">main</span>`}
+        ${!open && html`<${Dot} activity=${wtActivity} />`}
+      </button>
+      <${Icon} cls="side-wt-add" label=${"New conversation in " + wtLabel(wt)} onClick=${() => go({ cwd: wt.path, create: true })}>
+        <${PlusIcon} />
+      </${Icon}>
+    </div>
+    ${open && html`<div class="side-wt-chats">
+      ${chats.map(c => renderChatRow(c, c.cwd || wt.path))}
+      ${!chats.length && html`<span class="item empty">no conversations yet</span>`}
+    </div>`}
+  </div>`;
+}
+
 // version changes when a conversation starts or ends, to reload without waiting.
 function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, act }) {
   const [expanded, setExpanded] = useState(localStorage.getItem("fold " + board) !== "1");
@@ -107,7 +139,10 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
     }
   }
   const boardMenu = e => {
-    const items = [{ label: "New conversation", icon: "chat-new", onSelect: () => go({ create: true }) }];
+    const items = [
+      { label: expanded ? "Collapse" : "Expand", icon: expanded ? "chevron-down" : "chevron-right", onSelect: fold },
+      { label: "New conversation", icon: "chat-new", onSelect: () => go({ create: true }) },
+    ];
     if (board.startsWith("bot:")) {
       items.push(
         { label: "Bot settings", icon: "sliders", onSelect: () => go({ details: true }) },
@@ -149,30 +184,21 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
         <${PlusIcon} />
       </${Icon}>
     </div>
-    ${expanded && hasWorktrees && worktrees.map((wt, wi) => html`<div key=${wt.path} class="side-wt">
-      <div class="side-wt-head" title=${wtTitle(wt)}
-        onContextMenu=${e => openContextMenu(e, [
-          { label: "New conversation in " + wtLabel(wt), icon: "chat-new", onSelect: () => go({ cwd: wt.path, create: true }) },
-          { label: "Copy path", icon: "file", onSelect: () => copyText(wt.path) },
-        ])}>
-        <${BranchIcon} />
-        <span class="side-wt-name">${wtLabel(wt)}</span>
-        ${wt.main && html`<span class="wt-main-tag">main</span>`}
-        <${Icon} cls="side-wt-add" label=${"New conversation in " + wtLabel(wt)} onClick=${() => go({ cwd: wt.path, create: true })}>
-          <${PlusIcon} />
-        </${Icon}>
-      </div>
-      <div class="side-wt-chats">
-        ${groups[wi].map(c => renderChatRow(c, c.cwd || wt.path))}
-        ${!groups[wi].length && html`<span class="item empty">no conversations yet</span>`}
-      </div>
-    </div>`)}
+    ${expanded && hasWorktrees && worktrees.map((wt, wi) => html`<${WorktreeGroup} key=${wt.path}
+      board=${board} wt=${wt} chats=${groups[wi]} active=${active} go=${go} renderChatRow=${renderChatRow} />`)}
     ${expanded && !hasWorktrees && chats.map(c => renderChatRow(c))}
     ${expanded && !hasWorktrees && !chats.length && html`<span class="item">no conversations yet</span>`}
   </section>`;
 }
 
 function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
+  const { id, name } = workspace, active = home.active.filter(a => a.workspace === id);
+  const [expanded, setExpanded] = useState(() => {
+    const saved = localStorage.getItem("fold workspace:" + id);
+    if (saved === "1") return false;
+    if (saved === "0") return true;
+    return current;
+  });
   const [editing, setEditing] = useState(false);
   const [addingBot, setAddingBot] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
@@ -182,7 +208,14 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       setAddingProject(false);
     }
   }, [current]);
-  const { id, name } = workspace, active = home.active.filter(a => a.workspace === id);
+  const toggle = () => {
+    localStorage.setItem("fold workspace:" + id, expanded ? "1" : "0");
+    setExpanded(!expanded);
+  };
+  const expand = () => {
+    localStorage.setItem("fold workspace:" + id, "0");
+    setExpanded(true);
+  };
   const remove = async () => {
     try {
       await api(`/api/workspaces/${id}/remove`, {});
@@ -194,17 +227,22 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
   };
   // By id, not by last use: things must not move under the pointer.
   const projects = workspace.projects.map(p => home.projects.find(q => q.id === p)).filter(Boolean);
-  return html`<div class=${"workspace" + (current ? " current" : "")}>
+  return html`<div class=${"workspace" + (current ? " current" : "") + (expanded ? " expanded" : "")}>
     <div class="row" onContextMenu=${e => openContextMenu(e, [
-      { label: "New bot", icon: "bot-bot", onSelect: () => { if (!current) act.go(id); setAddingBot(true); } },
-      { label: "Add project", icon: "project", onSelect: () => { if (!current) act.go(id); setAddingProject(true); } },
+      { label: expanded ? "Collapse" : "Expand", icon: expanded ? "chevron-down" : "chevron-right", onSelect: toggle },
+      { label: "New bot", icon: "bot-bot", onSelect: () => { if (!current) act.go(id); expand(); setAddingBot(true); } },
+      { label: "Add project", icon: "project", onSelect: () => { if (!current) act.go(id); expand(); setAddingProject(true); } },
       { label: "Rename workspace", icon: "edit", onSelect: () => setEditing(true) },
       ...(home.workspaces.length > 1 ? [
         { sep: true },
         { label: "Remove workspace", icon: "trash", danger: true, confirm: true, onSelect: remove },
       ] : []),
     ])}>
-      <button class="name" aria-current=${current ? "true" : undefined} title=${name} onClick=${() => act.go(id)}>
+      <${Icon} label=${expanded ? "Collapse workspace" : "Expand workspace"} onClick=${toggle}>
+        <${ChevronIcon} open=${expanded} />
+      </${Icon}>
+      <button class="name" aria-current=${current ? "true" : undefined} title=${name}
+        onClick=${() => { if (!current) { act.go(id); expand(); } else toggle(); }}>
         <${Dot} activity=${summary(active)} />${name}</button>
       <${Icon} label=${"Rename or remove " + name} active=${editing} onClick=${() => setEditing(!editing)}>
         <${MoreIcon} />
@@ -216,7 +254,7 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       ${home.workspaces.length > 1 && html`<button class="danger" onClick=${remove}>Remove workspace</button>
         <small>Conversations, tasks and files are kept.</small>`}
     </div>`}
-    ${current && html`
+    ${expanded && html`
       <div class="side-subhead">
         <h3>bots</h3>
         <${Icon} label="New bot" active=${addingBot}
