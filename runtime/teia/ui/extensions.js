@@ -15,7 +15,7 @@ const isOff = block => (block.parent_key || "").startsWith("workspace:");
 export function extensionSummary(block) {
   const ready = typesOf(block).filter(t => t.options.length);
   if (!ready.length) return "Choose the models to turn it on";
-  return (isOff(block) ? "Off: connect it to a bot or a conversation" : `Asks before each worker: ${plural(ready.length, "kind")} of task`);
+  return (isOff(block) ? "Off: choose where it works" : `Asks before each worker: ${plural(ready.length, "kind")} of task`);
 }
 
 function OptionRow({ option, catalog, refreshModels, onChange, onRemove }) {
@@ -53,21 +53,22 @@ export function ModelFilterForm({ block, bots, chats = {}, catalog, refreshModel
     ...bots.map(b => [`bot:${b.id}`, `Every conversation of ${b.name}`]),
     ...Object.entries(chats).filter(([key]) => /^chat:\d+$/.test(key)).map(([key, c]) => [key, `Conversation: ${(c && c.title) || key.slice(5)}`]),
   ];
-  if (parent && !places.some(([key]) => key === parent)) places.push([parent, "A conversation that is closed"]);
+  if (parent && !parent.startsWith("all:") && !places.some(([key]) => key === parent)) places.push([parent, "A conversation that is closed"]);
   return html`<form class="ext-form" onSubmit=${save}>
     <label class="ext-field"><span>Works on</span>
       <select value=${parent} disabled=${busy} onChange=${e => run({ parent_key: e.currentTarget.value })}>
         <option value="">Nothing (off)</option>
+        <option value=${"all:" + block.workspace_id}>The whole workspace</option>
         ${places.map(([key, label]) => html`<option key=${key} value=${key}>${label}</option>`)}
       </select>
     </label>
-    <p class="hint">Before Aranha starts a worker there, you pick who does it. Kinds without options are not offered.</p>
+    <p class="hint">Before Aranha starts a worker there, it says the kind of the task and you pick who does it, among the options of that kind. A filter of the bot or of the conversation is used instead of that of the workspace. Kinds without options are not offered.</p>
     ${types.map((t, i) => html`<fieldset key=${i} class="ext-type">
       <div class="ext-type-head">
         <input type="text" value=${t.name} maxlength="40" placeholder="Kind of task" aria-label="Kind of task" onInput=${e => patch(i, { name: e.currentTarget.value })} />
         <button type="button" class="icon" aria-label=${`Remove the kind ${t.name}`} title="Remove this kind" onClick=${() => edit(types.filter((_, n) => n !== i))}><${Svg} name="trash" size=${13} /></button>
       </div>
-      <input type="text" value=${t.when} maxlength="200" placeholder="When a task is of this kind" aria-label=${`When a task is of the kind ${t.name}`} onInput=${e => patch(i, { when: e.currentTarget.value })} />
+      <input type="text" value=${t.when} maxlength="200" placeholder="When a task is of this kind: Aranha decides by it" aria-label=${`When a task is of the kind ${t.name}`} onInput=${e => patch(i, { when: e.currentTarget.value })} />
       ${t.options.map((o, j) => html`<${OptionRow} key=${j} option=${o} catalog=${catalog} refreshModels=${refreshModels}
         onChange=${next => patch(i, { options: t.options.map((x, n) => n === j ? next : x), always: t.always === j + 1 ? null : t.always })}
         onRemove=${() => patch(i, { options: t.options.filter((_, n) => n !== j), always: !t.always || t.always === j + 1 ? null : t.always > j + 1 ? t.always - 1 : t.always })} />`)}
@@ -90,44 +91,52 @@ export function ModelFilterForm({ block, bots, chats = {}, catalog, refreshModel
 
 // The question before workers start. form: the view of service/model_filter.lua. onAnswer(allow, picks).
 export function WorkersForm({ form, busy, onAnswer }) {
-  const optionsOf = (task, name) => {
-    const kind = form.kinds.find(k => k.name === name);
-    return kind ? kind.options.filter(o => !task.only || o.agent === task.only) : [];
+  const [kinds, setKinds] = useState(() => form.tasks.map(t => t.kind)); // of each task: it can be moved to another
+  const [chosen, setChosen] = useState({}); // group -> { option, always }
+  const optionsOf = (kind, only) => {
+    const found = form.kinds.find(k => k.name === kind);
+    return found ? found.options.filter(o => !only || o.agent === only) : [];
   };
   const isAsked = (task, o) => o.agent === (task.agent || "") && o.model === (task.model || "");
-  const first = (task, kind) => {
-    const list = optionsOf(task, kind);
-    return Math.max(0, list.findIndex(o => isAsked(task, o)));
-  };
-  const [picks, setPicks] = useState(() => form.tasks.map(t => ({ kind: t.kind || "", option: first(t, t.kind), always: false })));
-  const patch = (i, change) => setPicks(list => list.map((p, n) => n === i ? { ...p, ...change } : p));
-  const chosen = form.tasks.map((t, i) => optionsOf(t, picks[i].kind)[picks[i].option]);
-  const start = () => onAnswer(true, picks.map((p, i) => ({ kind: p.kind, agent: chosen[i].agent, model: chosen[i].model, always: p.always })));
+  // One choice for all the tasks of a kind. Those that go on with a session keep its agent, so they are apart.
+  const groups = [];
+  form.tasks.forEach((task, i) => {
+    const key = kinds[i] + "\n" + (task.only || "");
+    let g = groups.find(g => g.key === key);
+    if (!g) groups.push(g = { key, kind: kinds[i], only: task.only, options: optionsOf(kinds[i], task.only), tasks: [] });
+    g.tasks.push({ task, i });
+  });
+  for (const g of groups) {
+    const suggested = g.options.findIndex(o => g.tasks.some(({ task }) => isAsked(task, o)));
+    Object.assign(g, { option: Math.max(0, suggested), always: false, ...chosen[g.key] });
+  }
+  const choose = (g, change) => setChosen(all => ({ ...all, [g.key]: { option: g.option, always: g.always, ...change } }));
+  const start = () => onAnswer(true, form.tasks.map((_, i) => {
+    const g = groups.find(g => g.tasks.some(t => t.i === i)), o = g.options[g.option];
+    return { kind: g.kind, agent: o.agent, model: o.model, always: g.always };
+  }));
   return html`<div class="ext-ask">
-    ${form.tasks.map((t, i) => {
-      const options = optionsOf(t, picks[i].kind);
-      const suggested = (t.agent || t.model) && !options.some(o => isAsked(t, o));
-      return html`<div key=${i} class="ext-ask-task" role="group" aria-label=${`Task ${i + 1}`}>
+    ${groups.map(g => html`<div key=${g.key} class="ext-ask-task" role="group" aria-label=${g.kind}>
+      <div class="ext-ask-kind"><b>${g.kind}</b><small class="muted">${plural(g.tasks.length, "task")}${g.only ? `, goes on with ${agentLabel(g.only)}` : ""}</small></div>
+      <div class="ext-ask-options" role="radiogroup" aria-label=${"Agent and model for " + g.kind}>
+        ${g.options.map((o, j) => html`<button type="button" key=${g.key + j} role="radio" aria-checked=${j === g.option} disabled=${busy}
+          class=${"pill" + (j === g.option ? " active" : "")} title=${o.model || "Its default model"} onClick=${() => choose(g, { option: j })}>
+          <${AgentIcon} agent=${o.agent} /><span class="pill-text">${optionLabel(o)}</span>${g.tasks.some(({ task }) => isAsked(task, o)) && html`<small>suggested</small>`}
+        </button>`)}
+      </div>
+      <label class="ext-always"><input type="checkbox" checked=${g.always} disabled=${busy}
+        onChange=${e => choose(g, { always: e.currentTarget.checked })} /><span>Always use it for ${g.kind}</span></label>
+      ${g.tasks.map(({ task: t, i }) => html`<details key=${i} class="ext-ask-prompt" open=${form.tasks.length === 1}>
+        <summary>${t.mode === "edit" && html`<small class="muted">edits files · </small>`}${t.prompt.trim().split("\n")[0]}</summary>
         <pre tabindex="0">${t.prompt}${t.cut ? "\n[cut]" : ""}</pre>
-        <label class="ext-field"><span>Kind${t.mode === "edit" ? " · edits files" : ""}</span>
-          <select value=${picks[i].kind} disabled=${busy} onChange=${e => { const kind = e.currentTarget.value; patch(i, { kind, option: first(t, kind) }); }}>
-            ${!picks[i].kind && html`<option value="">Choose...</option>`}
-            ${form.kinds.map(k => html`<option key=${k.name} value=${k.name} disabled=${!optionsOf(t, k.name).length}>${k.name}</option>`)}
-          </select>
-        </label>
-        <div class="ext-ask-options" role="radiogroup" aria-label="Agent and model">
-          ${options.map((o, j) => html`<button type="button" key=${picks[i].kind + j} role="radio" aria-checked=${j === picks[i].option} disabled=${busy}
-            class=${"pill" + (j === picks[i].option ? " active" : "")} title=${o.model || "Its default model"} onClick=${() => patch(i, { option: j })}>
-            <${AgentIcon} agent=${o.agent} /><span class="pill-text">${optionLabel(o)}</span>${isAsked(t, o) && html`<small>suggested</small>`}
-          </button>`)}
-        </div>
-        ${suggested && html`<small class="muted">It suggested ${[t.agent, t.model].filter(Boolean).join(" · ")}, which is not an option here.</small>`}
-        ${picks[i].kind && html`<label class="ext-always"><input type="checkbox" checked=${picks[i].always} disabled=${busy}
-          onChange=${e => patch(i, { always: e.currentTarget.checked })} /><span>Always use it for ${picks[i].kind}</span></label>`}
-      </div>`;
-    })}
+        ${form.kinds.length > 1 && html`<label class="ext-field"><span>Not of this kind?</span>
+          <select value=${kinds[i]} disabled=${busy} onChange=${e => { const kind = e.currentTarget.value; setKinds(list => list.map((k, n) => n === i ? kind : k)); }}>
+            ${form.kinds.map(k => html`<option key=${k.name} value=${k.name} disabled=${!optionsOf(k.name, t.only).length}>${k.name}</option>`)}
+          </select></label>`}
+      </details>`)}
+    </div>`)}
     <div class="approval-actions">
-      <button type="button" class="allow" disabled=${busy || chosen.some(o => !o)} onClick=${start}>Start</button>
+      <button type="button" class="allow" disabled=${busy || groups.some(g => !g.options.length)} onClick=${start}>Start</button>
       <button type="button" disabled=${busy} onClick=${() => onAnswer(false)}>Deny</button>
     </div>
   </div>`;

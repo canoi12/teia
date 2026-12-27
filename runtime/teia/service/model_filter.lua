@@ -4,13 +4,13 @@
 local core = require("teia.core")
 local delegation = require("teia.delegation")
 local extensions = require("teia.service.extensions")
+local store = require("teia.store")
 local util = require("teia.util")
 local worker = require("teia.worker")
 
 local M = {}
 local NAME = "model-filter"
 local MAX_TYPES, MAX_OPTIONS, MAX_NAME, MAX_WHEN, MAX_PROMPT = 8, 3, 40, 200, 1500
-local TRIES = 2 -- wrong kinds told to the model in a turn before the user is asked instead
 local refuse = util.raise
 
 local function text(v, what, max)
@@ -21,6 +21,9 @@ local function text(v, what, max)
   return v
 end
 
+-- "Simple change", "simple_change" and "SIMPLE-CHANGE" are the same: small models do not copy it to the letter.
+local function same(name) return name:lower():gsub("[%s_-]+", " "):match("^%s*(.-)%s*$") end
+
 local function check(s)
   if type(s) ~= "table" or type(s.types) ~= "table" then refuse(400, "types must be a list") end
   if #s.types > MAX_TYPES then refuse(400, ("up to %d kinds of task"):format(MAX_TYPES)) end
@@ -29,8 +32,8 @@ local function check(s)
     if type(t) ~= "table" then refuse(400, "each kind must be an object") end
     local name = text(t.name, "the name of a kind", MAX_NAME)
     if name == "" then refuse(400, "each kind of task needs a name") end
-    if seen[name:lower()] then refuse(400, ('there are two kinds called "%s"'):format(name)) end
-    seen[name:lower()] = true
+    if seen[same(name)] then refuse(400, ('there are two kinds called "%s"'):format(name)) end
+    seen[same(name)] = true
     local list, has = t.options ~= nil and t.options ~= core.null and t.options or {}, {}
     if type(list) ~= "table" or #list > MAX_OPTIONS then refuse(400, ("up to %d options for each kind"):format(MAX_OPTIONS)) end
     local options = core.json_array()
@@ -51,7 +54,7 @@ local function check(s)
   return { types = out }
 end
 
-extensions.register({ name = NAME, title = "Model filter", check = check,
+extensions.register({ name = NAME, title = "Model filter", check = check, workspace = true,
   defaults = function()
     return { types = {
       { name = "Planning", when = "think, compare options or design before changing anything" },
@@ -76,12 +79,16 @@ local function lists(ext, agent, model)
 end
 
 -- What applies to a conversation: { id, types }, or nil. Its own filter, else that of its bot; with both, only
--- what is in the two. Each option keeps its place, which `always` refers to.
+-- what is in the two. With neither, that of its workspace. Each option keeps its place, which `always` refers to.
 local function active(ctx)
   if ctx.by_user then return nil end
   local chat = ctx.chat and filled(extensions.of("chat:" .. ctx.chat, NAME))
   local bot = type(ctx.bot) == "table" and filled(extensions.of("bot:" .. ctx.bot.id, NAME))
   local own = chat or bot
+  if not own then
+    local c = type(ctx.bot) == "table" and ctx.bot or ctx.chat and store.chat(ctx.chat)
+    own = c and c.workspace and filled(extensions.of("all:" .. c.workspace, NAME))
+  end
   if not own then return nil end
   local types = {}
   for i, t in ipairs(own.settings.types) do
@@ -98,9 +105,9 @@ end
 
 local function find_kind(types, name)
   if type(name) ~= "string" then return #types == 1 and types[1] or nil end
-  name = name:match("^%s*(.-)%s*$"):lower()
+  name = same(name)
   for _, t in ipairs(types) do
-    if t.name:lower() == name then return t end
+    if same(t.name) == name then return t end
   end
 end
 
@@ -117,18 +124,17 @@ local function with(t, o)
   return out
 end
 
-local wrong = setmetatable({}, { __mode = "k" }) -- turn -> kinds that did not exist
-
-local function kind_error(i, name, types)
+-- bad: { "task 1 does not say its kind", ... }
+local function kind_error(bad, types)
   local names = {}
   for j, t in ipairs(types) do names[j] = ('"%s"%s'):format(t.name, t.when ~= "" and " (" .. t.when .. ")" or "") end
-  return ("task %d: %s. Send the same request again with kind set to one of: %s"):format(i,
-    type(name) == "string" and ('there is no kind "%s"'):format(util.oneline(name, 60)) or "it does not say its kind", table.concat(names, "; "))
+  return ("%s. Decide it yourself from the task and send the same request again, with kind in every task, set to one of: %s"):format(
+    table.concat(bad, "; "), table.concat(names, "; "))
 end
 
 -- "Always use this one for this kind", said in the answer to a question.
 local function remember(id, kind, o)
-  local r = require("teia.store").block(id)
+  local r = store.block(id)
   local meta = r and core.json_decode(r.meta)
   local t = meta and meta.settings.types[kind.place]
   if not t or t.name ~= kind.name then return end -- edited meanwhile
@@ -149,37 +155,40 @@ function delegation.choose(tasks, ctx)
   if #f.types == 0 then
     error("the model filters of this conversation and of its bot have no model in common: ask the user to change one of them", 0)
   end
-  local out, asked, view = {}, {}, core.json_array()
+  -- The kind is up to the model: the user only picks who does the task.
+  local kinds_of, bad = {}, {}
   for i, t in ipairs(tasks) do
     if type(t) ~= "table" then error("each task must be an object", 0) end
-    local kind = find_kind(f.types, t.kind)
-    if not kind then
-      local n = (wrong[ctx.turn] or 0) + 1
-      wrong[ctx.turn] = n
-      if n <= TRIES then error(kind_error(i, t.kind, f.types), 0) end
+    kinds_of[i] = find_kind(f.types, t.kind)
+    if not kinds_of[i] then
+      bad[#bad + 1] = type(t.kind) == "string" and ('task %d: there is no kind "%s"'):format(i, util.oneline(t.kind, 60))
+        or ("task %d does not say its kind"):format(i)
     end
+  end
+  if #bad > 0 then error(kind_error(bad, f.types), 0) end
+  local out, asked, view = {}, {}, core.json_array()
+  for i, t in ipairs(tasks) do
+    local kind = kinds_of[i]
     -- A session goes on with the agent that began it.
     local only = type(t.continue_task) == "number" and delegation.task(t.continue_task, ctx).agent or nil
     -- What is wrong with the request itself is said before asking the user anything.
     local possible, problem = false, nil
-    for _, k in ipairs(kind and { kind } or f.types) do
-      for _, o in ipairs(k.options) do
-        if not possible and (not only or o.agent == only) then
-          local ok, err = pcall(delegation.plan, with(t, o), ctx)
-          possible, problem = ok, not ok and tostring(err) or nil
-        end
+    for _, o in ipairs(kind.options) do
+      if not possible and (not only or o.agent == only) then
+        local ok, err = pcall(delegation.plan, with(t, o), ctx)
+        possible, problem = ok, not ok and tostring(err) or nil
       end
     end
     if not possible then
       error(("task %d: %s"):format(i, problem or ("the model filter does not list %s for this kind: start a new task"):format(only)), 0)
     end
-    for _, o in ipairs(kind and kind.options or {}) do
+    for _, o in ipairs(kind.options) do
       if o.always and (not only or o.agent == only) then out[i] = with(t, o) end
     end
     if not out[i] then
       asked[#asked + 1] = { i = i, only = only }
       local prompt, cut = util.cut(util.utf8(t.prompt), MAX_PROMPT)
-      view[#view + 1] = { prompt = prompt, cut = cut or nil, kind = kind and kind.name or nil, only = only,
+      view[#view + 1] = { prompt = prompt, cut = cut or nil, kind = kind.name, only = only,
         mode = t.mode == "edit" and "edit" or nil,
         agent = type(t.agent) == "string" and util.utf8(t.agent) or nil, model = type(t.model) == "string" and util.utf8(t.model) or nil }
     end

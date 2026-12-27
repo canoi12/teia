@@ -3999,9 +3999,15 @@ try:
             check('no kind "huge"' in r and '"Plan" (when Plan)' in r and '"Small"' in r, r)
             check(schema()["properties"]["kind"]["enum"] == ["Plan", "Small"] and "kind" in schema()["required"], schema())
 
+            # However many times it is wrong, the user is never asked for the kind; all that is wrong is told at once.
+            for i in range(4):
+                id = ask_many([{"prompt": "a"}, {"prompt": "b", "kind": "Plan"}, {"prompt": "c", "kind": "huge"}], id=c)
+                check(question(id) is None, "not asked"); r = result(id)
+                check("task 1 does not say its kind" in r and 'task 3: there is no kind "huge"' in r and "task 2" not in r, r)
+
             # The user picks, whatever the model asked for.
             before = newest()["id"]
-            id = ask(agent="claude", model="opus", kind="plan", mode="edit"); q = question(id)
+            id = ask(agent="claude", model="opus", kind=" PLAN_", mode="edit"); q = question(id)
             check(q["form"]["tasks"][0]["kind"] == "Plan" and [o["model"] for o in q["form"]["kinds"][0]["options"]] == ["big", "mid"], q)
             home = next(x for x in req("/api/home")[1]["active"] if x["chat"] == id)
             check(home["form"] == q["form"], home)
@@ -4053,6 +4059,21 @@ try:
             answer(c, q, pick("Mine", "opencode", "mid")); finish(c)
             edit(g["id"], settings=kinds(("Mine", [opt("claude", "opus")])))
             check("no model in common" in result(ask(id=c, kind="Mine")), "nothing in common")
+
+            # That of the workspace is for who has none of its own, in the bot or in the conversation.
+            s, g2 = new(parent_key="all:1", settings=kinds(("Library", [opt("opencode", "books")]))); made.append(g2["id"])
+            check(s == 200 and g2["parent_key"] == "all:1", g2)
+            check(new(parent_key="all:1")[0] == 409 and new(parent_key="all:2")[0] == 400, "one for each workspace, its own")
+            check(req("/api/workspaces/1/extensions", {"type": "workflow", "parent_key": "all:1"})[0] == 400, "not a workflow")
+            q = question(ask(kind="Plan")); check([k["name"] for k in q["form"]["kinds"]] == ["Plan", "Small"], q)
+            edit(f["id"], parent_key="")
+            id = ask(kind="library"); q = question(id); check([k["name"] for k in q["form"]["kinds"]] == ["Library"], q)
+            answer(id, q, pick("Library", "opencode", "books")); check("succeeded" in result(id), "bot")
+            id = ask(bot=False, kind="library"); check(question(id)["form"], "a conversation without a bot")
+            req("/api/chats/%d/cancel" % id, {}); finish(id)
+            edit(g2["id"], parent_key="")
+            check("succeeded" in result(ask(agent="opencode")), "off")
+            edit(f["id"], parent_key="bot:%d" % bid)
 
             # Off again, and what is left when the conversation and the bot go.
             check(edit(g["id"], parent_key="")[1]["parent_key"] == "workspace:1", "disconnect")

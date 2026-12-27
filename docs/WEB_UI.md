@@ -414,11 +414,15 @@ An extension of the canvas, off until you add one: right-click a bot, a conversa
 **Model filter**. In its block you list kinds of task ("Planning", "Simple change"), when each applies, and up to
 three options of agent and model for each. From then on, before Aranha starts a worker there:
 
-- it has to say the kind of the task, and a wrong one is answered with the list of those that exist;
-- you get one question for all the workers it asked for, in the conversation and in the inbox, where you pick the
-  agent and the model, change the kind, or refuse. What Aranha suggested is marked;
+- it has to say the kind of each task, by the "when" that you wrote. Without a kind that exists nothing starts and
+  nobody asks you: it gets the list and tries again;
+- you get one question for all the workers it asked for, in the conversation and in the inbox, with the
+  tasks grouped by kind. You pick one agent and model for each kind, or refuse. What Aranha suggested is marked, and a
+  task in the wrong kind can be moved;
 - **Always use it** stops the question for that kind, and can be undone in the block.
 
+The kinds are yours: "Planning", "Implementation" and "QA" in a workspace of code, "Cataloguing" in one for a library.
+Connected to **The whole workspace** it applies to every conversation there that has no filter of its own nor of its bot.
 Connected to a bot it applies to all its conversations, old ones too; connected to a conversation, only there. With
 both, the options are those of the conversation that the bot also lists. "Nothing (off)" keeps the settings
 without using them. The usual approval to edit files is still asked, and only you change a filter: bots, tools

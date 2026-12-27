@@ -9907,7 +9907,7 @@ test("aranha: a worker without a model, and no worker inside a worker", function
   if not ok then error(err, 0) end
 end)
 
-test("model filter: wrong kinds end in the user, and what cannot be read refuses", function()
+test("model filter: wrong kinds go back to the model, and what cannot be read refuses", function()
   require("teia.service.model_filter")
   local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
   local extensions, worker = require("teia.service.extensions"), require("teia.worker")
@@ -9924,11 +9924,14 @@ test("model filter: wrong kinds end in the user, and what cannot be read refuses
     local forms = 0
     local ctx = { cwd = core.cwd(), chat = chat, turn = Turn.new(), notify = function() end, approve = function(_, o)
       forms = forms + 1
-      eq(o.form.view.tasks[1].kind, nil)
+      eq(o.form.view.tasks[1].kind, "B")
       return o.form.read({ { kind = "B", agent = "mf-agent", model = "big" } })
     end }
-    local function ask() return delegation.requests({ { prompt = "x", kind = "zzz", agent = "other" } }, ctx) end
-    throws('no kind "zzz"', ask); throws('"A"; "B"', ask); eq(forms, 0)
+    local kind = "zzz"
+    local function ask() return delegation.requests({ { prompt = "x", kind = kind, agent = "other" } }, ctx) end
+    for _ = 1, 4 do throws('no kind "zzz"', ask); throws('"A"; "B"', ask) end
+    eq(forms, 0)
+    kind = "b"
     local t = ask()[1]
     eq(forms, 1); eq(t.agent, "mf-agent"); eq(t.model, "big")
 

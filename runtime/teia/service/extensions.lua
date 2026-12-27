@@ -1,5 +1,5 @@
 -- Extensions: a type says what it does and which settings it takes; each use of it is a block of the canvas
--- with settings of its own, connected to a bot (all its conversations), to one conversation, or to nothing,
+-- with settings of its own, connected to a bot (all its conversations), to one conversation, to a workspace, or to nothing,
 -- which turns it off. Only the page writes them: no tool and no widget does.
 local core = require("teia.core")
 local blocks = require("teia.service.blocks")
@@ -13,6 +13,7 @@ local refuse = util.raise
 -- t = { name, title, defaults = function() -> settings, check = function(settings) -> settings or refuses,
 --   body = function(text) -> text or refuses?      it also has a text, such as code
 --   many = true?      several can be connected to the same place; bots = true?      only to bots
+--   workspace = true?      it can be connected to a whole workspace, as "all:N"
 --   saved = function(block)? }
 function M.register(t)
   assert(type(t.name) == "string" and t.title and t.defaults and t.check, "invalid extension")
@@ -24,7 +25,7 @@ local function settings_of(r)
   return type(meta) == "table" and type(meta.type) == "string" and meta or {}
 end
 
--- The one of a type connected to "bot:N" or "chat:N", read on every use: { id, title, settings } or nil.
+-- The one of a type connected to "bot:N", "chat:N" or "all:N", read on every use: { id, title, settings } or nil.
 -- One that cannot be read is an error: a rule that broke must not look like no rule.
 function M.of(parent_key, type_name)
   for _, r in ipairs(store.extensions_of(parent_key)) do
@@ -39,7 +40,7 @@ local function check_parent(workspace_id, pk, t, id)
   local kind, n = tostring(pk):match("^(%a+):(%d+)$")
   n = tonumber(n)
   if kind == "workspace" and n == workspace_id then return pk end
-  local owner = kind == "bot" and store.bot(n) or kind == "chat" and not t.bots and store.chat(n)
+  local owner = kind == "all" and t.workspace and n == workspace_id and { workspace = n } or kind == "bot" and store.bot(n) or kind == "chat" and not t.bots and store.chat(n)
   if not owner or owner.workspace ~= workspace_id then refuse(400, t.bots and "connect it to a bot of this workspace" or "connect it to a bot or a conversation of this workspace") end
   for _, r in ipairs(t.many and {} or store.extensions_of(pk)) do
     if r.id ~= id and settings_of(r).type == t.name then

@@ -1482,6 +1482,10 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .ext-option .icon { margin-left:auto; }
 .ext-ask-task { display:flex; flex-direction:column; gap:7px; padding-top:8px; border-top:1px solid var(--edge); }
 .ext-ask-task pre { max-height:120px; overflow:auto; margin:0; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ext-ask-kind { display:flex; align-items:baseline; gap:8px; }
+.ext-ask-prompt summary { cursor:pointer; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ext-ask-prompt[open] { display:flex; flex-direction:column; gap:7px; }
+.ext-ask-prompt pre { margin:7px 0; }
 .ext-ask-options { display:flex; flex-wrap:wrap; gap:6px; }
 .ext-ask-options .pill { max-width:100%; }
 .ext-always { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--muted); }
