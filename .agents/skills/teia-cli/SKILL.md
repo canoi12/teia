@@ -1,6 +1,6 @@
 ---
 name: teia-cli
-description: Operate the teia orchestrator from the command line. Use when asked to run teia, ask it a question, delegate work to claude, opencode, codex, pi, agy or hermes through it, inspect its past tasks, or find out why a teia task failed.
+description: Operate the teia agent from the command line. Use when asked to run teia, ask it a question, delegate work to aranha, claude, opencode, codex, pi, agy or hermes through it, inspect its past tasks, or find out why a teia task failed.
 ---
 
 # Operating teia

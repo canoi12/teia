@@ -46,8 +46,8 @@ local function system_prompt(self, allowed)
   local function has(name) return allowed == nil or allowed.names[name] == true end
 
   local lines = {
-    self.bot and "You are an orchestrator bot of teia. Answer in the user's language, directly."
-      or "You are teia, an orchestrator agent. Answer in the user's language, directly.",
+    self.bot and "You are a general-purpose bot of teia. Answer in the user's language, directly."
+      or "You are teia, a practical general-purpose agent. Answer in the user's language, directly.",
     "",
   }
   if has("read_file") then
@@ -55,7 +55,7 @@ local function system_prompt(self, allowed)
   end
   if has("edit_file") or has("write_file") or has("run_command") then
     lines[#lines + 1] = has("delegate")
-      and "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval; for larger work and long investigations, use delegate."
+      and "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval. Do the work yourself; use delegate for independent tasks that can run in parallel, or when the user asks for another agent."
       or "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval."
   end
   -- Only what this turn offers is named: small models read every word of a small prompt.

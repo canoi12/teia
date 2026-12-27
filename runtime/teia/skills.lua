@@ -20,7 +20,7 @@ description: Choose between direct tools, parallel delegate calls, and run_lua; 
 
 ## Direct Tools vs Delegation
 - Use `read_file`, `search_text`, `find_files`, `list_dir`, `edit_file`, `write_file`, and `run_command` directly for quick inspections, small targeted edits, and single verification commands.
-- Use `delegate` for substantial code changes, multi-file investigations, or tasks suited to a specialized coding agent.
+- Use `delegate` for independent tasks that can run in parallel, work suited to a specialized coding agent, or when the user asks for one.
 - Use `run_lua` when orchestration requires control flow: sequential dependencies, loops, retries, fan-out over many files, or filtering large outputs.
 
 ## Parallelism, Modes & Token Discipline

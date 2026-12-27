@@ -35,7 +35,7 @@ local function models(opts)
 end
 
 return {
-  description = "teia's own agent (Aranha), always available; good at general reading, coding and commands with any configured provider's model",
+  description = "teia's own general-purpose agent (Aranha), always available: reads, edits and runs commands with any configured provider's model",
   models = models,
   -- `teia ask --json --edit` auto-approves kind="edit" only, leaving run_command refused.
   separates_shell = true,

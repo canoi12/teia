@@ -1,4 +1,4 @@
--- Bots: orchestrators with a soul and a memory of their own, connected to some projects.
+-- Bots: general-purpose agents with a soul and a memory of their own, connected to some projects.
 -- <config>/bots/<dir>/ is the directory of the bot, for the user to read and edit too:
 --   soul.md, memory.md   in every request to the model
 --   skills/              instructions of its own; only their names and descriptions are in every request

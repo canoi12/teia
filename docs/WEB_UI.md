@@ -262,7 +262,7 @@ the scene fails, the canvas comes back until the page reloads, and Settings → 
 
 ## Bots
 
-Bots are orchestrators with their own model, soul (who they are and how they work, written by you),
+Bots are general-purpose agents with their own model, soul (who they are and how they work, written by you),
 and memory. Drag a bot's dot to a project to grant it access; a bot can use several projects and
 reaches only those. Agents it starts there follow the limits of their own CLI. Cutting the line
 removes access immediately, though already-running agents continue until they finish or you press

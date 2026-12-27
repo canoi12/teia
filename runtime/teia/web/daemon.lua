@@ -34,7 +34,7 @@ function M.unit(port)
   return table.concat({
     "# Written by `teia daemon install`; running it again replaces this file.",
     "[Unit]",
-    "Description=teia, agent orchestrator",
+    "Description=teia, code agent",
     "StartLimitIntervalSec=60",
     "StartLimitBurst=5",
     "",

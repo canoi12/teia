@@ -198,7 +198,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
   const isCli = !!(directAcp && selected && selected.direct && !selected.acp);
   const title = value
     ? (isAcp ? `Direct ACP chat: ${value}` : isCli ? `Direct CLI chat: ${value}` : `Agent: ${value}`)
-    : "Agent: Aranha (orchestrator, chooses the workers)";
+    : "Agent: Aranha (built-in general-purpose agent)";
 
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill" + (value ? " active" : "")} aria-label="Agent"
@@ -212,12 +212,12 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
     ${open && html`<div ref=${popRef} class=${"popover popover-narrow" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose agent">
       <div class="popover-list">
         <button type="button" class=${"popover-item agent-item" + (!value ? " active" : "")}
-          title=${directAcp ? "Aranha — Native agent" : "Aranha — Chooses a worker for each task"} onClick=${() => choose("")}>
+          title=${directAcp ? "Aranha — Built-in general-purpose agent" : "Aranha — Does the work itself; any worker can help"} onClick=${() => choose("")}>
           <div class="agent-item-head">
             <${AgentIcon} agent="aranha" />
             <b>Aranha</b>
           </div>
-          <small>${directAcp ? "Native agent: works itself and delegates" : "Chooses a worker for each task"}</small>
+          <small>${directAcp ? "Built-in general-purpose agent" : "Does the work itself; any worker can help"}</small>
         </button>
         ${workers.map(a => html`<button type="button" key=${a.name}
           class=${"popover-item agent-item" + (value === a.name ? " active" : "")}

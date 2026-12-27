@@ -1,6 +1,6 @@
 # Working on teia
 
-teia is an agent orchestrator: a small C core plus a Lua (LuaJIT) runtime embedded in one static
+teia is a general-purpose code agent that can also run others: a small C core plus a Lua (LuaJIT) runtime embedded in one static
 binary, with the web page in files beside it. [README.md](README.md) covers usage. This file is for
 agents that change the code.
 
