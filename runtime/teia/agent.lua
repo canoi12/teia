@@ -13,8 +13,12 @@ local worker = require("teia.worker")
 
 local M = {}
 local DEFAULT_STEPS = 40
--- Identical steps in a row before the model is told, and before the user is asked.
-local REPEAT_NOTE, REPEAT_ASK = 3, 6
+-- Identical steps, in a row or among the last REPEAT_WINDOW, before the model is told and before the
+-- user is asked.
+local REPEAT_NOTE, REPEAT_ASK, REPEAT_WINDOW = 3, 6, 12
+-- Failures of one tool with different arguments before its advice.
+local STREAK = 3
+local ADVICE = "this tool failed 3 times in a row: read the errors and its arguments again, or take another approach"
 -- Big tool outputs become a preview, all but the newest KEEP_RECENT, once the request passes
 -- PRUNE_SHARE of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
 local KEEP_RECENT, KEEP_LEAST, PRUNE_OVER, PRUNE_BYTES = 6, 2, 1200, 64 * 1024
@@ -73,6 +77,11 @@ local function system_prompt(self, allowed)
   if has("delegate") then
     lines[#lines + 1] = "When delegating, write a complete prompt with paths and the expected result; the agent cannot see this conversation."
     lines[#lines + 1] = "Put independent tasks in the same call so they run in parallel. Never let two agents edit the same files."
+    for _, agent in ipairs(offers("delegate") and worker.available() or {}) do
+      if agent.name == "aranha" then
+        lines[#lines + 1] = 'Providers are not agents: to run a provider\'s model, use agent aranha with model "provider/model".'
+      end
+    end
   end
   if has("run_lua") then
     lines[#lines + 1] = "When orchestration needs logic (sequential steps, loops, retries, many files), write a script with run_lua."
@@ -259,13 +268,15 @@ function M.new(opts)
 end
 
 -- Strip internal teia (and legacy mico) keys; reasoning only goes back to the provider that produced it.
-local function outgoing(m, provider)
-  if not (m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms) then
+-- bare: a request that takes none. What llm would leave out goes here too, so sizes count what is sent.
+local function outgoing(m, provider, bare)
+  local drop = m.role == "assistant" and llm.has_reasoning(m) and (bare or llm.omits_reasoning(provider, m))
+  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms) then
     return m
   end
   local out = {}
   for k, v in pairs(m) do out[k] = v end
-  if (m.teia_provider or m.mico_provider) ~= provider then out.reasoning_content = nil end
+  if drop or (m.teia_provider or m.mico_provider) ~= provider.name then out = llm.strip_reasoning(out) end
   out.teia_provider = nil
   out.teia_compacted = nil
   out.teia_compacted_ack = nil
@@ -324,9 +335,9 @@ function M.prune_messages(messages, opts)
 end
 
 -- The request without its system message.
-local function view(self, upto)
+local function view(self, upto, bare)
   local out = M.prune_messages(self.messages, { from = start_of(self.messages), upto = upto })
-  for i, m in ipairs(out) do out[i] = outgoing(m, self.provider.name) end
+  for i, m in ipairs(out) do out[i] = outgoing(m, self.provider, bare) end
   return out
 end
 
@@ -338,17 +349,17 @@ local function total_bytes(list)
   return n
 end
 
-local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the work later. Preserve: the user's goal, key decisions, important file paths and symbols, relevant delegated task IDs and outcomes, what is done, and what remains. Write in the same language as the conversation. Output only the summary."
+local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the work later. Preserve: the user's goal, key decisions, important file paths and symbols, relevant delegated task IDs and outcomes, what is done, approaches that failed and why (so they are not tried again), and what remains. Write in the same language as the conversation. Output only the summary."
 
 -- The request for a summary. limit (tokens), if known, is what it may take: the oldest messages go
 -- first, at a point that keeps every tool result with its call.
 local function compaction_request(self, limit, prune, focus)
-  local body = view(self, prune and #self.messages or 0)
+  local body = view(self, prune and #self.messages or 0, true)
   if limit then
     local max = limit * 3
     local size = total_bytes(body)
     if size > max and not prune then
-      body = view(self, #self.messages)
+      body = view(self, #self.messages, true)
       size = total_bytes(body)
     end
     if size > max then
@@ -539,12 +550,14 @@ local function run_tools(self, calls, ctx, truncated)
       local text, ok = tools.call(f.name, f.arguments, ctx)
       local dur_ms = math.max(0, math.floor(core.hrtime() - t0))
       if not ok then ctx.ui.tool_error(f.name, text) end
-      return text, dur_ms
+      return text, dur_ms, ok -- ok stays nil above: the tool did not run
     end)
   end
+  local ran = {}
   for i, call in ipairs(calls) do
     pending[i]:wait_done()
     local ok, text, dur_ms = pending[i].value[1], pending[i].value[2], pending[i].value[3]
+    ran[i] = pending[i].value[4]
     -- Invalid arguments go back as {}: some servers parse them from the history.
     if type(core.json_decode(call["function"].arguments)) ~= "table" then call["function"].arguments = "{}" end
     pending[i] = {
@@ -559,7 +572,61 @@ local function run_tools(self, calls, ctx, truncated)
       pending[i].content = util.cut(content, max) .. ("\n[cut: %d bytes did not fit the model's context; ask for less]"):format(#content)
     end
   end
-  return pending
+  return pending, ran
+end
+
+-- Arguments as text that does not depend on the order of the keys.
+local function canonical(v)
+  if type(v) ~= "table" then return core.json_encode(v) or tostring(v) end
+  local keys, out = {}, {}
+  for k, x in pairs(v) do
+    if x ~= core.null then keys[#keys + 1] = k end
+  end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for i, k in ipairs(keys) do
+    local name = tostring(k)
+    out[i] = #name .. ":" .. name .. "=" .. canonical(v[k])
+  end
+  return "{" .. table.concat(out, ",") .. "}"
+end
+
+-- Records the calls of a step in the failures of the turn. Returns the note each result deserves, and
+-- whether something may have changed.
+local function review(turn_record, calls, args, results, ran)
+  local notes, changed = {}, false
+  for i, call in ipairs(calls) do
+    local name = call["function"].name
+    local t = tools.get(name)
+    if ran[i] and not (t and t.access == "read") and not results[i].content:find("^no changes:") then
+      changed = true
+    end
+  end
+  if changed then turn_record.failed = {} end
+  for i, call in ipairs(calls) do
+    local name, content = call["function"].name, results[i].content
+    if ran[i] then
+      turn_record.streaks[name] = nil
+    elseif ran[i] == false and not content:find("^error: the user did not authorize") then
+      local decoded = core.json_decode(args[i])
+      local key = name .. "\0" .. (type(decoded) == "table" and canonical(decoded) or args[i])
+      local f = turn_record.failed[key]
+      if not f or f.content ~= content then
+        f = { content = content, n = 0 }
+        turn_record.failed[key] = f
+      end
+      f.n = f.n + 1
+      local s = turn_record.streaks[name] or { seen = {}, n = 0 }
+      turn_record.streaks[name] = s
+      if not s.seen[key] then s.seen[key], s.n = true, s.n + 1 end
+      if f.n > 1 then
+        notes[i] = ("this exact call already failed %d times with the same error: change the arguments or take another approach"):format(f.n)
+      elseif s.n >= STREAK and not s.told then
+        local t = tools.get(name)
+        notes[i], s.told = t and t.advice or ADVICE, true
+      end
+    end
+  end
+  return notes, changed
 end
 
 -- What a step did, to notice a model going in circles. Call ids and durations always differ.
@@ -592,7 +659,8 @@ function Session:run(input, turn, ui)
   local forced = false
   local per = self.max_steps or prefs.get("permissions").max_steps or DEFAULT_STEPS
   local step, limit = 0, per
-  local last, same = nil, 0
+  local last, same, recent, known = nil, 0, {}, {}
+  local record = { failed = {}, streaks = {} }
   local function interrupted()
     append(self, { role = "assistant", content = "[interrupted by the user]" })
     return nil, "cancelled"
@@ -638,6 +706,7 @@ function Session:run(input, turn, ui)
       self.window = context.window(self.provider, turn, true) or self.window
       ctx.max_output = context.budget(self.window)
     end
+    if llm.has_reasoning(msg) then msg.teia_provider = self.provider.name end
     if not msg.tool_calls then
       append(self, msg)
       measure()
@@ -645,30 +714,44 @@ function Session:run(input, turn, ui)
       if msg.content == "" then ui.notify("the model returned an empty answer") end
       return type(msg.content) == "string" and msg.content or ""
     end
-    if msg.reasoning_content then msg.teia_provider = self.provider.name end
     append(self, msg) -- before running: if teia dies midway, repair() completes it
     local row = self.last_row
     measure()
     local args = {} -- as the model sent them: run_tools replaces invalid ones
     for i, call in ipairs(msg.tool_calls) do args[i] = call["function"].arguments end
-    local results = run_tools(self, msg.tool_calls, ctx, info.finish == "length")
+    local results, ran = run_tools(self, msg.tool_calls, ctx, info.finish == "length")
     store.update_message(row, assert(core.json_encode(msg)))
     local now = fingerprint(msg.tool_calls, args, results)
     same, last = now == last and same + 1 or 1, now
-    if same == REPEAT_NOTE and not turn.cancelled then
-      local r = results[#results]
-      r.content = r.content .. ("\n[same call, same result %d times in a row: try something different, or answer with what you have]"):format(same)
+    local notes, changed = review(record, msg.tool_calls, args, results, ran)
+    -- Cycles such as A, B, A, B. A change not made before in this turn is progress: the same test
+    -- output is then news.
+    if changed and not known[now] then recent, known[now] = {}, true end
+    recent[#recent + 1] = now
+    if #recent > REPEAT_WINDOW then table.remove(recent, 1) end
+    local seen = 0
+    for _, f in ipairs(recent) do
+      if f == now then seen = seen + 1 end
     end
-    for _, r in ipairs(results) do append(self, r) end
+    if same == REPEAT_NOTE or seen == REPEAT_NOTE and seen > same then
+      notes[#results] = ("same call, same result %d times %s: try something different, or answer with what you have")
+        :format(same == REPEAT_NOTE and same or seen, same == REPEAT_NOTE and "in a row" or "in this turn")
+    end
+    for i, r in ipairs(results) do
+      if notes[i] and not turn.cancelled then r.content = r.content .. "\n[" .. notes[i] .. "]" end
+      append(self, r)
+    end
     if turn.cancelled then return interrupted() end
-    if same >= REPEAT_ASK then
-      local more = ui.approve(("The model made the same tool call %d times in a row with the same result. Continue?"):format(same), "steps")
+    if same >= REPEAT_ASK or seen >= REPEAT_ASK then
+      local times = same >= REPEAT_ASK and same or seen
+      local more = ui.approve(("The model made the same tool call %d times %s with the same result. Continue?")
+        :format(times, same >= REPEAT_ASK and "in a row" or "in this turn"), "steps")
       if turn.cancelled then return interrupted() end
       if not more then
         append(self, { role = "assistant", content = "[stopped: repeated tool call]" })
-        return nil, ('the model kept repeating the same call (%d times); type "continue" to go on'):format(same)
+        return nil, ('the model kept repeating the same call (%d times); type "continue" to go on'):format(times)
       end
-      same, last = 0, nil
+      same, last, recent = 0, nil, {}
     end
     if per > 0 and step >= limit then
       local more = ui.approve(("Reached %d steps in this turn. Continue for %d more steps?"):format(step, per), "steps")

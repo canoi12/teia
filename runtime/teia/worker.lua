@@ -602,12 +602,32 @@ function pump()
   end
 end
 
+-- The message for a name that is not an agent. Models often give a provider's name.
+function M.unknown_agent(agent)
+  local installed = {}
+  for _, a in ipairs(M.available()) do installed[#installed + 1] = a.name end
+  local list = #installed > 0 and table.concat(installed, ", ") or "(none installed)"
+  if agent == nil or agent == "" then return "agent is required; available agents: " .. list end
+  agent = tostring(agent)
+  local lower = agent:lower()
+  local ok, providers = pcall(require("teia.config").providers)
+  for _, p in ipairs(ok and profiles.aranha and providers or {}) do
+    if p.name:lower() == lower then
+      return ('%s is a provider, not an agent: use agent "aranha" with model "%s/<model>" (list_models provider="%s" lists them)')
+        :format(agent, p.name, p.name)
+    end
+  end
+  local close = ""
+  for _, name in ipairs(installed) do
+    if util.near(name:lower(), lower, #lower > 4 and 2 or 1) then close = "; did you mean " .. name .. "?"; break end
+  end
+  return ("unknown agent: %s (available: %s)%s"):format(agent, list, close)
+end
+
 -- Fills in and checks the options without starting anything. Fails with a clear message.
 function M.validate(agent, opts)
   local profile = profiles[agent]
-  if not profile then
-    error(("unknown agent: %s (available: %s)"):format(tostring(agent), table.concat(M.names(), ", ")), 0)
-  end
+  if not profile then error(M.unknown_agent(agent), 0) end
   local o = {}
   for k, v in pairs(profile.defaults or {}) do o[k] = v end
   for k, v in pairs(opts or {}) do o[k] = v end

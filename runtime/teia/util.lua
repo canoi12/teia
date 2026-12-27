@@ -379,4 +379,19 @@ function M.http_get(url, headers, opts)
   return done.value.status, table.concat(out)
 end
 
+-- Whether a and b differ by at most max edits.
+function M.near(a, b, max)
+  if math.abs(#a - #b) > max or #a > 100 then return false end
+  local prev = {}
+  for j = 0, #b do prev[j] = j end
+  for i = 1, #a do
+    local cur = { [0] = i }
+    for j = 1, #b do
+      cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a:byte(i) == b:byte(j) and 0 or 1))
+    end
+    prev = cur
+  end
+  return prev[#b] <= max
+end
+
 return M

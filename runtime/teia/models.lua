@@ -21,6 +21,10 @@ end
 function M.clear_cache() cache = {} end
 
 function M.of_provider(name, opts)
+  local known = false
+  for _, q in ipairs(config.providers()) do known = known or q.name == name end
+  local agent = not known and (worker.profile(name) and name or worker.profile(tostring(name):lower()) and name:lower())
+  if agent then error(('%s is an agent, not a provider: use list_models agent="%s"'):format(name, agent), 0) end
   local p = config.provider(name, true)
   local meta = { ready = not p.api_key_env or p.api_key ~= nil, key_env = p.api_key_env, default = p.model }
   local key = "provider:" .. name
@@ -38,9 +42,7 @@ end
 
 function M.of_agent(name, opts)
   local profile = worker.profile(name)
-  if not profile then
-    error(("unknown agent: %s (available: %s)"):format(tostring(name), table.concat(worker.names(), ", ")), 0)
-  end
+  if not profile then error(worker.unknown_agent(name), 0) end
   if profile.bin and not util.which(profile.bin) then
     return nil, ("agent %s is not installed (missing binary: %s)"):format(name, profile.bin)
   end

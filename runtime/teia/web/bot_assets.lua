@@ -407,6 +407,7 @@ end
 
 tools.register({
   name = "edit_widget", access = "write", bot = true, web = true,
+  advice = "read the widget again (read_widget) and copy old_text exactly, with fewer lines, or rewrite it with save_widget",
   description = "Replaces exact literal text in an existing widget (@me/docs/widgets/<slug>.html), so the whole HTML need not be sent again.",
   parameters = {
     slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },

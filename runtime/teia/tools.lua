@@ -114,6 +114,7 @@ end
 --       run = function(args, ctx) -> text, access, bot = true? }   bot: only offered to bots
 -- access: "read", "write" or "orchestrate". Every built-in declares it; self-made tools do not.
 -- The settings only show it: approvals are asked by run.
+-- advice: optional text for the model after the tool fails several times in a row.
 -- An error("...", 0) inside run goes back to the model as an error message.
 function M.register(t)
   assert(type(t.name) == "string" and t.name:match("^[%w_-]+$"), "invalid tool name")
@@ -166,13 +167,24 @@ end
 local function signature(t)
   local out, required, rest = {}, {}, {}
   local params = t.parameters or {}
+  -- The type, and for an array of objects the fields of its items.
+  local function kind(p)
+    local items = p and p.items
+    if not (items and items.properties) then return p and p.type or "any" end
+    local first, others, needed = {}, {}, {}
+    for _, k in ipairs(items.required or {}) do needed[k], first[#first + 1] = true, k .. " (required)" end
+    for k in pairs(items.properties) do if not needed[k] then others[#others + 1] = k end end
+    table.sort(others)
+    for _, k in ipairs(others) do first[#first + 1] = k end
+    return "array of {" .. table.concat(first, ", ") .. "}"
+  end
   for _, k in ipairs(t.required or {}) do
     required[k] = true
-    out[#out + 1] = ("%s (%s, required)"):format(k, (params[k] or {}).type or "any")
+    out[#out + 1] = ("%s (%s, required)"):format(k, kind(params[k]))
   end
   for k in pairs(params) do if not required[k] then rest[#rest + 1] = k end end
   table.sort(rest)
-  for _, k in ipairs(rest) do out[#out + 1] = ("%s (%s)"):format(k, params[k].type or "any") end
+  for _, k in ipairs(rest) do out[#out + 1] = ("%s (%s)"):format(k, kind(params[k])) end
   return #out > 0 and brief(table.concat(out, ", ")) or "none"
 end
 
@@ -182,9 +194,15 @@ local function available(ctx)
   return "; available tools: " .. (#names > 0 and brief(table.concat(names, ", ")) or "none")
 end
 
--- Small models often quote numbers and booleans: take them when nothing is lost.
+-- Small models often quote numbers and booleans, or encode an array or object twice: take them when
+-- nothing is lost.
 local function convert(v, want)
-  if want == "boolean" then
+  if want == "array" or want == "object" then
+    if v:match(want == "array" and "^%s*%[" or "^%s*{") then
+      local d = core.json_decode(v)
+      if type(d) == "table" then return d end
+    end
+  elseif want == "boolean" then
     if v == "true" then return true elseif v == "false" then return false end
   elseif want == "integer" or want == "number" then
     if v:match("^%-?%d+$") or want == "number" and v:match("^%-?%d+%.%d+$") then
@@ -210,7 +228,8 @@ local function check(t, args)
     end
     local want = (p.type == "integer") and "number" or (p.type == "array" or p.type == "object") and "table" or p.type
     if type(v) ~= want then
-      error(("%s must be of type %s, got %s"):format(k, p.type, type(v) == "table" and "array or object" or type(v)), 0)
+      error(("%s must be of type %s, got %s; valid arguments: %s"):format(k, p.type,
+        type(v) == "table" and "array or object" or type(v), signature(t)), 0)
     end
   end
 end
@@ -249,7 +268,10 @@ function M.call(name, raw, ctx)
   end
   for k, v in pairs(args) do if v == core.null then args[k] = nil end end
   local ok, r = xpcall(function() check(t, args); return t.run(args, ctx) end, function(e) return tostring(e) end)
-  if not ok then return "error: " .. r .. enum_hint(t, args), false end
+  if not ok then
+    local refused = r:find("^the user did not authorize") and "\nDo not repeat it; ask the user what to do instead." or ""
+    return "error: " .. r .. enum_hint(t, args) .. refused, false
+  end
   return tostring(r), true
 end
 

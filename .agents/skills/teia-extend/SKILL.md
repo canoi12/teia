@@ -93,6 +93,7 @@ tools.register({
   description = "Counts the lines of a text file.",
   parameters = { path = { type = "string", description = "Path, absolute or relative to the project" } },
   required = { "path" },
+  -- advice = "...",                   -- optional: told to the model after repeated failures
   run = function(args, ctx)            -- returns text; error(msg, 0) goes back to the model
     local n = 0
     for _ in files.lines(files.read(files.resolve(args.path, ctx))) do n = n + 1 end

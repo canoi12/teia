@@ -2,6 +2,17 @@
 local core = require("teia.core")
 local util = require("teia.util")
 
+-- Refused here, before a worker starts: "provider/model", or a provider that has a default model.
+local function check_model(ref)
+  local name = ref:match("^([^/]+)/.+") or ref
+  local names = {}
+  for _, p in ipairs(require("teia.config").providers()) do
+    if p.name == name and (name ~= ref or p.model) then return end
+    names[#names + 1] = p.name
+  end
+  error(('aranha cannot use model "%s": give it as "provider/model" (providers: %s)'):format(ref, table.concat(names, ", ")), 0)
+end
+
 local function models(opts)
   local config = require("teia.config")
   local models_mod = require("teia.models")
@@ -33,6 +44,7 @@ return {
     local argv = { assert(core.exepath()), "ask", "--json", "--stdin" }
     if opts.mode == "edit" then argv[#argv + 1] = "--edit" end
     if opts.model and opts.model ~= "" then
+      check_model(opts.model)
       argv[#argv + 1] = "-m"
       argv[#argv + 1] = opts.model
     end

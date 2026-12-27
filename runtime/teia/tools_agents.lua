@@ -38,7 +38,7 @@ end
 
 tools.register({
   name = "delegate", access = "orchestrate",
-  description = "Hands tasks to external coding agents, in parallel, and waits for all of them to finish. "
+  description = "Runs tasks on coding agents (not model providers), in parallel, and waits for all to finish. "
     .. "Each agent starts knowing nothing about this conversation: the prompt must be complete.",
   parameters = {
     tasks = {

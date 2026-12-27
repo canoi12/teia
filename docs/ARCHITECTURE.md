@@ -21,6 +21,12 @@ Everything required to run teia as a standalone terminal agent, script runner, o
 - Tools & isolation: `files.lua`, `tools.lua`, `tools_*.lua`, `edit.lua`, `runlua.lua`, `sandbox.lua`, `skills.lua`, `mcp.lua`
 - Bots & orchestration: `bots.lua` (identity, soul, memory, project roots, skills, and orchestration plans)
 
+**Reasoning:** `llm.lua` keeps what a model sends as reasoning (`reasoning_content`, `reasoning`,
+`reasoning_details`) and `agent.lua` returns it, unchanged, to the same provider only; requests
+without tools carry none, and local servers get only that of tool calls. A request refused over
+reasoning is repeated once, with a placeholder or without reasoning, and that is remembered per
+provider until teia exits. The page does not show it.
+
 **Dependency rule:** Core modules MUST NEVER `require("teia.web.*")`. Running `teia chat`,
 `teia ask`, `teia script.lua`, or `teia mcp` loads zero web server, daemon, or UI code.
 

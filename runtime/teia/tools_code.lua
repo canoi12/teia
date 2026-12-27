@@ -138,8 +138,35 @@ local function head_and_tail(s, total, limit, keep)
   return ("%s\n... (%d bytes omitted) ...\n%s"):format(head, total - #head - #tail, tail)
 end
 
+-- A warning, never a failure, about a .json or .lua file that stopped parsing. old: nil if it is new.
+local function parse_warning(path, old, new)
+  local lower = path:lower():gsub("\\", "/")
+  local name = lower:match("[^/]*$")
+  local parse
+  if name:match("%.lua$") then
+    -- A new file may use syntax newer than LuaJIT's. "t": never load bytecode.
+    if not old then return "" end
+    parse = function(s) return load(s, "@" .. path, "t") end
+  elseif name:match("%.json$") then
+    -- These allow comments.
+    if name:match("^tsconfig") or name:match("^jsconfig") or name == "devcontainer.json"
+      or ("/" .. lower):find("/.vscode/", 1, true) then return "" end
+    parse = function(s)
+      local v, err = core.json_decode((s:gsub("^\239\187\191", "")))
+      return v ~= nil, err
+    end
+  else
+    return ""
+  end
+  local ok, err = parse(new)
+  if ok or old and not parse(old) then return "" end
+  return ("\nwarning: %s %s: %s"):format(path, old and "no longer parses" or "does not parse",
+    util.cut(util.utf8(util.oneline(tostring(err or "invalid JSON"), 200)), 200))
+end
+
 tools.register({
   name = "edit_file", access = "write", capability = "write_project",
+  advice = "read the file again and copy old_text exactly, with fewer lines, or use write_file",
   description = "Replaces exact literal text in an existing file. Asks approval with a diff preview.",
   parameters = {
     path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
@@ -179,7 +206,8 @@ tools.register({
         error(a.path .. " changed while waiting for approval", 0)
       end
       util.write_file(full, new_content)
-      return ("edited %s (%d replacement%s)\n%s"):format(a.path, n, n == 1 and "" or "s", preview)
+      return ("edited %s (%d replacement%s)%s\n%s"):format(a.path, n, n == 1 and "" or "s",
+        parse_warning(a.path, old_content, new_content), preview)
     end)
   end,
 })
@@ -229,8 +257,10 @@ tools.register({
       local parent, name = full:match("^(.*)[/\\]([^/\\]+)$")
       if #missing > 0 and parent and parent ~= "" then assert(core.mkdir(parent)) end
       if parent and util.is_link(parent, name) then error("cannot write through a symlink", 0) end
+      if a.content == old_content then return ("no changes: %s already has this content"):format(a.path) end
       util.write_file(full, a.content)
-      return ("%s %s (%d bytes)"):format(exists and "overwrote" or "created", a.path, #a.content)
+      return ("%s %s (%d bytes)%s"):format(exists and "overwrote" or "created", a.path, #a.content,
+        parse_warning(a.path, old_content, a.content))
     end)
   end,
 })
@@ -271,9 +301,19 @@ tools.register({
     if ctx.turn.cancelled then error("cancelled", 0) end
     if r.error then error(r.error, 0) end
 
-    local head = r.reason and ("stopped: " .. r.reason)
+    local reason = r.reason
+    if reason == "timeout" then
+      reason = ("timeout after %gs%s"):format(timeout, timeout < 300 and "; a larger timeout can be passed (max 300)" or "")
+    end
+    local head = reason and ("stopped: " .. reason)
       or (r.signal and r.signal ~= 0) and ("signal " .. r.signal)
       or ("exit " .. (r.code or 0))
+    -- What a POSIX shell means by these.
+    if not util.is_windows and not r.reason and r.code == 127 then
+      head = head .. " (command not found: check the name or whether it is installed)"
+    elseif not util.is_windows and not r.reason and r.code == 126 then
+      head = head .. " (command not executable)"
+    end
     local out, err = r.stdout, r.stderr
     -- Each stream may use half; what one leaves unused goes to the other.
     local half = math.floor(max / 2)
@@ -287,6 +327,7 @@ tools.register({
     elseif err ~= "" then
       return head .. "\n[stderr]\n" .. head_and_tail(err, r.stderr_total, err_limit, keep)
     end
-    return head .. "\n(no output)"
+    if r.reason or (r.signal and r.signal ~= 0) then return head .. "\n(no output)" end
+    return head .. (r.code == 0 and "\n(no output; the command succeeded)" or "\n(the command failed with no output)")
   end,
 })

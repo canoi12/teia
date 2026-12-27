@@ -1,4 +1,5 @@
 -- Chat Completions (OpenAI format) with streaming.
+local context = require("teia.context")
 local core = require("teia.core")
 local future = require("teia.future")
 local util = require("teia.util")
@@ -9,9 +10,55 @@ local MAX_TRIES = 4
 local function str(v) return type(v) == "string" and v or nil end
 local function tbl(v) return type(v) == "table" and v or {} end
 
+-- Some models require their reasoning back: it is stored in the field it arrived in.
+local REASONING = { "reasoning_content", "reasoning", "reasoning_details" }
+local PLACEHOLDER = "(reasoning not available)"
+local healed = {} -- by provider, what a refused request taught: "fill" or "bare"
+
+function M.has_reasoning(m)
+  for _, k in ipairs(REASONING) do
+    if m[k] ~= nil and m[k] ~= core.null then return true end
+  end
+  return false
+end
+
+function M.strip_reasoning(m)
+  local out = {}
+  for k, v in pairs(m) do out[k] = v end
+  for _, k in ipairs(REASONING) do out[k] = nil end
+  return out
+end
+
+local function key_of(provider) return tostring(provider.name) .. "\n" .. tostring(provider.base_url) end
+
+-- A local server has a small context: it only gets the reasoning of tool calls, unless it asked for all.
+function M.omits_reasoning(provider, m, mode)
+  if m.role ~= "assistant" or m.tool_calls then return false end
+  return (mode or healed[key_of(provider)]) ~= "fill" and context.is_local(provider.base_url)
+end
+
 -- Joins the stream's deltas into one message.
 local function collector(on_text)
-  local c = { text = {}, reasoning = {}, calls = {}, by_index = {} }
+  local c = { text = {}, reasoning = {}, details = {}, detail_at = {}, calls = {}, by_index = {} }
+
+  -- Streamed pieces of one entry are joined, so that the array is what a whole answer would hold.
+  local function detail_delta(d)
+    local key = type(d.index) == "number" and d.index .. ":" .. tostring(d.type)
+    local into = key and c.detail_at[key]
+    if not into then
+      into = { fields = {}, parts = {} }
+      c.details[#c.details + 1] = into
+      if key then c.detail_at[key] = into end
+    end
+    for k, v in pairs(d) do
+      if (k == "text" or k == "summary" or k == "data") and type(v) == "string" then
+        into.parts[k] = into.parts[k] or {}
+        into.parts[k][#into.parts[k] + 1] = v
+      elseif v ~= core.null or into.fields[k] == nil then
+        into.fields[k] = v
+      end
+    end
+  end
 
   local function tool_delta(d)
     local call
@@ -58,8 +105,17 @@ local function collector(on_text)
       c.text[#c.text + 1] = d.content
       on_text(d.content)
     end
-    local r = str(d.reasoning_content)
-    if r then c.reasoning[#c.reasoning + 1] = r end
+    -- Never both: some servers repeat the same text in the two fields.
+    local r, field = str(d.reasoning_content), "reasoning_content"
+    local other = str(d.reasoning)
+    if other and (not r or r == "" and other ~= "") then r, field = other, "reasoning" end
+    if r then
+      if r ~= "" or not c.field then c.field = field end
+      c.reasoning[#c.reasoning + 1] = r
+    end
+    for _, t in ipairs(tbl(d.reasoning_details)) do
+      if type(t) == "table" then detail_delta(t) end
+    end
     for _, t in ipairs(tbl(d.tool_calls)) do tool_delta(tbl(t)) end
     if str(choice.finish_reason) then c.finish = choice.finish_reason end
   end
@@ -133,29 +189,71 @@ local function retryable(r)
   return r.status == 0 or r.status == 408 or r.status == 429 or r.status >= 500
 end
 
+-- The history as this request sends it, and whether it holds any reasoning. mode: see healed.
+local function prepare(provider, messages, tools, mode)
+  local out, sent = {}, false
+  for i, m in ipairs(messages) do
+    if m.role == "assistant" then
+      local has = M.has_reasoning(m)
+      -- Without tools nobody asks for it back.
+      if has and (mode == "bare" or not tools or M.omits_reasoning(provider, m, mode)) then
+        m, has = M.strip_reasoning(m), false
+      end
+      if not has and mode == "fill" and tools then
+        m = M.strip_reasoning(m)
+        m.reasoning_content, has = PLACEHOLDER, true
+      end
+      sent = sent or has
+    end
+    out[i] = m
+  end
+  return out, sent
+end
+
+-- How to repeat a request that was refused over reasoning, or nil.
+local function heal(err, r, mode, tools, sent)
+  if r.status ~= 400 or r.started then return end
+  local s = err:lower()
+  if not s:find("reasoning", 1, true) or s:find("context", 1, true) then return end
+  for _, p in ipairs({ "passed back", "pass back", "required", "missing" }) do
+    if s:find(p, 1, true) then return mode ~= "fill" and tools and "fill" or nil end
+  end
+  return sent and "bare" or nil
+end
+
 -- opts = { turn, on_text, on_retry }
 -- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
-  local req = { model = provider.model, messages = messages, stream = true, stream_options = { include_usage = true } }
-  if tools and #tools > 0 then req.tools = tools end
-  for k, v in pairs(provider.extra or {}) do req[k] = v end
-  local body, e = core.json_encode(req)
-  if not body then return nil, "message has no JSON representation: " .. e, "" end
-
+  tools = tools and #tools > 0 and tools or nil
+  local mode, again = healed[key_of(provider)], false
   local c, err, r
-  for try = 1, MAX_TRIES do
-    c, err, r = attempt(provider, body, opts.turn, opts.on_text)
-    if not err or try == MAX_TRIES or not retryable(r) then break end
-    local wait = r.retry_after and r.retry_after > 0 and math.min(r.retry_after, 60)
-      or M.retry_base * 2 ^ (try - 1) * (0.75 + math.random() / 2)
-    if opts.on_retry then opts.on_retry(err, wait) end
-    local pause = future.new()
-    core.timer(wait * 1000, function() pause:resolve(true) end)
-    local off = opts.turn:on_cancel(function() pause:resolve(false) end)
-    pause:wait_done()
-    off()
-    if not pause.value then return nil, "cancelled", "" end
+  while true do
+    local history, sent = prepare(provider, messages, tools, mode)
+    local req = { model = provider.model, messages = history, tools = tools, stream = true,
+      stream_options = { include_usage = true } }
+    for k, v in pairs(provider.extra or {}) do req[k] = v end
+    local body, e = core.json_encode(req)
+    if not body then return nil, "message has no JSON representation: " .. e, "" end
+
+    for try = 1, MAX_TRIES do
+      c, err, r = attempt(provider, body, opts.turn, opts.on_text)
+      if not err or try == MAX_TRIES or not retryable(r) then break end
+      local wait = r.retry_after and r.retry_after > 0 and math.min(r.retry_after, 60)
+        or M.retry_base * 2 ^ (try - 1) * (0.75 + math.random() / 2)
+      if opts.on_retry then opts.on_retry(err, wait) end
+      local pause = future.new()
+      core.timer(wait * 1000, function() pause:resolve(true) end)
+      local off = opts.turn:on_cancel(function() pause:resolve(false) end)
+      pause:wait_done()
+      off()
+      if not pause.value then return nil, "cancelled", "" end
+    end
+    if not err or again or opts.turn.cancelled then break end
+    local other = heal(err, r, mode, tools, sent)
+    if not other then break end
+    mode, again = other, true
   end
+  if again and not err then healed[key_of(provider)] = mode end
   local text = table.concat(c.text)
   if err then return nil, err, text end
 
@@ -169,8 +267,15 @@ function M.complete(provider, messages, tools, opts)
         ["function"] = { name = call.name, arguments = table.concat(call.args) },
       }
     end
-    -- Some models require their reasoning back for as long as the tool cycle lasts.
-    if #c.reasoning > 0 then msg.reasoning_content = table.concat(c.reasoning) end
+  end
+  local reasoning = c.field and table.concat(c.reasoning)
+  if reasoning and (reasoning ~= "" or msg.tool_calls) then msg[c.field] = reasoning end
+  if #c.details > 0 then
+    msg.reasoning_details = {}
+    for i, d in ipairs(c.details) do
+      for k, parts in pairs(d.parts) do d.fields[k] = table.concat(parts) end
+      msg.reasoning_details[i] = d.fields
+    end
   end
   return msg, { usage = c.usage, finish = c.finish }
 end

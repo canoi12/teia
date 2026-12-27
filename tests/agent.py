@@ -29,6 +29,27 @@ def text(s): return {"content": s}
 def call(name, args, id="c1", index=0):
     return {"tool_calls": [{"index": index, "id": id, "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}}]}
 
+def reasoning_script(body):
+    """Models named after how they treat reasoning. A tool call first, then an answer."""
+    msgs, model = body["messages"], body["model"]
+    earlier = [m for m in msgs if m["role"] == "assistant"]
+    def held(m): return [k for k in ("reasoning_content", "reasoning", "reasoning_details") if k in m]
+    if model == "needs" and "tools" in body and any("reasoning_content" not in m for m in earlier):
+        return 400, {"error": {"message": "The reasoning_content in the thinking mode must be passed back to the API"}}, None
+    if model == "picky" and any(held(m) for m in earlier):
+        return 400, {"error": {"message": "property 'reasoning_content' is unsupported"}}, None
+    if model == "hopeless": return 400, {"error": {"message": "reasoning content is required"}}, None
+    if model == "rr":
+        def detail(**kw): return {"reasoning_details": [dict(kw, index=0, type="reasoning.text")]}
+        think = [dict(detail(text="hm", id="r1", signature=None), reasoning="hm"),
+                 dict(detail(text="m", signature="sig"), reasoning="m", reasoning_content="")]
+    elif model == "both": think = [{"reasoning_content": "hmm", "reasoning": "hmm"}]
+    elif model == "quiet": think = []
+    else: think = [{"reasoning_content": "hm"}, {"reasoning_content": "m"}]
+    if msgs[-1]["role"] == "user" and msgs[-1]["content"] == "think":
+        return 200, think + [call("list_dir", {})], "tool_calls"
+    return 200, think + [text("done")], "stop"
+
 def script(body):
     """Picks the answer, (status, list of deltas, finish), from the conversation."""
     msgs = body["messages"]
@@ -86,7 +107,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append((dict(self.headers), body))
-        status, out, finish = script(body)
+        remote = body["model"] in ("rc", "rr", "both", "quiet", "needs", "picky", "hopeless")
+        status, out, finish = (reasoning_script if remote else script)(body)
         self.send_response(status)
         self.end_headers()
         try:
@@ -131,6 +153,56 @@ def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
     rc, out, err = ask("retry"); check(rc == 0 and "echo: retry" in out and hits["retry"] == 3, err)
     rc, out, err = ask("drop"); check(rc == 1 and "dropped mid-response" in err and hits["drop"] == 1, err)
+reasoning_env = dict(env, TEIA_CONFIG_DIR=T.name + "/reasoning", no_proxy="0.0.0.0,127.0.0.1", NO_PROXY="0.0.0.0,127.0.0.1")
+def talk(model, prompt, session=None):
+    """One turn kept as a conversation: (session, the requests it made, stdout)."""
+    n = len(requests)
+    args = ["--json", "-m", model, *(["--session", session] if session else []), prompt]
+    out = subprocess.run([TEIA, "ask", *args], cwd=P, env=reasoning_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20).stdout
+    result = json.loads(out.splitlines()[-1])
+    return result.get("session_id"), [b for _, b in requests[n:]], out
+def reasons(body):
+    return [{k: m[k] for k in m if k.startswith("reasoning")} for m in body["messages"] if m["role"] == "assistant"]
+
+os.makedirs(T.name + "/reasoning/providers")
+# 0.0.0.0 reaches the fake server and does not count as a local one.
+put(T.name + "/reasoning/providers/far.lua", 'return { base_url = "http://0.0.0.0:%d/v1" }' % srv.server_port)
+put(T.name + "/reasoning/providers/near.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
+
+@test
+def reasoning_goes_back_as_it_came():
+    for model, want in [("rc", {"reasoning_content": "hmm"}), ("both", {"reasoning_content": "hmm"}),
+                        ("rr", {"reasoning": "hmm", "reasoning_details": [
+                            {"index": 0, "type": "reasoning.text", "text": "hmm", "id": "r1", "signature": "sig"}]})]:
+        chat, sent, out = talk("far/" + model, "think")
+        check(reasons(sent[1]) == [want], (model, reasons(sent[1])))
+        check("hmm" not in out, out)
+        _, sent, _ = talk("far/" + model, "again", chat)
+        check(reasons(sent[0]) == [want, want], (model, reasons(sent[0])))
+    # A local server gets the reasoning of tool calls only.
+    for model, field in [("rc", "reasoning_content"), ("rr", "reasoning")]:
+        chat, sent, _ = talk("near/" + model, "think")
+        _, sent, _ = talk("near/" + model, "again", chat)
+        check([r.get(field) for r in reasons(sent[0])] == ["hmm", None], (model, reasons(sent[0])))
+
+@test
+def refused_reasoning_is_repaired():
+    chat, sent, _ = talk("far/quiet", "think")
+    _, sent, out = talk("far/needs", "again", chat)
+    check(len(sent) == 2 and '"ok":true' in out, out)
+    check(reasons(sent[0]) == [{}, {}], reasons(sent[0]))
+    check(all(r["reasoning_content"] for r in reasons(sent[1])), reasons(sent[1]))
+    _, sent, _ = talk("far/quiet", "once more", chat)
+    check(len(sent) == 1 and reasons(sent[0])[:2] == [{}, {}], "the history is untouched")
+
+    chat, _, _ = talk("far/rc", "think")
+    _, sent, out = talk("far/picky", "again", chat)
+    check(len(sent) == 2 and '"ok":true' in out and reasons(sent[1]) == [{}, {}], (out, sent))
+
+    # Once, and no more.
+    _, sent, out = talk("far/hopeless", "think")
+    check(len(sent) == 2 and "reasoning content is required" in out, (len(sent), out))
+
 @test
 def escapes_do_not_reach_the_terminal():
     check(ask("esc")[1] == "a[31mbcç\n", "escape")

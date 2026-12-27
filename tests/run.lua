@@ -5264,8 +5264,11 @@ test("agent: a repeated call is noted, then asked about", function()
   -- Different arguments, or a different result, is not a repetition.
   r = loop_turn({ max_steps = 0 }, new_args, 50, false)
   eq(r.answer, "done"); eq(#r.asked, 0); eq(#r.notes, 0)
+  -- A, B, A, B is a cycle: the same note and the same question, though never twice in a row.
   r = loop_turn({ max_steps = 0 }, function(n) return n % 2 == 0 and "{}" or '{"path":"."}' end, 20, false)
-  eq(r.answer, "done"); eq(#r.notes, 0)
+  eq(r.calls, 11); eq(table.concat(r.notes, ","), "5,6"); eq(#r.asked, 1)
+  assert(r.asked[1].q:find("6 times in this turn", 1, true), r.asked[1].q)
+  assert(r.err:find("kept repeating the same call (6 times)", 1, true), r.err)
 end)
 
 test("agent: the step limit follows the session and the preference", function()
@@ -8686,6 +8689,242 @@ test("bots: edit_widget changes part of a widget; read_widget pages it", functio
   end, debug.traceback)
   config.dir = orig_dir
   rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+-- Reasoning, providers, repeated failures and tool feedback --------------------
+
+-- One turn against a model that makes the given calls, one per step: { name, raw arguments }.
+-- Returns the tool results and the session.
+local function calls_turn(steps, provider)
+  local llm, agent = require("teia.llm"), require("teia.agent")
+  local orig, n, asked, sent = llm.complete, 0, {}, nil
+  llm.complete = function(_, messages)
+    n, sent = n + 1, messages
+    local c = steps[n]
+    if not c then return { role = "assistant", content = "done" }, {} end
+    return { role = "assistant", content = "", tool_calls = { { id = "k" .. n, type = "function",
+      ["function"] = { name = c[1], arguments = c[2] or "{}" } } } }, {}
+  end
+  local results, session, answer = {}, nil, nil
+  local ok, err = xpcall(function()
+    session = agent.new({ provider = provider or { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+    answer = session:run("go", require("teia.turn").new(), { text = function() end, tool = function() end,
+      tool_error = function() end, notify = function() end, retry = function() end,
+      approve = function(q) asked[#asked + 1] = q; return false end })
+  end, debug.traceback)
+  llm.complete = orig
+  if not ok then error(err, 0) end
+  for _, m in ipairs(session.messages) do
+    if m.role == "tool" then results[#results + 1] = m.content end
+  end
+  return results, session, asked, answer, sent
+end
+
+local function noted(results, pat)
+  local out = {}
+  for i, r in ipairs(results) do
+    if r:find(pat, 1, true) then out[#out + 1] = i end
+  end
+  return table.concat(out, ",")
+end
+
+test("agent: failed calls, cycles and streaks are noted, work in between is not", function()
+  local tools = require("teia.tools")
+  local parameters = { a = { type = "integer" }, b = { type = "integer" } }
+  tools.register({ name = "t_fail", access = "read", parameters = parameters,
+    run = function(a) error("no luck " .. (a.b and "b" or ""), 0) end })
+  tools.register({ name = "t_advised", access = "read", parameters = parameters, advice = "try the other door",
+    run = function(a) if a.a == 0 then return "fine" end error("closed " .. a.a, 0) end })
+  tools.register({ name = "t_read", access = "read", parameters = parameters, run = function() return "exit 0" end })
+  tools.register({ name = "t_change", access = "write", parameters = parameters, run = function() return "changed" end })
+  tools.register({ name = "t_noop", access = "write", parameters = parameters, run = function() return "no changes: same" end })
+  local ok, err = xpcall(function()
+    local same = "exact call already failed"
+    local fail, other = { "t_fail", '{"a":1,"b":2}' }, { "t_read", '{"a":9}' }
+    local r = calls_turn({ fail, other, { "t_fail", '{ "b": 2, "a": 1 }' } })
+    eq(noted(r, same), "3"); assert(r[3]:find("failed 2 times", 1, true), r[3])
+    eq(noted(calls_turn({ fail, { "t_change" }, fail }), same), "")
+    eq(noted(calls_turn({ fail, { "t_noop" }, fail }), same), "3")
+    eq(noted(calls_turn({ fail, { "t_fail", '{"a":1}' }, { "t_fail", '{"a":2}' } }), same), "")
+    -- The note of three identical steps in a row stands alone.
+    r = calls_turn({ fail, fail, fail })
+    eq(noted(r, same), "2"); eq(noted(r, "in a row"), "3")
+
+    local function bad(n) return { "t_advised", ('{"a":%d}'):format(n) } end
+    r = calls_turn({ bad(1), other, bad(2), bad(3), bad(4) })
+    eq(noted(r, "try the other door"), "4")
+    eq(noted(calls_turn({ bad(1), bad(2), bad(0), bad(3), bad(4) }), "try the other door"), "")
+    eq(noted(calls_turn({ bad(1), bad(1), bad(1), bad(1) }), "try the other door"), "")
+    r = calls_turn({ { "t_fail", '{"a":1}' }, { "t_fail", '{"a":2}' }, { "t_fail", '{"a":3}' } })
+    eq(noted(r, "failed 3 times in a row"), "3")
+
+    -- change, test, change, test with the same test output; back and forth is a cycle again.
+    local work, loop, undo = {}, {}, {}
+    for i = 1, 8 do
+      work[#work + 1] = { "t_change", ('{"a":%d}'):format(i) }; work[#work + 1] = { "t_read" }
+      loop[#loop + 1] = { "t_read", '{"a":1}' }; loop[#loop + 1] = { "t_read", '{"a":2}' }
+      undo[#undo + 1] = { "t_change", ('{"a":%d}'):format(i % 2) }
+    end
+    local res, _, asked, answer = calls_turn(work)
+    eq(noted(res, "same call"), ""); eq(#asked, 0); eq(answer, "done")
+    res, _, asked = calls_turn(loop)
+    eq(noted(res, "in this turn"), "5,6"); eq(#asked, 1); eq(#res, 11)
+    assert(noted((calls_turn(undo)), "in this turn") ~= "")
+  end, debug.traceback)
+  for _, name in ipairs({ "t_fail", "t_advised", "t_read", "t_change", "t_noop" }) do tools.unregister(name) end
+  if not ok then error(err, 0) end
+end)
+
+test("agent: reasoning is sent only where it is wanted", function()
+  local llm, agent, webchat = require("teia.llm"), require("teia.agent"), require("teia.web.webchat")
+  local orig, sent = llm.complete, {}
+  llm.complete = function(_, messages)
+    sent[#sent + 1] = teia.json.decode(teia.json.encode(messages))
+    if messages[1].content:find("^Summarize this conversation") then
+      assert(messages[1].content:find("approaches that failed", 1, true))
+      return { role = "assistant", content = "SUMMARY" }, {}
+    end
+    return { role = "assistant", content = "answer", reasoning = "SECRET-THOUGHT",
+      reasoning_details = { { type = "reasoning.text", index = 0, text = "SECRET-THOUGHT" } } }, {}
+  end
+  local ok, err = xpcall(function()
+    local function turn(provider, resume)
+      local s = agent.new({ provider = provider, cwd = core.cwd(), resume = resume })
+      s:run("q", require("teia.turn").new(), { text = function() end, notify = function() end, retry = function() end })
+      return s
+    end
+    local far = { name = "far", ref = "far/m", base_url = "https://api.example.com/v1" }
+    local near = { name = "near", ref = "near/m", base_url = "http://127.0.0.1:1/v1" }
+    local function last_answer() for i = #sent[#sent], 1, -1 do if sent[#sent][i].role == "assistant" then return sent[#sent][i] end end end
+    local s = turn(far)
+    turn(far, s.chat_id)
+    eq(last_answer().reasoning, "SECRET-THOUGHT"); eq(last_answer().reasoning_details[1].text, "SECRET-THOUGHT")
+    eq(last_answer().teia_provider, nil)
+    assert(not teia.json.encode(webchat.view(s.chat_id)):find("SECRET-THOUGHT", 1, true))
+    s:compact(require("teia.turn").new(), { text = function() end, retry = function() end })
+    assert(not teia.json.encode(sent[#sent]):find("SECRET-THOUGHT", 1, true))
+    turn({ name = "elsewhere", ref = "elsewhere/m", base_url = far.base_url }, turn(far).chat_id)
+    eq(last_answer().reasoning, nil); eq(last_answer().reasoning_details, nil)
+    s = turn(near)
+    turn(near, s.chat_id)
+    eq(last_answer().reasoning, nil); eq(last_answer().reasoning_details, nil)
+  end, debug.traceback)
+  llm.complete = orig
+  if not ok then error(err, 0) end
+end)
+
+test("agents and providers are told apart", function()
+  local worker, config = require("teia.worker"), require("teia.config")
+  local delegation, models = require("teia.delegation"), require("teia.models")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.configure("aranha", config.agents().aranha)
+  local ok, err = xpcall(function()
+    local call = 'Cline is a provider, not an agent: use agent "aranha" with model "cline/<model>" (list_models provider="cline" lists them)'
+    local ctx = { cwd = core.cwd() }
+    local function refused(fn, ...)
+      local done, e = pcall(fn, ...)
+      eq(done, false)
+      return tostring(e)
+    end
+    eq(refused(delegation.plan, { agent = "Cline", prompt = "x" }, ctx), call)
+    eq(refused(models.format_tool, { agent = "Cline" }, ctx), call)
+    local e = refused(delegation.plan, { prompt = "x" }, ctx)
+    assert(e:find("^agent is required; available agents: ") and e:find("aranha", 1, true), e)
+    e = refused(delegation.plan, { agent = "arana", prompt = "x" }, ctx)
+    assert(e:find("unknown agent: arana", 1, true) and e:find("did you mean aranha?", 1, true), e)
+    assert(not refused(delegation.plan, { agent = "zzzzzz", prompt = "x" }, ctx):find("did you mean", 1, true))
+    eq(refused(models.format_tool, { provider = "aranha" }, ctx), 'aranha is an agent, not a provider: use list_models agent="aranha"')
+    for _, model in ipairs({ "gpt-5", "nowhere/m" }) do
+      e = refused(delegation.plan, { agent = "aranha", prompt = "x", model = model }, ctx)
+      assert(e:find('"provider/model"', 1, true) and e:find("cline", 1, true), e)
+    end
+    eq(delegation.plan({ agent = "aranha", prompt = "x", model = "cline/a/b" }, ctx).model, "cline/a/b")
+  end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
+test("agent: the prompt says that providers are not agents", function()
+  local worker, config = require("teia.worker"), require("teia.config")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.configure("aranha", config.agents().aranha)
+  local ok, err = xpcall(function()
+    with_auto(function(run)
+      local line = "Providers are not agents"
+      local _, _, system = run({ groups = { "all" } })
+      assert(system:find(line, 1, true), system)
+      _, _, system = run({ groups = { "search" } })
+      assert(not system:find(line, 1, true), system)
+      worker.reload(saved)
+      worker.reload({})
+      _, _, system = run({ groups = { "all" } })
+      assert(not system:find(line, 1, true), system)
+    end)
+  end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
+test("tools: feedback says what to do", function()
+  local tools = require("teia.tools")
+  require("teia.tools_code"); require("teia.tools_agents")
+  local tmp = tmp_root .. "/teia-feedback-" .. util.random_hex()
+  core.mkdir(tmp)
+  local ctx = { cwd = tmp, turn = require("teia.turn").new(), notify = function() end, approve = function() return true end }
+  local function call(name, args, c)
+    return tools.call(name, teia.json.encode(args), c or ctx)
+  end
+  local ok, err = xpcall(function()
+    local no = { cwd = tmp, turn = ctx.turn, approve = function() return false end }
+    local r = call("write_file", { path = "a.json", content = "{}" }, no)
+    eq(r, "error: the user did not authorize the write\nDo not repeat it; ask the user what to do instead.")
+
+    assert(not call("write_file", { path = "a.json", content = "{}" }):find("warning", 1, true))
+    eq(call("write_file", { path = "a.json", content = "{}" }), "no changes: a.json already has this content")
+    r = call("write_file", { path = "a.json", content = "{" })
+    assert(r:find("warning: a.json no longer parses: ", 1, true), r)
+    assert(not call("write_file", { path = "a.json", content = "{ " }):find("warning", 1, true))
+    r = call("write_file", { path = "new.json", content = "[1," })
+    assert(r:find("warning: new.json does not parse: ", 1, true), r)
+    for _, name in ipairs({ "tsconfig.base.json", ".vscode/settings.json", "new.lua", "notes.txt" }) do
+      r = call("write_file", { path = name, content = "// { x +=" })
+      assert(r:find("^created") and not r:find("warning", 1, true), r)
+    end
+    call("write_file", { path = "b.lua", content = "local x = 1\n" })
+    r = call("edit_file", { path = "b.lua", old_text = "= 1", new_text = "=" })
+    assert(r:find("^edited b.lua") and r:find("warning: b.lua no longer parses: ", 1, true), r)
+
+    if not util.is_windows then
+      eq(call("run_command", { command = "true" }), "exit 0\n(no output; the command succeeded)")
+      eq(call("run_command", { command = "false" }), "exit 1\n(the command failed with no output)")
+      r = call("run_command", { command = "teia-no-such-command" })
+      assert(r:find("^exit 127 %(command not found: check the name or whether it is installed%)\n%[stderr%]"), r)
+      util.write_file(tmp .. "/plain", "x")
+      r = call("run_command", { command = "./plain" })
+      assert(r:find("^exit 126 %(command not executable%)"), r)
+      r = call("run_command", { command = "sleep 5", timeout = 0.2 })
+      assert(r:find("^stopped: timeout after 0.2s; a larger timeout can be passed %(max 300%)"), r)
+    end
+
+    local seen
+    tools.register({ name = "t_shape", access = "read", parameters = { list = { type = "array" }, map = { type = "object" } },
+      run = function(a) seen = a; return "ok" end })
+    eq(call("t_shape", { list = "[1,2]", map = ' {"a":1}' }), "ok"); eq(seen.list[2], 2); eq(seen.map.a, 1)
+    for _, bad in ipairs({ { list = "nope" }, { list = '{"a":1}' }, { map = "[1]" }, { list = "[1" } }) do
+      local out, done = call("t_shape", bad)
+      eq(done, false); assert(out:find("must be of type", 1, true) and out:find("; valid arguments: list (array), map (object)", 1, true), out)
+    end
+    r = call("delegate", {})
+    assert(r:find("valid arguments: tasks (array of {prompt (required), acp, agent, continue_task, cwd, mode, model}, required)", 1, true), r)
+  end, debug.traceback)
+  tools.unregister("t_shape")
+  for _, name in ipairs({ "a.json", "new.json", "tsconfig.base.json", ".vscode/settings.json", "new.lua", "notes.txt", "b.lua", "plain" }) do
+    os.remove(tmp .. "/" .. name)
+  end
+  core.rmdir(tmp .. "/.vscode"); core.rmdir(tmp)
   if not ok then error(err, 0) end
 end)
 

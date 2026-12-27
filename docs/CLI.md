@@ -46,7 +46,14 @@ provider.
 After 40 steps (model responses) in one turn, teia asks before going on, at any approval level. The
 preference `permissions.max_steps` (Settings on the page, stored in `prefs.json`) changes the number;
 `0` removes the limit. It also applies to `teia chat` and `teia ask`. A model that repeats the same
-call with the same result is told so the 3rd time and stopped for a question the 6th.
+call with the same result (in a row, or in a cycle within the last 12 steps, with no new change in between)
+is told so the 3rd time and stopped for a question the 6th. A note on the tool result also tells it
+when an identical call failed again, or when one tool keeps failing.
+
+Tool results say what to do next: a refusal by the user is not to be repeated; `run_command` names
+the timeout, a missing or non-executable command and empty output; a write that changes nothing says
+so; and a `.json` or `.lua` file that stopped parsing gets a warning (the write still happens).
+Providers are not agents: a provider's model runs on agent `aranha` with `model = "provider/model"`.
 
 When the context window is small, `teia chat` and `teia ask` offer fewer of these tools and say
 which (see [Configuration](CONFIGURATION.md)); `/usage` lists the set in use.

@@ -221,21 +221,6 @@ local function walk(root, ctx, visit, visit_dir)
   return n > MAX_VISIT
 end
 
--- Whether two names differ by at most max single-character edits.
-local function near(a, b, max)
-  if math.abs(#a - #b) > max or #a > 100 then return false end
-  local prev = {}
-  for j = 0, #b do prev[j] = j end
-  for i = 1, #a do
-    local cur = { [0] = i }
-    for j = 1, #b do
-      cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a:byte(i) == b:byte(j) and 0 or 1))
-    end
-    prev = cur
-  end
-  return prev[#b] <= max
-end
-
 local function stem(name) return name:match("^(.+)%.[^.]*$") or name end
 
 -- What to try after a path that does not exist, or nil to keep the plain error. Only for paths inside
@@ -282,7 +267,7 @@ function suggest(path, ctx, err)
         if rel ~= "" then rel = rel .. "/" end
         for _, e in ipairs(sorted(dir) or {}) do
           local other = e.name:lower()
-          if e.type ~= "link" and (stem(other) == stem(lower) or near(other, lower, #lower > 4 and 2 or 1)) then
+          if e.type ~= "link" and (stem(other) == stem(lower) or util.near(other, lower, #lower > 4 and 2 or 1)) then
             add(3, r, norm(dir) .. "/" .. e.name, rel .. e.name)
           end
         end
