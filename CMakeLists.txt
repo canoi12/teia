@@ -14,7 +14,8 @@ string(REPLACE ";" "|" TEIA_LUA_ARG "${TEIA_LUA}")
 # Data files kept in the binary, as name=path relative to runtime/.
 set(TEIA_ASSETS
   "preact.js=../third_party/htm/standalone.module.js"
-  "pi_approval.js=teia/agents/pi_approval.js")
+  "pi_approval.js=teia/agents/pi_approval.js"
+  "extensions.md=../docs/extensions.md")
 set(TEIA_ASSET_ABS ${TEIA_ASSETS})
 list(TRANSFORM TEIA_ASSET_ABS REPLACE "^[^=]*=" "${CMAKE_SOURCE_DIR}/runtime/")
 string(REPLACE ";" "|" TEIA_ASSET_ARG "${TEIA_ASSETS}")
