@@ -56,6 +56,11 @@ endif()
 
 # bin/teia and share/teia/runtime, where the binary also looks. The tree is the one of the build, kept in
 # step in the same way: install(DIRECTORY) would leave behind what is gone, and it would be discovered later.
+# A link to the build there would be left as it is, for looking the same as what it points to.
+install(CODE "set(old \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/$<TARGET_FILE_NAME:teia>\")
+  if(IS_SYMLINK \"\${old}\")
+    file(REMOVE \"\${old}\")
+  endif()")
 install(PROGRAMS $<TARGET_FILE:teia> DESTINATION bin)
 install(CODE "execute_process(COMMAND \"${CMAKE_COMMAND}\" \"-DTREE=${CMAKE_BINARY_DIR}/runtime\"
   \"-DDEST=\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/share/teia/runtime\"

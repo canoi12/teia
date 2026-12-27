@@ -64,7 +64,9 @@ fi
 if command -v cmake >/dev/null; then
   P="$T/pre fix"
   install_teia() { (umask 002; cmake --install "$(dirname "$T_BIN")" --prefix "$P") >"$T/install" 2>&1 || die "install: $(cat "$T/install")"; }
+  mkdir -p "$P/bin"; ln -s "$T_BIN" "$P/bin/teia"
   install_teia
+  [ -f "$P/bin/teia" ] && [ ! -L "$P/bin/teia" ] && [ -f "$T_BIN" ] || die "a link to the build survives an install"
   touch "$P/share/teia/runtime/teia/agents/gone.lua"
   install_teia
   [ ! -e "$P/share/teia/runtime/teia/agents/gone.lua" ] || die "a stale file survives an install"
