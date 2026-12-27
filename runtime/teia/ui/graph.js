@@ -17,7 +17,7 @@ import {
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
-import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
+import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
 const MAX_TASKS_PER_OWNER = 10;
 
@@ -351,7 +351,8 @@ export function buildGraph({
   return { nodes, edges };
 }
 
-const ChatBubbleIcon = () => html`<${Svg} name="chat" size=${13} />`;
+// The round mark at the corner of every closed card, with the icon of what it is.
+const Seal = ({ icon, children }) => html`<span class="g-seal" aria-hidden="true">${children || html`<${Svg} name=${icon} size=${13} />`}</span>`;
 
 const EyeToggleIcon = ({ hidden }) => html`<${Svg} name=${hidden ? "hidden" : "visible"} size=${13} />`;
 
@@ -802,7 +803,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-sketch" + (actionActive ? " selected" : "")}
         data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
       <div class="g-body g-pill g-sketch-pill">
-        <${SketchIcon} />
+        <${Seal} icon="sketch" />
         <span class="g-pill-label">${node.title || node.slug}</span>
         <button type="button" class="icon g-pill-hide" title="Hide from canvas" aria-label="Hide sketch from canvas"
           onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(node.key); }}>
@@ -814,7 +815,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   if (node.kind === "wt") {
     return html`<div class=${"g-node g-wt" + (actionActive ? " selected" : "")} data-gnode=${node.key} style=${style} title=${wtTitle(node.wt)}>
       <div class="g-body g-pill">
-        <${BranchIcon} />
+        <${Seal} icon="branch" />
         <span class="g-pill-label">${node.label}</span>
         ${node.main && html`<span class="wt-main-tag">main</span>`}
       </div>
@@ -825,7 +826,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-artifact art-" + node.artKind + (actionActive ? " selected" : "")}
         data-gnode=${node.key} style=${style} title=${tip}>
       <div class="g-body g-pill g-files-pill">
-        <span class="artifact-icon"><${FilesIcon} /></span>
+        <${Seal} icon="files" />
         <span class="g-files-meta">
           <span class="g-pill-label">${node.label}</span>
           ${node.sub && html`<span class="g-files-sub">${node.sub}</span>`}
@@ -844,8 +845,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-planrun" + (node.busy ? " busy" : "") + (selected ? " selected" : "")}
         data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
       <div class="g-body g-planrun-card">
+        <${Seal} icon="plan" />
         <div class="g-planrun-top">
-          <span class="g-planrun-icon"><${PlanIcon} /></span>
           <b class="g-planrun-title" title=${node.title || node.slug}>${node.title || node.slug}</b>
         </div>
         ${node.section && html`<div class="g-planrun-sec" title=${node.section}>${node.section}</div>`}
@@ -909,7 +910,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     }
     return html`<div class=${"g-node g-chat" + (node.activity ? " " + node.activity : "")} data-gnode=${node.key} style=${style} title=${node.title || "new conversation"}>
       <div class="g-body g-chat-card">
-        <span class="g-chat-icon" aria-hidden="true"><${ChatBubbleIcon} /></span>
+        <${Seal} icon="chat" />
         <${Dot} activity=${node.activity} />
         <span class="g-chat-title">${node.title || "new conversation"}</span>
         ${node.tasksCount > 0 && html`<span class="g-badge">${node.tasksCount}</span>`}
@@ -979,8 +980,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-block" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
         data-gnode=${node.key} style=${blockStyle} title=${bl.title || "Block"}>
       <div class="g-body g-block-card">
+        <${Seal}><${BlockKindIcon} kind=${kind} /><//>
         <div class="g-block-head">
-          <span class="g-block-icon"><${BlockKindIcon} kind=${kind} /></span>
           <span class="g-block-kind">${kind}</span>
           ${pillText && html`<span class="g-block-tag">${String(pillText)}</span>`}
         </div>
@@ -1003,7 +1004,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-widget" + (selected ? " selected" : "")}
         data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
       <div class="g-body g-pill g-widget-pill">
-        <span class="g-widget-icon"><${WidgetIcon} /></span>
+        <${Seal} icon="widget" />
         <span class="g-pill-label">${node.title || node.slug}</span>
         <button type="button" class="icon g-pill-hide" title="Hide from canvas" aria-label="Hide widget from canvas"
           onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(node.key); }}>
@@ -1046,6 +1047,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   return html`<div class=${"g-node g-task" + (selected ? " selected" : "")} data-gnode=${node.key}
       style=${{ ...style, "--state": stColor }} title=${t.prompt}>
     <div class="g-body g-task-card">
+      <${Seal}><${AgentIcon} agent=${t.agent} size=${13} /><//>
       <div class="g-task-top">
         <span class=${agentClass(t.agent)}>${t.agent}</span>
         <span class="task-id">#${t.id}</span>

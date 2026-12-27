@@ -69,6 +69,8 @@ function parse(name) {
     children: [...root.children].filter(c => SHAPES.has(c.localName)) };
 }
 
+export const hasIcon = name => !!theme.icons[name];
+
 export function Svg({ name, size = 16, style }) {
   if (!parsed.has(name)) parsed.set(name, parse(name));
   const icon = parsed.get(name);

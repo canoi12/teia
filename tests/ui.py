@@ -108,6 +108,8 @@ try:
     check(get("/api/theme", auth=False)[0] == 403, "no token on the theme")
     put("themes/night/theme.json", json.dumps({"name": "Night", "colors": {"bg": "#000010", "accent": "hsl(30 90% 60%)"}, "fonts": {"text": "Georgia, serif"}}))
     put("themes/night/icons/spider.svg", "<svg>mine</svg>")
+    for name in ("app", "agent-aranha", "agent-new"):
+        put("themes/night/icons/%s.svg" % name, "<svg>mine</svg>")
     put("themes/night/style.css", "b { color: red }\n")
     check(not next(x for x in themes()["themes"] if x["id"] == "night")["code"], "a theme without code")
     for part in ("nodes/task", "nodes/chat", "links", "background", "scene", "helper", "bots/moon"):
@@ -118,6 +120,7 @@ try:
     check(css().startswith('@import url("themes/night/style.css");') and "--bg:#000010;" in css() and "--accent:hsl(30 90% 60%);" in css()
           and "--ok:#4cc38a;" in css() and "--font-text:Georgia, serif;" in css(), "colors of the theme over the default: " + css())
     check(themes()["icons"]["spider"] == "<svg>mine</svg>" and len(themes()["icons"]) == len(t["icons"]), "icons of the theme over the default")
+    check(all(themes()["icons"][x] == t["icons"][x] for x in ("app", "agent-aranha")), "teia and its agents keep their icons in any theme")
     check(get("/themes/night/style.css", auth=False)[0] == 200 and css("/theme.css?12") == css(), "files of the theme")
     check("#000010" not in css("/safe/theme.css") and themes("?safe=1")["active"] == "teia"
           and [x["id"] for x in themes("?safe=1")["themes"]] == ["paper", "teia"], "safe theme")

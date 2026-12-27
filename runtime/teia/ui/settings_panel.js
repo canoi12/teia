@@ -3,7 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, useTheme } from "./theme.js";
 import { api } from "./api.js";
-import { SpiderIcon } from "./picker.js";
+import { AgentIcon } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
 export const SettingsIcon = () => html`<${Svg} name="settings" size=${16} />`;
@@ -22,7 +22,7 @@ const AgentsIcon = () => html`<${Svg} name="agents" size=${16} />`;
 
 const McpIcon = () => html`<${Svg} name="mcp" size=${16} />`;
 
-const AranhaTabIcon = () => html`<${SpiderIcon} size=${16} />`;
+const AranhaTabIcon = () => html`<${AgentIcon} agent="aranha" size=${16} />`;
 
 const STEP_LIMITS = ["20", "40", "100", "200", "0"];
 const TABS = [

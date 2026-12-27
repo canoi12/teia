@@ -162,12 +162,15 @@ function M.theme_css(id, safe)
 end
 
 -- name -> SVG source: those of the default theme, and over them those of the active one.
+-- Who the program and the agents are does not change with the theme.
+local function is_identity(icon) return icon == "app" or icon:find("^agent%-") ~= nil end
+
 function M.theme_icons(id, safe)
   local icons, n = {}, 0
   for _, name in ipairs({ DEFAULT, theme(id, safe).id }) do
     local dir = "themes/" .. name .. "/icons"
     for _, icon in ipairs(names_in(dir, NAME .. "%.svg$", safe)) do
-      local body = M.read(dir .. "/" .. icon .. ".svg", safe)
+      local body = (name == DEFAULT or not is_identity(icon)) and M.read(dir .. "/" .. icon .. ".svg", safe)
       if body and #body <= MAX_ICON and (icons[icon] or n < MAX_ICONS) then
         if not icons[icon] then n = n + 1 end
         icons[icon] = util.utf8(body)

@@ -88,7 +88,7 @@ What it leaves out comes from `Teia`. A new theme appears in the list, but is us
 | File | What it changes |
 |---|---|
 | `theme.json` | `scheme`: `"dark"` or `"light"`. `colors`: `bg`, `card`, `panel`, `line`, `fg` (text), `dim` (secondary text), `accent`, `ok`, `warn`, `err`, `alt`. `fonts`: `text`, `mono` |
-| `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>` |
+| `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>`. `spider` is the mark of the bots. `app` (teia) and `agent-<name>` (the agents) stay the same in every theme |
 | `bots/`, `nodes/`, `links.js`, `background.js` | [What is drawn on the canvas](#drawing-the-canvas) |
 | `scene.js` | [The canvas itself](#scenes): its camera, positions and every drawing, such as a 3D world |
 | `style.css` | Any other rule, such as `@font-face` with a font file of the theme. Use `:root:root` to override a variable |
@@ -144,9 +144,10 @@ A theme can also redraw everything else on the canvas. Each file is optional: wi
 | `links.js` | `curve(from, to, link)`: up to two points that bend the thread, or `[]` for a straight one. `draw(ctx, link, frame)`: what goes on it, in canvas coordinates |
 | `background.js` | `draw(ctx, view, frame)`, behind everything. `view` has the visible `x`, `y`, `width` and `height` in canvas coordinates |
 
-The page writes the names, buttons and cards on top. In `nodes/`, `bare: true` hides the box of the
-card, so that `draw` can make another shape under the text. `width` and `height`, or `radius` for
-`project`, say how much room your drawing takes, for the threads and the physics.
+The page writes the names, buttons and cards on top. A round mark at the corner of each card says
+what it is. In `nodes/`, `bare: true` hides the box of the card, so that `draw` can make another
+shape under the text. `width` and `height`, or `radius` for `project`, say how much room your
+drawing takes, for the threads and the physics.
 
 ```js
 // ~/.config/teia/runtime/teia/ui/themes/amber/nodes/chat.js

@@ -4,7 +4,7 @@ import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
-import { ChevronIcon, SpiderIcon, usePopoverClose } from "./picker.js";
+import { ChevronIcon, usePopoverClose } from "./picker.js";
 import { GraphCanvas } from "./graph.js";
 import { SceneView } from "./scene_view.js";
 import { part } from "./parts.js";
@@ -1087,7 +1087,7 @@ function App() {
 
   return html`
     <header>
-      <span class="brand"><${SpiderIcon} size=${16} /><strong>teia</strong></span>
+      <span class="brand"><${Svg} name="app" size=${18} /><strong>teia</strong></span>
       <${WorkspaceSwitcher} workspaces=${home.workspaces} current=${workspace} active=${home.active}
         onSelect=${wsId => act.go(wsId)}
         onCreate=${async name => {

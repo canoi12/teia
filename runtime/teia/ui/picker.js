@@ -1,6 +1,6 @@
 // Searchable popovers for selecting the agent (Aranha or external) and its model.
 import { html, useState, useEffect, useLayoutEffect, useRef } from "./vendor/preact.js";
-import { Svg } from "./theme.js";
+import { Svg, hasIcon } from "./theme.js";
 import { api } from "./api.js";
 
 const MAX_SHOW = 120;
@@ -8,11 +8,10 @@ const agentCache = new Map(); // agent name -> { models, providers, default, lis
 
 export const shortModel = id => (id ? id.split("/").pop() : "");
 
-export const SpiderIcon = ({ size = 15 } = {}) => html`<${Svg} name="spider" size=${size} />`;
+// An agent has its own icon in agent-<name>.svg, or the common one.
+export const AgentIcon = ({ agent, size = 14 }) => html`<${Svg} name=${hasIcon("agent-" + agent) ? "agent-" + agent : "agent"} size=${size} />`;
 
 const ModelIcon = () => html`<${Svg} name="model" size=${14} />`;
-
-const AgentIcon = () => html`<${Svg} name="agent" size=${14} />`;
 
 export const ChevronIcon = () => html`<${Svg} name="chevron-down" size=${12} />`;
 
@@ -180,7 +179,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
     const tag = lockedTag || "ACP";
     return html`<div class="picker">
       <span class="pill active locked" title=${`Direct ${tag} chat: ${value}`}>
-        <${AgentIcon} />
+        <${AgentIcon} agent=${value} />
         <span class="pill-text">${value}</span>
         <span class=${tag === "ACP" ? "acp-tag" : "cli-tag"}>${tag}</span>
       </span>
@@ -204,7 +203,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
   return html`<div class="picker" ref=${rootRef}>
     <button type="button" class=${"pill" + (value ? " active" : "")} aria-label="Agent"
       aria-expanded=${open} title=${title} onClick=${() => setOpen(o => !o)}>
-      ${value ? html`<${AgentIcon} />` : html`<${SpiderIcon} size=${14} />`}
+      <${AgentIcon} agent=${value || "aranha"} />
       <span class="pill-text">${value === "aranha" ? "Aranha worker" : value || "Aranha"}</span>
       ${isAcp && html`<span class="acp-tag">ACP</span>`}
       ${isCli && html`<span class="cli-tag">CLI</span>`}
@@ -215,7 +214,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
         <button type="button" class=${"popover-item agent-item" + (!value ? " active" : "")}
           title=${directAcp ? "Aranha — Native agent" : "Aranha — Chooses a worker for each task"} onClick=${() => choose("")}>
           <div class="agent-item-head">
-            <${SpiderIcon} size=${14} />
+            <${AgentIcon} agent="aranha" />
             <b>Aranha</b>
           </div>
           <small>${directAcp ? "Native agent: works itself and delegates" : "Chooses a worker for each task"}</small>
@@ -225,6 +224,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
           title=${a.description ? `${a.name} — ${a.description}` : a.name}
           onClick=${() => choose(a.name)}>
           <div class="agent-item-head">
+            <${AgentIcon} agent=${a.name} />
             <b>${a.name === "aranha" ? "Aranha worker" : a.name}</b>
             ${directAcp && a.acp && html`<span class="acp-tag">ACP</span>`}
             ${directAcp && a.direct && !a.acp && html`<span class="cli-tag">CLI</span>`}

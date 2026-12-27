@@ -5,7 +5,7 @@ import { Chat } from "./chat.js";
 import { FilesIcon } from "./filetree.js";
 import { CHAT, DOC, HEAD, PLAN, isBoard } from "./layout.js";
 import { BotDocWindow, MemoryIcon, PlanIcon, PlanWindow, SoulIcon } from "./plan.js";
-import { AgentSelect, ModelPicker, SpiderIcon, useAgentModels } from "./picker.js";
+import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 export { PlanIcon };
 
 const STATES = ["succeeded", "running", "queued", "failed"];
