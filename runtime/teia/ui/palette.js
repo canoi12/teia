@@ -3,9 +3,10 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import {
-  BotAvatar, BranchIcon, ChatPlusIcon, Dot, FolderIcon, PlanIcon, SlidersIcon,
+  BotAvatar, BranchIcon, ChatPlusIcon, Dot, FolderIcon, SlidersIcon,
   nameOf, shortModel, wtLabel,
 } from "./canvas.js";
+import { PlanIcon } from "./plan.js";
 import { SketchIcon } from "./sketch.js";
 import { WidgetIcon } from "./widget.js";
 
