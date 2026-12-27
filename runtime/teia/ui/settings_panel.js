@@ -35,47 +35,95 @@ const TABS = [
   { id: "mcp", title: "MCP Server", Icon: McpIcon },
 ];
 
-const SWATCHES = ["bg", "card", "fg", "accent", "ok", "warn", "err"];
+function CopyPath({ path }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(path); } catch { return; }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+  return html`<div class="settings-cmd">
+    <code title=${path}>${path}</code>
+    <button type="button" class="settings-copy-btn" onClick=${copy}>${copied ? "Copied" : "Copy"}</button>
+  </div>`;
+}
+
+// A small drawing of the page in the colors of a theme.
+const ThemePreview = ({ colors: c }) => html`<span class="theme-preview" style=${{ background: c.bg, borderColor: c.line }} aria-hidden="true">
+  <span style=${{ background: c.card, borderColor: c.line }}>
+    <i style=${{ background: c.fg, width: "70%" }}></i>
+    <i style=${{ background: c.dim, width: "45%" }}></i>
+  </span>
+  <span class="theme-dots">${["accent", "ok", "warn", "err", "alt"].map(k => html`<i key=${k} style=${{ background: c[k] }}></i>`)}</span>
+</span>`;
+
+const THEME_EXAMPLE = `{
+  "name": "My theme",
+  "scheme": "dark",
+  "colors": { "bg": "#101418", "card": "#1a2027", "accent": "#ffb347" }
+}`;
 
 function AppearancePane({ onError }) {
-  const { world, active, worlds } = useTheme(), [busy, setBusy] = useState(false), [asking, setAsking] = useState(null);
+  const { dir, scene, active, scenes } = useTheme(), [busy, setBusy] = useState(false), [asking, setAsking] = useState(null);
   useEffect(() => { loadTheme(); }, []); // one may have been added meanwhile
   const pick = async id => {
     setBusy(true); setAsking(null); onError("");
     try { await setTheme(id); } catch (e) { onError(e.message); } finally { setBusy(false); }
   };
-  const here = worlds.find(w => w.id === world);
-  return html`<div class="settings-section">
-    <div class="settings-section-title">World</div>
-    <p class="dim">How the canvas is drawn. Each world has its own themes.</p>
-    ${SAFE && html`<p class="dim">This is the safe page: it keeps the original look. Your choice is for the normal page.</p>`}
-    <div class="theme-list" role="radiogroup" aria-label="World">
-      ${worlds.map(w => html`<div key=${w.id}>
-        <button type="button" role="radio" aria-checked=${w.id === world} disabled=${busy} class=${"theme-opt world-opt" + (w.id === world ? " active" : "")}
-          onClick=${() => { if (w.id !== world) w.code ? setAsking(w.id) : pick(themeOf(w)); }}>
-          <span class="theme-name">${w.name}</span>
-          <small class="dim">${w.themes.length} ${w.themes.length === 1 ? "theme" : "themes"}</small>
-        </button>
-        ${asking === w.id && html`<div class="theme-warn">
-          <span>This world has code. It can do everything this page can: read conversations, start agents and approve edits.</span>
-          <button type="button" class="explorer-btn primary" disabled=${busy} onClick=${() => pick(themeOf(w))}>Use it</button>
-          <button type="button" class="explorer-btn" onClick=${() => setAsking(null)}>Cancel</button>
-        </div>`}
-        ${w.id === world && brokenParts().map(({ name, error }) => html`<div key=${name} class="settings-err">${error.url.replace(/^.*themes\//, "")}: ${error.message}</div>`)}
-      </div>`)}
-    </div>
-    ${here && html`<div class="settings-section-title">Theme of ${here.name}</div>
-    <div class="theme-list" role="radiogroup" aria-label="Theme">
-      ${here.themes.map(t => html`<div key=${t.id}>
-        <button type="button" role="radio" aria-checked=${t.id === active} disabled=${busy}
-          class=${"theme-opt" + (t.id === active ? " active" : "")} onClick=${() => pick(t.id)}>
+  const here = scenes.find(s => s.id === scene);
+  return html`<div class="settings-form">
+    ${SAFE && html`<p class="settings-hint">This is the safe page: it keeps the original look. Your choice is for the normal page.</p>`}
+    <section class="settings-section">
+      <div class="settings-section-head">
+        <h3>Scene</h3>
+        <span class="settings-count">${scenes.length} installed</span>
+      </div>
+      <small class="settings-hint">What the canvas looks like: how bots, projects and threads are drawn.</small>
+      <div class="theme-list" role="radiogroup" aria-label="Scene">
+        ${scenes.map(s => html`<div key=${s.id}>
+          <button type="button" role="radio" aria-checked=${s.id === scene} disabled=${busy} class=${"theme-opt scene-opt" + (s.id === scene ? " active" : "")}
+            onClick=${() => { if (s.id !== scene) s.code ? setAsking(s.id) : pick(themeOf(s)); }}>
+            <span class="theme-name">${s.name}</span>
+            <span class="settings-count">${s.themes.length} ${s.themes.length === 1 ? "theme" : "themes"}</span>
+          </button>
+          ${asking === s.id && html`<div class="theme-warn">
+            <span>This scene has code. It can do everything this page can: read conversations, start agents and approve edits.</span>
+            <button type="button" class="explorer-btn primary" disabled=${busy} onClick=${() => pick(themeOf(s))}>Use it</button>
+            <button type="button" class="explorer-btn" onClick=${() => setAsking(null)}>Cancel</button>
+          </div>`}
+          ${s.id === scene && brokenParts().map(({ name, error }) => html`<div key=${name} class="settings-err">${error.url.replace(/^.*themes\//, "")}: ${error.message}</div>`)}
+        </div>`)}
+      </div>
+      ${dir && html`<details class="settings-help">
+        <summary>Add a scene</summary>
+        <p>Put its folder here. It is a folder with a <code>theme.json</code> and the files that draw:</p>
+        <${CopyPath} path=${dir + "/"} />
+        <p>Then press Refresh at the top of this panel. What it does not draw stays as in Teia.</p>
+      </details>`}
+    </section>
+
+    ${here && html`<section class="settings-section">
+      <div class="settings-section-head">
+        <h3>Themes of ${here.name}</h3>
+        <span class="settings-count">${here.themes.length} installed</span>
+      </div>
+      <small class="settings-hint">The colors and fonts of the whole page. Each scene has its own, and remembers the last one you used.</small>
+      <div class="theme-grid" role="radiogroup" aria-label="Theme">
+        ${here.themes.map(t => html`<button key=${t.id} type="button" role="radio" aria-checked=${t.id === active} disabled=${busy}
+          class=${"theme-opt theme-tile" + (t.id === active ? " active" : "")} onClick=${() => pick(t.id)}>
+          <${ThemePreview} colors=${t.colors} />
           <span class="theme-name">${t.name}</span>
-          <span class="theme-swatches" aria-hidden="true">${SWATCHES.map(c => html`<i key=${c} style=${{ background: t.colors[c] }}></i>`)}</span>
-        </button>
-        ${t.problems.map(p => html`<div key=${p} class="settings-err">${p}</div>`)}
-      </div>`)}
-    </div>
-    <p class="dim">To add a theme to this world, save a file in <code>runtime/teia/ui/themes/${here.id}/colors</code>, inside the configuration folder of Teia.</p>`}
+        </button>`)}
+      </div>
+      ${here.themes.flatMap(t => t.problems.map(p => html`<div key=${t.id + p} class="settings-err">${t.name}: ${p}</div>`))}
+      ${dir && html`<details class="settings-help">
+        <summary>Add a theme to ${here.name}</summary>
+        <p>Save a file such as <code>my-theme.json</code> here:</p>
+        <${CopyPath} path=${`${dir}/${here.id}/colors/`} />
+        <pre>${THEME_EXAMPLE}</pre>
+        <p>Then press Refresh at the top of this panel. Colors you leave out come from ${here.name}.</p>
+      </details>`}
+    </section>`}
   </div>`;
 }
 
@@ -296,7 +344,7 @@ export function SettingsPanel({ onClose, onSaved }) {
     <h2>
       <span>Settings</span>
       <span class="explorer-head-actions">
-        <button type="button" class="icon" title="Refresh" aria-label="Refresh" disabled=${loading} onClick=${load}><${RefreshIcon} /></button>
+        <button type="button" class="icon" title="Refresh" aria-label="Refresh" disabled=${loading} onClick=${() => { load(); if (tab === "appearance") loadTheme(); }}><${RefreshIcon} /></button>
         <button type="button" class="icon" aria-label="Close" onClick=${onClose}>×</button>
       </span>
     </h2>

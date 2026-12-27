@@ -205,7 +205,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
   useTheme();
-  const sceneDef = part("scene"); // the world may bring its own place for the elements
+  const sceneDef = part("scene"); // the scene of the theme may bring its own place for the elements
   const [again, setAgain] = useState(null); // what the panel of a task is asking about
   const selectPanel = val => {
     setSelected(prev => {
@@ -897,8 +897,8 @@ function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) 
 function App() {
   const [{ tasks, now }, offline, setState] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
   const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [] });
-  const { world } = useTheme();
-  useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [world]); // the looks of the bots depend on it
+  const { scene } = useTheme();
+  useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [scene]); // the looks of the bots depend on it
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));

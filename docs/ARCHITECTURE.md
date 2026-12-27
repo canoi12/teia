@@ -46,11 +46,11 @@ Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 ### 3. Web Frontend (`runtime/teia/ui/`)
 
 Browser UI served from files outside the binary (no build step): `web/ui_files.lua` looks in the
-directory of the user first and then in the shipped one, file by file. `themes/teia/` holds the parts a
-world can replace: the icons, the base colors and the files that draw the canvas (bots, other elements,
-threads). Other directories of `themes/` with code are worlds: they replace them one by one. The files of
-`colors/` in a world are its themes of colors. `parts.js` loads the parts that draw and
-puts the default in place of one that fails; `fx.js` runs them on every frame. A world with a
+directory of the user first and then in the shipped one, file by file. `themes/teia/` holds the
+parts a scene can replace: the icons, the base colors and the files that draw the canvas (bots,
+other elements, threads). Other directories of `themes/` with code are scenes: they replace them one
+by one. The files of `colors/` in a scene are its themes of colors. `parts.js` loads the parts that
+draw and puts the default in place of one that fails; `fx.js` runs them on every frame. One with a
 `scene.js` replaces the canvas itself: `scene_view.js` runs it and keeps the labels and windows over
 it. The server writes the colors of the chosen theme into `theme.css`, `shades.css` mixes the rest
 from them, and `theme.js` gives the page the icons.

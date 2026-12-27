@@ -6,7 +6,7 @@ import { api } from "./api.js";
 import { loadParts, onParts } from "./parts.js";
 
 export const SAFE = new URL(import.meta.url).pathname.startsWith("/safe/");
-let theme = { world: "teia", active: "teia", worlds: [], icons: {}, parts: {}, bot: null };
+let theme = { scene: "teia", active: "teia", scenes: [], icons: {}, parts: {}, bot: null };
 const listeners = new Set(), parsed = new Map(), tints = new Map();
 
 export async function loadTheme() {
@@ -34,12 +34,12 @@ export function useTheme() {
   return theme;
 }
 
-// The theme last used in a world, when this browser remembers one that is still there.
-const memoryKey = world => "teia.theme." + world;
-export function themeOf(world) {
+// The theme last used in a scene, when this browser remembers one that is still there.
+const memoryKey = scene => "teia.theme." + scene;
+export function themeOf(scene) {
   let last = null;
-  try { last = localStorage.getItem(memoryKey(world.id)); } catch {}
-  return world.themes.some(t => t.id === last) ? last : world.id;
+  try { last = localStorage.getItem(memoryKey(scene.id)); } catch {}
+  return scene.themes.some(t => t.id === last) ? last : scene.id;
 }
 
 // Saves the choice and shows it without reloading the page.
@@ -53,7 +53,7 @@ export async function setTheme(id) {
   old.remove();
   link.id = "theme";
   await loadTheme();
-  try { localStorage.setItem(memoryKey(theme.world), id); } catch {}
+  try { localStorage.setItem(memoryKey(theme.scene), id); } catch {}
 }
 
 // Icons are SVG files of a theme, maybe downloaded: only shapes pass, as elements and never as markup.

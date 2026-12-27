@@ -52,7 +52,7 @@ same layout, and the first that has it wins:
 2. `runtime/teia/ui/` beside the `teia` binary (`build/runtime/teia/ui/` after a build), or under
    `$TEIA_RUNTIME`: what teia ships. A build replaces it, so do not edit it there.
 
-To change the colors, icons or fonts, write a [theme](#worlds--themes). To change something else, such as how
+To change the colors, icons or fonts, write a [theme](#scenes--themes). To change something else, such as how
 chats look, copy its file (`chat.js`, for example) from the second to the first, edit it, and reload
 the page. A copy of yours no longer receives what later versions change in the original. The page
 loads only files teia serves (`html`, `js`, `css`, `json`, `png`, `jpg`, `webp`, `svg`,
@@ -68,14 +68,15 @@ digits, `.`, `_` and `-`), never from the network, so save libraries in your dir
 - **Not private:** like the rest of the page, these files are served without the token to programs
   on this machine. Keep secrets out of them.
 
-### Worlds & Themes
+### Scenes & Themes
 
-Settings → Appearance has two choices. A **world** is how the canvas is drawn: `Teia`, the usual one,
-`Orbit`, with planets and satellites, or one of yours with its own pieces or even a 3D scene. A **theme** is the colors and fonts of the
-page, and each world has its own list. `Teia` comes with `Teia`, `Paper`, `One Dark`, `Dracula`,
-`Monokai`, `GitHub Dark` and `GitHub Light`; `Orbit`, with `Orbit`, `Aurora`, `Mars` and `Nebula`. Going back to a world brings the theme last used in it.
+Settings → Appearance has two choices. A **scene** is how the canvas is drawn: `Teia`, the usual
+one, `Orbit`, with planets and satellites, or one of yours with its own pieces or even in 3D. A
+**theme** is the colors and fonts of the page, and each scene has its own list. `Teia` comes with
+`Teia`, `Paper`, `One Dark`, `Dracula`, `Monokai`, `GitHub Dark` and `GitHub Light`; `Orbit`, with
+`Orbit`, `Aurora`, `Mars` and `Nebula`. Going back to a scene brings the theme last used in it.
 
-A theme is one file in `colors/` of its world:
+A theme is one file in `colors/` of its scene:
 
 ```json
 // ~/.config/teia/runtime/teia/ui/themes/teia/colors/amber.json (without this line)
@@ -87,11 +88,11 @@ A theme is one file in `colors/` of its world:
 }
 ```
 
-What it leaves out comes from the world, and then from `Teia`. A new one appears in the list, but is used
+What it leaves out comes from the scene, and then from `Teia`. A new one appears in the list, but is used
 only when you choose it.
 
-A world is a directory of `themes/` with code. Its `theme.json` has the same fields: the `name` is that of
-the world and of its first theme, and `bot` is the look its bots start with. A directory without code, for
+A scene is a directory of `themes/` with code. Its `theme.json` has the same fields: the `name` is that of
+the scene and of its first theme, and `bot` is the look its bots start with. A directory without code, for
 a theme with icons or a style sheet, is listed among the themes of `Teia`.
 
 | File | What it changes |
@@ -99,8 +100,8 @@ a theme with icons or a style sheet, is listed among the themes of `Teia`.
 | `theme.json`, `colors/<name>.json` | `scheme`: `"dark"` or `"light"`. `colors`: `bg`, `card`, `panel`, `line`, `fg` (text), `dim` (secondary text), `accent`, `ok`, `warn`, `err`, `alt`. `fonts`: `text`, `mono` |
 | `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>`. `spider` is the mark of the bots. `app` (teia) and `agent-<name>` (the agents) stay the same in every theme |
 | `bots/`, `nodes/`, `links.js`, `background.js` | [What is drawn on the canvas](#drawing-the-canvas) |
-| `scene.js` | [The canvas itself](#scenes): its camera, positions and every drawing, such as a 3D world |
-| `style.css` | Any other rule, such as `@font-face` with a font file of the directory. It applies to every theme of the world. Use `:root:root` to override a variable |
+| `scene.js` | [The canvas itself](#replacing-the-canvas): its camera, positions and every drawing, such as a 3D one |
+| `style.css` | Any other rule, such as `@font-face` with a font file of the directory. It applies to every theme of the scene. Use `:root:root` to override a variable |
 
 The page mixes every other shade from these colors, in `shades.css`; `colors` may also set one of
 those by name, such as `"accent-14"`. The list shows the values that teia ignored.
@@ -138,13 +139,13 @@ with the origin at the center of the bot. The avatar, the name and the model go 
 A new file shows up when a bot panel opens; a changed one, when the page reloads. A file with the name
 of a shipped style replaces it.
 
-Looks in `themes/<name>/bots/` exist only in that world. `"bot": "planet"` in its
-`theme.json` makes `bots/planet.js` the look of bots without another choice. Such a world remembers its
+Looks in `themes/<name>/bots/` exist only in that scene. `"bot": "planet"` in its
+`theme.json` makes `bots/planet.js` the look of bots without another choice. Such a scene remembers its
 own choice for each bot; the others share the one made in `Teia`.
 
 ### Drawing the Canvas
 
-A world can also redraw everything else on the canvas. Each file is optional: without it, the one of
+A scene can also redraw everything else on the canvas. Each file is optional: without it, the one of
 `themes/teia/` is used.
 
 | File | Exports by default |
@@ -182,11 +183,11 @@ export default {
 
 The threads at rest are SVG: change `.world > svg path` in `style.css`. A file that fails to load or
 draw gives way to the one of `Teia` until the page reloads, and Settings → Appearance or the bot panel
-shows why. The page asks before using a world of yours that has code.
+shows why. The page asks before using a scene of yours that has code.
 
-### Scenes
+### Replacing the Canvas
 
-With a `scene.js`, a world replaces the whole canvas: it decides where things are, how the camera moves
+With a `scene.js`, a scene replaces the whole canvas: it decides where things are, how the camera moves
 and what a click does. The page still writes the names, opens the windows (conversations, tasks, bots,
 projects) and runs the actions. `nodes/`, `links.js`, `background.js` and `bots/` are not used then.
 

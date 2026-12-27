@@ -97,17 +97,17 @@ try:
     put("themes/teia/bots/late.js", "// added while it runs\n")
     check("late" in styles(), "a new style needs no restart")
 
-    # Themes: a style sheet and icons that complete the default ones. A theme with code is a world, with
+    # Themes: a style sheet and icons that complete the default ones. A theme with code is a scene, with
     # themes of its own.
     shipped = ["teia", "teia/dracula", "teia/github-dark", "teia/github-light", "teia/monokai", "teia/one-dark", "teia/paper"]
-    def worlds(q=""): return {w["id"]: w for w in themes(q)["worlds"]}
-    def ids(world, q=""): return [x["id"] for x in worlds(q)[world]["themes"]]
-    def problems(x): return next(y["problems"] for w in worlds().values() for y in w["themes"] if y["id"] == x)
+    def scenes(q=""): return {w["id"]: w for w in themes(q)["scenes"]}
+    def ids(scene, q=""): return [x["id"] for x in scenes(q)[scene]["themes"]]
+    def problems(x): return next(y["problems"] for w in scenes().values() for y in w["themes"] if y["id"] == x)
     css = lambda path="/theme.css": get(path, auth=False)[2].decode()
     def choose(value):
         return get("/api/settings", {"Content-Type": "application/json"}, "POST", body=json.dumps({"appearance": {"theme": value}}).encode())[0]
     t = themes()
-    check(t["active"] == "teia" and t["world"] == "teia" and list(worlds()) == ["teia", "orbit"] and ids("teia") == shipped and ids("orbit") == ["orbit", "orbit/aurora", "orbit/mars", "orbit/nebula"] and t["icons"]["spider"].startswith("<svg"), "default theme")
+    check(t["active"] == "teia" and t["scene"] == "teia" and list(scenes()) == ["teia", "orbit"] and ids("teia") == shipped and ids("orbit") == ["orbit", "orbit/aurora", "orbit/mars", "orbit/nebula"] and t["icons"]["spider"].startswith("<svg"), "default theme")
     check("--bg:#14161a;" in css() and "color-scheme:dark" in css() and "@import" not in css(), "default colors")
     check(not any(problems(x) for x in shipped + ids("orbit")), "problems in a shipped theme")
     check(get("/api/theme", auth=False)[0] == 403, "no token on the theme")
@@ -116,36 +116,36 @@ try:
     for name in ("app", "agent-aranha", "agent-new"):
         put("themes/night/icons/%s.svg" % name, "<svg>mine</svg>")
     put("themes/night/style.css", "b { color: red }\n")
-    check(list(worlds()) == ["teia", "orbit"] and ids("teia") == shipped + ["night"], "a directory without code is a theme of the default world")
-    check(choose("night") == 200 and themes()["world"] == "teia" and themes()["active"] == "night" and "--bg:#000010;" in css(), "and can be used")
+    check(list(scenes()) == ["teia", "orbit"] and ids("teia") == shipped + ["night"], "a directory without code is a theme of the default scene")
+    check(choose("night") == 200 and themes()["scene"] == "teia" and themes()["active"] == "night" and "--bg:#000010;" in css(), "and can be used")
     for part in ("nodes/task", "nodes/chat", "links", "background", "scene", "helper", "bots/moon"):
         put("themes/night/" + part + ".js", "// mine\n")
     put("themes/bad/theme.json", json.dumps({"scheme": "blue", "colors": {"bg": "red;} b{x:y", "fg": "url(//evil.example/x)", "a;b": "#fff", "ok": 3, "err": "#f00"}, "bot": "../x", "fonts": {"text": "a;b"}}))
     put("themes/worse/theme.json", "{")
-    check(choose("night") == 200 and themes()["active"] == themes()["world"] == "night", "choose a world")
+    check(choose("night") == 200 and themes()["active"] == themes()["scene"] == "night", "choose a scene")
     check(css().startswith('@import url("themes/night/style.css");') and "--bg:#000010;" in css() and "--accent:hsl(30 90% 60%);" in css()
           and "--ok:#4cc38a;" in css() and "--font-text:Georgia, serif;" in css(), "colors of the theme over the default: " + css())
     check(themes()["icons"]["spider"] == "<svg>mine</svg>" and len(themes()["icons"]) == len(t["icons"]), "icons of the theme over the default")
     check(all(themes()["icons"][x] == t["icons"][x] for x in ("app", "agent-aranha")), "teia and its agents keep their icons in any theme")
     check(get("/themes/night/style.css", auth=False)[0] == 200 and css("/theme.css?12") == css(), "files of the theme")
     check("#000010" not in css("/safe/theme.css") and themes("?safe=1")["active"] == "teia"
-          and list(worlds("?safe=1")) == ["teia", "orbit"] and ids("teia", "?safe=1") == shipped, "safe theme")
+          and list(scenes("?safe=1")) == ["teia", "orbit"] and ids("teia", "?safe=1") == shipped, "safe theme")
     parts = themes()["parts"]
     check(parts["nodes/task"] == ["night", "teia"] and parts["nodes/chat"] == ["night"] and parts["nodes/bot"] == ["teia"]
           and parts["links"] == ["night", "teia"] and parts["background"] == parts["scene"] == ["night"] and "helper" not in parts
           and parts["bots/moon"] == ["night"] and parts["bots/web"] == ["teia"], "parts of the theme over the default: %r" % parts)
-    check(worlds()["night"]["code"] and not worlds()["teia"]["code"] and not worlds()["orbit"]["code"], "a world with code says so")
-    check(all(v == ["teia"] for v in themes("?safe=1")["parts"].values()) and not any(x["code"] for x in worlds("?safe=1").values()), "safe parts")
+    check(scenes()["night"]["code"] and not scenes()["teia"]["code"] and not scenes()["orbit"]["code"], "a scene with code says so")
+    check(all(v == ["teia"] for v in themes("?safe=1")["parts"].values()) and not any(x["code"] for x in scenes("?safe=1").values()), "safe parts")
 
-    # The themes of a world change its colors and nothing else of it.
+    # The themes of a scene change its colors and nothing else of it.
     put("themes/night/colors/dawn.json", json.dumps({"scheme": "light", "colors": {"bg": "#ffeedd"}}))
-    check(ids("night") == ["night", "night/dawn"] and "night" not in ids("teia"), "each world has its themes")
-    check(choose("night/dawn") == 200 and themes()["world"] == "night" and themes()["active"] == "night/dawn" and themes()["parts"] == parts, "a theme of a world")
+    check(ids("night") == ["night", "night/dawn"] and "night" not in ids("teia"), "each scene has its themes")
+    check(choose("night/dawn") == 200 and themes()["scene"] == "night" and themes()["active"] == "night/dawn" and themes()["parts"] == parts, "a theme of a scene")
     check(css().startswith('@import url("themes/night/style.css");') and "--bg:#ffeedd;" in css() and "--accent:hsl(30 90% 60%);" in css()
-          and "--ok:#4cc38a;" in css() and "color-scheme:light" in css() and "--font-text:Georgia, serif;" in css(), "colors over those of the world: " + css())
+          and "--ok:#4cc38a;" in css() and "color-scheme:light" in css() and "--font-text:Georgia, serif;" in css(), "colors over those of the scene: " + css())
     os.remove(os.path.join(env["TEIA_CONFIG_DIR"], "runtime/teia/ui/themes/night/colors/dawn.json"))
-    check(themes()["active"] == "night", "a theme that is gone gives way to its world")
-    check(choose("teia/paper") == 200 and themes()["world"] == "teia" and "--bg:#f6f3ec;" in css(), "a theme of the default world")
+    check(themes()["active"] == "night", "a theme that is gone gives way to its scene")
+    check(choose("teia/paper") == 200 and themes()["scene"] == "teia" and "--bg:#f6f3ec;" in css(), "a theme of the default scene")
     with open(os.path.join(env["TEIA_CONFIG_DIR"], "prefs.json"), "w") as f: json.dump({"appearance": {"theme": "paper"}}, f)
     check(themes()["active"] == "teia/paper", "the choice of Paper from before")
     check(choose("bad") == 200 and "--err:#f00;" in css() and "--bg:#14161a;" in css(), "a bad value gives way to the default")

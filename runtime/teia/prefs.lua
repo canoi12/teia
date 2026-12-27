@@ -87,8 +87,8 @@ end
 local function validate_appearance_field(k, v)
   if not APPEARANCE_KEYS[k] then error(("unknown appearance preference: %s"):format(tostring(k)), 0) end
   if is_unset(v) or v == "" then return nil end
-  local world, colors = tostring(v):match("^([%w_][%w_-]*)/?([%w_-]*)$") -- "teia" or "teia/paper"
-  if type(v) ~= "string" or not world or #world > 64 or #colors > 64 or v:match("/$") then error("invalid appearance.theme", 0) end
+  local scene, colors = tostring(v):match("^([%w_][%w_-]*)/?([%w_-]*)$") -- "teia" or "teia/paper"
+  if type(v) ~= "string" or not scene or #scene > 64 or #colors > 64 or v:match("/$") then error("invalid appearance.theme", 0) end
   return v
 end
 
