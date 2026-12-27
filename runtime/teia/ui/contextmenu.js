@@ -1,5 +1,6 @@
 // Right-click context menu and lightweight prompt modal for the web UI.
 import { html, useEffect, useLayoutEffect, useRef, useState } from "./vendor/preact.js";
+import { copyText } from "./copy.js";
 import { Svg } from "./theme.js";
 
 let menuState = null;
@@ -60,13 +61,6 @@ function closePromptModal() {
   if (!promptState) return;
   promptState = null;
   notifyPrompt();
-}
-
-export function copyText(text) {
-  try {
-    const p = navigator.clipboard?.writeText(String(text));
-    if (p && typeof p.catch === "function") p.catch(() => {});
-  } catch {}
 }
 
 export function taskMenuItems(task, actions = {}) {

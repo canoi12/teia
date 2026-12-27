@@ -1,6 +1,8 @@
 // Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
-import { openContextMenu, taskMenuItems, copyText } from "./contextmenu.js";
+import { openContextMenu, taskMenuItems } from "./contextmenu.js";
+import { ownerOf } from "./conversation.js";
+import { copyText } from "./copy.js";
 import { Svg, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { drag, pinch, swallowClick } from "./drag.js";
@@ -957,18 +959,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   }
   if (node.kind === "chat") {
     if (expanded) {
-      const [kind, ownerStr] = (node.board || "").split(":");
-      const ownerId = +ownerStr;
-      const isBot = kind === "bot";
-      const botObj = isBot ? bots.find(b => b.id === ownerId) : null;
-      const projObj = !isBot ? projects.find(p => p.id === ownerId) : null;
-      const wt = projObj && node.cwd ? (projObj.worktrees || []).find(w => w.path === node.cwd) : null;
-      const ownerName = isBot
-        ? (botObj ? botObj.name : "Bot")
-        : (projObj ? (wt ? `${nameOf(projObj.path)} (${wtLabel(wt)})` : nameOf(projObj.path)) : "Project");
-      const start = isBot
-        ? `/api/bots/${ownerId}/chats`
-        : `/api/workspaces/${workspaceId}/projects/${ownerId}/chats`;
+      const owner = ownerOf(node.board, node.cwd, workspaceId, bots, projects);
       const title = node.title || "new conversation";
       const steady = expanded === "steady";
       return html`<div class=${"g-node g-chat-inline" + (node.activity ? " " + node.activity : "") + (steady ? " steady" : "")}
@@ -978,7 +969,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           onPointerDownCapture=${e => { if (!e.target.closest(".g-chat-inline-actions")) act.raise(node.key); }}>
         <div class="g-chat-inline-bar">
           <${Dot} activity=${node.activity} />
-          <span class="g-chat-inline-owner" title=${ownerName}>${ownerName}</span>
+          <span class="g-chat-inline-owner" title=${owner.fullName}>${owner.fullName}</span>
           <span class="g-chat-inline-sep" aria-hidden="true">/</span>
           <span class="g-chat-inline-title" title=${title}>${title}</span>
           <div class="g-chat-inline-actions">
@@ -994,8 +985,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           </div>
         </div>
         <div class="g-chat-inline-body">
-          <${Chat} key=${node.key} window=${node.key} id=${node.chatId ?? null} isBot=${isBot} focus=${false}
-            workspace=${workspaceId} cwd=${node.cwd} start=${start} defaults=${defaults}
+          <${Chat} key=${node.key} window=${node.key} id=${node.chatId ?? null} isBot=${owner.isBot} focus=${false}
+            workspace=${workspaceId} cwd=${node.cwd} start=${owner.start} defaults=${defaults}
             catalog=${catalog} refreshModels=${refreshModels}
             onCreated=${newId => act.created(node.key, newId)}
             onTitle=${act.title}

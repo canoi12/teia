@@ -2,7 +2,8 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
-import { openContextMenu, copyText } from "./contextmenu.js";
+import { openContextMenu } from "./contextmenu.js";
+import { copyText } from "./copy.js";
 import { BranchIcon, ConfirmDelete, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
 
 const LIST_MS = 4000;

@@ -1,5 +1,6 @@
 // What the canvas, the panels and the menus share: names, colors, icons, bot avatars, the delete button and the zoom.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { CopyButton } from "./copy.js";
 import { Svg } from "./theme.js";
 
 const STATES = ["succeeded", "running", "queued", "failed"];
@@ -167,14 +168,8 @@ export function zoomAt(c, factor, px, py) {
 
 // A path or command to copy.
 export function CopyPath({ path }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(path); } catch { return; }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
   return html`<div class="settings-cmd">
     <code title=${path}>${path}</code>
-    <button type="button" class="settings-copy-btn" onClick=${copy}>${copied ? "Copied" : "Copy"}</button>
+    <${CopyButton} text=${path} cls="settings-copy-btn" />
   </div>`;
 }

@@ -340,6 +340,21 @@ button:disabled { opacity:.5; cursor:default; }
 .msg:hover .msg-time, .msg:focus-within .msg-time { opacity:1; }
 @media (hover: none) { .msg-time { opacity:.75; } }
 .msg-time.mine { align-self:flex-end; }
+.msg-foot { display:flex; align-items:center; gap:6px; margin-left:-5px; }
+.copy-btn { display:inline-flex; align-items:center; gap:5px; min-width:24px; height:24px; padding:0 5px; border:0; border-radius:6px; background:none; color:var(--muted); font-size:12px; opacity:0; transition:opacity .15s ease; }
+.copy-btn:hover { color:var(--fg); background:var(--steel-16); }
+.msg:hover > .msg-foot .copy-btn, .code-block:hover > .copy-btn, .copy-btn:focus-visible, .copy-btn.told { opacity:1; }
+.code-block { position:relative; min-width:0; }
+.code-block > .copy-btn { position:absolute; top:4px; right:4px; background:var(--card); }
+@media (hover: none) {
+  .copy-btn { opacity:.75; min-width:36px; height:36px; justify-content:center; }
+  .code-block > .copy-btn { top:0; right:0; }
+  .code-block > pre { padding-right:40px; }
+}
+.to-end { position:absolute; left:50%; bottom:10px; transform:translateX(-50%); z-index:11; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:32px; height:32px; padding:0 8px;
+  border:1px solid var(--edge); border-radius:999px; background:var(--card); color:var(--muted); font-size:12.5px; box-shadow:0 4px 14px color-mix(in srgb, var(--shade) 45%, transparent); }
+.to-end:hover { color:var(--fg); border-color:var(--dim-56); }
+.to-end.fresh { padding:0 12px 0 9px; color:var(--fg); border-color:var(--running); }
 .summary-card { background:var(--accent-6); border:1px dashed var(--edge); border-left:3px solid var(--running); border-radius:10px; padding:8px 12px; }
 .summary-card summary { cursor:pointer; color:var(--muted); font-size:12.5px; font-weight:600; user-select:none; }
 .summary-card[open] summary { margin-bottom:8px; }
@@ -1771,7 +1786,6 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
   border:1.5px dashed var(--running); background:color-mix(in srgb, var(--accent) 12%, transparent); pointer-events:none; }
 .graph-modal-head { flex:none; display:flex; align-items:center; gap:9px; padding:10px 14px; border-bottom:1px solid color-mix(in srgb, var(--contrast) 9%, transparent);
   background:color-mix(in srgb, var(--accent-3) 85%, transparent); min-width:0; }
-.graph-modal-body { flex:1; min-height:0; display:flex; flex-direction:column; }
 .plan-window.modal-inner { border:0; border-radius:0; box-shadow:none; background:transparent; }
 .plan-window.modal-inner .plan-bar { cursor:default; border-radius:0; background:color-mix(in srgb, var(--accent-6) 85%, transparent); border-bottom-color:color-mix(in srgb, var(--contrast) 9%, transparent); }
 @media (prefers-reduced-motion: reduce) {
@@ -1825,6 +1839,7 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
   .mode-switch button, .ws-btn, .confirm-del-btn, .closed-btn, .graph-act-btn, .chip, .pill { min-height:36px; }
   .mode-switch button { min-width:38px; justify-content:center; }
   .send-btn, .stop-btn, .queue-btn, .steer-btn, .voice-btn { min-width:40px; height:40px; }
+  .to-end { min-width:40px; height:40px; }
   .side .name, .side .item, .side-wt-toggle { padding-top:9px; padding-bottom:9px; }
   .popover-item, .ctx-item, .ws-menu-item, .palette-item { padding-top:10px; padding-bottom:10px; }
   .side .side-chat-del { opacity:1; pointer-events:auto; }

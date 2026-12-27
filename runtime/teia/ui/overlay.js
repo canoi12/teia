@@ -1,17 +1,12 @@
 // Frosted-glass focus modals for interacting with Chats, Files, Plans, and Bot Docs over the graph.
 import { html, useEffect, useRef, useState } from "./vendor/preact.js";
-import { Chat } from "./chat.js";
+import { Conversation, ownerOf } from "./conversation.js";
 import { FileGrid } from "./filegrid.js";
-import { FilesIcon } from "./filetree.js";
-import {
-  BotAvatar, BranchIcon, CloseIcon, ConfirmDelete, FolderIcon, Icon, SlidersIcon,
-  nameOf, wtLabel, wtTitle,
-} from "./canvas.js";
+import { CloseIcon, Icon, nameOf } from "./canvas.js";
 import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 import { BotDocWindow, PlanWindow } from "./plan.js";
 import { SketchWindow } from "./sketch.js";
 import { WidgetWindow } from "./widget.js";
-import { WorkersColumn } from "./workers.js";
 
 function ChatModal({ modal, workspace, home, tasks, closed, now, selected, catalog, refreshModels, chats, act, onClose }) {
   const live = (chats && chats[modal.key]) || {};
@@ -19,65 +14,17 @@ function ChatModal({ modal, workspace, home, tasks, closed, now, selected, catal
   const cwd = live.cwd !== undefined ? live.cwd : modal.cwd;
   const title = live.title || modal.title || "";
   const chatId = modal.key.startsWith("chat:") ? +modal.key.slice(5) : (modal.id ?? null);
-  const [kind, ownerStr] = (board || "").split(":");
-  const ownerId = +ownerStr;
-  const isBot = kind === "bot";
-  const botObj = isBot ? workspace.bots.find(b => b.id === ownerId) : null;
-  const projObj = !isBot ? home.projects.find(p => p.id === ownerId) : null;
-  const wt = projObj && cwd ? (projObj.worktrees || []).find(w => w.path === cwd) : null;
-  const start = isBot
-    ? `/api/bots/${ownerId}/chats`
-    : `/api/workspaces/${workspace.id}/projects/${ownerId}/chats`;
-  const chatTasks = chatId ? tasks.filter(t => t.chat_id === chatId) : [];
-
-  const closedCount = (closed.get(modal.key) || { n: 0 }).n;
-
-  const openFiles = () => {
-    if (isBot) {
-      act.openExplorer({ scope: "bot", id: ownerId, title: botObj ? botObj.name : "Bot" });
-    } else {
-      const pName = projObj ? nameOf(projObj.path) : "Project";
-      act.openExplorer({
-        scope: "project",
-        id: ownerId,
-        cwd: cwd || null,
-        title: wt ? `${pName} (${wtLabel(wt)})` : pName,
-      });
-    }
-  };
+  const owner = ownerOf(board, cwd, workspace.id, workspace.bots, home.projects);
 
   return html`<div class="graph-modal graph-modal-chat" role="dialog" aria-modal="true"
       aria-label=${title || "Conversation"}>
-    <div class="graph-modal-head">
-      ${isBot
-        ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} color=${botObj?.color} avatar=${botObj?.avatar} avatarUrl=${botObj?.avatar_url} />
-            <span class="focus-owner">${botObj ? botObj.name : "Bot"}</span>`
-        : html`<div class="proj-badge"><${FolderIcon} /></div>
-            <span class="focus-owner">${projObj ? nameOf(projObj.path) : "Project"}</span>
-            ${wt && html`<span class="focus-wt" title=${wtTitle(wt)}><${BranchIcon} /><span>${wtLabel(wt)}</span></span>`}`}
-      <span class="focus-sep" aria-hidden="true">/</span>
-      <h2 class="focus-title" title=${title || "new conversation"}>${title || "new conversation"}</h2>
-      <div class="focus-actions">
-        ${ownerId > 0 && html`<${Icon} cls="head-btn" label="Browse files" onClick=${openFiles}><${FilesIcon} /></${Icon}>`}
-        ${isBot && botObj && html`<${Icon} cls="head-btn" label="Bot settings & soul"
-          onClick=${() => act.select(board)}><${SlidersIcon} /></${Icon}>`}
-        ${chatId && html`<${ConfirmDelete} cls="head-btn" resetKey=${chatId}
-          onConfirm=${() => act.removeChat(chatId)} />`}
-        <${Icon} cls="head-btn danger-hover" label="Close conversation modal" onClick=${onClose}><${CloseIcon} /></${Icon}>
-      </div>
-    </div>
-    <div class="focus-split">
-      <div class="graph-modal-body focus-body">
-        <${Chat} key=${modal.key} window=${modal.key} id=${chatId} isBot=${isBot} focus=${true}
-          workspace=${workspace.id} cwd=${cwd} start=${start} defaults=${home}
-          catalog=${catalog} refreshModels=${refreshModels}
-          onCreated=${newId => act.created(modal.key, newId)}
-          onTitle=${act.title}
-          onTask=${act.openTaskSide} />
-      </div>
-      <${WorkersColumn} tasks=${chatTasks} closed=${closedCount} now=${now} selected=${selected} act=${act}
-        onOpen=${act.openTaskSide} onClosed=${() => act.showClosed(modal.key)} />
-    </div>
+    <${Conversation} window=${modal.key} id=${chatId} title=${title} cwd=${cwd} owner=${owner} headClass="graph-modal-head"
+      onFiles=${() => act.openExplorer(owner.files)} onSettings=${() => act.select(board)}
+      last=${html`<${Icon} cls="head-btn danger-hover" label="Close conversation modal" onClick=${onClose}><${CloseIcon} /></${Icon}>`}
+      workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now} selected=${selected}
+      catalog=${catalog} refreshModels=${refreshModels} act=${act}
+      onRemove=${act.removeChat} onCreated=${act.created} onTitle=${act.title}
+      onTask=${act.openTaskSide} onClosed=${act.showClosed} />
   </div>`;
 }
 

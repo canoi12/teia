@@ -2,16 +2,15 @@
 import { html, useState, useEffect } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
-import { openContextMenu, copyText } from "./contextmenu.js";
-import { Chat } from "./chat.js";
+import { openContextMenu } from "./contextmenu.js";
+import { Conversation, ownerOf } from "./conversation.js";
+import { copyText } from "./copy.js";
 import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
-import { FilesIcon } from "./filetree.js";
 import { ClosedPanel } from "./closed.js";
 import { TaskPanel } from "./task.js";
-import { WorkersColumn } from "./workers.js";
 import {
-  BotAvatar, BranchIcon, ConfirmDelete, FolderIcon, Icon, SlidersIcon,
+  BotAvatar, BranchIcon, FolderIcon, Icon, SlidersIcon,
   nameOf, shortModel, wtLabel, wtTitle,
 } from "./canvas.js";
 
@@ -127,24 +126,7 @@ export function FocusView({
     });
   };
 
-  const explorerForChat = chat => {
-    if (!chat || !chat.board) return null;
-    const [kind, ownerStr] = chat.board.split(":");
-    const ownerId = +ownerStr;
-    if (kind === "bot") {
-      const b = workspace.bots.find(x => x.id === ownerId);
-      return { scope: "bot", id: ownerId, cwd: null, title: b ? b.name : "Bot" };
-    }
-    const p = projects.find(x => x.id === ownerId) || home.projects.find(x => x.id === ownerId);
-    const wt = p && chat.cwd ? (p.worktrees || []).find(w => w.path === chat.cwd) : null;
-    const projTitle = p ? nameOf(p.path) : "Project";
-    return {
-      scope: "project",
-      id: ownerId,
-      cwd: chat.cwd || null,
-      title: wt ? `${projTitle} (${wtLabel(wt)})` : projTitle,
-    };
-  };
+  const owner = activeChat && ownerOf(activeChat.board, activeChat.cwd, workspace.id, workspace.bots, home.projects);
 
   useEffect(() => {
     setSelected(null);
@@ -165,7 +147,7 @@ export function FocusView({
     });
     setExplorer(cur => {
       if (!cur) return null;
-      const next = explorerForChat(activeChat);
+      const next = owner && owner.files;
       if (!next) return null;
       if (cur.scope === next.scope && cur.id === next.id && (cur.cwd || null) === (next.cwd || null)) {
         return cur.title === next.title ? cur : { ...cur, title: next.title };
@@ -235,57 +217,17 @@ export function FocusView({
         onBotSettings=${board => selectPanel(board)} />
     </div>`;
   } else {
-    const [kind, ownerStr] = activeChat.board.split(":");
-    const ownerId = +ownerStr;
-    const isBot = kind === "bot";
-    const botObj = isBot ? workspace.bots.find(b => b.id === ownerId) : null;
-    const projObj = !isBot ? projects.find(p => p.id === ownerId) || home.projects.find(p => p.id === ownerId) : null;
-    const wt = projObj && activeChat.cwd ? (projObj.worktrees || []).find(w => w.path === activeChat.cwd) : null;
-    const start = isBot
-      ? `/api/bots/${ownerId}/chats`
-      : `/api/workspaces/${workspace.id}/projects/${ownerId}/chats`;
-    const closedCount = (closed.get(activeChat.key) || { n: 0 }).n;
-    const chatTasks = activeChat.id ? tasks.filter(t => t.chat_id === activeChat.id) : [];
-
     body = html`<div class="focus">
-      <div class="focus-head">
-        ${isBot
-          ? html`<${BotAvatar} name=${botObj?.name} id=${ownerId} color=${botObj?.color} avatar=${botObj?.avatar} avatarUrl=${botObj?.avatar_url} />
-              <span class="focus-owner">${botObj ? botObj.name : "Bot"}</span>`
-          : html`<div class="proj-badge"><${FolderIcon} /></div>
-              <span class="focus-owner">${projObj ? nameOf(projObj.path) : "Project"}</span>
-              ${wt && html`<span class="focus-wt" title=${wtTitle(wt)}><${BranchIcon} /><span>${wtLabel(wt)}</span></span>`}`}
-        <span class="focus-sep" aria-hidden="true">/</span>
-        <h2 class="focus-title" title=${activeChat.title || "new conversation"}>${activeChat.title || "new conversation"}</h2>
-        <div class="focus-actions">
-          <${Icon} cls="head-btn" active=${!!explorer} label="Browse files"
-            onClick=${() => {
-              if (explorer) { setExplorer(null); return; }
-              const target = explorerForChat(activeChat);
-              if (target) { setSelected(null); setExplorer(target); }
-            }}><${FilesIcon} /></${Icon}>
-          ${isBot && botObj && html`<${Icon} cls="head-btn" active=${selected === activeChat.board}
-            label="Bot settings & soul"
-            onClick=${() => selectPanel(s => s === activeChat.board ? null : activeChat.board)}><${SlidersIcon} /></${Icon}>`}
-          ${activeChat.id && html`<${ConfirmDelete} cls="head-btn" resetKey=${activeChat.id}
-            onConfirm=${() => onRemoveChat(activeChat.id)} />`}
-          <${Icon} cls="head-btn" label="New conversation"
-            onClick=${() => onNewChat(activeChat.board, activeChat.cwd)}><${PlusIcon} /></${Icon}>
-        </div>
-      </div>
-
-      <div class="focus-split">
-        <div class="focus-body">
-          <${Chat} key=${activeChat.key} window=${activeChat.key} id=${activeChat.id} isBot=${isBot}
-            focus=${true} workspace=${workspace.id} cwd=${activeChat.cwd} start=${start} defaults=${home}
-            catalog=${catalog} refreshModels=${refreshModels}
-            onCreated=${newId => onCreated(activeChat.key, newId)}
-            onTitle=${onTitle}
-            onTask=${taskId => selectPanel("task:" + taskId)} />
-        </div>
-        <${WorkersColumn} tasks=${chatTasks} closed=${closedCount} now=${now} selected=${selected} act=${act}
-          onOpen=${taskId => selectPanel("task:" + taskId)} onClosed=${() => selectPanel("closed:" + activeChat.key)} />
-      </div>
+      <${Conversation} window=${activeChat.key} id=${activeChat.id} title=${activeChat.title} cwd=${activeChat.cwd} owner=${owner}
+        headClass="focus-head" filesOpen=${!!explorer} settingsOpen=${selected === activeChat.board}
+        onFiles=${() => { if (!explorer) setSelected(null); setExplorer(explorer ? null : owner.files); }}
+        onSettings=${() => selectPanel(s => s === activeChat.board ? null : activeChat.board)}
+        last=${html`<${Icon} cls="head-btn" label="New conversation"
+          onClick=${() => onNewChat(activeChat.board, activeChat.cwd)}><${PlusIcon} /></${Icon}>`}
+        workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now} selected=${selected}
+        catalog=${catalog} refreshModels=${refreshModels} act=${act}
+        onRemove=${onRemoveChat} onCreated=${onCreated} onTitle=${onTitle}
+        onTask=${taskId => selectPanel("task:" + taskId)} onClosed=${key => selectPanel("closed:" + key)} />
     </div>`;
   }
 

@@ -1,5 +1,6 @@
 // The part of Markdown that models use most. Builds elements, never markup: text stays text.
 import { html } from "./vendor/preact.js";
+import { CopyButton } from "./copy.js";
 import { highlightText, normalizeLang } from "./highlight.js";
 
 function inline(text) {
@@ -36,7 +37,9 @@ export function Markdown({ text, onToggleCheck }) {
       const code = [];
       for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) code.push(lines[i]);
       i++;
-      out.push(html`<pre><code>${highlightText(code.join("\n"), lang)}</code></pre>`);
+      const source = code.join("\n");
+      out.push(html`<div class="code-block"><pre><code>${highlightText(source, lang)}</code></pre>
+        <${CopyButton} text=${source} label="Copy code" cls="copy-btn" /></div>`);
       continue;
     }
     const heading = line.match(/^#{1,6}\s+(.*)$/), item = line.match(ITEM);

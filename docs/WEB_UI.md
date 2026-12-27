@@ -412,7 +412,9 @@ the canvas.
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. Each message and answer shows when it was sent, which the model does
-  not see. The options button beside the model holds the approval level, that of the workers it starts, the step limit, the tools and
+  not see. A button copies an answer, as it was written in Markdown, or a block of code. Scrolling up stops
+  following the text, and a button goes back to the end and tells of new messages. What you typed and did not send
+  stays in the browser, for the last 40 conversations, and survives a reload. The options button beside the model holds the approval level, that of the workers it starts, the step limit, the tools and
   **Compact context**. It shows the approval level when the conversation has its own, or when the one
   from Settings approves anything by itself. Native conversations have a step limit per turn (Settings, or per
   conversation in the options); teia asks before going on past it. Their **Tools** section chooses the

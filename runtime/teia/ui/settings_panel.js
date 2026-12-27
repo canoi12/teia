@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme } from "./theme.js";
 import { REMOTE, api } from "./api.js";
+import { CopyPath } from "./canvas.js";
 import { InstallPane } from "./installed.js";
 import { NotificationsPane } from "./notify.js";
 import { PhoneIcon, PhonePane } from "./phone.js";
@@ -37,25 +38,15 @@ const BellIcon = () => html`<${Svg} name="bell" size=${16} />`;
 const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
 
 function McpPane({ title, data }) {
-  const [copied, setCopied] = useState(false), copyTimer = useRef();
-  useEffect(() => () => clearTimeout(copyTimer.current), []);
   const mcp = (data && data.mcp) || {}, mcpGroups = mcp.groups || [], mcpDefaultGroups = mcp.default_groups || [];
   const mcpCmd = `${mcp.command || "teia"} mcp${mcpDefaultGroups.length ? " --groups " + mcpDefaultGroups.join(",") : ""}`;
-  const copyMcpCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(mcpCmd);
-      clearTimeout(copyTimer.current);
-      setCopied(true);
-      copyTimer.current = setTimeout(() => setCopied(false), 1800);
-    } catch {}
-  };
   return html`<div class="settings-section settings-section-list">
     <div class="settings-section-head">
       <h3>${title}</h3>
       <span class="settings-pill orchestrate">${mcp.transport || "stdio"}</span>
     </div>
 
-    <div class="settings-cmd">
+    <${CopyPath} path=${mcpCmd} />
       <code title=${mcpCmd}>${mcpCmd}</code>
       <button type="button" class="settings-copy-btn" onClick=${copyMcpCommand}>${copied ? "Copied" : "Copy"}</button>
     </div>

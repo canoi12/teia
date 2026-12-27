@@ -2,6 +2,8 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { CopyButton } from "./copy.js";
+import { draftOf, keepDraft } from "./drafts.js";
 import { isTouch } from "./screen.js";
 import { Markdown } from "./markdown.js";
 import { AgentSelect, EffortPicker, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
@@ -177,7 +179,10 @@ function Item({ item, busy, turnIndex, timed }) {
   if (item.role === "assistant") {
     return html`<div class="msg msg-assistant">
       <${Markdown} text=${item.text} />
-      ${timed && html`<${MessageTime} at=${item.at} />`}
+      ${timed && html`<div class="msg-foot">
+        <${CopyButton} text=${item.text} label="Copy answer" cls="copy-btn" />
+        <${MessageTime} at=${item.at} />
+      </div>`}
     </div>`;
   }
   if (item.role === "summary") {
@@ -261,7 +266,6 @@ function ToolGroup({ items, busy, children }) {
 
 const EMPTY = { items: [] };
 let born; // the conversation just created here, whose window replaces the one being typed in
-const drafts = new Map(); // text not sent yet, kept while a window is minimized
 const approvalModes = new Map(); // per-conversation approval mode override, keyed by chat id or window key
 const workerLevels = new Map(); // the same for the level of its workers
 const stepLimits = new Map(); // the same for the step limit of native conversations; 0 means no limit
@@ -569,6 +573,7 @@ const QueueIcon = () => html`<${Svg} name="queue" size=${14} />`;
 // The inside of a conversation window. id is null until the first message creates the conversation.
 export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pollSignal = 0, onCreated, onTitle, onTask }) {
   const modeKey = id ? "chat:" + id : key;
+  const place = id ? modeKey : [start, cwd, (widgetContext || sketchContext || {}).slug].filter(Boolean).join(" ");
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
@@ -578,14 +583,15 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
   const [workerLevel, setWorkerLevel] = useState(() => workerLevels.get(modeKey) || "");
   const [maxSteps, setMaxSteps] = useState(() => stepLimits.get(modeKey) ?? "");
-  const [draft, setText] = useState(drafts.get(key) || "");
+  const [draft, setText] = useState(() => draftOf(key, place));
   const [problem, setProblem] = useState("");
   const [heard, setHeard] = useState(null); // text of a recording still being made
   const [round, setRound] = useState(0); // restarts polling right after an action
   const [sending, setSending] = useState(false);
   const [activeTurn, setActiveTurn] = useState(0);
   const [switchDismissed, setSwitchDismissed] = useState(false);
-  const log = useRef(), pinned = useRef(true), known = useRef({});
+  const [away, setAway] = useState(""); // "up": the reader left the end; "new": and something came since
+  const log = useRef(), pinned = useRef(true), lastTop = useRef(0), known = useRef({});
   const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false), effortDirty = useRef(false);
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
@@ -608,12 +614,14 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     else stepLimits.delete(modeKey);
     setMaxSteps(n);
   };
-  const setDraft = text => { drafts.set(key, text); setText(text); };
+  const setDraft = text => { keepDraft(key, place, text); setText(text); };
   const chooseApproval = m => {
     if (m) approvalModes.set(modeKey, m);
     else approvalModes.delete(modeKey);
     setApprovalMode(m);
   };
+
+  useEffect(() => { if (draft) keepDraft(key, place, draft); }, [place]); // the text goes along when a widget starts the conversation
 
   useEffect(() => {
     const el = input.current;
@@ -679,10 +687,21 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     setActiveTurn(found);
   };
 
+  const follow = on => {
+    pinned.current = on;
+    setAway(was => on ? "" : was || "up");
+  };
+  const toEnd = () => {
+    follow(true);
+    log.current.scrollTop = log.current.scrollHeight;
+    lastTop.current = log.current.scrollTop;
+  };
+  const latest = [chat.items.length, (chat.live || "").length, chat.approval && chat.approval.id].join();
+  useEffect(() => { if (!pinned.current) setAway("new"); }, [latest]);
   // Follow new text only while the reader is at the end.
-  useEffect(() => { if (pinned.current) log.current.scrollTop = log.current.scrollHeight; });
+  useEffect(() => { if (pinned.current) toEnd(); });
   useEffect(() => { syncActiveTurn(); }, [focus, id, turns.length, chat.rev]);
-  useEffect(() => { if (chat.lost && !drafts.get(key)) setDraft(chat.lost); }, [chat.lost, chat.busy]);
+  useEffect(() => { if (chat.lost && !draft) setDraft(chat.lost); }, [chat.lost, chat.busy]);
 
   const act = async (path, body) => {
     try {
@@ -701,7 +720,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       if (!mode) mode = "queue";
     }
     setSending(true);
-    pinned.current = true;
+    follow(true);
     known.current = {};
     const ctx = widgetContext || sketchContext;
     if (!id && ctx && typeof ctx.onBeforeAsk === "function") {
@@ -760,7 +779,6 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       const nextModel = directEngine ? (delegateModel || chat.model) : (model || chat.model);
       const updatedToolGroups = !directEngine && toolGroupsDirty.current;
       setDraft("");
-      drafts.delete(key);
       setModel("");
       setSwitchDismissed(false);
       delegateDirty.current = false;
@@ -793,7 +811,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     setText(prev => {
       const sep = prev && !/\s$/.test(prev) ? " " : "";
       const next = prev + sep + clean;
-      drafts.set(key, next);
+      keepDraft(key, place, next);
       return next;
     });
     if (input.current) input.current.focus({ preventScroll: true });
@@ -819,7 +837,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     const el = log.current;
     const target = el && el.querySelector(`[data-turn="${i}"]`);
     if (!target) return;
-    pinned.current = false;
+    follow(false);
     setActiveTurn(i);
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   };
@@ -903,7 +921,10 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     <div class="log-wrap">
       <div class="log" ref=${log} onScroll=${e => {
         const el = e.currentTarget;
-        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        // Text that arrives before this event also leaves the end behind: only going up means the reader left it.
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) follow(true);
+        else if (el.scrollTop < lastTop.current) follow(false);
+        lastTop.current = el.scrollTop;
         syncActiveTurn();
       }}>
         <div class="log-inner">
@@ -924,6 +945,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${chat.error && html`<div class="problem">${chat.error}</div>`}
         </div>
       </div>
+      ${away && html`<button type="button" class=${"to-end" + (away === "new" ? " fresh" : "")} aria-label="Go to the end" title="Go to the end"
+        onClick=${toEnd}><${ChevronIcon} />${away === "new" && html`<span>New messages</span>`}</button>`}
       ${showRail && html`<nav class="chat-rail" aria-label="Conversation sections">
         ${turns.map((text, i) => {
           const tip = turnSnippet(text);
