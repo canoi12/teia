@@ -4,6 +4,7 @@ local context = require("teia.context")
 local effort = require("teia.effort")
 local core = require("teia.core")
 local files_api = require("teia.web.files_api")
+local images_api = require("teia.web.images_api")
 local lan = require("teia.web.lan")
 local mcp = require("teia.mcp")
 local closing = require("teia.web.closing")
@@ -433,6 +434,7 @@ local GET = {
     return files_api.read(q.scope, q.id, q.cwd, q.path)
   end },
   { "^/api/policy/presets$", function() return { capabilities = policy.capability_list(), presets = policy.presets() } end },
+  { "^/api/images/(%x+)$", function(_, id) return images_api.read(id) end },
   { "^/api/skills$", function() return { skills = core.json_array(skills.list()) } end },
   { "^/api/skills/read$", function() return call_api(skills.read_info, nil) end },
   { "^/api/skills/read%?(.*)$", function(_, qs)
@@ -533,6 +535,8 @@ local POST = {
   { "^/api/fs/write$", function(b)
     return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)
   end },
+  { "^/api/images$", function() return images_api.start() end },
+  { "^/api/images/(%x+)$", function(b, id) return images_api.add(id, b.data, b.last) end },
   { "^/api/skills/save$", function(b) return call_api(skills.save, b.path, b.text) end },
   { "^/api/skills/remove$", function(b) return call_api(skills.remove, b.path) end },
   { "^/api/tools/remove$", function(b) return call_api(tools_user.remove, b.name) end },

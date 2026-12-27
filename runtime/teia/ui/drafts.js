@@ -6,21 +6,23 @@ const read = () => {
   try { return new Map(JSON.parse(localStorage.getItem(KEY)) || []); } catch { return new Map(); }
 };
 const left = read(); // of the page before this one: each goes to the first window of its place
-const open = new Map(); // window -> { place, text }
+const open = new Map(); // window -> { place, text, images }
 const changed = new Set();
 let timer;
 
+// { text, images }, the images as the ids that teia gave them.
 export function draftOf(key, place) {
-  if (!open.has(key) && left.get(place)) open.set(key, { place, text: left.get(place) });
+  const old = left.get(place); // a text alone is kept as such
+  if (!open.has(key) && old) open.set(key, { place, ...(typeof old === "string" ? { text: old, images: [] } : old) });
   left.delete(place);
-  return open.get(key)?.text || "";
+  return open.get(key) || { text: "", images: [] };
 }
 
-export function keepDraft(key, place, text) {
+export function keepDraft(key, place, text, images = draftOf(key, place).images) {
   const before = open.get(key);
   if (before) changed.add(before.place); // a new conversation gets another place when it starts
   open.delete(key); // the last one written is the last of the map
-  if (text) open.set(key, { place, text });
+  if (text || images.length) open.set(key, { place, text, images });
   left.delete(place);
   changed.add(place);
   clearTimeout(timer);
@@ -35,7 +37,7 @@ function save() {
   for (const place of changed) {
     const last = [...open.values()].filter(d => d.place === place).pop();
     all.delete(place);
-    if (last) all.set(place, last.text);
+    if (last) all.set(place, last.images.length ? { text: last.text, images: last.images } : last.text);
   }
   changed.clear();
   try { localStorage.setItem(KEY, JSON.stringify([...all].slice(-MAX))); } catch {} // full: they stay in the page

@@ -5,6 +5,7 @@ local core = require("teia.core")
 local effort = require("teia.effort")
 local files = require("teia.files")
 local future = require("teia.future")
+local images = require("teia.images")
 local policy = require("teia.policy")
 local store = require("teia.store")
 local Turn = require("teia.turn")
@@ -221,7 +222,7 @@ function M.new(deps)
   local MAX_ARGS = deps.MAX_ARGS
   local MAX_RESULT = deps.MAX_RESULT
 
-  local function send_codex(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol_rules, sent_at, req_effort)
+  local function send_codex(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol_rules, sent_at, req_effort, pictures, image_ids)
     if not M.supported(engine) then
       refuse(400, "agent " .. tostring(engine) .. " does not support Codex app-server")
     end
@@ -254,7 +255,7 @@ function M.new(deps)
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
     end
     if req_effort then store.set_chat_effort(id, chat_effort) end
-    local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }), sent_at)
+    local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text), teia_images = image_ids }), sent_at)
     local turn = Turn.new()
     turn.policy = pol_rules
     local t = {
@@ -741,9 +742,11 @@ function M.new(deps)
       end
       local prompt_text = (b and fresh_session) and bots.first_prompt(b, message) or message
 
+      local input = { { type = "text", text = util.utf8(prompt_text) }, skill }
+      for _, image in ipairs(pictures or {}) do input[#input + 1] = { type = "image", url = images.url(image) } end
       local ts_res, ts_err = request("turn/start", {
         threadId = thread_id,
-        input = { { type = "text", text = util.utf8(prompt_text) }, skill },
+        input = input,
         cwd = cwd,
         model = chosen_model,
         effort = level, -- stays in the thread, but resuming it with a model puts the default back
@@ -791,6 +794,7 @@ function M.new(deps)
         call_prefix = "codex_",
         user_row = user_row,
         text = text,
+        images = image_ids,
       })
     end)
 

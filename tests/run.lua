@@ -4063,6 +4063,28 @@ test("tools_code: calls on one file take turns", function()
   os.remove(dir .. "/a"); os.remove(dir .. "/b"); util.rmdir(dir)
 end)
 
+test("images: what claude and pi are given", function()
+  local claude, pi = require("teia.agents.claude"), require("teia.agents.pi")
+  local image = { mime = "image/png", data = "iVBORw0KGgoA" }
+  for _, ask in ipairs({ "ask", false }) do
+    local cmd = claude.command({ prompt = "/greet", mode = "read", ask = ask or nil, images = { image } })
+    local content = core.json_decode(cmd.stdin).message.content
+    eq(cmd.images, true); eq(content[1].source.data, image.data); eq(content[1].source.media_type, "image/png")
+    eq(content[2].text, "/greet") -- a command only works in the last text
+    assert(table.concat(cmd.argv, " "):find("--input-format stream-json", 1, true))
+  end
+  eq(claude.command({ prompt = "x", mode = "read" }).stdin, "x")
+  local cmd = pi.command({ prompt = "x", ask = "ask", images = { image } })
+  local sent = core.json_decode(cmd.stdin:match("\n(.-)\n"))
+  eq(sent.images[1].data, image.data); eq(sent.images[1].mimeType, "image/png"); eq(cmd.images, true)
+  cmd.cleanup()
+  cmd = pi.command({ prompt = "x", mode = "read", images = { image } })
+  local path = cmd.argv[#cmd.argv]:match("^@(.*%.png)$")
+  eq(util.read_file(path, 100), "\137PNG\r\n\26\n\0")
+  cmd.cleanup()
+  eq(core.stat(path), nil); eq(core.stat((path:match("^(.*)/"))), nil)
+end)
+
 test("commands: what claude, pi and codex answer", function()
   local function names(list)
     local out = {}
@@ -4922,17 +4944,17 @@ test("voice: base64_decode and pick_model priority", function()
   local voice = require("teia.web.voice")
   local util = require("teia.util")
 
-  eq(voice.base64_decode(""), "")
-  eq(voice.base64_decode("Zg=="), "f")
-  eq(voice.base64_decode("Zm8="), "fo")
-  eq(voice.base64_decode("Zm9v"), "foo")
-  eq(voice.base64_decode("SGVsbG8sIHdvcmxkIQ=="), "Hello, world!")
+  eq(util.base64_decode(""), "")
+  eq(util.base64_decode("Zg=="), "f")
+  eq(util.base64_decode("Zm8="), "fo")
+  eq(util.base64_decode("Zm9v"), "foo")
+  eq(util.base64_decode("SGVsbG8sIHdvcmxkIQ=="), "Hello, world!")
   local bin = string.char(0, 1, 127, 128, 254, 255)
-  eq(voice.base64_decode("AAF/gP7/"), bin)
+  eq(util.base64_decode("AAF/gP7/"), bin)
   for _, bad in ipairs({ "a", "abc", "ab=c", "a===", "====", "ab==cd==", "a!cd", "ab c" }) do
-    throws("invalid base64", voice.base64_decode, bad)
+    throws("invalid base64", util.base64_decode, bad)
   end
-  throws("invalid base64", voice.base64_decode, 123)
+  throws("invalid base64", util.base64_decode, 123)
 
   local tmp = tmp_root .. "/teia-test-voice-" .. util.random_hex()
   local d1, d2 = tmp .. "/d1", tmp .. "/d2"

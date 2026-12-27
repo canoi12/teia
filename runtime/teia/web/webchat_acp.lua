@@ -174,7 +174,7 @@ return function(deps)
     return w
   end
 
-  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort)
+  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort, pictures, image_ids)
     if not acp.supported(engine) then
       refuse(400, "agent " .. engine .. " does not support direct ACP chat")
     end
@@ -201,7 +201,7 @@ return function(deps)
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
     end
     if req_effort then store.set_chat_effort(id, chat_effort) end
-    local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }), sent_at)
+    local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text), teia_images = image_ids }), sent_at)
     local turn = Turn.new()
     turn.policy = pol
     local t = { turn = turn, acp = true, cwd = cwd, busy = true, text = {}, thought = {}, log = {},
@@ -321,7 +321,17 @@ return function(deps)
       end, function()
         client:abort(sid, "idle_timeout")
       end)
+      if pictures and prof and prof.images_in_commands == false then
+        local name = text:match("^/(%S+)")
+        for _, command in ipairs(name and client.commands or {}) do
+          if command.name == name then
+            watch.done = true
+            return nil, ("%s leaves images out of its commands: send the image without /%s"):format(engine, name)
+          end
+        end
+      end
       local res, perr = client:prompt(sid, prompt_text, {
+        images = pictures,
         turn = t.turn,
         cancel_grace = defaults.cancel_grace,
         on_any_update = watch.heard,
@@ -385,6 +395,7 @@ return function(deps)
         call_prefix = "acp_",
         user_row = user_row,
         text = text,
+        images = image_ids,
       })
     end)
     return { id = id }

@@ -342,15 +342,20 @@ return {
   command = function(o)
     if o.max_cost_usd then error("pi has no cost limit (max_cost_usd)", 0) end
     local function add(argv, ...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
+    local function temp_dir()
+      for _ = 1, 5 do
+        local dir = util.tmpdir():gsub("[/\\]+$", "") .. "/teia-pi-" .. util.random_hex()
+        if not core.stat(dir) then
+          assert(core.mkdir(dir))
+          return dir
+        end
+      end
+      error("failed to create a temp directory for pi", 0)
+    end
+    local pictures = o.images and o.images[1] and o.images
     if o.ask then
       local src = assert(core.asset("pi_approval.js"))
-      local dir
-      for _ = 1, 5 do
-        local cand = util.tmpdir():gsub("[/\\]+$", "") .. "/teia-pi-" .. util.random_hex()
-        if not core.stat(cand) then dir = cand; break end
-      end
-      assert(dir, "failed to create temp directory for pi_approval.js")
-      assert(core.mkdir(dir))
+      local dir = temp_dir()
       local ext_path = dir .. "/pi_approval.js"
       local function cleanup()
         os.remove(ext_path)
@@ -370,9 +375,14 @@ return {
       if o.model then add(argv, "--model", o.model) end
       add_effort(argv, o)
       if o.session then add(argv, "--session", o.session) end
+      local given
+      for i, image in ipairs(pictures or {}) do
+        given = given or {}
+        given[i] = { type = "image", mimeType = image.mime, data = image.data }
+      end
       local stdin = core.json_encode({ id = "teia-state", type = "get_state" }) .. "\n"
-        .. core.json_encode({ id = "teia-prompt", type = "prompt", message = util.utf8(o.prompt) }) .. "\n"
-      return { argv = argv, stdin = stdin, approvals = true, cleanup = cleanup }
+        .. core.json_encode({ id = "teia-prompt", type = "prompt", message = util.utf8(o.prompt), images = given }) .. "\n"
+      return { argv = argv, stdin = stdin, approvals = true, cleanup = cleanup, images = given and true or nil }
     end
     local argv = { "pi", "--mode", "json" }
     if o.mode == "read" then
@@ -385,6 +395,25 @@ return {
     if o.model then add(argv, "--model", o.model) end
     add_effort(argv, o)
     if o.session then add(argv, "--session", o.session) end
+    if pictures then -- in this mode only as files, which it reads at the start
+      local dir, files = temp_dir(), {}
+      local function cleanup()
+        for _, path in ipairs(files) do os.remove(path) end
+        util.rmdir(dir)
+      end
+      local ok, err = pcall(function()
+        for i, image in ipairs(pictures) do
+          files[i] = ("%s/%d.%s"):format(dir, i, image.mime == "image/png" and "png" or "jpg")
+          util.write_file(files[i], util.base64_decode(image.data))
+          add(argv, "@" .. files[i])
+        end
+      end)
+      if not ok then
+        cleanup()
+        error(err, 0)
+      end
+      return { argv = argv, stdin = o.prompt, cleanup = cleanup, images = true }
+    end
     return { argv = argv, stdin = o.prompt }
   end,
   on_line = function(line, r, emit)

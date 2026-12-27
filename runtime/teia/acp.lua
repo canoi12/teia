@@ -508,6 +508,12 @@ function Client:prompt(session_id, text, opts)
   if opts.turn and opts.turn.cancelled then return nil, "cancelled" end
   if self.dead then return nil, "ACP client is closed" end
   if self.handlers[session_id] then return nil, "session already has an active prompt" end
+  local blocks = { { type = "text", text = text } }
+  if opts.images and opts.images[1] then
+    local can = self.capabilities and self.capabilities.promptCapabilities
+    if type(can) ~= "table" or can.image ~= true then return nil, "this agent does not take images" end
+    for _, image in ipairs(opts.images) do blocks[#blocks + 1] = { type = "image", mimeType = image.mime, data = image.data } end
+  end
 
   local grace = opts.cancel_grace
   if grace == nil then grace = CANCEL_GRACE end
@@ -584,7 +590,7 @@ function Client:prompt(session_id, text, opts)
 
   local res, err = self:request("session/prompt", {
     sessionId = session_id,
-    prompt = core.json_array({ { type = "text", text = text } }),
+    prompt = core.json_array(blocks),
   }, { timeout_ms = false, on_sent = function(n) id = n end })
 
   finished = true

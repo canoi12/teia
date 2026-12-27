@@ -4,6 +4,7 @@ import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { CopyButton } from "./copy.js";
 import { draftOf, keepDraft } from "./drafts.js";
+import { AttachButton, ImagePicks, Pictures, useImages } from "./images.js";
 import { isTouch } from "./screen.js";
 import { Markdown } from "./markdown.js";
 import { AgentSelect, EffortPicker, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
@@ -170,10 +171,14 @@ function MessageTime({ at, mine }) {
     title=${date.toLocaleString([], { dateStyle: "full", timeStyle: "medium" })}>${label}</time>`;
 }
 
+// The text that teia gives a message with only an image (images.lua).
+const IMAGE_ALONE = "[image]";
+
 function Item({ item, busy, turnIndex, timed }) {
   if (item.role === "user") {
     return html`<div class="msg msg-user" data-turn=${turnIndex}>
-      <div class="user">${item.text}</div>
+      ${item.images && html`<${Pictures} ids=${item.images} />`}
+      ${!(item.images && item.text === IMAGE_ALONE) && html`<div class="user">${item.text}</div>`}
       <${MessageTime} at=${item.at} mine />
     </div>`;
   }
@@ -584,7 +589,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
   const [workerLevel, setWorkerLevel] = useState(() => workerLevels.get(modeKey) || "");
   const [maxSteps, setMaxSteps] = useState(() => stepLimits.get(modeKey) ?? "");
-  const [draft, setText] = useState(() => draftOf(key, place));
+  const [draft, setText] = useState(() => draftOf(key, place).text);
   const [problem, setProblem] = useState("");
   const [heard, setHeard] = useState(null); // text of a recording still being made
   const [round, setRound] = useState(0); // restarts polling right after an action
@@ -616,13 +621,15 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     setMaxSteps(n);
   };
   const setDraft = text => { keepDraft(key, place, text); setText(text); };
+  const images = useImages(() => draftOf(key, place).images, ids => keepDraft(key, place, draftOf(key, place).text, ids), setProblem);
+  const ready = (draft.trim() || images.list.length > 0) && !images.busy;
   const chooseApproval = m => {
     if (m) approvalModes.set(modeKey, m);
     else approvalModes.delete(modeKey);
     setApprovalMode(m);
   };
 
-  useEffect(() => { if (draft) keepDraft(key, place, draft); }, [place]); // the text goes along when a widget starts the conversation
+  useEffect(() => { if (draft || images.list.length) keepDraft(key, place, draft); }, [place]); // the text goes along when a widget starts the conversation
 
   useEffect(() => {
     const el = input.current;
@@ -709,7 +716,11 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   // Follow new text only while the reader is at the end.
   useEffect(() => { if (pinned.current) toEnd(); });
   useEffect(() => { syncActiveTurn(); }, [focus, id, turns.length, chat.rev]);
-  useEffect(() => { if (chat.lost && !draft) setDraft(chat.lost); }, [chat.lost, chat.busy]);
+  useEffect(() => {
+    if (!chat.lost || draft || images.list.length) return;
+    if (!(chat.lost_images && chat.lost === IMAGE_ALONE)) setDraft(chat.lost);
+    if (chat.lost_images) images.put(chat.lost_images);
+  }, [chat.lost, chat.busy]);
 
   const act = async (path, body) => {
     try {
@@ -722,7 +733,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     }
   };
   const send = async (mode) => {
-    if (!draft.trim() || sending) return;
+    if (!ready || sending) return;
     if (chat.busy) {
       if (!id) return;
       if (!mode) mode = "queue";
@@ -782,8 +793,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         }
       }
     }
+    if (images.list.length) {
+      body.images = images.list.map(i => i.id);
+      if (!draft.trim() && body.instruction != null) body.instruction = IMAGE_ALONE;
+    }
     const r = await act(url, body);
     if (r) {
+      images.put([]);
       const nextModel = directEngine ? (delegateModel || chat.model) : (model || chat.model);
       const updatedToolGroups = !directEngine && toolGroupsDirty.current;
       setDraft("");
@@ -981,7 +997,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       <div class="chat-queue-head">Queued (${chat.queue.length})</div>
       ${chat.queue.map((item, idx) => html`<div class=${"chat-queue-item" + (item.steering ? " steering" : "")} key=${item.id || idx}>
         <span class="chat-queue-idx">${item.steering ? "Sending next..." : idx + 1}</span>
-        <span class="chat-queue-text" title=${item.text}>${item.text}</span>
+        <span class="chat-queue-text" title=${item.text}>${item.text === IMAGE_ALONE && item.images ? "" : item.text}${item.images ? ` (${item.images.length} image${item.images.length > 1 ? "s" : ""})` : ""}</span>
         ${!item.steering && html`<div class="chat-queue-actions">
           <button type="button" class="chat-queue-btn steer" aria-label="Interrupt current turn and send now"
             title="Interrupt current turn and send now"
@@ -992,7 +1008,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         </div>`}
       </div>`)}
     </div>`}
-    <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>
+    <form class=${"composer" + (images.over ? " dropping" : "")} onSubmit=${e => { e.preventDefault(); send(); }} ...${images.drop}>
       ${heard && html`<div class="voice-live" role="status" aria-label="Live transcription"
         ref=${el => { if (el) el.scrollTop = el.scrollHeight; }}>
         ${heard.settled || heard.partial
@@ -1000,7 +1016,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           : html`<span class="voice-live-partial">Listening...</span>`}
       </div>`}
       ${suggest.popup}
-      <textarea ref=${input} aria-label="Message" rows="2" ...${suggest.props}
+      <${ImagePicks} list=${images.list} onRemove=${images.remove} />
+      <textarea ref=${input} aria-label="Message" rows="2" ...${suggest.props} onPaste=${images.paste}
         placeholder=${chat.busy
           ? isTouch() ? "Queue a follow-up..." : "Queue a follow-up (Enter) or interrupt & send now (Ctrl+Enter)..."
           : isTouch() ? "Message" : "Message (Enter sends, Shift+Enter breaks line)"}
@@ -1063,9 +1080,10 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         <div class="composer-right">
           ${chat.usage && chat.usage.input > 0 && html`<${ContextMeter} usage=${chat.usage} size=${chat.context} compactAt=${chat.compact_at}
             engine=${chat.engine} canCompact=${canCompact} sending=${sending} onCompact=${compact} />`}
+          <${AttachButton} onFiles=${images.add} />
           <${VoiceButton} chat=${id || undefined} disabled=${chat.busy || sending} onLive=${setHeard} onTranscript=${appendTranscript} onError=${setProblem} />
           ${chat.busy
-            ? html`${draft.trim() && html`<button type="button" class="queue-btn" aria-label="Queue message"
+            ? html`${ready && html`<button type="button" class="queue-btn" aria-label="Queue message"
                   title="Queue message (Enter)" disabled=${sending}
                   onClick=${() => send("queue")}><${QueueIcon} /></button>
                 <button type="button" class="steer-btn" aria-label="Interrupt and send now"
@@ -1074,7 +1092,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
               <button type="button" class="stop-btn" aria-label="Stop" title="Stop"
                 onClick=${() => act(`/api/chats/${id}/cancel`, {})}><${StopIcon} /></button>`
             : html`<button type="submit" class="send-btn" aria-label="Send" title="Send"
-                disabled=${!draft.trim() || sending}><${SendIcon} /></button>`}
+                disabled=${!ready || sending}><${SendIcon} /></button>`}
         </div>
       </div>
     </form>

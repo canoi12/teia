@@ -101,7 +101,7 @@ while True:
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": 1,
-            "agentCapabilities": {"loadSession": True},
+            "agentCapabilities": {"loadSession": True, **({"promptCapabilities": {"image": True}} if kind == "pics" else {})},
         }})
     elif method == "session/new":
         next_sid += 1
@@ -144,6 +144,7 @@ while True:
         sid = params.get("sessionId")
         prompt = params.get("prompt") or []
         text = prompt[0].get("text", "") if prompt else ""
+        for b in prompt[1:]: text += " +%s %s %d" % (b["type"], b["mimeType"], len(b["data"]))
         cancel_ev.clear()
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": sid,
@@ -304,7 +305,7 @@ while True:
         if "NOUSAGE" not in text:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 31000, "size": 200000}}})
-        if kind:
+        if kind and kind != "pics":
             reply = "mode=%s calls=%s" % (sessions[sid].get("mode"), ",".join(calls))
             if kind in ("late", "reset"): reply = "effort=%s" % sessions[sid]["effort"]
             calls.clear()
@@ -893,6 +894,9 @@ class H(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append(body)
         last, finish = body["messages"][-1], "stop"
+        if body["model"] == "blind" and "image_url" in json.dumps(body["messages"]):
+            self.send_response(400); self.end_headers(); self.wfile.write(b'{"error":{"message":"unknown variant `image_url`, expected `text`"}}'); return
+        if isinstance(last["content"], list): last = {"role": "user", "content": " ".join(p.get("text") or "<image>" for p in last["content"])}
         if last["role"] == "tool": out = [{"content": "RESULT<%s>" % last["content"]}]
         elif last["content"] == "401":
             self.send_response(401); self.end_headers(); self.wfile.write(b'{"error":{"message":"bad key"}}'); return
@@ -929,6 +933,7 @@ for name, base, offer in (("modes-option", "opencode", "option"), ("modes-list",
 for name, base, how in (("effort-late", "agy", "late"), ("effort-reset", "opencode", "reset")):
     put(conf + "/agents/%s.lua" % name, 'return { base = "%s", modes = false, acp = { "%s", "acp", "%s" } }' % (base, base, how))
 put(conf + "/agents/suggests.lua", 'return { base = "opencode" }')
+put(conf + "/agents/pictures.lua", 'return { base = "opencode", acp = { "opencode", "acp", "pics" } }')
 put(conf + "/agents/claude-mute.lua",'return { base = "claude", approvals = false }')
 put(conf + "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }')
 put(conf + "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }')
@@ -4285,6 +4290,66 @@ try:
         check(sent == [{"type": "text", "text": "/off me"}], sent)
         check(req("/api/workspaces/1/projects/1/chats/suggest", {"what": "commands", "engine": "nobody"})[0] == 200
               and "nobody" in suggest("commands", engine="nobody")[1]["problem"], "unknown agent")
+
+    @test
+    def images_in_messages():
+        raw = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + os.urandom(300000)
+        raw += b"\0" * (-len(raw) % 3)
+        data = base64.b64encode(raw).decode()
+        def upload(data, size=180000):
+            id = req("/api/images", {})[1]["upload"]
+            for i in range(0, len(data), size):
+                r = req("/api/images/" + id, {"data": data[i:i + size], "last": i + size >= len(data)})
+                if r[0] != 200: return r
+            return r
+        status, r = upload(data); check(status == 200, r); img = r["id"]; url = "data:image/png;base64," + data
+        check(status == 200 and req("/api/images/" + img)[1]["url"] == url, "what was sent comes back")
+        jpg = upload(base64.b64encode(b"\xff\xd8\xff\xe0 a photo").decode())[1]["id"]
+        check(req("/api/images/" + jpg)[1]["url"].startswith("data:image/jpeg;"), "the type is that of the content")
+        for bad in ("R0lGODlhAAAA", "iVBORw0KGgo<svg>", "iVBORw0KGgoA=AAA", ""): check(upload(bad or "=")[0] == 400, bad)
+        check(upload("iVBORw0KGgoA" + "A" * (4 * 1024 * 1024))[0] == 400, "too big")
+        check(req("/api/images/" + "0" * 32)[0] == 404 and req("/api/images/" + "0" * 32, {"data": "x"})[0] == 404, "unknown")
+        check(req("/api/images/" + img, headers={"X-Teia-Token": "no"})[0] == 403, "an image needs the token")
+        for bad in (["0" * 32], [1], "x", [img] * 7): check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "images": bad})[0] == 400, bad)
+
+        id = send("what is this", images=[img, jpg]); v = finish(id)
+        check(v["items"][0]["text"] == "what is this" and v["items"][0]["images"] == [img, jpg] and v["items"][1]["text"] == "echo: what is this <image> <image>", v)
+        sent = requests[-1]["messages"][-1]["content"]
+        check(sent[0] == {"type": "text", "text": "what is this"} and sent[1] == {"type": "image_url", "image_url": {"url": url}} and "teia_images" not in json.dumps(requests[-1]), sent[0])
+        send("and now", id); finish(id)
+        check(requests[-1]["messages"][1]["content"] == sent and len([m for m in requests[-1]["messages"] if m["role"] == "user"]) == 2, "it stays in the history, and does not make it look long")
+        # A model that sees none goes on with the old ones left out, but gives a new one back.
+        send("blind now", id, model="fake/blind"); v = finish(id)
+        check(v["items"][-1]["text"] == "echo: blind now" and any("does not take images" in l for l in v["log"]), v)
+        check("[2 images of this message not shown to you]" in requests[-1]["messages"][1]["content"], requests[-1]["messages"][1])
+        n = len(requests); send("still blind", id); finish(id)
+        check(len(requests) == n + 1, "not tried again")
+        rows = len(v["items"]) + 2
+        send("see this", id, images=[img]); v = finish(id)
+        check("choose a model that sees images" in v["error"] and v["lost"] == "see this" and v["lost_images"] == [img] and len(v["items"]) == rows, v)
+        v = finish(send("", images=[img])); check(v["items"][0]["text"] == "[image]", v)
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "", "images": []})[0] == 400, "nothing to send")
+        # In the queue.
+        stall.clear()
+        id = send("slow"); until(id, lambda v: v.get("live"), "live")
+        req("/api/chats/%d" % id, {"text": "queued", "mode": "steer", "images": [img]})
+        v = until(id, lambda v: not v["busy"] and not v["queue"] and v["items"][-1]["text"].startswith("echo"), "queued")
+        check(v["items"][-1]["text"] == "echo: queued <image>", v["items"][-1])
+
+        # Other agents.
+        v = finish(send("look", engine="pictures", images=[img]))
+        check(v["items"][0]["images"] == [img] and v["items"][-1]["text"].endswith(": look +image image/png %d" % len(data)), v["items"][-1])
+        v = finish(send("/init look", engine="pictures", images=[img]))
+        check("send the image without /init" in v["error"] and v["lost_images"] == [img] and v["items"] == [], v)
+        v = finish(send("look", engine="opencode", images=[img]))
+        check("does not take images" in v["error"] and v["lost"] == "look", v)
+        finish(send("look", engine="codex", images=[img]))
+        with open(P + "/bin/codex_rpc.json") as f: check(json.load(f)[-1]["params"]["input"][1] == {"type": "image", "url": url}, "codex")
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "claude-old", "images": [img]})[0] == 400, "a command that does not know of images")
+
+        # They go with their conversation.
+        mine = upload(data)[1]["id"]; id = send("mine", images=[mine]); finish(id)
+        check(req("/api/chats/%d/remove" % id, {})[0] == 200 and req("/api/images/" + mine)[0] == 404, "removed with it")
 
     @test
     def changing_the_interface_always_asks():

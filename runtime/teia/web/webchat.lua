@@ -12,6 +12,7 @@ local context = require("teia.context")
 local core = require("teia.core")
 local delegation = require("teia.delegation")
 local future = require("teia.future")
+local images = require("teia.images")
 local llm = require("teia.llm")
 local models_mod = require("teia.models")
 local policy = require("teia.policy")
@@ -689,7 +690,7 @@ local function items(id)
     else
       if type(m.content) == "string" and m.content ~= "" then
         out[#out + 1] = { role = (m.teia_compacted or m.mico_compacted) and "summary" or m.role,
-          text = (util.cut(m.content, MAX_TEXT)), at = row.at }
+          text = (util.cut(m.content, MAX_TEXT)), at = row.at, images = m.teia_images }
       end
       for _, c in ipairs(m.tool_calls or {}) do
         local f = c["function"]
@@ -721,10 +722,10 @@ function M.view(id, rev)
   local q_out = {}
   if q then
     if q.steer then
-      q_out[#q_out + 1] = { id = q.steer.id, text = util.utf8(q.steer.text), steering = true }
+      q_out[#q_out + 1] = { id = q.steer.id, text = util.utf8(q.steer.text), images = q.steer.opts.images, steering = true }
     end
     for _, item in ipairs(q.items) do
-      q_out[#q_out + 1] = { id = item.id, text = util.utf8(item.text), steering = false }
+      q_out[#q_out + 1] = { id = item.id, text = util.utf8(item.text), images = item.opts.images, steering = false }
     end
   end
   local window, compact_at
@@ -780,7 +781,7 @@ function M.view(id, rev)
     else
       out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
     end
-    out.log, out.error, out.lost = core.json_array(t.log), t.error, t.lost
+    out.log, out.error, out.lost, out.lost_images = core.json_array(t.log), t.error, t.lost, t.lost_images
     if t.approval then out.approval = { id = t.approval.id, question = t.approval.question, options = t.approval.options } end
   end
   return out
@@ -833,8 +834,12 @@ end
 
 local drain_queue
 
-local function add_lost(t, text)
+local function add_lost(t, text, image_ids)
   t.lost = t.lost and (t.lost .. "\n\n" .. text) or text
+  for _, image in ipairs(image_ids or {}) do
+    t.lost_images = t.lost_images or {}
+    t.lost_images[#t.lost_images + 1] = image
+  end
 end
 
 -- Sends a queued message. The page no longer has its text, so a failure must give it back.
@@ -845,7 +850,7 @@ local function send_queued(id, item)
   if ok then
     -- The new turn must not hide what an earlier queued message lost: the page may not have seen it.
     if prev and prev.queue_failed and t and t ~= prev then
-      t.error, t.lost, t.queue_failed = prev.error, prev.lost, true
+      t.error, t.lost, t.lost_images, t.queue_failed = prev.error, prev.lost, prev.lost_images, true
     end
     return
   end
@@ -857,7 +862,7 @@ local function send_queued(id, item)
     return
   end
   t.error = util.utf8(util.printable(tostring(err)))
-  add_lost(t, util.utf8(item.text))
+  add_lost(t, util.utf8(item.text), item.opts.images)
   t.queue_failed = true
   drain_queue(id)
 end
@@ -888,7 +893,7 @@ local function finish_turn(id, t, opts)
   elseif opts.err then
     t.error = util.utf8(util.printable(opts.err))
   end
-  if opts.lost then add_lost(t, util.utf8(opts.lost)) end
+  if opts.lost then add_lost(t, util.utf8(opts.lost), opts.lost_images) end
   t.busy, t.approval = false, nil
   t.session, t.text, t.thought = nil, nil, nil
   t.live_tools, t.live_tools_by_id = nil, nil
@@ -948,7 +953,7 @@ local function finish_direct_turn(id, t, f, opts)
   if held.input or type(res) == "table" and not err and not is_cancel then
     store.set_chat_usage(id, held.input, held.output, held.cache_hit, held.size)
   end
-  finish_turn(id, t, { is_cancel = is_cancel, err = err, lost = lost })
+  finish_turn(id, t, { is_cancel = is_cancel, err = err, lost = lost, lost_images = opts.images })
 end
 
 local acp_chat = webchat_acp({
@@ -989,6 +994,9 @@ local function parse_send(text, ref, opts)
     if req_mode == "" then req_mode = nil
     elseif req_mode ~= "queue" and req_mode ~= "steer" then refuse(400, "invalid mode") end
   end
+  local pictures = opts.images ~= nil and opts.images ~= core.null and images.load(opts.images) or {}
+  local image_ids = pictures[1] and {} or nil
+  for i, image in ipairs(pictures) do image_ids[i] = image.id end
   if type(text) ~= "string" or not text:match("%S") then refuse(400, "write a message") end
   if ref ~= nil and type(ref) ~= "string" then refuse(400, "model must be a string") end
   if ref == "" then ref = nil end
@@ -1041,6 +1049,8 @@ local function parse_send(text, ref, opts)
   end
   return {
     opts = opts,
+    image_ids = image_ids,
+    pictures = image_ids and pictures,
     mode = req_mode,
     ref = ref,
     engine = req_engine,
@@ -1211,12 +1221,12 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
   if unavailable and provider.effort then
     make_ui(t).notify(("! %s has no effort %s: %s"):format(provider.ref, unavailable, level and "using " .. level or "it has no levels"))
   end
-  future.go(session.run, session, text, t.turn, make_ui(t), sent_at):on_done(function(f)
+  future.go(session.run, session, text, t.turn, make_ui(t), sent_at, req.image_ids):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
     if not ok then answer, err = nil, answer end
     -- A question that got nowhere left the history; give it back so it can be sent again.
     local lost = #session.messages == before and text or nil
-    finish_turn(id, t, { is_cancel = err == "cancelled", err = err, lost = lost })
+    finish_turn(id, t, { is_cancel = err == "cancelled", err = err, lost = lost, lost_images = req.image_ids })
   end)
   return { id = id }
 end
@@ -1225,10 +1235,13 @@ end
 -- A conversation without a workspace joins the one it is used from.
 -- place = { workspace, project } or { bot }. sent_at: when a message from the queue was sent.
 function M.send(id, place, text, ref, opts, sent_at)
+  if text == "" and opts and type(opts.images) == "table" and opts.images[1] then text = images.ALONE end
   local req = parse_send(text, ref, opts)
   local target = resolve_send_target(id, place, req)
   if id and turns[id] and turns[id].busy then
-    return enqueue_send(id, place, text, req)
+    local queued = enqueue_send(id, place, text, req)
+    for _, image in ipairs(req.image_ids or {}) do store.claim_image(image, id) end
+    return queued
   end
   local chat_pol = (not req.policy_set) and target.chat and target.chat.policy or nil
   local bot_pol = (not target.engine) and target.bot and target.bot.policy or nil
@@ -1243,19 +1256,20 @@ function M.send(id, place, text, ref, opts, sent_at)
   if target.engine then
     if acp.supported(target.engine) then
       res = acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort, req.pictures, req.image_ids)
     elseif webchat_codex.supported(target.engine) then
       res = codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort, req.pictures, req.image_ids)
     elseif webchat_cli.supported(target.engine) then
       res = cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort, req.pictures, req.image_ids)
     else
       refuse(400, "agent " .. target.engine .. " is not available for direct chat")
     end
   else
     res = start_native_turn(id, target, text, req, pol, sent_at)
   end
+  for _, image in ipairs(req.image_ids or {}) do store.claim_image(image, res.id) end
   if req.policy_set and res and res.id then
     store.set_chat_policy(res.id, req.policy and core.json_encode(req.policy) or nil)
   end

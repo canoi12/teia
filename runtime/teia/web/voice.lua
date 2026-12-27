@@ -1,6 +1,5 @@
 -- Local voice-to-text transcription: whisper-cli and ffmpeg for each recording, or a whisper-server
 -- that keeps the model loaded and gives the text while the person speaks (`voice.warm`).
-local bit = require("bit")
 local config = require("teia.config")
 local core = require("teia.core")
 local exec = require("teia.exec")
@@ -21,13 +20,6 @@ local TERM_MESSAGES = 12
 local M = {}
 local jobs, order = {}, {}
 
-local B64 = {}
-do
-  local alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-  for i = 1, #alpha do B64[alpha:byte(i)] = i - 1 end
-  B64[string.byte("=")] = 64
-end
-
 local refuse = util.raise
 
 local function env(name)
@@ -47,41 +39,6 @@ local function rm_tree(path)
     if e.type == "dir" then rm_tree(child) else os.remove(child) end
   end
   util.rmdir(path)
-end
-
-function M.base64_decode(str)
-  if type(str) ~= "string" then error("invalid base64: expected string", 0) end
-  local n = #str
-  if n == 0 then return "" end
-  if n % 4 ~= 0 then error("invalid base64: bad length", 0) end
-  local out, k = {}, 0
-  for i = 1, n, 4 do
-    local a, b, c, d = str:byte(i, i + 3)
-    local va, vb, vc, vd = B64[a], B64[b], B64[c], B64[d]
-    if not va or not vb or not vc or not vd or va == 64 or vb == 64 then
-      error("invalid base64: bad character", 0)
-    end
-    if vc == 64 then
-      if vd ~= 64 or i + 3 ~= n then error("invalid base64: bad padding", 0) end
-      k = k + 1
-      out[k] = string.char(bit.bor(bit.lshift(va, 2), bit.rshift(vb, 4)))
-    elseif vd == 64 then
-      if i + 3 ~= n then error("invalid base64: bad padding", 0) end
-      k = k + 1
-      out[k] = string.char(
-        bit.bor(bit.lshift(va, 2), bit.rshift(vb, 4)),
-        bit.band(bit.bor(bit.lshift(vb, 4), bit.rshift(vc, 2)), 0xff)
-      )
-    else
-      k = k + 1
-      out[k] = string.char(
-        bit.bor(bit.lshift(va, 2), bit.rshift(vb, 4)),
-        bit.band(bit.bor(bit.lshift(vb, 4), bit.rshift(vc, 2)), 0xff),
-        bit.band(bit.bor(bit.lshift(vc, 6), vd), 0xff)
-      )
-    end
-  end
-  return table.concat(out)
 end
 
 local function model_rank(name)
@@ -404,7 +361,7 @@ function M.chunk(id, b64_data)
   if not job then refuse(404, "voice job not found") end
   if job.status ~= "uploading" then refuse(409, "voice job is not accepting chunks") end
   if type(b64_data) ~= "string" then refuse(400, "missing audio chunk data") end
-  local ok, raw = pcall(M.base64_decode, b64_data)
+  local ok, raw = pcall(util.base64_decode, b64_data)
   if not ok then refuse(400, tostring(raw)) end
   if job.bytes + #raw > MAX_AUDIO_BYTES then refuse(413, "recording exceeds 10 MB limit") end
   local f, err = io.open(job.raw_path, "ab")

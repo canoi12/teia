@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 20
+local VERSION = 21
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id);
+CREATE TABLE IF NOT EXISTS images (
+  id TEXT PRIMARY KEY, chat_id INTEGER, mime TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS images_chat ON images(chat_id, created_at);
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -532,6 +535,14 @@ function M.add_message(chat, json, at)
   return db:last_id()
 end
 function M.update_message(id, json) conn():query("UPDATE messages SET json = ? WHERE id = ?", json, id) end
+-- An image belongs to no conversation until a message with it is sent. Those of messages never sent go after a while.
+local UNSENT_MS = 7 * 24 * 3600 * 1000
+function M.add_image(id, mime, data)
+  conn():query("DELETE FROM images WHERE chat_id IS NULL AND created_at < ?", core.now() - UNSENT_MS)
+  conn():query("INSERT INTO images (id, mime, data, created_at) VALUES (?, ?, ?, ?)", id, mime, data, core.now())
+end
+function M.image(id) return conn():query("SELECT id, mime, data FROM images WHERE id = ?", id)[1] end
+function M.claim_image(id, chat) conn():query("UPDATE images SET chat_id = ? WHERE id = ? AND chat_id IS NULL", chat, id) end
 function M.delete_message(id) conn():query("DELETE FROM messages WHERE id = ?", id) end
 
 function M.delete_task(id)
@@ -546,6 +557,7 @@ function M.delete_chat(id)
   transaction(function()
     db:query("UPDATE tasks SET chat_id = NULL WHERE chat_id = ?", id)
     db:query("DELETE FROM messages WHERE chat_id = ?", id)
+    db:query("DELETE FROM images WHERE chat_id = ?", id)
     db:query("DELETE FROM canvas WHERE key = ?", "chat:" .. id)
     db:query("DELETE FROM chats WHERE id = ?", id)
   end)

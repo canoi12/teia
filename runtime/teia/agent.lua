@@ -4,6 +4,7 @@ local commands = require("teia.commands")
 local context = require("teia.context")
 local core = require("teia.core")
 local future = require("teia.future")
+local images = require("teia.images")
 local instructions = require("teia.instructions")
 local llm = require("teia.llm")
 local prefs = require("teia.prefs")
@@ -285,7 +286,7 @@ local function with_extra(m) return m.teia_extra and m.content .. "\n\n" .. m.te
 -- bare: a request that takes none. What llm would leave out goes here too, so sizes count what is sent.
 local function outgoing(m, provider, bare)
   local drop = m.role == "assistant" and llm.has_reasoning(m) and (bare or llm.omits_reasoning(provider, m))
-  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms or m.teia_extra) then
+  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms or m.teia_extra or m.teia_images) then
     return m
   end
   local out = {}
@@ -297,6 +298,10 @@ local function outgoing(m, provider, bare)
   out.teia_auto = nil
   out.teia_duration_ms = nil
   out.content, out.teia_extra = with_extra(m), nil
+  if m.teia_images then
+    if bare then out.content = ("%s\n\n[with %d image(s)]"):format(out.content, #m.teia_images) else out.images = m.teia_images end
+    out.teia_images = nil
+  end
   out.mico_provider = nil
   out.mico_compacted = nil
   out.mico_compacted_ack = nil
@@ -356,7 +361,7 @@ local function view(self, upto, bare)
   return out
 end
 
-local function bytes(v) return #(core.json_encode(v) or "") end
+local function bytes(v) return #(core.json_encode(v) or "") + (v.images and #v.images * images.COST or 0) end
 
 local function total_bytes(list)
   local n = 0
@@ -658,12 +663,12 @@ end
 
 -- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind, info) -> bool }
 -- info.limit: the question is about the step limit, and "unlimited" lifts it for the rest of the turn.
--- sent_at (optional): when the user sent the input, if it waited in a queue.
+-- sent_at (optional): when the user sent the input, if it waited in a queue. image_ids (optional): see images.lua.
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
-function Session:run(input, turn, ui, sent_at)
+function Session:run(input, turn, ui, sent_at, image_ids)
   local before = #self.messages
   self.added = {}
-  local question = { role = "user", content = util.utf8(input) }
+  local question = { role = "user", content = util.utf8(input), teia_images = image_ids }
   append(self, question, sent_at)
   local question_row = self.last_row
   local fresh = true
@@ -698,6 +703,8 @@ function Session:run(input, turn, ui, sent_at)
       ui.notify(("%s does not take the effort %s, going on without it: %s"):format(self.provider.ref, level, util.oneline(tostring(why), 200)))
     end, on_temperature_refused = function(why)
       ui.notify(("%s does not take the temperature of the settings, going on without it: %s"):format(self.provider.ref, util.oneline(tostring(why), 200)))
+    end, on_images_refused = function(why)
+      ui.notify(("%s does not take images, going on without the ones of before: %s"):format(self.provider.ref, util.oneline(tostring(why), 200)))
     end }
     local msg, info, partial
     local messages = fit(self, system, specs, turn, ui)

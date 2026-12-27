@@ -77,7 +77,7 @@ function M.new(deps)
     return policy.decide_question(pol, q.kind, path ~= nil and not files.in_project(path, cwd))
   end
 
-  local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort)
+  local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort, pictures, image_ids)
     if not M.supported(engine) then
       refuse(400, "agent " .. tostring(engine) .. " is not available for direct chat")
     end
@@ -107,8 +107,13 @@ function M.new(deps)
         effort = level,
         session = sid,
         live = true,
+        images = pictures,
       })
       if not ok_cmd then refuse(400, tostring(cmd)) end
+      if pictures and not cmd.images then
+        if type(cmd.cleanup) == "function" then pcall(cmd.cleanup) end
+        refuse(400, ("agent %s does not take images"):format(engine))
+      end
       return cmd
     end
     local cmd
@@ -161,7 +166,7 @@ function M.new(deps)
         if ref and ref ~= c.model then store.set_chat_model(id, ref) end
       end
       if req_effort then store.set_chat_effort(id, chat_effort) end
-      local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }), sent_at)
+      local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text), teia_images = image_ids }), sent_at)
       local turn = Turn.new()
       turn.policy = pol
       local t = {
@@ -504,6 +509,7 @@ function M.new(deps)
           call_prefix = "cli_",
           user_row = user_row,
           text = text,
+          images = image_ids,
         })
       end)
     end)

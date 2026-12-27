@@ -516,6 +516,21 @@ The arrows move in the list, `Enter` or `Tab` picks and `Esc` closes it; on a ph
 
 The first request to a sketch or a widget takes `@` but not `/`.
 
+### Images
+
+Paste an image in the message, drop it there, or choose it with the button beside the microphone (on a phone, from the
+photos or the camera): up to 6 in a message, shown before it is sent and kept with the draft. The page makes it at most 2000 pixels wide or high, as PNG
+or, when that is big, JPEG, which also leaves out where a photo was taken. It is kept in the database of teia and
+removed with its conversation, or after 7 days if never sent. The file of the project is not touched.
+
+- **Aranha** sends it to the model, again with each message as long as it is in the context (the 20 newest). A model that does not see images
+  refuses it: teia says so and gives the message back, to send with another model. If you change to such a model later, the
+  conversation goes on without the old images.
+- **Claude Code, Codex, Pi, OpenCode and Hermes** get it directly. An ACP agent that does not say it takes images gives the message
+  back. OpenCode leaves images out of its own commands, so teia does not send the two together.
+
+Tasks for workers do not take images.
+
 ## Dictation
 
 The microphone of a conversation uses a local [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and

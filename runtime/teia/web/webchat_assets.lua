@@ -33,6 +33,7 @@ function M.send_prompt(deps, bot_id, bot_row, b, prompt, forward_send_opts)
     send_opts.approval_mode = b.approval_mode
     send_opts.worker_level = b.worker_level
     send_opts.max_steps = b.max_steps
+    send_opts.images = b.images
     send_opts.delegate_agent = b.delegate_agent
     send_opts.delegate_model = b.delegate_model
   end

@@ -3,7 +3,9 @@ local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local images = require("teia.images")
 local tuning = require("teia.tuning")
+local store = require("teia.store")
 local util = require("teia.util")
 
 local M = { retry_base = 1 }
@@ -194,10 +196,45 @@ local function retryable(r)
   return r.status == 0 or r.status == 408 or r.status == 429 or r.status >= 500
 end
 
+local MAX_IMAGES = 20 -- in one request, the newest
+
+-- Images are in the messages as ids (m.images) and become content here. Returns those of the messages after the last
+-- answer, and of the ones before it.
+local function count_images(messages)
+  local new, old, answered = 0, 0, false
+  for i = #messages, 1, -1 do
+    local n = messages[i].images and #messages[i].images or 0
+    answered = answered or messages[i].role == "assistant"
+    if answered then old = old + n else new = new + n end
+  end
+  return new, old
+end
+
+local function with_images(m, room)
+  local copy, parts, missing = {}, { { type = "text", text = m.content } }, 0
+  for k, v in pairs(m) do copy[k] = v end
+  for _, id in ipairs(m.images) do
+    local image = #parts <= room and store.image(id)
+    if image then parts[#parts + 1] = { type = "image_url", image_url = { url = images.url(image) } } else missing = missing + 1 end
+  end
+  if missing > 0 then parts[1].text = ("%s\n\n[%d image%s of this message not shown to you]"):format(m.content, missing, missing > 1 and "s" or "") end
+  copy.images, copy.content = nil, #parts > 1 and parts or parts[1].text
+  return copy, #parts - 1
+end
+
 -- The history as this request sends it, and whether it holds any reasoning. mode: see healed.
-local function prepare(provider, messages, tools, mode)
+local function prepare(provider, messages, tools, mode, blind)
   local out, sent = {}, false
+  local room, shown = blind and 0 or MAX_IMAGES, {}
+  for i = #messages, 1, -1 do
+    if messages[i].images then
+      local n
+      shown[i], n = with_images(messages[i], room)
+      room = room - n
+    end
+  end
   for i, m in ipairs(messages) do
+    m = shown[i] or m
     if m.role == "assistant" then
       local has = M.has_reasoning(m)
       -- Without tools nobody asks for it back.
@@ -228,6 +265,7 @@ end
 
 local refused = {} -- by provider and model: the effort it does not take, not sent again
 local refused_temperature = {} -- likewise
+local refused_images = {} -- likewise: true
 
 local function model_key(provider) return key_of(provider) .. "\n" .. tostring(provider.model) end
 
@@ -260,7 +298,13 @@ local function refuses_temperature(err, r)
   return (r.status == 400 or r.status == 422) and not r.started and err:lower():find("temperature", 1, true) ~= nil
 end
 
--- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err) }
+local function refuses_images(err, r)
+  if r.started or r.status < 400 or r.status == 401 or r.status == 429 then return false end
+  local s = err:lower()
+  return (s:find("image", 1, true) or s:find("multimodal", 1, true) or s:find("vision", 1, true) or s:find("mmproj", 1, true)) ~= nil
+end
+
+-- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err), on_images_refused(err) }
 -- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
   tools = tools and #tools > 0 and tools or nil
@@ -268,8 +312,11 @@ function M.complete(provider, messages, tools, opts)
   local temperature = tuning.of(provider).temperature
   if temperature and refused_temperature[model_key(provider)] == temperature then temperature = "refused" end
   local c, err, r
+  -- A model that sees no images still goes on with a conversation that had some, but not with a new one.
+  local new_images, old_images = count_images(messages)
+  local blind = new_images == 0 and refused_images[model_key(provider)] == true
   while true do
-    local history, sent = prepare(provider, messages, tools, mode)
+    local history, sent = prepare(provider, messages, tools, mode, blind)
     local req = { model = provider.model, messages = history, tools = tools, stream = true,
       stream_options = { include_usage = true } }
     for k, v in pairs(provider.extra or {}) do req[k] = v end
@@ -301,6 +348,13 @@ function M.complete(provider, messages, tools, opts)
       refused[model_key(provider)] = level
       if opts.on_effort_refused then opts.on_effort_refused(level, err) end
       level = nil
+    elseif not blind and new_images + old_images > 0 and refuses_images(err, r) then
+      if new_images > 0 then
+        err = ("%s did not take the image; choose a model that sees images, or send it without them (%s)"):format(tostring(provider.model), err)
+        break
+      end
+      blind, refused_images[model_key(provider)] = true, true
+      if opts.on_images_refused then opts.on_images_refused(err) end
     else
       local other = not again and heal(err, r, mode, tools, sent)
       if not other then break end

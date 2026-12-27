@@ -508,6 +508,7 @@ return {
   -- In a worker (no --permission-prompt-tool), --permission-mode acceptEdits accepts edits while leaving shell commands refused.
   separates_shell = true,
   -- o.live: also the events of the API, the only ones with what each call wrote.
+  -- o.images: { { mime, data } }, in base64; the result says that it took them with images = true.
   -- o.ask ("ask" or "edits"): the caller answers questions; the result says so with approvals = true
   -- and stdin is then only the first line of an input that must stay open.
   command = function(o)
@@ -529,9 +530,19 @@ return {
     end
     if o.session then add("--resume", o.session) end
     if o.max_cost_usd then add("--max-budget-usd", tostring(o.max_cost_usd)) end
-    if o.ask then
-      local message = { type = "user", message = { role = "user", content = util.utf8(o.prompt) } }
-      return { argv = argv, stdin = core.json_encode(message) .. "\n", approvals = true }
+    local pictures = o.images and o.images[1] and o.images
+    if o.ask or pictures then
+      local content = util.utf8(o.prompt)
+      if pictures then
+        content = {}
+        for _, image in ipairs(pictures) do
+          content[#content + 1] = { type = "image", source = { type = "base64", media_type = image.mime, data = image.data } }
+        end
+        content[#content + 1] = { type = "text", text = util.utf8(o.prompt) } -- last: it looks for a command there
+        if not o.ask then add("--input-format", "stream-json") end
+      end
+      local message = { type = "user", message = { role = "user", content = content } }
+      return { argv = argv, stdin = core.json_encode(message) .. "\n", approvals = o.ask and true or nil, images = pictures and true or nil }
     end
     return { argv = argv, stdin = o.prompt }
   end,

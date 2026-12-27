@@ -200,6 +200,7 @@ end
 
 return {
   bin = "opencode",
+  images_in_commands = false, -- its ACP leaves them out without a word (1.19.6)
   acp = { "opencode", "acp" },
   modes = { read = "plan", ask = "plan", edits = "build", commands = "build", full = "build" }, -- its own ACP mode ids
   description = "OpenCode; good at implementation and general coding tasks",
