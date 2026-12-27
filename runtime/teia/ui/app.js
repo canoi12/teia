@@ -857,7 +857,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
         <button type="button" class="tool-icon" aria-label="See everything" title="See everything" onClick=${() => fitGraph(1)}><${FitViewIcon} /></button>
         <button type="button" class="tool-icon" aria-label="Tidy up" title="Tidy up — forget positions and arrange everything again" onClick=${tidy}><${GridIcon} /></button>
       </div>
-      <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now}
+      <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now} selected=${selected}
         catalog=${catalog} refreshModels=${refreshModels} chats=${chats} plans=${plans} docs=${docs}
         planRuns=${home.plan_runs || []} act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
     </div>
@@ -872,7 +872,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
       onChat=${openTaskChat} />`}
     ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
-      onOpen=${act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask} onClose=${() => setSelected(null)} />`}`;
+      onOpen=${modal ? act.openTaskSide : act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask} onClose=${() => setSelected(null)} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.

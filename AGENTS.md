@@ -72,7 +72,7 @@ the real CLI and say so in your report.
 | `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/layout.js`, `graph.js`, `physics.js`, `overlay.js` | Pure canvas layout, organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
-| `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `bot.js`, `task.js` | Canvas, sidebar, Focus mode, `Ctrl+K` palette, conversation window, bot/task panels; `app.js` joins them |
+| `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | Canvas, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/teia/boot.lua` | Command line |
 | `runtime/teia/init.lua` | Public script API (`teia.*`) |

@@ -290,7 +290,7 @@ Stop.
 
 - **Living Organic Graph:** spring-simulated floating nodes with curved edges, crawling spiders on
   active threads, frosted-glass focus modals, and resizable side panels and inline widgets.
-- **Focus Mode:** full-height conversation view with linked tasks.
+- **Focus Mode:** full-height conversation view, with its workers in a column beside it.
 - **Canvas:** free-form project boards and windows. Move windows by their title, resize from the
   corner, minimize, or close (conversations are kept). Drag the background to pan and use the wheel
   to zoom. Positions are saved in the database; **tidy up** arranges everything again.
@@ -370,6 +370,10 @@ the canvas.
   session with new instructions, or remove a finished task. Edit-mode tasks in a git repository
   show the repository diff while the task ran (excluding ignored files; no diff outside git or if
   comparison times out).
+- **Workers beside the conversation:** in Focus mode, and in a conversation opened over the canvas, a
+  column on the right lists its workers, the newest first, with state, model and time. Click one for its
+  panel, or right-click it to stop, repeat, close or delete it. The arrow folds the column; in a narrow
+  window it becomes a strip above the conversation.
 - **Finished workers close:** one that ended well or was cancelled leaves the canvas after 2 minutes,
   counted from when you stop having it open: a clock on the card shows the time left, and the card
   fades in the last 15 seconds. One that failed waits for you and has no clock. Each conversation (or

@@ -1,17 +1,18 @@
-// Focus / Chat mode: full-height conversation view with owner header, linked tasks, and empty-state launcher.
+// Focus / Chat mode: full-height conversation view with owner header, workers beside it, and empty-state launcher.
 import { html, useState, useEffect } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
-import { openContextMenu, taskMenuItems, copyText } from "./contextmenu.js";
+import { openContextMenu, copyText } from "./contextmenu.js";
 import { Chat } from "./chat.js";
 import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
 import { FilesIcon } from "./filetree.js";
-import { ClosedButton, ClosedPanel } from "./closed.js";
+import { ClosedPanel } from "./closed.js";
 import { TaskPanel } from "./task.js";
+import { WorkersColumn } from "./workers.js";
 import {
   BotAvatar, BranchIcon, ConfirmDelete, FolderIcon, Icon, SlidersIcon,
-  agentClass, color, nameOf, seconds, shortModel, silent, wtLabel, wtTitle,
+  nameOf, shortModel, wtLabel, wtTitle,
 } from "./canvas.js";
 
 const PlusIcon = () => html`<${Svg} name="plus" size=${15} />`;
@@ -204,7 +205,7 @@ export function FocusView({
   }, [request]);
 
   const act = {
-    reload,
+    reload, select: selectPanel,
     connect: (botId, projectId, connected) => ask(`/api/bots/${botId}/projects`, { project: projectId, connected }),
     cancelTask: taskId => ask(`/api/tasks/${taskId}/cancel`, {}),
     removeTask: async taskId => {
@@ -268,40 +269,17 @@ export function FocusView({
         </div>
       </div>
 
-      ${(chatTasks.length > 0 || closedCount > 0) && html`<div class="focus-tasks" aria-label="Linked tasks">
-        ${chatTasks.map(t => {
-          const isSel = selected === "task:" + t.id;
-          const model = t.model ? shortModel(t.model) : "";
-          const tip = `${t.agent} #${t.id}${model ? " · " + t.model : ""} · ${t.quiet ? silent(t) : t.status + " · " + seconds(t, now)}`;
-          return html`<button key=${t.id} type="button"
-            class=${"focus-task-pill" + (isSel ? " active" : "")}
-            style=${{ "--state": t.quiet ? "var(--other)" : color(t.status) }}
-            title=${tip}
-            onClick=${() => selectPanel(s => s === "task:" + t.id ? null : "task:" + t.id)}
-            onContextMenu=${e => openContextMenu(e, taskMenuItems(t, {
-              onOpen: () => selectPanel("task:" + t.id),
-              onCancel: () => act.cancelTask(t.id),
-              onRepeat: () => act.again(t.id, "repeat"),
-              onContinue: () => act.again(t.id, "continue"),
-              onClose: () => act.closeTask(t.id),
-              onDelete: () => act.removeTask(t.id),
-            }))}>
-            <span class=${"focus-task-dot" + (t.status === "running" ? " live" : "")}></span>
-            <span class="focus-task-id">#${t.id}</span>
-            <span class=${agentClass(t.agent)}>${t.agent}</span>
-            ${model && html`<span class="focus-task-model">${model}</span>`}
-          </button>`;
-        })}
-        <${ClosedButton} n=${closedCount} onClick=${() => selectPanel("closed:" + activeChat.key)} />
-      </div>`}
-
-      <div class="focus-body">
-        <${Chat} key=${activeChat.key} window=${activeChat.key} id=${activeChat.id} isBot=${isBot}
-          focus=${true} workspace=${workspace.id} cwd=${activeChat.cwd} start=${start} defaults=${home}
-          catalog=${catalog} refreshModels=${refreshModels}
-          onCreated=${newId => onCreated(activeChat.key, newId)}
-          onTitle=${onTitle}
-          onTask=${taskId => selectPanel("task:" + taskId)} />
+      <div class="focus-split">
+        <div class="focus-body">
+          <${Chat} key=${activeChat.key} window=${activeChat.key} id=${activeChat.id} isBot=${isBot}
+            focus=${true} workspace=${workspace.id} cwd=${activeChat.cwd} start=${start} defaults=${home}
+            catalog=${catalog} refreshModels=${refreshModels}
+            onCreated=${newId => onCreated(activeChat.key, newId)}
+            onTitle=${onTitle}
+            onTask=${taskId => selectPanel("task:" + taskId)} />
+        </div>
+        <${WorkersColumn} tasks=${chatTasks} closed=${closedCount} now=${now} selected=${selected} act=${act}
+          onOpen=${taskId => selectPanel("task:" + taskId)} onClosed=${() => selectPanel("closed:" + activeChat.key)} />
       </div>
     </div>`;
   }
