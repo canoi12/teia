@@ -1,62 +1,44 @@
-// Threads of silk that float a little, with small spiders walking on those at work.
+// Threads of silk that float gently, with pulses of light traveling along those at work.
 const TAU = Math.PI * 2, MAX_PARTICLES = 80;
 
-function drawCrawlingSpider(ctx, x, y, angle, t, phase, hue, fade, light) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
+function drawLightPulse(ctx, link, u, fade, light) {
+  const { hue } = link;
+  const { x, y } = link.at(u);
 
-  // Soft aura so the spider reads cleanly over dark threads.
-  ctx.fillStyle = `hsla(${hue}, 88%, 66%, ${(fade * 0.24).toFixed(3)})`;
-  ctx.beginPath();
-  ctx.arc(0, 0, 9.5, 0, TAU);
-  ctx.fill();
-
-  const stroke = `hsla(${hue}, 92%, ${light ? 34 : 78}%, ${(fade * 0.95).toFixed(3)})`;
-  const fill = `hsla(${hue}, 55%, ${light ? 86 : 18}%, ${(fade * 0.96).toFixed(3)})`;
-  const gait = t * 14 + phase;
-
-  // Four pairs of tiny jointed legs with alternating walking gait.
-  const legs = [
-    [2.0, 1.3, 4.4, 3.8, 6.2, 5.2],
-    [0.8, 1.6, 2.0, 4.6, 2.8, 6.6],
-    [-0.7, 1.6, -1.5, 4.6, -2.5, 6.6],
-    [-2.0, 1.3, -4.3, 3.9, -6.1, 5.4],
-  ];
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = 1.15;
+  // Soft luminous trail behind the pulse, following the curved thread.
+  const trailSpan = Math.min(0.11, 28 / Math.max(1, link.length));
+  const steps = 4;
   ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  for (let i = 0; i < legs.length; i++) {
-    const [x0, y0, mx, my, ex, ey] = legs[i];
-    const wL = Math.sin(gait + i * Math.PI) * 1.15;
-    const wR = Math.sin(gait + (i + 1) * Math.PI) * 1.15;
-    // Left side (-y)
-    ctx.moveTo(x0, -y0);
-    ctx.lineTo(mx + wL * 0.45, -my);
-    ctx.lineTo(ex + wL, -ey);
-    // Right side (+y)
-    ctx.moveTo(x0, y0);
-    ctx.lineTo(mx + wR * 0.45, my);
-    ctx.lineTo(ex + wR, ey);
+  for (let s = 0; s < steps; s++) {
+    const u0 = Math.max(0, u - (trailSpan * (s + 1)) / steps);
+    const u1 = Math.max(0, u - (trailSpan * s) / steps);
+    if (u1 <= u0) continue;
+    const p0 = link.at(u0), p1 = link.at(u1);
+    const alpha = fade * (1 - s / steps) * (light ? 0.36 : 0.44);
+    ctx.strokeStyle = `hsla(${hue}, 92%, ${light ? 48 : 74}%, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = 3.6 - s * 0.65;
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.stroke();
   }
-  ctx.stroke();
 
-  // Abdomen (rear) and cephalothorax (front).
-  ctx.fillStyle = fill;
-  ctx.lineWidth = 1.25;
+  // Radial glow halo.
+  const haloR = 11.5;
+  const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+  grad.addColorStop(0, `hsla(${hue}, 95%, ${light ? 50 : 78}%, ${(fade * (light ? 0.52 : 0.66)).toFixed(3)})`);
+  grad.addColorStop(0.45, `hsla(${hue}, 90%, ${light ? 46 : 68}%, ${(fade * (light ? 0.22 : 0.28)).toFixed(3)})`);
+  grad.addColorStop(1, `hsla(${hue}, 88%, ${light ? 44 : 64}%, 0)`);
+  ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.ellipse(-2.1, 0, 2.5, 2.0, 0, 0, TAU);
+  ctx.arc(x, y, haloR, 0, TAU);
   ctx.fill();
-  ctx.stroke();
 
+  // Crisp bright core.
+  ctx.fillStyle = `hsla(${hue}, 100%, ${light ? 40 : 92}%, ${(fade * 0.96).toFixed(3)})`;
   ctx.beginPath();
-  ctx.arc(2.1, 0, 1.55, 0, TAU);
+  ctx.arc(x, y, 2.5, 0, TAU);
   ctx.fill();
-  ctx.stroke();
-
-  ctx.restore();
 }
 
 export default {
@@ -65,23 +47,27 @@ export default {
     return [{ x: (a.x + b.x) / 2 - (dy / len) * bend, y: (a.y + b.y) / 2 + (dx / len) * bend }];
   },
 
-  // A slow swing of the whole thread, and two ripples that run along it in opposite ways.
-  wave(u, { length }, { time: t, seed }) {
-    const size = Math.min(13, length * 0.05), tied = Math.sin(u * Math.PI), turns = Math.max(0.75, length / 420);
-    return size * tied * (0.5 * Math.sin(t * 0.55 + seed)
-      + 0.5 * Math.sin(u * turns * TAU - t * 0.9 + seed * 3)
-      + 0.2 * Math.sin(u * turns * 1.8 * TAU + t * 0.65 + seed * 5));
+  // Active threads carry a gentle wave; idle threads only drift subtly.
+  wave(u, { length, active }, { time: t, seed }) {
+    const size = active ? Math.min(8, length * 0.032) : Math.min(3, length * 0.012);
+    const time = active ? t : t * 0.45;
+    const tied = Math.sin(u * Math.PI), turns = Math.max(0.75, length / 420);
+    return size * tied * (0.5 * Math.sin(time * 0.55 + seed)
+      + 0.5 * Math.sin(u * turns * TAU - time * 0.9 + seed * 3)
+      + 0.2 * Math.sin(u * turns * 1.8 * TAU + time * 0.65 + seed * 5));
   },
 
   draw(ctx, link, { time: t, seed, busy, index, reduced, light }) {
-    if (!link.active || reduced) return;
+    if (!link.active) return;
     const { hue } = link;
-    // Subtle lit thread so the active path stands out cleanly from idle ones.
-    ctx.strokeStyle = `hsla(${hue}, 82%, 64%, 0.28)`;
+    // Subtle lit thread so active paths stand out even with reduced motion.
+    ctx.strokeStyle = `hsla(${hue}, 82%, ${light ? 44 : 64}%, ${light ? 0.24 : 0.28})`;
     ctx.lineWidth = 2.2;
     ctx.lineCap = "round";
     link.trace(ctx);
     ctx.stroke();
+
+    if (reduced) return;
 
     const count = Math.max(1, Math.min(2, Math.floor((busy.nodes ? 28 : MAX_PARTICLES) / busy.links)));
     if (index * count >= MAX_PARTICLES) return;
@@ -89,14 +75,7 @@ export default {
       const u = (t * (0.28 + (seed % 0.12)) + seed / TAU + i / count) % 1;
       const fade = Math.min(1, Math.sin(u * Math.PI) * 1.5);
       if (fade <= 0.05) continue;
-      const { x, y, angle } = link.at(u);
-      ctx.strokeStyle = `hsla(${hue}, 86%, 70%, ${(fade * 0.34).toFixed(3)})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x - Math.cos(angle) * 14, y - Math.sin(angle) * 14);
-      ctx.lineTo(x, y);
-      ctx.stroke();
-      drawCrawlingSpider(ctx, x, y, angle, t, seed + i * 2.1, hue, fade, light);
+      drawLightPulse(ctx, link, u, fade, light);
     }
   },
 };

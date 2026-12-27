@@ -5,7 +5,7 @@ const TAU = Math.PI * 2;
 
 function prey(ctx, r, { active, caught }, { time: t, seed, reduced, tint }) {
   const pulse = reduced ? 1 : (active ? 0.92 + 0.08 * Math.sin(t * 3.1 + seed) : 1);
-  const flutter = reduced ? 0 : Math.sin(t * (active ? 9.5 : 1.8) + seed) * (active ? 3.6 : 1.1);
+  const flutter = reduced ? 0 : Math.sin(t * (active ? 9.5 : 0.8) + seed) * (active ? 3.6 : 0.35);
   halo(ctx, r * (active ? 1.9 : 1.65) * pulse,
     active ? tint("accent", 0.24) : caught ? tint("steel", 0.12) : tint("steel", 0.09),
     active ? tint("accent", 0.07) : tint("steel", 0.02));

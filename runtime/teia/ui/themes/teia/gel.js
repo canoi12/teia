@@ -8,7 +8,7 @@ export function traceBlob(ctx, bot, frame) {
   const stretch = spd > 0.15 ? Math.min(0.26, spd * 0.013) : 0;
   const ang = stretch > 0 ? Math.atan2(jy, jx) : 0, ux = Math.cos(ang), uy = Math.sin(ang);
   const scaleAlong = 1 + stretch, scalePerp = 1 / (1 + stretch * 0.65);
-  const amp = reduced ? 1.8 : (active ? 4.2 : 2.7), time = reduced ? 0 : t;
+  const amp = reduced ? 1.8 : (active ? 4.2 : 1.1), time = reduced ? 0 : t * (active ? 1 : 0.45);
   const pts = new Array(VERTS);
   for (let i = 0; i < VERTS; i++) {
     const a = (i / VERTS) * TAU;

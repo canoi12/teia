@@ -5,7 +5,7 @@ import { api } from "./api.js";
 import { createSim } from "./physics.js";
 import { botStyle } from "./bot_styles.js";
 import { createFxLayer } from "./fx.js";
-import { linkOf, nodePart, nodeSize } from "./links.js";
+import { linkOf, nodePart, nodeSize, setNodeBoxes } from "./links.js";
 import { part } from "./parts.js";
 import { Chat } from "./chat.js";
 import { TaskPanel } from "./task.js";
@@ -1048,17 +1048,19 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       </div>
     </div>`;
   }
+  const prompt = (t.prompt || "").trim().replace(/\s+/g, " ");
+  const failed = t.status === "failed";
   return html`<div class=${"g-node g-task" + (selected ? " selected" : "") + (isLeaving(t) ? " leaving" : "")} data-gnode=${node.key}
       style=${{ ...style, "--state": stColor }}
       title=${t.closes_at ? `${t.prompt}\n\nWorked for ${seconds(t, now)}. Leaves the canvas when the time ends; opening it stops the clock.` : t.prompt}>
     <div class="g-body g-task-card">
       <${Seal}><${AgentIcon} agent=${t.agent} size=${13} /><//>
-      <div class="g-task-top">
-        <span class=${agentClass(t.agent)}>${t.agent}</span>
-        <span class="task-id">#${t.id}</span>
+      <div class="g-task-prompt">${prompt || `${t.agent} #${t.id}`}</div>
+      <div class="g-task-meta">
+        <span class="g-task-who">${t.agent} #${t.id}</span>
+        ${failed && html`<span class="g-task-fail">failed</span>`}
         <span class="g-task-time">${live && html`<i class="dot" />`}${t.quiet ? silent(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
       </div>
-      <div class="g-task-sub">${model || t.status}</div>
     </div>
   </div>`;
 }
@@ -1095,6 +1097,7 @@ export function GraphCanvas({
   const pathsRef = useRef(new Map()), cutsRef = useRef(new Map()); // the elements of each thread
   const keep = (map, e) => el => { if (el) map.current.set(e.a + ">" + e.b, el); else map.current.delete(e.a + ">" + e.b); };
   const fxCanvasRef = useRef(null), fxRef = useRef(null), dragRef = useRef(null);
+  const worldRef = useRef(null), boxesRef = useRef(new Map());
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const [fxReady, setFxReady] = useState(false);
@@ -1165,6 +1168,45 @@ export function GraphCanvas({
   }, []);
 
   useEffect(() => { if (fxRef.current) fxRef.current.nudge(); }, [camera, gNodes, gEdges]);
+  useEffect(() => {
+    const world = worldRef.current;
+    if (!world) return;
+    const next = new Map();
+    for (const el of world.querySelectorAll("[data-gnode]")) {
+      const key = el.dataset.gnode;
+      const body = el.querySelector(":scope > .g-body") || el;
+      const w = body.offsetWidth, h = body.offsetHeight;
+      if (key && w > 0 && h > 0) next.set(key, { width: w, height: h });
+    }
+    const prev = boxesRef.current;
+    let diff = next.size !== prev.size;
+    if (!diff) {
+      for (const [k, v] of next) {
+        const p = prev.get(k);
+        if (!p || p.width !== v.width || p.height !== v.height) { diff = true; break; }
+      }
+    }
+    if (!diff) return;
+    boxesRef.current = next;
+    setNodeBoxes(next);
+    const byKey = new Map(stateRef.current.nodes.map(n => [n.key, n]));
+    for (const e of stateRef.current.edges) {
+      const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
+      if (!a || !b) continue;
+      const key = e.a + ">" + e.b;
+      const link = linkOf(e, a, byKey.get(e.a), b, byKey.get(e.b));
+      const path = pathsRef.current.get(key);
+      if (path) path.setAttribute("d", link.svg);
+      const cut = cutsRef.current.get(key);
+      if (cut) {
+        const mid = link.at(0.5);
+        cut.style.left = mid.x - 10 + "px";
+        cut.style.top = mid.y - 10 + "px";
+      }
+    }
+    if (fxRef.current) fxRef.current.nudge();
+  });
+  useEffect(() => () => setNodeBoxes(null), []);
   useEffect(() => { if (changed) wake(); });
   useEffect(() => { if (sim.setSpread(spread)) wake(); }, [spread]);
   useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
@@ -1313,7 +1355,7 @@ export function GraphCanvas({
   return html`<div class=${"view graph-view" + (fxReady ? " fx-ready" : "")} ref=${view} onPointerDown=${down}
       onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; }}>
     <canvas class="graph-fx" ref=${fxCanvasRef} aria-hidden="true" />
-    <div class=${"world" + bare} style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
+    <div ref=${worldRef} class=${"world" + bare} style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
       <svg>${gEdges.map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;

@@ -1,20 +1,20 @@
 // A worker is a satellite: two solar panels beside the card, and a signal while it works.
 export default {
-  width: 230,
-  height: 60,
+  width: 250,
+  height: 64,
   draw(ctx, node, { time, seed, reduced, tint, active }) {
     if (node.expanded) return;
     ctx.strokeStyle = tint(active ? "accent" : "dim", 0.8);
     ctx.fillStyle = tint("accent", active ? 0.3 : 0.12);
     for (const side of [-1, 1]) {
       ctx.beginPath();
-      ctx.moveTo(side * 82, 0);
-      ctx.lineTo(side * 92, 0);
-      ctx.rect(side > 0 ? 92 : -114, -20, 22, 40);
       ctx.moveTo(side * 92, 0);
-      ctx.lineTo(side * 114, 0);
-      ctx.moveTo(side * 103, -20);
-      ctx.lineTo(side * 103, 20);
+      ctx.lineTo(side * 102, 0);
+      ctx.rect(side > 0 ? 102 : -124, -20, 22, 40);
+      ctx.moveTo(side * 102, 0);
+      ctx.lineTo(side * 124, 0);
+      ctx.moveTo(side * 113, -20);
+      ctx.lineTo(side * 113, 20);
       ctx.fill();
       ctx.stroke();
     }

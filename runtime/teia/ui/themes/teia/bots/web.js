@@ -14,7 +14,7 @@ export default {
     const stretch = spd > 0.15 ? Math.min(0.28, spd * 0.014) : 0;
     const ang = stretch > 0 ? Math.atan2(jy, jx) : 0, ux = Math.cos(ang), uy = Math.sin(ang);
     const scaleAlong = 1 + stretch, scalePerp = 1 / (1 + stretch * 0.65);
-    const amp = reduced ? 2.0 : (active ? 6.2 : 3.6), time = reduced ? 0 : t;
+    const amp = reduced ? 2.0 : (active ? 6.2 : 1.5), time = reduced ? 0 : t * (active ? 1 : 0.45);
     const lagX = reduced ? 0 : Math.max(-14, Math.min(14, -jx * 0.35));
     const lagY = reduced ? 0 : Math.max(-14, Math.min(14, -jy * 0.35));
     const baseRot = seed * 0.35;
@@ -89,7 +89,8 @@ export default {
     // Shimmering dewdrops at outer spoke tips.
     for (let i = 0; i < spokes; i++) {
       const p = tips[i].pt;
-      const pulse = reduced ? 0.72 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * (active ? 3.2 : 1.4) + seed + i * 1.7));
+      const shimmer = 0.5 + 0.5 * Math.sin(t * (active ? 3.2 : 0.7) + seed + i * 1.7);
+      const pulse = reduced ? 0.72 : (active ? 0.45 + 0.55 * shimmer : 0.72 + 0.22 * shimmer);
       ctx.fillStyle = `hsla(${hue}, 90%, ${light ? 38 : 78}%, ${(pulse * (active ? 0.90 : 0.52)).toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(p.x, p.y, active ? 2.2 : 1.7, 0, TAU);

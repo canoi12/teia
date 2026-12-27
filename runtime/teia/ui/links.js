@@ -7,30 +7,60 @@ const PARTS = { wt: "worktree", planrun: "plan" };
 export const nodePart = kind => "nodes/" + (PARTS[kind] || kind);
 export const kindName = kind => PARTS[kind] || kind;
 
-const SIZES = { wt: [148, 44], chat: [176, 56], task: [172, 56], widget: [160, 40], sketch: [160, 40], block: [184, 72], planrun: [188, 72] };
+const SIZES = { wt: [148, 36], chat: [164, 52], task: [184, 58], widget: [160, 36], sketch: [160, 36], block: [184, 72], planrun: [188, 66] };
 const OPEN = { bot: [300, 240], project: [300, 230], chat: [420, 480], task: [400, 440], widget: [440, 360], block: [310, 240] };
+const CORNERS = { wt: 999, widget: 999, sketch: 999, chat: 18, task: 14, block: 12, planrun: 14 };
+
+const measured = new Map();
+export function setNodeBoxes(boxes) {
+  measured.clear();
+  if (!boxes) return;
+  for (const [k, v] of boxes) measured.set(k, v);
+}
 
 // { width, height } of a card, or { radius } of a round one.
 export function nodeSize(n) {
   const open = n.expanded && OPEN[n.kind];
-  if (open) return { width: open[0], height: open[1] };
+  if (open) {
+    const box = measured.get(n.key);
+    return box ? { width: box.width, height: box.height } : { width: open[0], height: open[1] };
+  }
   const def = n.kind !== "bot" && part(nodePart(n.kind));
   if (def && def.radius) return { radius: def.radius };
   const size = SIZES[n.kind];
   if (!size) return { radius: n.kind === "project" ? 44 : n.r || 36 };
-  return { width: def && def.width || size[0], height: def && def.height || size[1] };
+  if (def && (def.width || def.height)) return { width: def.width || size[0], height: def.height || size[1] };
+  if (!def || !def.bare) {
+    const box = measured.get(n.key);
+    if (box) return { width: box.width, height: box.height };
+  }
+  return { width: size[0], height: size[1] };
 }
 
 function borderOffset(n, ux, uy) {
   if (!n) return 0;
   const { radius, width, height } = nodeSize(n);
-  if (radius) return radius + 2;
-  return 1 / Math.max(Math.abs(ux) / (width / 2 + 2), Math.abs(uy) / (height / 2 + 2), 1e-6);
+  if (radius) return radius;
+  const hx = width / 2, hy = height / 2;
+  const ax = Math.abs(ux), ay = Math.abs(uy);
+  let t = 1 / Math.max(ax / hx, ay / hy, 1e-6);
+  const rawCorner = n.expanded ? 16 : (CORNERS[n.kind] || 0);
+  const cr = Math.min(rawCorner, hx, hy);
+  if (cr > 0) {
+    const cx = hx - cr, cy = hy - cr;
+    if (ax * t > cx && ay * t > cy) {
+      const b = ax * cx + ay * cy;
+      const c = cx * cx + cy * cy - cr * cr;
+      t = b + Math.sqrt(Math.max(0, b * b - c));
+    }
+  }
+  const def = !n.expanded && n.kind !== "bot" && part(nodePart(n.kind));
+  return def && def.bare ? t : Math.max(0, t - 0.5);
 }
 
 function endpoints(pa, na, pb, nb, cls) {
   const isAccessPort = cls === "access" && na && na.kind === "bot";
-  const start = isAccessPort ? { x: pa.x + (na.expanded ? 150 : na.r), y: pa.y } : pa;
+  const start = isAccessPort ? { x: pa.x + (na.expanded ? nodeSize(na).width / 2 : na.r), y: pa.y } : pa;
   const dx = pb.x - start.x, dy = pb.y - start.y, len = Math.hypot(dx, dy) || 1;
   const ux = dx / len, uy = dy / len;
   let offA = isAccessPort ? 0 : borderOffset(na, ux, uy);
@@ -54,7 +84,7 @@ export function setLinkClock({ time, reduced }) { Object.assign(clock, { time, r
 // The thread of an edge, as the parts of a theme see it. nb may be null: a thread being pulled.
 export function linkOf(e, pa, na, pb, nb) {
   const [a, b] = endpoints(pa, na, pb, nb, e.cls), cls = e.cls || "";
-  const link = { kind: cls.split(" ")[0].replace(/-link$/, ""), from: a, to: b, length: Math.hypot(b.x - a.x, b.y - a.y) };
+  const link = { kind: cls.split(" ")[0].replace(/-link$/, ""), active: !!e.active, from: a, to: b, length: Math.hypot(b.x - a.x, b.y - a.y) };
   const def = part("links");
   // A failure in the file of a theme gives way to a plain thread now, and to the next file later.
   const ask = (run, otherwise) => {

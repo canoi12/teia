@@ -12,8 +12,8 @@ function drawLegs(ctx, bot, frame) {
     { a:  0.19, kr: 1.36, ka:  0.34, fr: 1.60, fa:  0.48 },
     { a:  0.58, kr: 1.30, ka:  0.82, fr: 1.52, fa:  1.06 },
   ];
-  const speed = active ? 3.4 : 1.05;
-  const amp = reduced ? 0 : (active ? 4.4 : 2.1);
+  const speed = active ? 3.4 : 0.55;
+  const amp = reduced ? 0 : (active ? 4.4 : 0.9);
   const lagX = reduced ? 0 : Math.max(-14, Math.min(14, -jx * 0.45));
   const lagY = reduced ? 0 : Math.max(-14, Math.min(14, -jy * 0.45));
 
