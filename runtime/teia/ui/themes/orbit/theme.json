@@ -1,0 +1,17 @@
+{
+  "name": "Orbit",
+  "bot": "planet",
+  "colors": {
+    "bg": "#0a0c1a",
+    "card": "#151930",
+    "panel": "#111528",
+    "line": "#2d3560",
+    "fg": "#e8ebff",
+    "dim": "#8c94c0",
+    "accent": "#7c9cff",
+    "ok": "#4fd6b8",
+    "warn": "#ffc46b",
+    "err": "#ff7a90",
+    "alt": "#c792ff"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Mars",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#170c08",
+    "card": "#2c1a13",
+    "panel": "#23140e",
+    "line": "#5a3828",
+    "fg": "#ffeee4",
+    "dim": "#c09a86",
+    "accent": "#ff8f5a",
+    "ok": "#8fce8a",
+    "warn": "#ffcf70",
+    "err": "#ff6257",
+    "alt": "#d9a0ff"
+  }
+}

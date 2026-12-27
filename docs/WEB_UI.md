@@ -70,10 +70,10 @@ digits, `.`, `_` and `-`), never from the network, so save libraries in your dir
 
 ### Worlds & Themes
 
-Settings → Appearance has two choices. A **world** is how the canvas is drawn: `Teia`, the one that is
-shipped, or another with its own pieces or even a 3D scene. A **theme** is the colors and fonts of the
+Settings → Appearance has two choices. A **world** is how the canvas is drawn: `Teia`, the usual one,
+`Orbit`, with planets and satellites, or one of yours with its own pieces or even a 3D scene. A **theme** is the colors and fonts of the
 page, and each world has its own list. `Teia` comes with `Teia`, `Paper`, `One Dark`, `Dracula`,
-`Monokai`, `GitHub Dark` and `GitHub Light`. Going back to a world brings the theme last used in it.
+`Monokai`, `GitHub Dark` and `GitHub Light`; `Orbit`, with `Orbit`, `Aurora`, `Mars` and `Nebula`. Going back to a world brings the theme last used in it.
 
 A theme is one file in `colors/` of its world:
 

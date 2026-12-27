@@ -1,0 +1,17 @@
+{
+  "name": "Nebula",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#160a1e",
+    "card": "#2a1636",
+    "panel": "#21102b",
+    "line": "#553068",
+    "fg": "#fbeaff",
+    "dim": "#b590c4",
+    "accent": "#ff7ac8",
+    "ok": "#6fe0c4",
+    "warn": "#ffb26b",
+    "err": "#ff6b81",
+    "alt": "#8fa2ff"
+  }
+}

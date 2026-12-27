@@ -1,0 +1,3 @@
+/* The stars take the place of the dots. */
+.view.graph-view { background-image:none; }
+.world > svg path { stroke-dasharray:2 7; stroke-width:2; }

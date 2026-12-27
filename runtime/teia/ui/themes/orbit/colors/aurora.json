@@ -1,0 +1,17 @@
+{
+  "name": "Aurora",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#04130f",
+    "card": "#0e2821",
+    "panel": "#0a1f1a",
+    "line": "#22513f",
+    "fg": "#e4fff4",
+    "dim": "#84b3a0",
+    "accent": "#4df0b0",
+    "ok": "#9be86a",
+    "warn": "#ffe07a",
+    "err": "#ff7d7d",
+    "alt": "#9d8cff"
+  }
+}
