@@ -47,11 +47,25 @@ compaction of teia's own agent. Without it, teia asks a server on this machine o
 Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter and the `vendor/model` ones of
 Cline it reads the model list of the provider, once an hour (`context_url`). The other providers do not
 publish it, nor does Cline for `cline-pass/...`: there the window is unknown, and automatic compaction only
-happens after the provider refuses a request, unless `context` says it. A wrong value here is worse than none.
+happens after the provider refuses a request, unless `context` or the limit in Settings says it. A wrong value here is worse than none.
+
+Settings on the page (Providers tab) sets three things for all the models of a provider, or for one of them,
+which wins field by field. They count for teia's own agent, its workers included, from the next message on:
+
+- **Context limit:** the most tokens teia uses, at least 1,024. It never makes the window larger than what is known of it,
+  and it does not change the server: Ollama has no way to set the size of the context through the API teia uses, so
+  it is set there, with `OLLAMA_CONTEXT_LENGTH` or `num_ctx` in a Modelfile. Where the window is unknown, as with
+  `cline-pass/...`, the limit is taken for it, so automatic compaction no longer waits for a refusal. A smaller context also means
+  smaller tool results and, on **Auto**, fewer tools.
+- **Compact at:** from 50% to 90% of the context, 75% by default.
+- **Temperature:** from 0 to 2, before the one in `extra`. A model that refuses it gets the request again without it, with a notice.
+
+They are kept in `prefs.json`: `{"models": {"ollama/*": {"context": 16384}, "cline/cline-pass/<model>": {"context": 200000,
+"compact_at": 80, "temperature": 0.2}}}`.
 
 The page shows what is in the context after the last call to the model: what it read, cached or not, plus
 what it wrote, reasoning included. teia compacts only the conversations of its own agent, when the next
-request is estimated to pass 75% of the window. The other agents compact on their own, by their own settings;
+request is estimated to pass 75% of the window, or what Settings says. The other agents compact on their own, by their own settings;
 for them the page shows the numbers they give, and nothing when they give none.
 
 In a small window the tool definitions and instructions crowd out the work, so by default (**Auto**)

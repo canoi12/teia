@@ -1,9 +1,10 @@
 -- The model's context window in tokens: the one number that sizes what the agent sends.
 -- From the provider file, asked from a server on this machine or network, or read from the catalog the
--- provider file names in context_url.
+-- provider file names in context_url. The user may tell teia to use less (tuning.lua).
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local tuning = require("teia.tuning")
 local util = require("teia.util")
 
 local M = { timeout_ms = 2000, ttl_ms = 300000, retry_ms = 15000,
@@ -214,8 +215,8 @@ end
 
 local function key_of(root, provider) return root .. "\n" .. tostring(provider.model) end
 
--- What is already known, without asking. An old answer still serves until the next one.
-function M.cached(provider)
+-- What is already known of the model, without asking. An old answer still serves until the next one.
+function M.known(provider)
   if provider.context then return provider.context end
   if provider.context_url then
     local entry = catalogs[provider.context_url]
@@ -226,9 +227,16 @@ function M.cached(provider)
   return entry and entry.value or nil
 end
 
--- Tokens, or nil and "unloaded" if the server has not loaded the model. Must run in a coroutine;
--- never raises. answered: the model has just replied, so an earlier "unloaded" is out of date.
-function M.window(provider, turn, answered)
+-- A limit never makes the window larger; with an unknown one it is all there is to go by.
+local function limited(provider, n)
+  local limit = tuning.of(provider).context
+  return limit and math.min(limit, n or limit) or n
+end
+
+-- What teia uses of what is already known.
+function M.cached(provider) return limited(provider, M.known(provider)) end
+
+local function ask(provider, turn, answered)
   if provider.context then return provider.context end
   if provider.context_url then return from_catalog(provider, turn) end
   local root = root_of(provider)
@@ -247,6 +255,13 @@ function M.window(provider, turn, answered)
   if turn and turn.cancelled and not n then return nil end -- a cancelled probe says nothing about the server
   cache[key] = { value = n, why = why, answered = answered, at = core.hrtime() }
   return n, why
+end
+
+-- The tokens teia uses, or nil and "unloaded" if the server has not loaded the model. Must run in a coroutine;
+-- never raises. answered: the model has just replied, so an earlier "unloaded" is out of date.
+function M.window(provider, turn, answered)
+  local n, why = ask(provider, turn, answered)
+  return limited(provider, n), why
 end
 
 function M.forget() cache, catalogs = {}, {} end

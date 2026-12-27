@@ -1,5 +1,6 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
 local config = require("teia.config")
+local context = require("teia.context")
 local effort = require("teia.effort")
 local core = require("teia.core")
 local files_api = require("teia.web.files_api")
@@ -13,6 +14,7 @@ local skills = require("teia.skills")
 local store = require("teia.store")
 local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
+local tuning = require("teia.tuning")
 local ui_files = require("teia.web.ui_files")
 local util = require("teia.util")
 local voice = require("teia.web.voice")
@@ -232,9 +234,20 @@ end
 
 local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
 
+-- The context known for the models with settings of their own, whatever limit they have.
+local function known_windows(saved)
+  local out = {}
+  for ref in pairs(saved) do
+    local ok, provider = pcall(config.model, ref)
+    out[ref] = ok and not ref:match("/%*$") and context.known(provider) or nil
+  end
+  return out
+end
+
 local function settings_payload()
   local vp = prefs.get("voice")
   local pp = prefs.get("permissions")
+  local mp = prefs.get("models")
   local ok, m = pcall(config.model)
   local agents = core.json_array()
   for _, name in ipairs(worker.names()) do
@@ -329,6 +342,9 @@ local function settings_payload()
     agent = { tool_groups = prefs.get("agent").tool_groups or "auto" },
     workers = closing.settings(),
     efforts = prefs.get("efforts"),
+    models = mp,
+    model_windows = known_windows(mp),
+    default_compact_at = tuning.COMPACT_AT,
     default_model = ok and m.ref or nil,
     providers = core.json_array(config.providers()),
     agents = agents,
@@ -518,13 +534,17 @@ local POST = {
       if type(b.efforts) ~= "table" then util.raise(400, "efforts must be an object") end
       patch.efforts = b.efforts
     end
+    if b.models ~= nil then
+      if type(b.models) ~= "table" then util.raise(400, "models must be an object") end
+      patch.models = b.models
+    end
     if b.appearance ~= nil then
       if type(b.appearance) ~= "table" then util.raise(400, "appearance settings must be an object") end
       local theme = b.appearance.theme
       if type(theme) == "string" and theme ~= "" and not ui_files.has_theme(theme) then util.raise(400, "no such theme") end
       patch.appearance = b.appearance
     end
-    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts or appearance settings must be provided") end
+    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts, models or appearance settings must be provided") end
     call_api(prefs.save, patch)
     if patch.voice then voice.sync() end
     return settings_payload()

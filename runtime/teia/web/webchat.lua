@@ -18,6 +18,7 @@ local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
 local tools = require("teia.tools")
+local tuning = require("teia.tuning")
 local Turn = require("teia.turn")
 local usage_mod = require("teia.usage")
 local ui_files = require("teia.web.ui_files")
@@ -714,11 +715,12 @@ function M.view(id, rev)
       q_out[#q_out + 1] = { id = item.id, text = util.utf8(item.text), steering = false }
     end
   end
-  local window
+  local window, compact_at
   if not c.engine then
     local ok, provider = true, t and t.session and t.session.provider
     if not provider then ok, provider = pcall(model, c.model) end
     window = ok and context.cached(provider) or nil
+    compact_at = ok and tuning.compact_share(provider) or nil
   else
     window = t and t.context and t.context.size or c.context_size
   end
@@ -742,7 +744,7 @@ function M.view(id, rev)
     delegate_agent = pref_agent, delegate_model = pref_model,
     tool_groups = tg and core.json_array(tg) or nil,
     active_tool_groups = active and core.json_array(active) or nil, usage = u, context = window,
-    compact_at = not c.engine and agent.COMPACT_SHARE or nil, rev = now,
+    compact_at = compact_at, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask",

@@ -1,7 +1,69 @@
-// Providers tab of Settings.
-import { html } from "./vendor/preact.js";
+// Providers tab of Settings: what is configured, and how teia's own agent uses their models.
+import { html, useState } from "./vendor/preact.js";
+import { useAgentModels } from "./picker.js";
+import { AddModel, useSave } from "./settings_fields.js";
 
-export function ProvidersPane({ title, data }) {
+const COMPACT_AT = [50, 55, 60, 65, 70, 75, 80, 85, 90];
+
+// One line of settings: of a model, or of all those of a provider. usual: for each field, what counts when it
+// is empty, as [value, where it comes from].
+function TuningRow({ name, own, usual, window: size, busy, onSave, onReset }) {
+  const set = (key, text) => onSave({ ...own, [key]: text.trim() === "" ? null : Number(text) });
+  const told = ([value, from], unit = "") => value == null ? from : `${value}${unit} (${from})`;
+  const compact = own.compact_at ?? "";
+  return html`<div class="tuning-row">
+    <div class="tuning-head"><b title=${name}>${name}</b>
+      ${onReset && html`<button type="button" class="link" disabled=${busy} aria-label=${"Reset " + name} onClick=${onReset}>Reset</button>`}
+    </div>
+    <label><span>Context limit</span>
+      <input type="number" min="1024" step="1" value=${own.context ?? ""} placeholder=${told(usual.context)} disabled=${busy}
+        aria-label=${"Context limit of " + name} onChange=${e => set("context", e.currentTarget.value)} />
+    </label>
+    <label><span>Compact at</span>
+      <select value=${String(compact)} disabled=${busy} aria-label=${"Compact at, " + name} onChange=${e => set("compact_at", e.currentTarget.value)}>
+        <option value="">${told(usual.compact_at, "%")}</option>
+        ${compact !== "" && !COMPACT_AT.includes(compact) && html`<option key=${compact} value=${String(compact)}>${compact}%</option>`}
+        ${COMPACT_AT.map(v => html`<option key=${v} value=${String(v)}>${v}%</option>`)}
+      </select>
+    </label>
+    <label><span>Temperature</span>
+      <input type="number" min="0" max="2" step="any" value=${own.temperature ?? ""} placeholder=${told(usual.temperature)} disabled=${busy}
+        aria-label=${"Temperature of " + name} onChange=${e => set("temperature", e.currentTarget.value)} />
+    </label>
+    ${size && html`<small class="settings-hint">This model has ${size.toLocaleString("en")} tokens${own.context > size ? ", so the limit changes nothing" : ""}.</small>`}
+  </div>`;
+}
+
+function Tuning({ provider, data, models, onError, onSaved }) {
+  const [busy, store] = useSave({ onError, onSaved }), [added, setAdded] = useState([]);
+  const saved = data.models || {}, prefix = provider.name + "/", all = prefix + "*", own = saved[all] || {};
+  const save = (ref, next) => store({ models: { [ref]: next } });
+  const mine = ref => ref.startsWith(prefix) && ref !== all;
+  const rows = [...new Set([...Object.keys(saved).filter(mine), ...added])].sort();
+  const free = models.filter(ref => mine(ref) && !rows.includes(ref));
+  const base = {
+    context: provider.context ? [provider.context, "provider file"] : [null, "Automatic"],
+    compact_at: [data.default_compact_at, "default"],
+    temperature: provider.temperature != null ? [provider.temperature, "provider file"] : [null, "Automatic"],
+  };
+  const ofModel = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, own[k] != null ? [own[k], "all models"] : v]));
+  const count = Object.keys(saved).filter(ref => ref.startsWith(prefix)).length;
+  return html`<details class="tuning" open=${count > 0}>
+    <summary>Context, compaction and temperature</summary>
+    <div class="effort-fields">
+      <${TuningRow} name="All models" own=${own} usual=${base} busy=${busy} onSave=${next => save(all, next)}
+        onReset=${saved[all] && (() => save(all, null))} />
+      ${rows.map(ref => html`<${TuningRow} key=${ref} name=${ref.slice(prefix.length)} own=${saved[ref] || {}} usual=${ofModel}
+        window=${(data.model_windows || {})[ref]} busy=${busy} onSave=${next => { setAdded(a => [...a, ref]); save(ref, next); }}
+        onReset=${() => { setAdded(a => a.filter(r => r !== ref)); if (saved[ref]) save(ref, null); }} />`)}
+      <${AddModel} name=${provider.name} what="context" ids=${free} label=${ref => ref.slice(prefix.length)} busy=${busy}
+        onAdd=${ref => setAdded(a => [...a, ref])} />
+    </div>
+  </details>`;
+}
+
+export function ProvidersPane({ title, data, onError, onSaved }) {
+  const { entry } = useAgentModels("aranha");
   const providers = (data && data.providers) || [], defaultModel = data && data.default_model;
   return html`<div class="settings-section settings-section-list">
     <div class="settings-section-head">
@@ -17,6 +79,9 @@ export function ProvidersPane({ title, data }) {
       : providers.length === 0
       ? html`<div class="settings-empty">No providers configured.</div>`
       : html`<div class="settings-list">
+        <small class="settings-hint">For conversations and workers of Aranha, from their next message on. The context limit is how much teia uses: it never makes
+          the model larger, and the size a local server loads is set in that server (in Ollama, OLLAMA_CONTEXT_LENGTH). When the size
+          of a model is unknown, the limit also tells teia when to compact.</small>
         ${providers.map(p => html`<div key=${p.name} class="settings-item">
           <div class="settings-item-head">
             <b>${p.name}</b>
@@ -27,9 +92,10 @@ export function ProvidersPane({ title, data }) {
           </div>
           ${p.base_url && html`<div class="settings-item-url" title=${p.base_url}>${p.base_url}</div>`}
           ${p.description && html`<div class="settings-item-desc">${p.description}</div>`}
+          <${Tuning} provider=${p} data=${data} models=${(entry && entry.models) || []} onError=${onError} onSaved=${onSaved} />
         </div>`)}
       </div>`}
 
-    <small class="settings-hint settings-footer-hint">Configure providers in ~/.config/teia/config.lua and API keys in ~/.config/teia/secrets.env.</small>
+    <small class="settings-hint settings-footer-hint">Add providers in ~/.config/teia/providers/*.lua and API keys in ~/.config/teia/secrets.env.</small>
   </div>`;
 }

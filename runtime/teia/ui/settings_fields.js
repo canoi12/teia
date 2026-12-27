@@ -37,3 +37,20 @@ export function SaveForm({ cls, draft, onDraft, toPatch, disabled, onError, onSa
     </div>
   </form>`;
 }
+
+const MANY = 30; // more models than this are searched, not listed
+
+// Chooses one of ids to give it a setting of its own. name: whose models these are.
+export function AddModel({ name, what, ids, label = id => id, busy, onAdd }) {
+  const text = `Set the ${what} of one model of ${name}`, list = `models-${what}-${name}`;
+  if (!ids.length) return null;
+  const options = ids.map(id => html`<option key=${id} value=${id}>${label(id)}</option>`);
+  return ids.length > MANY ? html`<input class="effort-add" list=${list} placeholder="Set for one model or provider..." disabled=${busy}
+      aria-label=${text} onChange=${e => { const id = e.currentTarget.value.trim(); if (ids.includes(id)) { e.currentTarget.value = ""; onAdd(id); } }} />
+    <datalist id=${list}>${options}</datalist>`
+  : html`<select class="effort-add" aria-label=${text} value="" disabled=${busy}
+      onChange=${e => { const id = e.currentTarget.value; e.currentTarget.value = ""; onAdd(id); }}>
+      <option value="">Set for one model...</option>
+      ${options}
+    </select>`;
+}

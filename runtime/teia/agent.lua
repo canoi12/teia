@@ -9,6 +9,7 @@ local prefs = require("teia.prefs")
 local skills = require("teia.skills")
 local store = require("teia.store")
 local tools = require("teia.tools")
+local tuning = require("teia.tuning")
 local util = require("teia.util")
 local worker = require("teia.worker")
 
@@ -21,10 +22,10 @@ local REPEAT_NOTE, REPEAT_ASK, REPEAT_WINDOW = 3, 6, 12
 local STREAK = 3
 local ADVICE = "this tool failed 3 times in a row: read the errors and its arguments again, or take another approach"
 -- Big tool outputs become a preview, all but the newest KEEP_RECENT, once the request passes
--- PRUNE_SHARE of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
+-- their share of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
 local KEEP_RECENT, KEEP_LEAST, PRUNE_OVER, PRUNE_BYTES = 6, 2, 1200, 64 * 1024
-local PRUNE_SHARE, COMPACT_SHARE, PRUNE_GAIN = 0.6, 0.75, 0.2
-M.COMPACT_SHARE = COMPACT_SHARE -- shown by the page
+-- PRUNE_SHARE is of what may be used before compacting. A summary is asked for with SUMMARY_SHARE at most.
+local PRUNE_SHARE, SUMMARY_SHARE, PRUNE_GAIN = 0.8, 0.75, 0.2
 -- Auto: everything, if the tools and instructions take at most this share of the window, else the
 -- first of these sets that does, else the last one.
 local AUTO_SHARE = 0.25
@@ -169,7 +170,7 @@ local function auto_groups(self, ctx, unloaded)
   -- everything again. A window that is no longer reported does not undo it either.
   local keep = auto and auto.key == key
   if keep then
-    if window then keep = auto.window == window
+    if window then keep = auto.window == window and (unloaded or not auto.unloaded)
     else keep = not unloaded or auto.window ~= nil or auto.unloaded end
   end
   if not keep then
@@ -182,15 +183,16 @@ local function auto_groups(self, ctx, unloaded)
       return (#system_prompt(self, allowed, ctx) + #core.json_encode(tools.specs(ctx))) / 3 <= window * AUTO_SHARE
     end
     local groups
-    if window and not fits(nil) then
+    local small = window and not fits(nil)
+    if small then
       for _, set in ipairs(sets) do
         groups = set
         if fits(set) then break end
       end
-    elseif unloaded then
+    elseif unloaded then -- a limit of the user says nothing of what the server will load
       groups = UNLOADED[kind]
     end
-    auto = { key = key, window = window, unloaded = unloaded, groups = groups }
+    auto = { key = key, window = window, unloaded = unloaded, small = small, groups = groups }
     state.auto = auto
   end
   local groups = auto.groups
@@ -200,7 +202,7 @@ local function auto_groups(self, ctx, unloaded)
     if not state.told[names] then
       state.told[names] = true
       ctx.ui.notify(("%s: using the %s tools; choose others in Tools"):format(
-        auto.window and ("small context (%d tokens)"):format(auto.window) or "model not loaded, context unknown", names))
+        auto.small and ("small context (%d tokens)"):format(auto.window) or "model not loaded, context unknown", names))
     end
   end
   return groups
@@ -211,7 +213,7 @@ end
 local function choose_tools(self, ctx, turn)
   local window, why = context.window(self.provider, turn)
   self.window = window or context.cached(self.provider)
-  self.unloaded = not self.window and why == "unloaded"
+  self.unloaded = why == "unloaded"
   local groups, default = self.tool_groups, nil
   if not groups then
     default = prefs.get("agent").tool_groups or "auto"
@@ -415,7 +417,7 @@ end
 
 -- A summary appended to the history, which stays whole: later requests start at it.
 local function auto_compact(self, window, turn, ui)
-  local messages, err = compaction_request(self, window * COMPACT_SHARE, true)
+  local messages, err = compaction_request(self, window * SUMMARY_SHARE, true)
   if not messages then return nil, err end
   local summary
   summary, err = summarize(self, messages, turn, ui, function() end)
@@ -441,6 +443,7 @@ end
 -- and nothing could be made smaller.
 local function fit(self, system, specs, turn, ui, force)
   local state, window = self.state, self.window
+  local full = window and window * tuning.compact_share(self.provider) -- compacted past this
   local overhead = #system.content + bytes(specs)
   if window and not state.warned and overhead / 3 > window * 0.5 then
     state.warned = true
@@ -477,7 +480,7 @@ local function fit(self, system, specs, turn, ui, force)
     elseif window then
       -- A move that gains little would be repeated at every step: wait for more, unless the other
       -- choice is to compact.
-      move = est > window * PRUNE_SHARE and (gain / 3 >= window * PRUNE_GAIN or est > window * COMPACT_SHARE)
+      move = est > full * PRUNE_SHARE and (gain / 3 >= window * PRUNE_GAIN or est > full)
     else move = gain > PRUNE_BYTES end
   end
   if move then
@@ -485,7 +488,7 @@ local function fit(self, system, specs, turn, ui, force)
     build()
   end
   -- In a small window the recent results alone may be too much: a preview of them is cheaper than a summary.
-  if window and est > window * COMPACT_SHARE then
+  if window and est > full then
     target = M.watermark(self.messages, KEEP_LEAST)
     if target > state.mark then
       state.mark, state.basis, changed = target, nil, true
@@ -498,7 +501,7 @@ local function fit(self, system, specs, turn, ui, force)
   if not due and window then
     -- A history that is small next to the tools and instructions has nothing to give, and when those
     -- alone pass the limit no summary would be enough.
-    due = est > window * COMPACT_SHARE and overhead / 3 < window * COMPACT_SHARE and total_bytes(request) / 3 >= window * 0.1
+    due = est > full and overhead / 3 < full and total_bytes(request) / 3 >= window * 0.1
       and (not state.failed_at or est >= state.failed_at + window * 0.1)
   end
   if due and since >= 4 then
@@ -684,6 +687,8 @@ function Session:run(input, turn, ui, sent_at)
     local specs = tools.specs(ctx)
     local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry, on_effort_refused = function(level, why)
       ui.notify(("%s does not take the effort %s, going on without it: %s"):format(self.provider.ref, level, util.oneline(tostring(why), 200)))
+    end, on_temperature_refused = function(why)
+      ui.notify(("%s does not take the temperature of the settings, going on without it: %s"):format(self.provider.ref, util.oneline(tostring(why), 200)))
     end }
     local msg, info, partial
     local messages = fit(self, system, specs, turn, ui)
@@ -783,7 +788,7 @@ end
 function Session:compact(turn, ui, focus)
   if #self.messages < 2 then return nil, "nothing to compact yet" end
   local window = context.window(self.provider, turn)
-  local messages, why = compaction_request(self, window and window * COMPACT_SHARE, false, focus)
+  local messages, why = compaction_request(self, window and window * SUMMARY_SHARE, false, focus)
   if not messages then return nil, why end
   local summary, err = summarize(self, messages, turn, ui, ui.text)
   if not summary then return nil, err end

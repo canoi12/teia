@@ -3,6 +3,7 @@ local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local tuning = require("teia.tuning")
 local util = require("teia.util")
 
 local M = { retry_base = 1 }
@@ -226,12 +227,14 @@ local function heal(err, r, mode, tools, sent)
 end
 
 local refused = {} -- by provider and model: the effort it does not take, not sent again
+local refused_temperature = {} -- likewise
+
+local function model_key(provider) return key_of(provider) .. "\n" .. tostring(provider.model) end
 
 -- The level for this request: provider.effort is the one chosen now, before what is saved.
 local function effort_of(provider)
-  local ref = provider.ref or tostring(provider.name) .. "/" .. tostring(provider.model)
-  local level = effort.resolve("aranha", require("teia.agents.aranha"), ref, provider.effort)
-  return refused[key_of(provider) .. "\n" .. tostring(provider.model)] ~= level and level or nil
+  local level = effort.resolve("aranha", require("teia.agents.aranha"), tuning.ref(provider), provider.effort)
+  return refused[model_key(provider)] ~= level and level or nil
 end
 
 local function set_effort(req, level)
@@ -252,11 +255,18 @@ local function refuses_effort(err, r)
     and (s:find("effort", 1, true) or s:find("reasoning", 1, true) or s:find("thinking", 1, true)) ~= nil
 end
 
--- opts = { turn, on_text, on_retry, on_effort_refused(level, err) }
+-- Some models only take their own temperature.
+local function refuses_temperature(err, r)
+  return (r.status == 400 or r.status == 422) and not r.started and err:lower():find("temperature", 1, true) ~= nil
+end
+
+-- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err) }
 -- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
   tools = tools and #tools > 0 and tools or nil
   local mode, again, level = healed[key_of(provider)], false, effort_of(provider)
+  local temperature = tuning.of(provider).temperature
+  if temperature and refused_temperature[model_key(provider)] == temperature then temperature = "refused" end
   local c, err, r
   while true do
     local history, sent = prepare(provider, messages, tools, mode)
@@ -264,6 +274,8 @@ function M.complete(provider, messages, tools, opts)
       stream_options = { include_usage = true } }
     for k, v in pairs(provider.extra or {}) do req[k] = v end
     if level then set_effort(req, level) end
+    -- One that was refused leaves with that of `extra`.
+    if temperature then req.temperature = temperature ~= "refused" and temperature or nil end
     local body, e = core.json_encode(req)
     if not body then return nil, "message has no JSON representation: " .. e, "" end
 
@@ -281,8 +293,12 @@ function M.complete(provider, messages, tools, opts)
       if not pause.value then return nil, "cancelled", "" end
     end
     if not err or opts.turn.cancelled then break end
-    if level and refuses_effort(err, r) then
-      refused[key_of(provider) .. "\n" .. tostring(provider.model)] = level
+    if temperature and temperature ~= "refused" and refuses_temperature(err, r) then
+      refused_temperature[model_key(provider)] = temperature
+      if opts.on_temperature_refused then opts.on_temperature_refused(err) end
+      temperature = "refused"
+    elseif level and refuses_effort(err, r) then
+      refused[model_key(provider)] = level
       if opts.on_effort_refused then opts.on_effort_refused(level, err) end
       level = nil
     else

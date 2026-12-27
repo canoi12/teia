@@ -77,7 +77,8 @@ function M.of_providers()
   return out
 end
 
-local function provider_key(model)
+-- What stands for all the models of its provider.
+function M.provider_key(model)
   local name = model and model:match("^([^/]+)/.")
   return name and name .. "/*" or nil
 end
@@ -87,7 +88,7 @@ local function entry(known, model)
   if not model then return known["*"] end
   local base = model:gsub("%[.-%]$", "")
   local e = known[model] or known[base]
-  return e or known[provider_key(model)] or known["*"], e and (e.id or (known[model] and model or base)) or model
+  return e or known[M.provider_key(model)] or known["*"], e and (e.id or (known[model] and model or base)) or model
 end
 
 -- The closest level of the list, never above the one asked for unless all are. nil if it is empty.
@@ -116,7 +117,7 @@ function M.wanted(agent, profile, model, chosen)
   local _, id = entry(known, model)
   local saved = require("teia.prefs").get("efforts")[agent] or {}
   local models = saved.models or {}
-  return id and (models[id] or models[provider_key(id)]) or saved.default or fallback
+  return id and (models[id] or models[M.provider_key(id)]) or saved.default or fallback
 end
 
 -- The level to send for it. nil sends nothing, which leaves it to the agent. The second result is the

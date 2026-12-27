@@ -2228,6 +2228,25 @@ try:
         check("--no-mcp" in am and "--exclude-tools" in am and no_tmp_ext(), am)
 
     @test
+    def model_settings():
+        def save(value): return req("/api/settings", {"models": value})
+        try:
+            id = send("hello"); v = finish(id)
+            check("temperature" not in requests[-1] and v["compact_at"] == 0.75, v)
+            usual = v.get("context")
+            st, s = save({"fake/*": {"context": 5000, "compact_at": 60}, "fake/m1": {"temperature": 0.4}})
+            check(st == 200 and s["models"] == {"fake/*": {"context": 5000, "compact_at": 60}, "fake/m1": {"temperature": 0.4}}, s)
+            check(s["default_compact_at"] == 75 and s["model_windows"].get("fake/m1") == usual, s["model_windows"])
+            send("again", id=id); v = finish(id)
+            check(requests[-1]["temperature"] == 0.4 and v["compact_at"] == 0.6 and v["context"] == min(5000, usual or 5000), v)
+            for bad in (3, [1], {"fake": {"context": 5000}}, {"fake/m1": {"context": 10}}, {"fake/m1": {"temperature": "hot"}}, {"fake/m1": {"api_key": "x"}}):
+                check(save(bad)[0] == 400, bad)
+        finally:
+            check(save({"fake/*": None, "fake/m1": None})[1]["models"] in ({}, []), "back to the defaults")
+        send("last", id=id); v = finish(id)
+        check("temperature" not in requests[-1] and v.get("context") == usual, v)
+
+    @test
     def effort():
         def put_json(path, data):
             os.makedirs(os.path.dirname(path), exist_ok=True)

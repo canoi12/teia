@@ -8846,6 +8846,106 @@ test("agent: a result over the budget is cut", function()
   if not ok then error(err, 0) end
 end)
 
+-- Runs fn with these preferences for models, by reference.
+local function with_models(models, fn)
+  local prefs = require("teia.prefs")
+  local orig = prefs.get
+  prefs.get = function(section) return section == "models" and models or orig(section) end
+  local ok, err = pcall(fn)
+  prefs.get = orig
+  if not ok then error(err, 0) end
+end
+
+test("prefs: settings of the models", function()
+  local config, prefs = require("teia.config"), require("teia.prefs")
+  local dir, orig = tmp_root .. "/teia-prefs-models-" .. util.random_hex(), config.dir
+  config.dir = function() return dir end
+  local ok, err = pcall(function()
+    prefs.save({ models = { ["p/*"] = { context = 16384 }, ["p/v/m"] = { compact_at = 60, temperature = 0 } } })
+    eq(prefs.get("models")["p/*"].context, 16384); eq(prefs.get("models")["p/v/m"].temperature, 0)
+    for _, bad in ipairs({ { context = 1000 }, { context = 2000.5 }, { context = "9000" }, { compact_at = 49 }, { compact_at = 91 },
+      { temperature = 2.1 }, { temperature = -1 }, { temperature = 0 / 0 }, { other = 1 }, 3 }) do
+      assert(not pcall(prefs.save, { models = { ["p/m"] = bad } }))
+    end
+    for _, ref in ipairs({ "p", "p/", "/m", "p/a\nb", "p/" .. ("x"):rep(300) }) do
+      assert(not pcall(prefs.save, { models = { [ref] = { context = 4096 } } }), ref)
+    end
+    prefs.save({ models = { ["p/*"] = core.null, ["p/v/m"] = { compact_at = core.null } } })
+    eq(next(prefs.get("models")), nil)
+  end)
+  config.dir = orig
+  os.remove(dir .. "/prefs.json"); core.rmdir(dir)
+  if not ok then error(err, 0) end
+end)
+
+test("llm: the temperature of the settings, and a model that refuses it", function()
+  local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
+  local bodies, notes, refuse = {}, {}, false
+  core.http = function(o)
+    local body = core.json_decode(o.body)
+    bodies[#bodies + 1] = body
+    if refuse and body.temperature then
+      o.on_data('{"error":{"message":"Unsupported parameter: temperature is not supported with reasoning models"}}', 400)
+      o.on_done(400)
+    else
+      o.on_data('data: {"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', 200)
+      o.on_done(200)
+    end
+    return { cancel = function() end }
+  end
+  local function ask(model)
+    local msg = llm.complete({ name = "warm", base_url = "https://api.example.com/v1", model = model, extra = { temperature = 0.9 } },
+      { { role = "user", content = "q" } }, nil,
+      { turn = Turn.new(), on_text = function() end, on_temperature_refused = function(why) notes[#notes + 1] = why end })
+    eq(msg.content, "x")
+    return bodies[#bodies].temperature
+  end
+  local ok, err = pcall(with_models, { ["warm/m"] = { temperature = 0 } }, function()
+    eq(ask("other"), 0.9); eq(ask("m"), 0) -- before the one of the provider file
+    refuse, bodies = true, {}
+  end)
+  if ok then
+    ok, err = pcall(with_models, { ["warm/n"] = { temperature = 0.2 } }, function()
+      bodies = {}
+      eq(ask("n"), nil); eq(#bodies, 2); eq(#notes, 1)
+      eq(ask("n"), nil); eq(#bodies, 3); eq(#notes, 1) -- not sent again
+    end)
+  end
+  core.http = orig
+  if not ok then error(err, 0) end
+end)
+
+test("context: the limit of the user", function()
+  local context, tuning = require("teia.context"), require("teia.tuning")
+  local function p(model, window) return { name = "p", ref = "p/" .. model, model = model, base_url = "https://api.example.com/v1", context = window } end
+  with_models({ ["p/*"] = { context = 8000, compact_at = 60 }, ["p/big"] = { context = 20000, temperature = 1 } }, function()
+    eq(context.window(p("m", 32000)), 8000); eq(context.cached(p("m", 32000)), 8000); eq(context.known(p("m", 32000)), 32000)
+    eq(context.window(p("m", 4000)), 4000) -- never larger than it is
+    eq(context.window(p("m")), 8000); eq(context.known(p("m")), nil)
+    eq(context.window(p("big", 32000)), 20000) -- each field from the model, else from the provider
+    eq(tuning.compact_share(p("big")), 0.6); eq(tuning.of(p("m")).temperature, nil)
+    eq(context.window({ name = "q", ref = "q/m", model = "m", base_url = "https://api.example.com/v1" }), nil)
+  end)
+end)
+
+test("agent: the user chooses when to compact", function()
+  local function first(saved)
+    local at
+    with_models(saved, function()
+      with_session({ window = 10000 }, function(s, fake)
+        fake.reply = function(n) if n <= 35 then return fake.read(n, 10) end return fake.done() end -- too small to be pruned
+        eq(fake.run(s), "done")
+        for i, r in ipairs(fake.raw) do
+          if not at and r[2].content:find("SUMMARY", 1, true) then at = i end
+        end
+      end)
+    end)
+    return at or 99
+  end
+  local early, usual, late = first({ ["fake/*"] = { compact_at = 50 } }), first({}), first({ ["fake/m"] = { compact_at = 90 } })
+  assert(early < usual and usual < late, ("%d %d %d"):format(early, usual, late))
+end)
+
 test("agent: automatic compaction keeps the history and resumes from it", function()
   with_session({ window = 10000 }, function(s, fake)
     local ask = "read it all, and keep THE-EXACT-WORDS"

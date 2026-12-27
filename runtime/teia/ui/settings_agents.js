@@ -2,9 +2,7 @@
 import { html, useState } from "./vendor/preact.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 import { effortOf, providerKey, useAgentModels } from "./picker.js";
-import { SaveForm, useSave } from "./settings_fields.js";
-
-const MANY = 30; // more models than this are searched, not listed
+import { AddModel, SaveForm, useSave } from "./settings_fields.js";
 
 // The effort saved for an agent and for some of its models. Each choice is stored at once.
 function EffortFields({ agent, installed, efforts: told, saved, onError, onSaved }) {
@@ -25,10 +23,8 @@ function EffortFields({ agent, installed, efforts: told, saved, onError, onSaved
   const providers = [...new Set([...Object.keys(efforts).filter(id => id.endsWith("/*")), ...known.map(providerKey).filter(Boolean)])];
   const free = [...providers.sort(), ...known.sort()].filter(id => !models[id]);
   const add = id => {
-    if (!free.includes(id)) return false;
     const levels = levelsOf(id), usual = effortOf(efforts, id).usual;
     setModel(id, own.default && levels.includes(own.default) ? own.default : usual || levels[0]);
-    return true;
   };
   const label = id => id.endsWith("/*") ? nameOf(id) : id + (efforts[id].default ? ` (default: ${efforts[id].default})` : "");
   return html`<div class="effort-fields">
@@ -44,14 +40,7 @@ function EffortFields({ agent, installed, efforts: told, saved, onError, onSaved
         ${options(levelsOf(id), models[id])}
       </select>
     </label>`)}
-    ${free.length > MANY ? html`<input class="effort-add" list=${"effort-models-" + agent} placeholder="Set for one model or provider..." disabled=${busy}
-        aria-label=${"Set the effort of one model of " + agent} onChange=${e => { if (add(e.currentTarget.value.trim())) e.currentTarget.value = ""; }} />
-      <datalist id=${"effort-models-" + agent}>${free.map(id => html`<option key=${id} value=${id}>${label(id)}</option>`)}</datalist>`
-    : free.length > 0 && html`<select class="effort-add" aria-label=${"Set the effort of one model of " + agent} value="" disabled=${busy}
-      onChange=${e => { const id = e.currentTarget.value; e.currentTarget.value = ""; add(id); }}>
-      <option value="">Set for one model...</option>
-      ${free.map(id => html`<option key=${id} value=${id}>${label(id)}</option>`)}
-    </select>`}
+    <${AddModel} name=${agent} what="effort" ids=${free} label=${label} busy=${busy} onAdd=${add} />
   </div>`;
 }
 

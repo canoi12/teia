@@ -9,6 +9,7 @@ local util = require("teia.util")
 
 local M = {}
 local MAX_BYTES = 64 * 1024
+local MODEL_KEYS = { context = { 1024, 2 ^ 27, whole = true }, compact_at = { 50, 90, whole = true }, temperature = { 0, 2 } }
 local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = true, vad = true, bin = true,
   warm = true, terms = true, server = true }
 local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
@@ -142,7 +143,29 @@ local function validate_efforts_field(agent, v)
   return next(out) and out or nil
 end
 
+-- For "provider/model" or "provider/*", see tuning.lua. compact_at is a percentage: tools and instructions
+-- alone may take half of a small window.
+local function validate_models_field(ref, v)
+  if type(ref) ~= "string" or #ref > 264 or not ref:match("^[%w_-]+/.") or ref:find("%c") then error("invalid model in models: use provider/model or provider/*", 0) end
+  if is_unset(v) then return nil end
+  local name = util.oneline(ref, 60)
+  if type(v) ~= "table" then error(("invalid models.%s: expected an object"):format(name), 0) end
+  local out = {}
+  for k, n in pairs(v) do
+    local range = MODEL_KEYS[k]
+    if not range then error(("unknown model preference: %s"):format(tostring(k)), 0) end
+    if not is_unset(n) then
+      if type(n) ~= "number" or not (n >= range[1] and n <= range[2]) or range.whole and n % 1 ~= 0 then
+        error(("invalid %s for %s: expected %s between %d and %d"):format(k, name, range.whole and "a whole number" or "a number", range[1], range[2]), 0)
+      end
+      out[k] = n
+    end
+  end
+  return next(out) and out or nil
+end
+
 local ALLOWED_SECTIONS = {
+  models = { validate = validate_models_field }, -- one key for each model or provider
   efforts = { validate = validate_efforts_field }, -- one key for each agent
   workers = { keys = WORKERS_KEYS, validate = validate_workers_field },
   appearance = { keys = APPEARANCE_KEYS, validate = validate_appearance_field },
