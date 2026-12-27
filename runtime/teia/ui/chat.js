@@ -166,8 +166,18 @@ function MessageTime({ at, mine }) {
 }
 
 function Item({ item, busy, turnIndex, timed }) {
-  if (item.role === "user") return html`<div class="user" data-turn=${turnIndex}>${item.text}</div><${MessageTime} at=${item.at} mine />`;
-  if (item.role === "assistant") return html`<${Markdown} text=${item.text} />${timed && html`<${MessageTime} at=${item.at} />`}`;
+  if (item.role === "user") {
+    return html`<div class="msg msg-user" data-turn=${turnIndex}>
+      <div class="user">${item.text}</div>
+      <${MessageTime} at=${item.at} mine />
+    </div>`;
+  }
+  if (item.role === "assistant") {
+    return html`<div class="msg msg-assistant">
+      <${Markdown} text=${item.text} />
+      ${timed && html`<${MessageTime} at=${item.at} />`}
+    </div>`;
+  }
   if (item.role === "summary") {
     return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
   }
@@ -199,6 +209,54 @@ function Item({ item, busy, turnIndex, timed }) {
   </details>`;
 }
 
+const isToolItem = item => item && item.role !== "user" && item.role !== "assistant" && item.role !== "summary";
+
+function itemDurMs(item) {
+  if (typeof item.duration_ms === "number" && Number.isFinite(item.duration_ms) && item.duration_ms >= 0) return item.duration_ms;
+  if (item.started_at && item.at && item.at > item.started_at) return item.at - item.started_at;
+  return null;
+}
+
+function ToolGroup({ items, busy, children }) {
+  let runningCount = 0, failedCount = 0, abortedCount = 0, totalMs = 0, hasDur = false;
+  const counts = new Map();
+  for (const item of items) {
+    const failed = (item.result || "").startsWith("error: ") || item.status === "failed" || item.status === "error";
+    const running = busy && item.result === undefined;
+    if (running) runningCount++;
+    else if (item.result === undefined) abortedCount++;
+    else if (failed) failedCount++;
+    const ms = itemDurMs(item);
+    if (ms !== null) { totalMs += ms; hasDur = true; }
+    const name = item.name || "tool";
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const totalDur = hasDur ? (totalMs < 1000 ? `${Math.round(totalMs)}ms` : `${(totalMs / 1000).toFixed(1)}s`) : null;
+  let label, detail;
+  if (items.length === 1) {
+    label = `1 tool · ${items[0].name || "tool"}`;
+    detail = summary(items[0]);
+  } else {
+    label = `${items.length} tools`;
+    detail = [...counts.entries()].map(([name, n]) => n > 1 ? `${name} ×${n}` : name).join(", ");
+  }
+  return html`<details class=${"tool-group" + (failedCount > 0 ? " bad" : "")}>
+    <summary class="tool-group-summary">
+      <span class="tool-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
+      <span class="tool-group-label">${label}</span>
+      ${detail && html`<span class="tool-group-detail" title=${detail}>${detail}</span>`}
+      ${totalDur && html`<span class="tool-dur">${totalDur}</span>`}
+      <span class="tool-state">
+        ${runningCount > 0 ? html`<span class="tool-group-status running"><i class="dot" />running</span>`
+          : failedCount > 0 ? html`<span class="tool-status error" title=${`${failedCount} failed`}>! ${failedCount} failed</span>`
+          : abortedCount > 0 ? html`<span class="tool-status aborted">interrupted</span>`
+          : html`<span class="tool-status done" title="done">✓</span>`}
+      </span>
+    </summary>
+    <div class="tool-group-list">${children}</div>
+  </details>`;
+}
+
 const EMPTY = { items: [] };
 let born; // the conversation just created here, whose window replaces the one being typed in
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
@@ -214,58 +272,10 @@ const APPROVAL_OPTIONS = [
   { value: "full", label: "Full", title: "Full", desc: "Auto-approve edits, commands & reads" },
 ];
 
-const ShieldIcon = () => html`<${Svg} name="approval" size=${14} />`;
+const OptionsIcon = () => html`<${Svg} name="sliders" size=${14} />`;
 
 // Custom CLI agents with approvals = false cannot ask mid-turn: the server runs them read-only instead.
 const NO_ASK_DESCS = { "": "Use global setting (Ask means read-only)", ask: "Read-only: this agent cannot ask mid-turn" };
-
-function PermissionSelect({ value, noAsk, onSelect, steps, onSteps }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef();
-  const popRef = useRef();
-  usePopoverClose(open, setOpen, rootRef);
-  const effectiveDown = usePopoverPos(open, popRef, false);
-
-  const options = noAsk ? APPROVAL_OPTIONS.map(o => ({ ...o, desc: NO_ASK_DESCS[o.value] || o.desc })) : APPROVAL_OPTIONS;
-  const cur = options.find(o => o.value === value) || options[0];
-  const tone = value === "edits" ? " perm-edits"
-    : (value === "commands" || value === "full") ? " perm-elevated"
-    : value === "ask" ? " perm-ask"
-    : "";
-
-  const choose = m => {
-    onSelect(m);
-    setOpen(false);
-  };
-
-  return html`<div class="picker" ref=${rootRef}>
-    <button type="button" class=${"pill perm-pill" + tone} aria-label="Approval level"
-      aria-expanded=${open} title=${"Approval level: " + cur.title + (noAsk && value === "ask" ? " (read-only)" : "")} onClick=${() => setOpen(o => !o)}>
-      <${ShieldIcon} />
-      <span class="pill-text">${cur.label}</span>
-      <${ChevronIcon} />
-    </button>
-    ${open && html`<div ref=${popRef} class=${"popover popover-narrow" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose approval level">
-      <div class="popover-list">
-        ${options.map(o => html`<button type="button" key=${o.value || "default"}
-          class=${"popover-item agent-item" + (value === o.value ? " active" : "")}
-          title=${o.title + " — " + o.desc}
-          onClick=${() => choose(o.value)}>
-          <b>${o.title}</b>
-          <small>${o.desc}</small>
-        </button>`)}
-      </div>
-      ${onSteps && html`<div class="popover-sep" />
-      <div class="popover-note">Step limit</div>
-      <div class="chips" role="group" aria-label="Step limit">
-        ${STEP_OPTIONS.map(([v, label]) => html`<button type="button" key=${label}
-          class=${"chip" + (steps === v ? " active" : "")} aria-pressed=${steps === v}
-          title=${v === "" ? "Use the setting" : "Model responses per turn before asking to go on"}
-          onClick=${() => { onSteps(v); setOpen(false); }}>${label}</button>`)}
-      </div>`}
-    </div>`}
-  </div>`;
-}
 
 export const TOOL_PRESETS = [
   { id: "auto", label: "Auto", desc: "Follows Settings", groups: [] },
@@ -330,50 +340,46 @@ function toolTokens(costs, groups, isBot) {
   return [...seen.values()].reduce((sum, n) => sum + n, 0);
 }
 
-const ToolsIcon = () => html`<${Svg} name="tools" size=${14} />`;
-
-function ToolsSelect({ value, active, context, isBot, onChange }) {
+function ComposerMenu({
+  approvalMode, noAsk, onSelectApproval,
+  maxSteps, onSteps,
+  native, toolGroups, activeToolGroups, context, isBot, onChangeTools,
+  canCompact, sending, onCompact,
+}) {
   const [open, setOpen] = useState(false);
   const [costs, setCosts] = useState(null);
-  useEffect(() => { if (open) loadToolCosts().then(setCosts); }, [open]);
+  useEffect(() => { if (open && native) loadToolCosts().then(setCosts); }, [open, native]);
   const rootRef = useRef();
   const popRef = useRef();
   usePopoverClose(open, setOpen, rootRef);
   const effectiveDown = usePopoverPos(open, popRef, false, true);
   const [expanded, setExpanded] = useState({});
-  const [hint, setHint] = useState(""); // the preset under the pointer or the focus
+  const [hint, setHint] = useState("");
 
-  const selected = normalizeGroups(value);
+  const permOptions = noAsk ? APPROVAL_OPTIONS.map(o => ({ ...o, desc: NO_ASK_DESCS[o.value] || o.desc })) : APPROVAL_OPTIONS;
+  const curPerm = permOptions.find(o => o.value === approvalMode) || permOptions[0];
+
+  const selected = normalizeGroups(toolGroups);
   const preset = TOOL_PRESETS.find(p => sameGroups(p.groups, selected));
-  // What Auto stands for: what the last turn used, or the default when Settings names one.
-  const inUse = active && active.length ? active
+  const inUse = activeToolGroups && activeToolGroups.length ? activeToolGroups
     : costs && costs.default !== "auto" ? (costs.default === "all" ? ["all"] : costs.default) : null;
   const names = groups => groups.includes("all") ? "all tools" : groups.join(", ");
-  const reduced = active && active.length && !active.includes("all") ? active : null;
-  const short = reduced && (reduced.join(", ").length <= 14 ? reduced.join(", ") : reduced.length + " groups");
-  const label = selected.length === 0 ? (short ? "Auto · " + short : "Auto")
+  const toolLabel = selected.length === 0 ? "Auto"
     : preset ? preset.label
     : selected.length === 1 ? selected[0]
     : `${selected.length} groups`;
-  const title = selected.length > 0 ? names(selected) : "Auto" + (inUse ? ": " + names(inUse) : "");
   const current = selected.length > 0 ? selected : inUse;
   const tokens = groups => costs && groups ? toolTokens(costs, groups, isBot) : null;
   const cost = groups => tokens(groups) == null ? "" : `~${formatTokens(tokens(groups))} tokens`;
 
-  const choosePreset = groups => {
-    onChange(normalizeGroups(groups));
-    setOpen(false);
-  };
-
   // Checking a box from Auto or All starts a list; unchecking the last goes back to Auto.
-  const toggle = id => {
+  const toggleTool = id => {
     const set = new Set(selected.includes("all") ? [] : selected);
     if (set.has(id)) set.delete(id);
     else set.add(id);
-    onChange(normalizeGroups([...set]));
+    onChangeTools(normalizeGroups([...set]));
   };
 
-  // Sections with something chosen start open; checking boxes afterwards moves nothing.
   const openPopover = () => {
     setExpanded(Object.fromEntries(TOOL_SECTIONS.map(s => [s.label, s.groups.some(id => selected.includes(id))])));
     setHint("");
@@ -384,17 +390,41 @@ function ToolsSelect({ value, active, context, isBot, onChange }) {
     : p.id === "auto" && inUse ? `${p.desc} · in use: ${names(inUse)}` : p.desc;
   const shown = presets.find(p => p.id === hint) || (selected.length === 0 ? TOOL_PRESETS[0] : preset);
 
+  const customized = !!approvalMode || (native && maxSteps !== "") || (native && selected.length > 0);
+  const summaryParts = [];
+  if (approvalMode) summaryParts.push(`Approval: ${curPerm.title}${noAsk && approvalMode === "ask" ? " (read-only)" : ""}`);
+  if (native && maxSteps !== "") summaryParts.push(`Steps: ${maxSteps === 0 ? "No limit" : maxSteps}`);
+  if (native && selected.length > 0) summaryParts.push(`Tools: ${toolLabel}`);
+  const title = summaryParts.length ? "Options — " + summaryParts.join(" · ") : "Conversation options";
+
   return html`<div class="picker" ref=${rootRef}>
-    <button type="button" class=${"pill tools-pill" + (selected.length > 0 ? " active" : "")}
-      aria-label="Tool groups" aria-expanded=${open}
-      title=${"Tool groups: " + title}
+    <button type="button" class=${"pill options-pill" + (customized ? " active" : "")}
+      aria-label="Conversation options" aria-expanded=${open} title=${title}
       onClick=${openPopover}>
-      <${ToolsIcon} />
-      <span class="pill-text">${label}</span>
-      <${ChevronIcon} />
+      <${OptionsIcon} />
+      ${customized && html`<span class="options-dot" aria-hidden="true" />`}
     </button>
-    ${open && html`<div ref=${popRef} class=${"popover popover-tools" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose tool groups">
-      <div class="tools-scroll">
+    ${open && html`<div ref=${popRef} class=${"popover popover-options" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Conversation options">
+      <div class="options-scroll">
+        <div class="options-head">Permissions</div>
+        <div class="options-perms" role="group" aria-label="Approval level">
+          ${permOptions.map(o => html`<button type="button" key=${o.value || "default"}
+            class=${"popover-item agent-item" + (approvalMode === o.value ? " active" : "")}
+            title=${o.title + " — " + o.desc}
+            onClick=${() => onSelectApproval(o.value)}>
+            <b>${o.title}</b>
+            <small>${o.desc}</small>
+          </button>`)}
+        </div>
+        ${native && onSteps && html`<div class="popover-note">Step limit</div>
+        <div class="chips" role="group" aria-label="Step limit">
+          ${STEP_OPTIONS.map(([v, label]) => html`<button type="button" key=${label}
+            class=${"chip" + (maxSteps === v ? " active" : "")} aria-pressed=${maxSteps === v}
+            title=${v === "" ? "Use the setting" : "Model responses per turn before asking to go on"}
+            onClick=${() => onSteps(v)}>${label}</button>`)}
+        </div>`}
+        ${native && html`<div class="popover-sep" />
+        <div class="options-head">Tools</div>
         <div class="tools-presets" role="group" aria-label="Presets" onPointerLeave=${() => setHint("")}>
           ${presets.map(p => {
             const groups = p.id === "auto" ? inUse : p.groups;
@@ -404,7 +434,7 @@ function ToolsSelect({ value, active, context, isBot, onChange }) {
               aria-pressed=${!!preset && preset.id === p.id}
               title=${p.label + " — " + describe(p) + (price == null ? "" : ` (${cost(groups)})`)}
               onPointerEnter=${() => setHint(p.id)} onFocus=${() => setHint(p.id)} onBlur=${() => setHint("")}
-              onClick=${() => choosePreset(p.groups)}>
+              onClick=${() => onChangeTools(normalizeGroups(p.groups))}>
               <b>${p.label}</b>
               ${price != null && html`<small class="tools-cost">~${formatTokens(price)}</small>`}
             </button>`;
@@ -428,16 +458,22 @@ function ToolsSelect({ value, active, context, isBot, onChange }) {
             </button>
             ${isOpen && html`<div class="tools-checks" role="group" aria-label=${section.label + " tool groups"}>
               ${groups.map(g => html`<label class=${"tools-check" + (g.wide ? " wide" : "") + (selected.includes(g.id) ? " active" : "")} key=${g.id} title=${g.desc}>
-                <input type="checkbox" checked=${selected.includes(g.id)} onChange=${() => toggle(g.id)} />
+                <input type="checkbox" checked=${selected.includes(g.id)} onChange=${() => toggleTool(g.id)} />
                 <span>${g.label}</span>
                 ${tokens([g.id]) > 0 && html`<small class="tools-cost">${formatTokens(tokens([g.id]))}</small>`}
               </label>`)}
             </div>`}
           </div>`;
         })}
+        ${context && tokens(current) != null && html`<div class="popover-note options-ctx-note">
+          ~${formatTokens(tokens(current))} of ${formatTokens(context)} context tokens (${Math.round(tokens(current) * 100 / context)}%)
+        </div>`}
       </div>
-      ${context && tokens(current) != null && html`<div class="popover-note">
-        ~${formatTokens(tokens(current))} of ${formatTokens(context)} context tokens (${Math.round(tokens(current) * 100 / context)}%)
+      ${canCompact && html`<div class="options-footer">
+        <button type="button" class="options-compact-btn" disabled=${sending}
+          onClick=${() => { setOpen(false); onCompact(); }}>
+          <${CompactIcon} /><span>Compact context</span>
+        </button>
       </div>`}
     </div>`}
   </div>`;
@@ -750,7 +786,32 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     if (chat.items[i].role === "user") open = true;
     else if (open && chat.items[i].role === "assistant") { timed.add(i); open = false; }
   }
-  const show = (item, i) => renderItem(item, i, chat.busy, turnOf[i], timed.has(i));
+  const renderSegment = (items, keyPrefix, offset = 0) => {
+    const out = [];
+    for (let i = 0; i < items.length; ) {
+      if (!isToolItem(items[i])) {
+        const idx = offset + i;
+        out.push(renderItem(items[i], keyPrefix + idx, chat.busy, turnOf[idx], timed.has(idx)));
+        i++;
+      } else {
+        const startIdx = i;
+        const groupItems = [];
+        const children = [];
+        while (i < items.length && isToolItem(items[i])) {
+          const idx = offset + i;
+          groupItems.push(items[i]);
+          children.push(renderItem(items[i], keyPrefix + idx, chat.busy, turnOf[idx], timed.has(idx)));
+          i++;
+        }
+        out.push(html`<${ToolGroup} key=${keyPrefix + "tg-" + (offset + startIdx)} items=${groupItems} busy=${chat.busy}>${children}</${ToolGroup}>`);
+      }
+    }
+    return out;
+  };
+  const liveTools = chat.busy && Array.isArray(chat.live_tools) ? chat.live_tools.map(tl => ({
+    role: "tool", id: tl.id, name: tl.name, kind: tl.kind, status: tl.status,
+    started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result,
+  })) : [];
   const showRail = focus && turns.length >= 2;
 
   return html`<section class="chat">
@@ -762,12 +823,10 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       }}>
         <div class="log-inner">
           ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents.</p>`}
-          ${chat.items.slice(0, cut).map(show)}
+          ${renderSegment(chat.items.slice(0, cut), "", 0)}
           ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
-          ${chat.items.slice(cut).map((item, i) => show(item, cut + i))}
-          ${chat.busy && (chat.live_tools || []).map((tl, i) => renderItem(
-            { role: "tool", id: tl.id, name: tl.name, kind: tl.kind, status: tl.status, started_at: tl.started_at, at: tl.at, args: tl.args || "{}", result: tl.result },
-            "lt" + (tl.id || i), chat.busy))}
+          ${renderSegment(chat.items.slice(cut), "", cut)}
+          ${liveTools.length > 0 && renderSegment(liveTools, "lt-", 0)}
           ${subagentsList.filter(sa => !renderedSubagents.has(sa.id)).map(sa =>
             html`<${SubagentCard} key=${"sa-extra-" + sa.id} subagent=${sa} />`)}
           ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
@@ -860,12 +919,21 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 listable=${agentModels.entry ? agentModels.entry.listable : true}
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
-          <${PermissionSelect} value=${approvalMode} onSelect=${chooseApproval}
+          <${ComposerMenu}
+            approvalMode=${approvalMode}
             noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
-            steps=${maxSteps} onSteps=${!chat.engine && !directEngine ? chooseSteps : null} />
-          ${!chat.engine && !directEngine && html`<${ToolsSelect} value=${toolGroups}
-            active=${chat.active_tool_groups} context=${chat.context} isBot=${isBot}
-            onChange=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }} />`}
+            onSelectApproval=${chooseApproval}
+            maxSteps=${maxSteps}
+            onSteps=${!chat.engine && !directEngine ? chooseSteps : null}
+            native=${!chat.engine && !directEngine}
+            toolGroups=${toolGroups}
+            activeToolGroups=${chat.active_tool_groups}
+            context=${chat.context}
+            isBot=${isBot}
+            onChangeTools=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }}
+            canCompact=${!!(id && !chat.engine && !chat.busy && chat.items.length >= 2)}
+            sending=${sending}
+            onCompact=${() => act(`/api/chats/${id}/compact`, {})} />
         </div>
         <div class="composer-right">
           ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>
@@ -873,10 +941,6 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
               ? html` · <span class="ctx-cache">${Math.round((chat.usage.cache_hit / chat.usage.input) * 100)}% cache</span>`
               : ""}
           </span>`}
-          ${id && !chat.engine && !chat.busy && chat.items.length >= 2 && html`<button type="button" class="compact-btn"
-            title="Compact conversation context to free up the context window"
-            disabled=${sending}
-            onClick=${() => act(`/api/chats/${id}/compact`, {})}><${CompactIcon} /><span>Compact</span></button>`}
           <${VoiceButton} disabled=${chat.busy || sending} onTranscript=${appendTranscript} onError=${setProblem} />
           ${chat.busy
             ? html`${draft.trim() && html`<button type="button" class="queue-btn" aria-label="Queue message"
