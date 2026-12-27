@@ -1,4 +1,4 @@
-// Settings & Preferences side panel: Permissions, Appearance, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
+// Settings & Preferences side panel: Permissions, Workers, Appearance, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, themeOf, useTheme } from "./theme.js";
@@ -24,9 +24,12 @@ const McpIcon = () => html`<${Svg} name="mcp" size=${16} />`;
 
 const AranhaTabIcon = () => html`<${AgentIcon} agent="aranha" size=${16} />`;
 
+const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
+
 const STEP_LIMITS = ["20", "40", "100", "200", "0"];
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon },
+  { id: "workers", title: "Workers", Icon: WorkersIcon },
   { id: "appearance", title: "Appearance", Icon: AppearanceIcon },
   { id: "voice", name: "Voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
   { id: "providers", title: "Providers", Icon: ProvidersIcon },
@@ -34,6 +37,40 @@ const TABS = [
   { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
   { id: "mcp", title: "MCP Server", Icon: McpIcon },
 ];
+
+const CLOSE_AFTER = [["1", "1 minute"], ["2", "2 minutes (default)"], ["5", "5 minutes"], ["15", "15 minutes"], ["60", "1 hour"], ["0", "Never"]];
+const MAX_FINISHED = ["3", "5", "10", "20", "50"];
+
+function WorkersPane({ saved: prefs, onError, onSaved }) {
+  const [busy, setBusy] = useState(false);
+  if (!prefs) return null;
+  // Each choice is stored at once: there is nothing else in this tab to save with it.
+  const save = async (key, value) => {
+    setBusy(true); onError("");
+    try { onSaved(await api("/api/settings", { workers: { [key]: +value } })); } catch (e) { onError(e.message); } finally { setBusy(false); }
+  };
+  const minutes = String(prefs.close_minutes), max = String(prefs.max_finished);
+  return html`<div class="settings-form"><div class="settings-section">
+    <div class="settings-section-head"><h3>Workers</h3></div>
+    <label class="settings-field">
+      <span>Close a finished worker after</span>
+      <select value=${minutes} disabled=${busy} onChange=${e => save("close_minutes", e.currentTarget.value)}>
+        ${!CLOSE_AFTER.some(([v]) => v === minutes) && html`<option key=${minutes} value=${minutes}>${minutes} minutes (saved)</option>`}
+        ${CLOSE_AFTER.map(([v, name]) => html`<option key=${v} value=${v}>${name}</option>`)}
+      </select>
+      <small class="settings-hint">For those that ended well or were cancelled. One that failed waits for you, and while you have one open its time does not count.</small>
+    </label>
+    <label class="settings-field">
+      <span>Finished workers on the canvas, per conversation</span>
+      <select value=${max} disabled=${busy} onChange=${e => save("max_finished", e.currentTarget.value)}>
+        ${!MAX_FINISHED.includes(max) && html`<option key=${max} value=${max}>${max} (saved)</option>`}
+        ${MAX_FINISHED.map(v => html`<option key=${v} value=${v}>${v === "10" ? "10 (default)" : v}</option>`)}
+      </select>
+      <small class="settings-hint">Past this the oldest close first, failed ones included. Those still working never close, nor do those you brought back.</small>
+    </label>
+    <p class="settings-hint">Closing only hides a worker: "closed" on its conversation or project lists them.</p>
+  </div></div>`;
+}
 
 function CopyPath({ path }) {
   const [copied, setCopied] = useState(false);
@@ -401,6 +438,9 @@ export function SettingsPanel({ onClose, onSaved }) {
           ${saved && html`<span class="settings-saved" role="status">Saved</span>`}
         </div>
       </form>`}
+
+      ${tab === "workers" && html`<${WorkersPane} saved=${settings.workers} onError=${setErr}
+        onSaved=${res => { setData(res); if (onSaved) onSaved(); }} />`}
 
       ${tab === "appearance" && html`<${AppearancePane} onError=${setErr} />`}
 

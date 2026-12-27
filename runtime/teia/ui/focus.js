@@ -6,6 +6,7 @@ import { Chat } from "./chat.js";
 import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
 import { FilesIcon } from "./filetree.js";
+import { ClosedButton, ClosedPanel } from "./closed.js";
 import { TaskPanel } from "./task.js";
 import {
   BotAvatar, BranchIcon, ConfirmDelete, FolderIcon, Icon, SlidersIcon,
@@ -93,13 +94,16 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
 }
 
 export function FocusView({
-  workspace, home, tasks, now, catalog, refreshModels,
+  workspace, home, tasks, closed, onWatch, now, catalog, refreshModels,
   activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, onRemoveChat, ask, reload,
 }) {
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
   const [again, setAgain] = useState(null);
   const projects = workspace.projects.map(pid => home.projects.find(p => p.id === pid)).filter(Boolean);
+
+  const watched = selected && selected.startsWith("task:") ? selected.slice(5) : "";
+  useEffect(() => onWatch(watched), [watched]);
 
   const selectPanel = val => {
     setSelected(prev => {
@@ -195,6 +199,12 @@ export function FocusView({
       setSelected(s => s === "task:" + taskId ? null : s);
       return true;
     },
+    closeTask: async task => {
+      if (!await ask(`/api/tasks/${task}/close`, {})) return false;
+      setSelected(s => s === "task:" + task ? null : s);
+      return true;
+    },
+    reopenTask: task => ask(`/api/tasks/${task}/reopen`, {}),
     again: (taskId, what) => { selectPanel("task:" + taskId); setAgain(what && { id: taskId, what }); },
     started: taskId => { setAgain(null); selectPanel("task:" + taskId); },
   };
@@ -215,6 +225,7 @@ export function FocusView({
     const start = isBot
       ? `/api/bots/${ownerId}/chats`
       : `/api/workspaces/${workspace.id}/projects/${ownerId}/chats`;
+    const closedCount = (closed.get(activeChat.key) || { n: 0 }).n;
     const chatTasks = activeChat.id ? tasks.filter(t => t.chat_id === activeChat.id) : [];
 
     body = html`<div class="focus">
@@ -244,7 +255,7 @@ export function FocusView({
         </div>
       </div>
 
-      ${chatTasks.length > 0 && html`<div class="focus-tasks" aria-label="Linked tasks">
+      ${(chatTasks.length > 0 || closedCount > 0) && html`<div class="focus-tasks" aria-label="Linked tasks">
         ${chatTasks.map(t => {
           const isSel = selected === "task:" + t.id;
           const model = t.model ? shortModel(t.model) : "";
@@ -260,6 +271,7 @@ export function FocusView({
             ${model && html`<span class="focus-task-model">${model}</span>`}
           </button>`;
         })}
+        <${ClosedButton} n=${closedCount} onClick=${() => selectPanel("closed:" + activeChat.key)} />
       </div>`}
 
       <div class="focus-body">
@@ -276,7 +288,11 @@ export function FocusView({
   const bot = selected && workspace.bots.find(b => "bot:" + b.id === selected);
   const task = selected && tasks.find(t => "task:" + t.id === selected);
 
+  const closedOwner = selected && selected.startsWith("closed:") && selected.slice(7);
+
   return html`${body}
+    ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
+      onOpen=${id => selectPanel("task:" + id)} onReopen=${act.reopenTask} onClose=${() => setSelected(null)} />`}
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd}
       title=${explorer.title} onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home}

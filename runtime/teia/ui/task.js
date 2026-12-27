@@ -217,7 +217,9 @@ export function TaskPanel({ task, now, what, act, onChat, onClose, inline = fals
           ${removing
             ? html`<button class="danger" onClick=${async () => { if (await act.removeTask(task.id)) onClose(); else setRemoving(false); }}>Delete #${task.id}</button>
               <button onClick=${() => setRemoving(false)}>Cancel</button>`
-            : html`<button class="danger" onClick=${() => setRemoving(true)}>Remove</button>`}`}
+            : html`<button class="danger" onClick=${() => setRemoving(true)}>Remove</button>`}
+          ${task.closed === 1 ? html`<button title="Back on the canvas until you close it" onClick=${() => act.reopenTask(task.id)}>Bring back</button>`
+            : html`<button title="Off the canvas; the answer and the diff are kept" onClick=${() => act.closeTask(task.id)}>Close worker</button>`}`}
       ${task.chat_id && html`<button onClick=${() => onChat(task)}>Go to its conversation</button>`}
     </div>
     ${what && detail && !active(task) && html`<${Again} key=${what} task=${t} what=${what} onStart=${act.started} onCancel=${() => act.again(task.id, null)} />`}

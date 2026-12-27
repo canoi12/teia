@@ -10,6 +10,7 @@ import { SceneView } from "./scene_view.js";
 import { part } from "./parts.js";
 import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
+import { Choice, ClosedPanel, askClosing, askDeleting, closedByOwner } from "./closed.js";
 import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
@@ -41,21 +42,24 @@ const GridIcon = () => html`<${Svg} name="tidy-up" size=${15} />`;
 const SpreadIcon = () => html`<${Svg} name="spread" size=${14} />`;
 
 // Asks again for as long as the page is open.
+// path: a string, or a function asked every time. The last value returned asks again now.
 function usePoll(path, ms, initial) {
   const [data, setData] = useState(initial);
   const [problem, setProblem] = useState("");
+  const again = useRef(() => {});
   useEffect(() => {
-    let timer, stopped = false;
+    let timer, stopped = false, last = 0;
     const poll = async () => {
+      const mine = ++last; // an answer to an older question is dropped
       try {
-        const r = await api(path);
-        if (stopped) return;
+        const r = await api(typeof path === "function" ? path() : path);
+        if (stopped || mine !== last) return;
         setData(r);
         setProblem("");
       } catch (e) {
-        if (!stopped) setProblem(e.message);
+        if (!stopped && mine === last) setProblem(e.message);
       }
-      if (!stopped && !document.hidden) {
+      if (!stopped && mine === last && !document.hidden) {
         clearTimeout(timer);
         timer = setTimeout(poll, ms);
       }
@@ -65,6 +69,7 @@ function usePoll(path, ms, initial) {
       if (!document.hidden && !stopped) poll();
     };
     document.addEventListener("visibilitychange", onVis);
+    again.current = onVis;
     poll();
     return () => {
       stopped = true;
@@ -72,7 +77,7 @@ function usePoll(path, ms, initial) {
       document.removeEventListener("visibilitychange", onVis);
     };
   }, []);
-  return [data, problem, setData];
+  return [data, problem, setData, () => again.current()];
 }
 
 const fresh = {}; // workspace -> windows without a conversation yet, which only exist in this page
@@ -197,7 +202,7 @@ function AsideResizeHandle({ onResize, onReset }) {
     onPointerDown=${onPointerDown} onDblClick=${onReset} />`;
 }
 
-function Workspace({ workspace, home, tasks, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onChatRemoved, ask, reload, onProblem, onAsideResize, onAsideReset }) {
+function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onRemoveChat, choose, onWatch, ask, reload, onProblem, onAsideResize, onAsideReset }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save } = useLayout(id, onProblem);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
@@ -237,6 +242,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     try { localStorage.setItem(hiddenKey, JSON.stringify(next)); } catch {}
     return next;
   });
+  const watched = [...new Set([...Object.keys(expandedTasks), selected || ""].filter(k => k.startsWith("task:")).map(k => k.slice(5)))].join();
+  useEffect(() => onWatch(watched), [watched]);
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
   const [modal, setModal] = useState(null);
   const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
@@ -343,6 +350,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     if (!key || !saved) return;
     if (sceneDef && graphRef.current) { pendingFocusRef.current = null; return graphRef.current.focus(key); }
     const box = graphRef.current && graphRef.current.nodeBox(key);
+    if (!box && expandedTasks[key] && !tasks.some(t => "task:" + t.id === key)) return; // closed: it is on its way
     pendingFocusRef.current = null;
     if (!box || !view.current) return;
     const r = view.current.getBoundingClientRect();
@@ -552,10 +560,19 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       });
       setModal(m => m && m.key === key ? { kind: "chat", key: nextKey, id: chatId, board: prev.board, title: "", cwd: prev.cwd } : m);
     },
-    closeChat: key => {
+    closeChat: async key => {
+      const mine = isNew(key) ? [] : tasks.filter(t => "chat:" + t.chat_id === key);
+      const answer = await askClosing(choose, mine);
+      if (!answer) return;
+      if (answer === "stop") {
+        const chatId = +key.slice(5);
+        if ((home.active || []).some(a => a.chat === chatId)) await ask(`/api/chats/${chatId}/cancel`, {});
+        else for (const t of mine.filter(t => t.status === "running" || t.status === "queued")) await ask(`/api/tasks/${t.id}/cancel`, {});
+      }
       if (isNew(key)) setChats(c => { const next = { ...c }; delete next[key]; return next; });
       change({ [key]: isNew(key) ? null : { open: false } });
       collapseChat(key);
+      setSelected(s => s === "closed:" + key ? null : s);
       setModal(m => m && m.key === key ? null : m);
       const remaining = Object.keys(current.current)
         .filter(k => k !== key && current.current[k] && current.current[k].open && chats[k])
@@ -568,15 +585,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       }
     },
     removeChat: async chatId => {
-      if (!chatId) return false;
       const key = "chat:" + chatId;
-      try {
-        await api(`/api/chats/${chatId}/remove`, {});
-        onProblem("");
-      } catch (e) {
-        onProblem(e.message);
-        return false;
-      }
+      if (!await onRemoveChat(chatId)) return false;
       setChats(c => {
         if (!c[key]) return c;
         const next = { ...c };
@@ -586,7 +596,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       collapseChat(key);
       setModal(m => m && m.key === key ? null : m);
       change({ [key]: null }, false);
-      await onChatRemoved(chatId);
+      setSelected(s => s === "closed:" + key ? null : s);
       return true;
     },
     openBotFiles: (botId, title) => {
@@ -712,6 +722,14 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       setSelected(s => s === "task:" + task ? null : s);
       return true;
     },
+    closeTask: async task => {
+      if (!await ask(`/api/tasks/${task}/close`, {})) return false;
+      collapseTask("task:" + task);
+      setSelected(s => s === "task:" + task ? null : s);
+      return true;
+    },
+    reopenTask: task => ask(`/api/tasks/${task}/reopen`, {}),
+    showClosed: owner => selectPanel("closed:" + owner),
     // what: "repeat", "continue" or null. The panel asks before starting anything.
     again: (task, what) => {
       if (!expandedTasks["task:" + task]) selectPanel("task:" + task);
@@ -771,6 +789,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   };
   const bot = selected && workspace.bots.find(b => "bot:" + b.id === selected);
   const task = selected && tasks.find(t => "task:" + t.id === selected);
+  const closedOwner = selected && selected.startsWith("closed:") && selected.slice(7);
   const openTaskChat = t => {
     const c = chats["chat:" + t.chat_id];
     const b = (c && c.board) || (t.project ? "project:" + t.project : null);
@@ -779,7 +798,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
 
   return html`<div class="stage">
       <${sceneDef ? SceneView : GraphCanvas} key=${sceneDef ? "scene" : "canvas"} def=${sceneDef} view=${view} graphRef=${graphRef} workspaceId=${id}
-        bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats} blocks=${blocks}
+        bots=${workspace.bots} projects=${projects} tasks=${tasks} closed=${closed} chats=${chats} blocks=${blocks}
         active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
         expandedChats=${expandedChats} expandedTasks=${expandedTasks} expandedBots=${expandedBots}
         expandedProjects=${expandedProjects} expandedWidgets=${expandedWidgets} expandedBlocks=${expandedBlocks} hiddenArtifacts=${hiddenArtifacts}
@@ -804,11 +823,11 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
         <button type="button" class="tool-icon" aria-label="See everything" title="See everything" onClick=${() => fitGraph(1)}><${FitViewIcon} /></button>
         <button type="button" class="tool-icon" aria-label="Tidy up" title="Tidy up — forget positions and arrange everything again" onClick=${tidy}><${GridIcon} /></button>
       </div>
-      <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} now=${now}
+      <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now}
         catalog=${catalog} refreshModels=${refreshModels} chats=${chats} plans=${plans} docs=${docs}
         planRuns=${home.plan_runs || []} act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
     </div>
-    ${(explorer || bot || task) && html`<${AsideResizeHandle} onResize=${onAsideResize} onReset=${onAsideReset} />`}
+    ${(explorer || bot || task || closedOwner) && html`<${AsideResizeHandle} onResize=${onAsideResize} onReset=${onAsideReset} />`}
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
       title=${explorer.title}
       onOpenPlan=${(slug, t) => act.openPlan(explorer.id, slug, t)}
@@ -817,7 +836,9 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
-      onChat=${openTaskChat} />`}`;
+      onChat=${openTaskChat} />`}
+    ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
+      onOpen=${act.showTask} onReopen=${act.reopenTask} onClose=${() => setSelected(null)} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.
@@ -895,7 +916,16 @@ function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) 
 }
 
 function App() {
-  const [{ tasks, now }, offline, setState] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
+  const watched = useRef(""); // the tasks open on the page: the server neither closes them nor leaves them out
+  const statePath = () => "/api/state" + (watched.current && "?open=" + watched.current);
+  const [{ tasks, now, closed = [] }, offline, setState, pollState] = usePoll(statePath, 1500, { tasks: [], now: 0 });
+  const watch = ids => {
+    if (watched.current === ids) return;
+    watched.current = ids;
+    pollState();
+  };
+  const [asking, setAsking] = useState(null);
+  const choose = q => new Promise(resolve => setAsking({ ...q, done: id => { setAsking(null); resolve(id); } }));
   const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [] });
   const { scene } = useTheme();
   useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [scene]); // the looks of the bots depend on it
@@ -1012,7 +1042,7 @@ function App() {
   };
 
   const reloadAll = async () => {
-    const [h, s] = await Promise.all([api("/api/home"), api("/api/state")]);
+    const [h, s] = await Promise.all([api("/api/home"), api(statePath())]);
     setHome(h);
     setState(s);
   };
@@ -1038,8 +1068,11 @@ function App() {
     },
     removeChat: async chatId => {
       if (!chatId) return false;
+      const gone = closed.find(c => c.chat_id === chatId);
+      const workers = await askDeleting(choose, tasks.filter(t => t.chat_id === chatId), gone ? gone.n : 0);
+      if (!workers) return false;
       try {
-        await api(`/api/chats/${chatId}/remove`, {});
+        await api(`/api/chats/${chatId}/remove`, { workers });
         setProblem("");
         await onChatRemoved(chatId);
         return true;
@@ -1126,7 +1159,8 @@ function App() {
     <main style=${asideWidth ? { "--aside-w": asideWidth + "px" } : undefined}>
       ${workspace && mode === "chat" && html`
         <${Sidebar} home=${home} current=${workspace.id} act=${act} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
-        <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)} now=${now}
+        <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
+          closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}
           catalog=${catalog} refreshModels=${() => loadModels(true)}
           activeChat=${focusChat}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
@@ -1144,10 +1178,11 @@ function App() {
           onRemoveChat=${act.removeChat}
           ask=${act.ask} reload=${act.reload} />`}
       ${workspace && mode === "canvas" && html`
-        <${Workspace} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)} now=${now}
+        <${Workspace} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
+          closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}
           catalog=${catalog} refreshModels=${() => loadModels(true)}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
-          onOpen=${setOpen} onFocusChat=${setFocusChat} onChatTitle=${updateChatTitle} onChatRemoved=${onChatRemoved}
+          onOpen=${setOpen} onFocusChat=${setFocusChat} onChatTitle=${updateChatTitle} onRemoveChat=${act.removeChat} choose=${choose}
           ask=${act.ask} reload=${act.reload} onProblem=${setProblem}
           onAsideResize=${setAsideWidth} onAsideReset=${resetAsideWidth} />`}
       ${sidePanel && html`<${AsideResizeHandle} onResize=${setAsideWidth} onReset=${resetAsideWidth} />`}
@@ -1171,6 +1206,7 @@ function App() {
       onOpenSkills=${() => setSidePanel("skills")}
       onOpenSettings=${() => setSidePanel("settings")}
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
+    ${asking && html`<${Choice} ask=${asking} />`}
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 

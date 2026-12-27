@@ -612,6 +612,23 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
 .focus-task-pill.active { border-color:var(--running); background:var(--accent-14); }
 .focus-task-dot { width:7px; height:7px; border-radius:50%; background:var(--state); flex:none; }
 .focus-task-dot.live { animation:pulse 1s ease-in-out infinite alternate; }
+.closed-btn { flex:none; padding:2px 8px; border:1px solid transparent; border-radius:999px; background:var(--steel-16); color:var(--muted); font-size:12px; white-space:nowrap; }
+.closed-btn:hover { color:var(--fg); border-color:var(--dim-56); }
+.closed-btn.on-card { position:absolute; right:10px; bottom:-10px; padding:1px 7px; background:var(--card); border-color:var(--edge); font-size:11px; }
+.g-proj-core .closed-btn.on-card { right:auto; bottom:-14px; }
+.closed-btn.g-bot-act-btn { border-radius:7px; }
+.closed-row { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--edge); }
+.closed-row > .explorer-btn { flex:none; }
+.closed-open { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; padding:4px 6px; border:0; border-radius:6px; background:none; color:var(--fg); text-align:left; }
+.closed-open:hover { background:var(--steel-16); }
+.closed-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.closed-top small { color:var(--muted); }
+.closed-prompt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; }
+.choice-backdrop { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center; padding:16px; background:color-mix(in srgb, var(--bg) 62%, transparent); }
+.choice { width:min(440px, 100%); padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--card); }
+.choice h2 { margin:0 0 8px; font-size:16px; }
+.choice p { margin:0 0 16px; color:var(--muted); font-size:13px; line-height:1.45; }
+.choice-row { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .focus-task-id { font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; }
 .focus-task-model { color:var(--muted); font-size:12px; }
 .focus-body { flex:1; min-height:0; display:flex; flex-direction:column; width:100%; max-width:none; padding:0; }

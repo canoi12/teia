@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The chat of `teia ui` against a fake provider and a fake agent. Usage: webchat.py <teia>"""
-import base64, http.client, http.server, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, http.client, http.server, json, os, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.parse
 
 TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -3293,6 +3293,86 @@ try:
         lay = req("/api/workspaces/1/layout")[1]
         check("chat:%d" % cid not in lay["items"] and str(cid) not in lay["chats"], "removed from workspace layout")
         check(req("/api/tasks/%d" % tid)[0] == 200, "associated task remains intact")
+
+    @test
+    def finished_workers_close():
+        def state(*open): return req("/api/state" + ("?open=" + ",".join(map(str, open)) if open else ""))[1]
+        def shown(*open): return {t["id"]: t for t in state(*open)["tasks"]}
+        def workers(c, *prompts):
+            before = set(ids(c))
+            finish(send(tool("delegate", tasks=[{"agent": "opencode", "prompt": p} for p in prompts]), c))
+            return sorted(set(ids(c)) - before)
+        def ids(c): return sql("SELECT id FROM tasks WHERE chat_id = ?", c)
+        def sql(q, *a):
+            db = sqlite3.connect(env["TEIA_DB"], timeout=10)
+            try:
+                rows = [r[0] for r in db.execute(q, a)]; db.commit(); return rows
+            finally: db.close()
+        def age(id, minutes, status="succeeded"):
+            sql("UPDATE tasks SET status = ?, ended_at = ? WHERE id = ?", status, int(time.time() * 1000) - minutes * 60000, id)
+        def closed(c): return {t["id"] for t in req("/api/closed-tasks?chat=%d" % c)[1]["tasks"]}
+        def count(c): return sum(g["n"] for g in state()["closed"] if g.get("chat_id") == c)
+        def act(id, what, **kw): return req("/api/tasks/%d/%s" % (id, what), {}, **kw)[0]
+        def settings(**kw): return req("/api/settings", {"workers": kw})
+
+        check(req("/api/settings")[1]["workers"] == {"close_minutes": 2, "max_finished": 10}, "defaults")
+        for bad in ({"close_minutes": -1}, {"close_minutes": 1.5}, {"max_finished": 0}, {"max_finished": "3"}, {"x": 1}):
+            check(settings(**bad)[0] == 400, bad)
+        check(req("/api/settings", {"workers": 3})[0] == 400, "not an object")
+
+        # By time: what ended well or was cancelled, never a failure nor one that the page has open.
+        c = send("workers"); finish(c)
+        a, b, d, e, f = workers(c, "1", "2", "3", "4", "5")
+        check({a, b, d, e, f} <= set(shown()), "just ended")
+        age(a, 3); age(b, 3, "cancelled"); age(d, 3, "failed"); age(e, 1); age(f, 3)
+        now = shown(f)
+        check(a not in now and b not in now and {d, e, f} <= set(now), now.keys())
+        check(f in shown(), "the time starts when the page stops having it open")
+        check(count(c) == 2 and closed(c) == {a, b}, "counted and listed")
+        check(shown(a)[a]["closed"] == 1 and a not in shown(), "a closed one can still be opened")
+        check(req("/api/tasks/%d" % a)[1]["text"] and "done by the worker" in finish(send(tool("read_task", id=a), c))["items"][-2]["result"], "kept")
+
+        # Brought back it stays; the user can close any that ended.
+        check(act(a, "reopen") == 200 and a in shown() and a in shown(), "back, although old")
+        check(act(a, "close") == 200 and act(d, "close") == 200 and closed(c) == {a, b, d}, "closed by hand")
+        check(act(a, "close", headers={"X-Teia-Token": None}) == 403 and act(999999, "close") == 404, "token, unknown")
+        check(req("/api/closed-tasks?x=1")[0] == 400 and req("/api/closed-tasks?chat=%d" % c, headers={"X-Teia-Token": None})[0] == 403, "list")
+
+        # Past the limit the oldest go, whatever their status; never closing by time keeps the limit.
+        check(settings(close_minutes=0, max_finished=2)[0] == 200, "save")
+        c2 = send("limit"); finish(c2)
+        g = workers(c2, "1", "2", "3", "4")
+        age(g[0], 9, "failed"); age(g[3], 9)
+        check(set(g) & set(shown()) == set(g[2:]) and closed(c2) == set(g[:2]), "limit")
+        sql("UPDATE tasks SET closed = NULL WHERE id = ?", g[0])
+        check(set(g) & set(shown(g[0])) == {g[0], g[3]}, "one that is open is not closed, but counts")
+
+        # One that works is never closed, and deleting its conversation stops it only if asked to.
+        settings(close_minutes=2, max_finished=1)
+        def working(c): # repeated by the user: it runs without the conversation being busy
+            t = workers(c, "x")[0]
+            sql("UPDATE tasks SET prompt = 'SLEEP' WHERE id = ?", t)
+            w = req("/api/tasks/%d/repeat" % t, {})[1]["id"]
+            for _ in range(200):
+                if shown()[w]["status"] == "running": return t, w
+                time.sleep(0.03)
+            raise AssertionError("did not start")
+        t, w = working(c2)
+        check(act(w, "close") == 409 and w in shown(), "still working")
+        check(req("/api/chats/%d/remove" % c2, {"workers": "x"})[0] == 400, "what to do with them")
+        check(req("/api/chats/%d/remove" % c2, {"workers": "delete"})[0] == 200, "delete")
+        for _ in range(200):
+            left = sql("SELECT count(*) FROM tasks WHERE id IN (%d, %d, %d)" % (g[0], t, w))[0]
+            if not left: break
+            time.sleep(0.03)
+        check(left == 0, "nothing is left of them")
+        t, w = working(c)
+        check(req("/api/chats/%d/remove" % c, {"workers": "keep"})[0] == 200, "keep")
+        check(shown()[w]["status"] == "running" and not {a, b, d, e, f, t} & set(shown()), "it goes on; the others leave the canvas")
+        gone = {x["id"] for x in req("/api/closed-tasks?cwd=" + urllib.parse.quote(req("/api/tasks/%d" % a)[1]["cwd"]))[1]["tasks"]}
+        check({a, b, d, e, f, t} <= gone, "listed in the project")
+        check(act(w, "cancel") == 200, "cancel")
+        settings(close_minutes=None, max_finished=None)
 
     @test
     def dynamic_canvas_blocks():

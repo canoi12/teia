@@ -4971,6 +4971,9 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
     throws("invalid voice.vad", prefs.save, { voice = { vad = "true" } })
     throws("invalid voice.model", prefs.save, { voice = { model = "bad\0path" } })
     throws("unknown voice preference", prefs.save, { voice = { api_key = "secret" } })
+    throws("invalid workers.close_minutes", prefs.save, { workers = { close_minutes = 1441 } })
+    throws("invalid workers.max_finished", prefs.save, { workers = { max_finished = 0 / 0 } })
+    throws("unknown workers preference", prefs.save, { workers = { other = 1 } })
     throws("unknown preference section", prefs.save, { secrets = {} })
     eq(core.stat(conf .. "/prefs.json"), nil)
 

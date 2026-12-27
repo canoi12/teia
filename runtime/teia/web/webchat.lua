@@ -1363,9 +1363,39 @@ function M.remove_task(id)
   return { ok = true }
 end
 
-function M.remove_chat(id)
+-- Off the canvas, or back on it to stay until the user closes it.
+function M.close_task(id, closed)
+  local t = task(id)
+  if closed and (t.status == "queued" or t.status == "running") then refuse(409, "this task did not finish yet") end
+  store.set_closed(id, closed and 1 or 0)
+  return { ok = true }
+end
+
+-- workers: "delete" stops and deletes those of the conversation; otherwise they stay, closed, in the project.
+function M.remove_chat(id, workers)
   chat(id)
+  if workers ~= nil and workers ~= "keep" and workers ~= "delete" then refuse(400, "workers must be keep or delete") end
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  local tasks = store.query("SELECT id, status FROM tasks WHERE chat_id = ?", id)
+  local function active(t) return t.status == "queued" or t.status == "running" end
+  if workers == "delete" then
+    for _, t in ipairs(tasks) do
+      if active(t) and not worker.live[t.id] then refuse(409, "another teia is running a worker of this conversation; stop it there") end
+    end
+  end
+  for _, t in ipairs(tasks) do
+    local w = worker.live[t.id]
+    if workers ~= "delete" then
+      if not active(t) then store.set_closed(t.id, 1) end
+    elseif w then -- it still writes its end: deleted after that
+      store.set_closed(t.id, 1)
+      w.future:on_done(function() store.delete_task(t.id); worker.forget(t.id) end)
+      w:cancel("cancelled by the user, who deleted its conversation")
+    else
+      store.delete_task(t.id)
+      worker.forget(t.id)
+    end
+  end
   turns[id] = nil
   chat_policies[id] = nil
   queues[id] = nil

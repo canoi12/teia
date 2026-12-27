@@ -1,6 +1,7 @@
 // Frosted-glass focus modals for interacting with Chats, Files, Plans, and Bot Docs over the graph.
 import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { Chat } from "./chat.js";
+import { ClosedButton } from "./closed.js";
 import { FileGrid } from "./filegrid.js";
 import { FilesIcon } from "./filetree.js";
 import {
@@ -12,7 +13,7 @@ import { BotDocWindow, PlanWindow } from "./plan.js";
 import { SketchWindow } from "./sketch.js";
 import { WidgetWindow } from "./widget.js";
 
-function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels, chats, act, onClose }) {
+function ChatModal({ modal, workspace, home, tasks, closed, now, catalog, refreshModels, chats, act, onClose }) {
   const live = (chats && chats[modal.key]) || {};
   const board = live.board || modal.board;
   const cwd = live.cwd !== undefined ? live.cwd : modal.cwd;
@@ -28,6 +29,8 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
     ? `/api/bots/${ownerId}/chats`
     : `/api/workspaces/${workspace.id}/projects/${ownerId}/chats`;
   const chatTasks = chatId ? tasks.filter(t => t.chat_id === chatId) : [];
+
+  const closedCount = (closed.get(modal.key) || { n: 0 }).n;
 
   const openFiles = () => {
     if (isBot) {
@@ -63,7 +66,7 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
         <${Icon} cls="head-btn danger-hover" label="Close conversation modal" onClick=${onClose}><${CloseIcon} /></${Icon}>
       </div>
     </div>
-    ${chatTasks.length > 0 && html`<div class="focus-tasks" aria-label="Linked tasks">
+    ${(chatTasks.length > 0 || closedCount > 0) && html`<div class="focus-tasks" aria-label="Linked tasks">
       ${chatTasks.map(t => {
         const model = t.model ? shortModel(t.model) : "";
         const tip = `${t.agent} #${t.id}${model ? " · " + t.model : ""} · ${t.quiet ? silent(t) : t.status + " · " + seconds(t, now)}`;
@@ -76,6 +79,7 @@ function ChatModal({ modal, workspace, home, tasks, now, catalog, refreshModels,
           ${model && html`<span class="focus-task-model">${model}</span>`}
         </button>`;
       })}
+      <${ClosedButton} n=${closedCount} onClick=${() => act.showClosed(modal.key)} />
     </div>`}
     <div class="graph-modal-body focus-body">
       <${Chat} key=${modal.key} window=${modal.key} id=${chatId} isBot=${isBot} focus=${true}
@@ -242,7 +246,7 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
 }
 
 export function GraphOverlay({
-  modal, workspace, home, tasks, now, catalog, refreshModels, chats, plans = {}, docs = {}, planRuns = [], act, onNavigate, onClose,
+  modal, workspace, home, tasks, closed, now, catalog, refreshModels, chats, plans = {}, docs = {}, planRuns = [], act, onNavigate, onClose,
 }) {
   useEffect(() => {
     if (!modal) return;
@@ -260,7 +264,7 @@ export function GraphOverlay({
 
   let content;
   if (modal.kind === "chat") {
-    content = html`<${ChatModal} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} now=${now}
+    content = html`<${ChatModal} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now}
       catalog=${catalog} refreshModels=${refreshModels} chats=${chats} act=${act} onClose=${onClose} />`;
   } else if (modal.kind === "files") {
     const botObj = modal.scope === "bot" ? workspace.bots.find(b => b.id === modal.id) : null;

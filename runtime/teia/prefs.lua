@@ -11,6 +11,7 @@ local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = tru
 local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
 local AGENT_KEYS = { tool_groups = true }
 local APPEARANCE_KEYS = { theme = true }
+local WORKERS_KEYS = { close_minutes = { 0, 1440 }, max_finished = { 1, 50 } } -- 0: never by time
 local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
 
 function M.expand_home(path)
@@ -92,7 +93,18 @@ local function validate_appearance_field(k, v)
   return v
 end
 
+local function validate_workers_field(k, v)
+  local range = WORKERS_KEYS[k]
+  if not range then error(("unknown workers preference: %s"):format(tostring(k)), 0) end
+  if is_unset(v) or v == "" then return nil end
+  if type(v) ~= "number" or not (v >= range[1] and v <= range[2]) or v % 1 ~= 0 then
+    error(("invalid workers.%s: expected integer between %d and %d"):format(k, range[1], range[2]), 0)
+  end
+  return v
+end
+
 local ALLOWED_SECTIONS = {
+  workers = { keys = WORKERS_KEYS, validate = validate_workers_field },
   appearance = { keys = APPEARANCE_KEYS, validate = validate_appearance_field },
   agent = { keys = AGENT_KEYS, validate = validate_agent_field },
   voice = { keys = VOICE_KEYS, validate = validate_voice_field },

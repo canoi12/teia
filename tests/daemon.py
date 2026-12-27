@@ -63,7 +63,7 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["TEIA_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (15,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (16,), "version")
         check(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone() == ("blocks",), "blocks table")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "engine", "ext_session_id", "tool_groups"} <= cols, cols)
@@ -83,6 +83,7 @@ try:
         db.executescript("""
             DROP TABLE workspaces; DROP TABLE workspace_projects; DROP TABLE canvas; DROP TABLE chats;
             CREATE TABLE chats (id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL);
+            DROP INDEX tasks_closed; ALTER TABLE tasks DROP COLUMN closed;
             ALTER TABLE tasks DROP COLUMN by_user; ALTER TABLE tasks DROP COLUMN changes; ALTER TABLE tasks DROP COLUMN diff;
             CREATE TABLE layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
             INSERT INTO projects VALUES (1, '/a', 1), (2, '/b', 2);
@@ -105,16 +106,19 @@ try:
         db = sqlite3.connect(path)
         db.executescript("""
             ALTER TABLE chats DROP COLUMN tool_groups;
+            DROP INDEX tasks_closed; ALTER TABLE tasks DROP COLUMN closed;
             INSERT INTO chats (id, cwd, model, created_at, workspace_id) VALUES (10, '/proj', 'fake/m1', 1, 1);
             PRAGMA user_version = 14;""")
         db.close()
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (15,), "v14->v15 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (16,), "v14 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("tool_groups" in cols, cols)
         check(db.execute("SELECT tool_groups FROM chats WHERE id = 10").fetchone() == (None,), "v14 chat preserved with NULL tool_groups")
+        check("closed" in {r[1] for r in db.execute("PRAGMA table_info(tasks)")}, "tasks can be closed")
+        check(db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'tasks_closed'").fetchone() == (1,), "index")
         db.close()
 
     @test

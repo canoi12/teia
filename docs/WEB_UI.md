@@ -361,12 +361,21 @@ the canvas.
   answer; both can be set in the agent's profile, where `false` turns them off. Every kind of update
   counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
   limits are suspended while a permission question is open: a slow human is not a stuck agent.
-- **Tasks & Git Diffs:** the canvas shows the latest 100 tasks (script tasks are grouped under
-  "from scripts"). Click a card for prompt, answer, diff, and raw output. A card turns yellow when
+- **Tasks & Git Diffs:** the canvas shows up to 100 tasks, those still working first (script tasks
+  hang from their project). Click a card for prompt, answer, diff, and raw output. A card turns yellow when
   its agent has been silent for a minute. You can cancel a running task, repeat it, continue its
   session with new instructions, or remove a finished task. Edit-mode tasks in a git repository
   show the repository diff while the task ran (excluding ignored files; no diff outside git or if
   comparison times out).
+- **Finished workers close:** one that ended well or was cancelled leaves the canvas after 2 minutes,
+  counted from when you stop having it open; one that failed waits for you. Each conversation (or
+  directory, for script tasks) keeps at most 10 finished ones, the oldest leaving first, and those
+  still working never leave. Settings → Workers changes both numbers and can turn the time off
+  (`workers.close_minutes`, 0 for never, and `workers.max_finished` in `prefs.json`). Closing only
+  hides: the button **N closed** on the conversation or project lists them, to read or bring back,
+  and one brought back stays until you close it. Closing a conversation asks what to do with workers
+  that are still running; deleting it asks whether to delete its workers or keep them, closed, in the
+  project.
 - **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
   global skills (`~/.config/teia/skills/`) and inspect or delete self-made tools. Projects,
   worktrees, and bot directories share a reusable file explorer (tree or icon grid with a

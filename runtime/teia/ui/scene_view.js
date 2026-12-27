@@ -18,7 +18,7 @@ function recall(key) {
 export function SceneView(props) {
   const {
     def, view, graphRef, workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved, now, selected,
-    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts,
+    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts, closed,
     approvalMode, again, onChat, order, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, act,
   } = props;
   const theme = useTheme();
@@ -27,7 +27,7 @@ export function SceneView(props) {
   const [ready, setReady] = useState(0); // how many scenes were created: each one needs its first update
   const { nodes, edges } = buildGraph({
     workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved,
-    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts,
+    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts, closed,
   });
   latest.current = { nodes, act };
 

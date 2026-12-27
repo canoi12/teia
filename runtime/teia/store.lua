@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 15
+local VERSION = 16
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   text TEXT, error TEXT, session_id TEXT, exit_code INTEGER, cost_usd REAL,
   tokens_in INTEGER, tokens_out INTEGER,
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
-  chat_id INTEGER REFERENCES chats(id), by_user INTEGER, changes TEXT, diff TEXT);
+  chat_id INTEGER REFERENCES chats(id), by_user INTEGER, changes TEXT, diff TEXT,
+  closed INTEGER); -- off the canvas: 1 closed, 0 brought back by the user, NULL up to closing.lua
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   at INTEGER NOT NULL, stream TEXT NOT NULL, line TEXT NOT NULL);
@@ -128,6 +129,15 @@ local function upgrade(h)
       end
       if not has_tool_groups then h:exec("ALTER TABLE chats ADD COLUMN tool_groups TEXT") end
     end
+    if version > 0 and version < 16 then
+      local has_closed = false
+      for _, col in ipairs(h:query("PRAGMA table_info(tasks)")) do
+        if col.name == "closed" then has_closed = true; break end
+      end
+      if not has_closed then h:exec("ALTER TABLE tasks ADD COLUMN closed INTEGER") end
+    end
+    -- The page asks for these on every poll; without it each one would read all answers and diffs.
+    h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
     h:exec("PRAGMA user_version = " .. VERSION)
   end
   h:exec("COMMIT")
@@ -220,6 +230,22 @@ end
 
 function M.set_changes(id, summary, diff)
   db:query("UPDATE tasks SET changes = ?, diff = ? WHERE id = ?", summary, diff, id)
+end
+
+function M.set_closed(id, value)
+  conn():query("UPDATE tasks SET closed = ? WHERE id = ?", value, id)
+end
+
+-- Ended tasks that the cleanup may still close, newest first.
+function M.closable_tasks()
+  return conn():query([[SELECT id, status, chat_id, cwd, ended_at FROM tasks
+    WHERE closed IS NULL AND status NOT IN ('queued', 'running') ORDER BY id DESC]])
+end
+
+-- How many are closed, by conversation, or by directory for those without one.
+function M.closed_counts()
+  return conn():query([[SELECT chat_id, CASE WHEN chat_id IS NULL THEN cwd END AS dir, count(*) AS n
+    FROM tasks WHERE closed = 1 GROUP BY 1, 2]])
 end
 
 -- The last tasks that the user started from the page in a conversation, whose model did not see them.

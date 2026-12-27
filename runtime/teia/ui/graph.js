@@ -15,26 +15,18 @@ import {
   agentClass, botHue, color, nameOf, seconds, shortModel, silent, summary, wtLabel, wtTitle, zoomAt,
 } from "./canvas.js";
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
+import { ClosedButton } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
-
-const MAX_TASKS_PER_OWNER = 10;
-
-function pickTasks(list) {
-  if (list.length <= MAX_TASKS_PER_OWNER) return list;
-  const active = list.filter(t => t.status === "running" || t.status === "queued");
-  const rest = list.filter(t => t.status !== "running" && t.status !== "queued");
-  const keep = Math.max(0, MAX_TASKS_PER_OWNER - active.length);
-  return [...active, ...rest.slice(-keep)];
-}
 
 export function buildGraph({
   workspaceId, bots = [], projects = [], tasks = [], chats = {}, blocks = [],
   active = [], planRuns = [], saved = {},
   expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
-  hiddenArtifacts = {},
+  hiddenArtifacts = {}, closed = new Map(),
 }) {
+  const closedOf = key => (closed.get(key) || { n: 0 }).n;
   const nodes = [], edges = [], nodeMap = new Map();
   const pushNode = n => { nodes.push(n); nodeMap.set(n.key, n); };
   const botIds = new Set(bots.map(b => b.id));
@@ -42,7 +34,7 @@ export function buildGraph({
 
   const projList = [...projects].sort(byId);
   const projById = new Map(projList.map(p => [p.id, p]));
-  const hasOrphanScripts = tasks.some(t => !t.chat_id && !t.project);
+  const hasOrphanScripts = tasks.some(t => !t.chat_id && !t.project) || closedOf("project:0") > 0;
   if (hasOrphanScripts && !projList.some(p => p.id === 0)) projList.push({ id: 0, path: "", worktrees: [] });
   const projIds = new Set(projList.map(p => p.id));
 
@@ -102,7 +94,7 @@ export function buildGraph({
     pushNode({
       key: projKey, kind: "project", id: p.id, path: p.path,
       name: p.id === 0 ? "other tasks" : nameOf(p.path),
-      worktrees: wts, worktreesCount: wts.length,
+      worktrees: wts, worktreesCount: wts.length, closed: closedOf(projKey),
       expanded: pExpanded,
       r: pExpanded ? 155 : 44, mass: pExpanded ? 2.1 : 1.8, anchor: true,
       activity: summary(active.filter(a => !a.bot && a.project === p.id)),
@@ -227,7 +219,7 @@ export function buildGraph({
 
   const emitTasks = (parentKey, list, taskRest = 185, hue) => {
     const sessions = new Map();
-    for (const t of pickTasks(list)) {
+    for (const t of list) {
       const tk = "task:" + t.id;
       const isExpanded = !!expandedTasks[tk];
       const running = t.status === "running";
@@ -256,7 +248,7 @@ export function buildGraph({
       key: prKey, kind: "planrun", botId: run.bot, slug: run.slug, title: run.title,
       section: run.section || (run.progress && run.progress.current_section) || "",
       progress: run.progress || null,
-      chatId: run.chat_id, busy: !!run.busy, tasks: rTasks, r: 42, mass: 1.2, parent: "bot:" + run.bot,
+      chatId: run.chat_id, busy: !!run.busy, tasks: rTasks, closed: closedOf("chat:" + run.chat_id), r: 42, mass: 1.2, parent: "bot:" + run.bot,
     });
     edges.push({ a: "bot:" + run.bot, b: prKey, rest: 195, strength: 0.08, cls: flowCls, hue, active: !!run.busy });
     if (run.chat_id) planRunByChat.set(run.chat_id, { key: prKey, cls: flowCls, busy: !!run.busy });
@@ -310,7 +302,7 @@ export function buildGraph({
     const hue = kind === "bot" ? botHueById.get(+oid) : undefined;
     pushNode({
       key: c.key, kind: "chat", chatId: c.chatId, board: c.board, cwd: c.cwd, title: displayTitle,
-      activity: actItem && actItem.activity, tasksCount: mine.length, expanded: isExpanded,
+      activity: actItem && actItem.activity, tasksCount: mine.length, closed: closedOf(c.key), expanded: isExpanded,
       r: isExpanded ? 225 : 40, mass: isExpanded ? 2.4 : 1.0, parent: parentKey,
     });
     const edgeCls = pr ? pr.cls : (parentKey.startsWith("wt:") ? "wt-link" : "chat-link");
@@ -786,6 +778,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
               onClick=${e => { e.stopPropagation(); act.openExplorer({ scope: "project", id: node.id, title: node.name }); }}>
               <${FilesIcon} /><span>Files</span>
             </button>`}
+            <${ClosedButton} n=${node.closed} cls="g-bot-act-btn" onClick=${() => act.showClosed(node.key)} />
             ${node.id > 0 && html`<button type="button" class="g-bot-act-btn"
               onClick=${e => { e.stopPropagation(); act.collapseProject(node.key); act.removeProject(node.id); }}>
               <${CloseIcon} /><span>Remove</span>
@@ -800,6 +793,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <div class="proj-badge"><${FolderIcon} /></div>
         <b title=${node.name}>${node.name}</b>
         ${node.activity && html`<${Dot} activity=${node.activity} />`}
+        <${ClosedButton} n=${node.closed} cls="on-card" onClick=${() => act.showClosed(node.key)} />
       </div>
     </div>`;
   }
@@ -839,8 +833,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     </div>`;
   }
   if (node.kind === "planrun") {
-    const total = (node.tasks || []).length;
-    const done = (node.tasks || []).filter(t => t.status === "succeeded" || t.status === "failed" || t.status === "cancelled").length;
+    const total = (node.tasks || []).length + (node.closed || 0);
+    const done = (node.tasks || []).filter(t => t.status === "succeeded" || t.status === "failed" || t.status === "cancelled").length + (node.closed || 0);
     const statusText = node.busy ? "Executing..." : "Completed";
     const taskText = total > 0 ? `${done}/${total} task${total === 1 ? "" : "s"}` : "";
     const p = node.progress;
@@ -894,12 +888,15 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           <span class="g-chat-inline-sep" aria-hidden="true">/</span>
           <span class="g-chat-inline-title" title=${title}>${title}</span>
           <div class="g-chat-inline-actions">
+            <${ClosedButton} n=${node.closed} onClick=${() => act.showClosed(node.key)} />
             ${node.chatId && html`<${ConfirmDelete} cls="head-btn" resetKey=${node.chatId}
               onConfirm=${() => act.removeChat(node.chatId)} />`}
             <button type="button" class="icon head-btn" title="Open in full modal" aria-label="Open in full modal"
               onClick=${e => { e.stopPropagation(); act.expandToModal(node); }}><${ExpandModalIcon} /></button>
             <button type="button" class="icon head-btn" title="Collapse to bubble" aria-label="Collapse to bubble"
               onClick=${e => { e.stopPropagation(); act.collapseChat(node.key); }}><${CollapseIcon} /></button>
+            <button type="button" class="icon head-btn" title="Close; the conversation is kept" aria-label="Close; the conversation is kept"
+              onClick=${e => { e.stopPropagation(); act.closeChat(node.key); }}><${CloseIcon} /></button>
           </div>
         </div>
         <div class="g-chat-inline-body">
@@ -918,6 +915,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <${Dot} activity=${node.activity} />
         <span class="g-chat-title">${node.title || "new conversation"}</span>
         ${node.tasksCount > 0 && html`<span class="g-badge">${node.tasksCount}</span>`}
+        <${ClosedButton} n=${node.closed} cls="on-card" onClick=${() => act.showClosed(node.key)} />
       </div>
     </div>`;
   }
@@ -1037,6 +1035,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             onClick=${e => { e.stopPropagation(); act.openTaskSide(t.id); }}><${ExpandModalIcon} /></button>
           <button type="button" class="icon head-btn" title="Collapse to bubble" aria-label="Collapse to bubble"
             onClick=${e => { e.stopPropagation(); act.collapseTask(node.key); }}><${CollapseIcon} /></button>
+          ${!live && t.closed !== 1 && html`<button type="button" class="icon head-btn" title="Close; the worker is kept" aria-label="Close; the worker is kept"
+            onClick=${e => { e.stopPropagation(); act.closeTask(t.id); }}><${CloseIcon} /></button>`}
         </div>
       </div>
       <div class="g-task-inline-body">
@@ -1083,7 +1083,7 @@ export function openNode(node, act, setActionKey, setPlanPopoverBot) {
 export function GraphCanvas({
   view, graphRef, workspaceId, bots, projects, tasks, chats, blocks = [], active, planRuns = [], saved, now, selected,
   expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
-  hiddenArtifacts = {}, approvalMode = "ask",
+  hiddenArtifacts = {}, closed, approvalMode = "ask",
   again = null, onChat, order = {},
   planPopoverBot, setPlanPopoverBot, spread = 1,
   defaults, catalog, refreshModels, camera, setCamera, act,
@@ -1106,7 +1106,7 @@ export function GraphCanvas({
   const theme = useTheme();
   const { nodes: gNodes, edges: gEdges } = buildGraph({
     workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved,
-    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts,
+    expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts, closed,
   });
   const stateRef = useRef({ nodes: gNodes, edges: gEdges });
   stateRef.current = { nodes: gNodes, edges: gEdges, selected: actionKey };

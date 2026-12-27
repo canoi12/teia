@@ -68,6 +68,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes, one file each in `colors/` of their scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`; the systemd unit |
 | `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
+| `runtime/teia/web/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
 | `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/layout.js`, `graph.js`, `physics.js`, `overlay.js` | Pure canvas layout, organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |

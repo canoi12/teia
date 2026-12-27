@@ -3,6 +3,7 @@ local config = require("teia.config")
 local core = require("teia.core")
 local files_api = require("teia.web.files_api")
 local mcp = require("teia.mcp")
+local closing = require("teia.web.closing")
 local prefs = require("teia.prefs")
 local skills = require("teia.skills")
 local store = require("teia.store")
@@ -77,17 +78,28 @@ local function new_frame(html)
   return { url = "/frame/" .. id }
 end
 
-local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes"
+local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes, closed"
+local MAX_OPEN, MAX_CLOSED = 50, 200
 
-local function state()
+-- list: the ids of the tasks that the page has open, separated by commas. It gets those even if closed.
+local function state(list)
   store.reap()
+  local open, ids = {}, core.json_array()
+  for id in (list or ""):gmatch("%d+") do
+    id = tonumber(id)
+    if #ids < MAX_OPEN and id < 2 ^ 53 and not open[id] then open[id] = true; ids[#ids + 1] = id end
+  end
+  closing.sweep(open)
   -- A task belongs to the project of its conversation, even when it works in a subdirectory or worktree.
   local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
       WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
       ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd) AS owner_cwd,
       CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
-    FROM tasks ORDER BY id DESC LIMIT ?]],
-    MAX_SUMMARY, MAX_TASKS)
+    FROM tasks WHERE id IN (SELECT id FROM tasks WHERE closed IS NULL UNION SELECT id FROM tasks WHERE closed = 0
+      UNION SELECT value FROM json_each(?))
+    ORDER BY status IN ('queued', 'running') DESC, id DESC LIMIT ?]],
+    MAX_SUMMARY, core.json_encode(ids), MAX_TASKS)
+  table.sort(rows, function(a, b) return a.id > b.id end) -- the limit never leaves out one that works
   local tasks, proj_list = core.json_array(), store.projects()
   local now = core.now()
   for i = #rows, 1, -1 do
@@ -100,7 +112,24 @@ local function state()
     t.heard_at = nil
     tasks[#tasks + 1] = t
   end
-  return json({ now = now, tasks = tasks })
+  local closed = core.json_array()
+  for _, c in ipairs(store.closed_counts()) do
+    closed[#closed + 1] = clean({ chat_id = c.chat_id, cwd = c.dir, n = c.n,
+      project = c.dir and webchat.project_for_cwd(c.dir, proj_list) or nil })
+  end
+  return json({ now = now, tasks = tasks, closed = closed })
+end
+
+-- Closed tasks of a conversation, or those that no conversation started in a directory.
+local function closed_tasks(q)
+  local chat = tonumber(q.chat)
+  if not chat and not q.cwd then util.raise(400, "chat or cwd is required") end
+  local rows = store.query("SELECT " .. COLUMNS .. ", substr(prompt, 1, ?) AS prompt FROM tasks WHERE closed = 1 AND "
+    .. (chat and "chat_id = ?" or "chat_id IS NULL AND cwd = ?") .. " ORDER BY id DESC LIMIT ?",
+    MAX_SUMMARY, chat or q.cwd, MAX_CLOSED)
+  local out = core.json_array()
+  for i, t in ipairs(rows) do out[i] = clean(t) end
+  return { tasks = out }
 end
 
 local function task(id)
@@ -284,6 +313,7 @@ local function settings_payload()
       max_steps = pp.max_steps or 40,
     },
     agent = { tool_groups = prefs.get("agent").tool_groups or "auto" },
+    workers = closing.settings(),
     default_model = ok and m.ref or nil,
     providers = core.json_array(config.providers()),
     agents = agents,
@@ -363,6 +393,7 @@ local GET = {
     local q = parse_query(qs)
     return call_api(tools_user.read_source, q.name)
   end },
+  { "^/api/closed%-tasks%?(.*)$", function(_, qs) return closed_tasks(parse_query(qs)) end },
   { "^/api/settings$", settings_payload },
   { "^/api/tool%-groups$", tool_groups_payload },
   { "^/api/voice/status$", function() return voice.status() end },
@@ -415,12 +446,14 @@ local POST = {
   { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },
   { "^/api/tasks/(%d+)/remove$", function(_, id) return webchat.remove_task(tonumber(id)) end },
+  { "^/api/tasks/(%d+)/close$", function(_, id) return webchat.close_task(tonumber(id), true) end },
+  { "^/api/tasks/(%d+)/reopen$", function(_, id) return webchat.close_task(tonumber(id), false) end },
   { "^/api/chats/(%d+)/cancel$", function(_, id) return webchat.cancel(tonumber(id)) end },
   { "^/api/chats/(%d+)/queue/remove$", function(b, c) return webchat.remove_queued(tonumber(c), b.queue_id) end },
   { "^/api/chats/(%d+)/queue/steer$", function(b, c) return webchat.promote_queued(tonumber(c), b.queue_id) end },
   { "^/api/chats/(%d+)/compact$", function(b, id) return webchat.compact(tonumber(id), b.focus) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option) end },
-  { "^/api/chats/(%d+)/remove$", function(_, id) return webchat.remove_chat(tonumber(id)) end },
+  { "^/api/chats/(%d+)/remove$", function(b, id) return webchat.remove_chat(tonumber(id), b.workers) end },
   { "^/api/fs/write$", function(b)
     return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)
   end },
@@ -441,13 +474,17 @@ local POST = {
       if type(b.agent) ~= "table" then util.raise(400, "agent settings must be an object") end
       patch.agent = b.agent
     end
+    if b.workers ~= nil then
+      if type(b.workers) ~= "table" then util.raise(400, "workers settings must be an object") end
+      patch.workers = b.workers
+    end
     if b.appearance ~= nil then
       if type(b.appearance) ~= "table" then util.raise(400, "appearance settings must be an object") end
       local theme = b.appearance.theme
       if type(theme) == "string" and theme ~= "" and not ui_files.has_theme(theme) then util.raise(400, "no such theme") end
       patch.appearance = b.appearance
     end
-    if next(patch) == nil then util.raise(400, "voice, permissions, agent or appearance settings must be provided") end
+    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers or appearance settings must be provided") end
     call_api(prefs.save, patch)
     return settings_payload()
   end },
@@ -531,6 +568,8 @@ local function handle(request, hosts, token, codes)
     return route(POST, path, body)
   end
   if path == "/api/state" then return state() end
+  local open = path:match("^/api/state%?open=([%d,]*)$")
+  if open then return state(open) end
   local id = path:match("^/api/tasks/(%d+)$")
   if id then return task(tonumber(id)) end
   return route(GET, path)
