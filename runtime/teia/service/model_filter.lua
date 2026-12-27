@@ -10,7 +10,7 @@ local worker = require("teia.worker")
 
 local M = {}
 local NAME = "model-filter"
-local MAX_TYPES, MAX_OPTIONS, MAX_NAME, MAX_WHEN, MAX_PROMPT = 8, 3, 40, 200, 1500
+local MAX_TYPES, MAX_NAME, MAX_WHEN, MAX_PROMPT = 8, 40, 200, 1500
 local refuse = util.raise
 
 local function text(v, what, max)
@@ -35,7 +35,7 @@ local function check(s)
     if seen[same(name)] then refuse(400, ('there are two kinds called "%s"'):format(name)) end
     seen[same(name)] = true
     local list, has = t.options ~= nil and t.options ~= core.null and t.options or {}, {}
-    if type(list) ~= "table" or #list > MAX_OPTIONS then refuse(400, ("up to %d options for each kind"):format(MAX_OPTIONS)) end
+    if type(list) ~= "table" then refuse(400, "the options of a kind are a list") end
     local options = core.json_array()
     for j, o in ipairs(list) do
       if type(o) ~= "table" then refuse(400, "each option must be an object") end

@@ -411,8 +411,8 @@ the canvas.
 ### Model filter
 
 An extension of the canvas, off until you add one: right-click a bot, a conversation or the canvas and choose
-**Model filter**. In its block you list kinds of task ("Planning", "Simple change"), when each applies, and up to
-three options of agent and model for each. From then on, before Aranha starts a worker there:
+**Model filter**. In its block you list kinds of task ("Planning", "Simple change"), when each applies, and as many
+options of agent and model as you like for each. From then on, before Aranha starts a worker there:
 
 - it has to say the kind of each task, by the "when" that you wrote. Without a kind that exists nothing starts and
   nobody asks you: it gets the list and tries again;

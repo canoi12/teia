@@ -30,8 +30,8 @@ says the kind; it cannot choose the agent. When no filter reached by the convers
 
 ### Settings
 
-`settings.types` is a list of kinds. Each kind has a `name`, a `when` (the model decides the kind by this text), up to
-three `options` of `{ agent, model }`, and an optional `always` = the number of the option to use without asking.
+`settings.types` is a list of kinds. Each kind has a `name`, a `when` (the model decides the kind by this text), a list
+of `options` of `{ agent, model }`, and an optional `always` = the number of the option to use without asking.
 
 ```json
 {
@@ -44,7 +44,7 @@ three `options` of `{ agent, model }`, and an optional `always` = the number of 
 }
 ```
 
-`model: ""` means the agent's default model. Limits, checked before anything is asked: up to 8 kinds, 3 options per
+`model: ""` means the agent's default model. Limits, checked before anything is asked: up to 8 kinds, any number of options per
 kind, `name` 40 bytes, `when` 200 bytes; the same option twice in a kind is refused. `always` must point to an option
 in its own list. A kind with no options is not offered. A conversation's own filter is used before its bot's, and that
 before the workspace's; when a conversation and its bot both have one, only the options in both are offered.

@@ -3975,9 +3975,10 @@ try:
 
             # What it refuses to save.
             for bad in ({}, {"types": "x"}, kinds(("", [])), kinds(("A", []), ("a", [])), kinds(("A", [opt("nope")])),
-                        kinds(("A", [opt("opencode")] * 2)), kinds(("A", [opt("opencode", str(i)) for i in range(4)])),
+                        kinds(("A", [opt("opencode")] * 2)),
                         kinds(*[("k%d" % i, []) for i in range(9)]), {"types": [{"name": "A", "options": [], "always": 1}]}):
                 check(edit(f["id"], settings=bad)[0] == 400, bad)
+            check(edit(f["id"], settings=kinds(("A", [opt("opencode", str(i)) for i in range(4)])))[0] == 200, "more than 3 options")
             check(new(parent_key="bot:%d" % bid)[0] == 409, "one for each bot")
             check(new(parent_key="bot:99999")[0] == 400 and new(parent_key="project:1")[0] == 400, "only bots and conversations")
             check(req("/api/workspaces/1/extensions", {"type": "nope"})[0] == 400, "unknown type")

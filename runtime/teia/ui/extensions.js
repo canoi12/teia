@@ -3,7 +3,7 @@ import { html, useState } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { AgentIcon, AgentSelect, ModelPicker, shortModel, useAgentModels } from "./picker.js";
 
-const MAX_TYPES = 8, MAX_OPTIONS = 3; // as in service/model_filter.lua
+const MAX_TYPES = 8; // as in service/model_filter.lua
 const agentLabel = agent => agent === "aranha" ? "Aranha" : agent;
 const optionLabel = o => `${agentLabel(o.agent)} · ${o.model ? shortModel(o.model) : "its default model"}`;
 const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
@@ -72,7 +72,7 @@ export function ModelFilterForm({ block, bots, chats = {}, catalog, refreshModel
       ${t.options.map((o, j) => html`<${OptionRow} key=${j} option=${o} catalog=${catalog} refreshModels=${refreshModels}
         onChange=${next => patch(i, { options: t.options.map((x, n) => n === j ? next : x), always: t.always === j + 1 ? null : t.always })}
         onRemove=${() => patch(i, { options: t.options.filter((_, n) => n !== j), always: !t.always || t.always === j + 1 ? null : t.always > j + 1 ? t.always - 1 : t.always })} />`)}
-      ${t.options.length < MAX_OPTIONS && html`<button type="button" class="link" onClick=${() => patch(i, { options: [...t.options, { agent: "aranha", model: "" }] })}>+ Agent and model</button>`}
+      ${html`<button type="button" class="link" onClick=${() => patch(i, { options: [...t.options, { agent: "aranha", model: "" }] })}>+ Agent and model</button>`}
       ${t.options.length > 0 && html`<label class="ext-field"><span>Start</span>
         <select value=${String(t.always || "")} onChange=${e => patch(i, { always: +e.currentTarget.value || null })}>
           <option value="">Ask me every time</option>

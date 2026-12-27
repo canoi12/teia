@@ -9958,6 +9958,36 @@ test("model filter: wrong kinds go back to the model, and what cannot be read re
   if not ok then error(err, 0) end
 end)
 
+test("model filter: a kind accepts more than three options and always points to the right one", function()
+  require("teia.service.model_filter")
+  local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
+  local extensions, worker = require("teia.service.extensions"), require("teia.worker")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("mf-agent", { command = function() return { argv = { "true" } } end })
+  local ok, err = xpcall(function()
+    local ws = store.create_workspace("mf-many-ws")
+    local chat = store.create_chat(core.cwd(), "m", ws)
+    local options = {}
+    for i = 1, 5 do options[i] = { agent = "mf-agent", model = "m" .. i } end
+    local f = extensions.create(ws, { type = "model-filter", parent_key = "chat:" .. chat,
+      settings = { types = { { name = "Plan", when = "planning", options = options, always = 4 } } } })
+    local got = extensions.get(f.id, "model-filter")
+    eq(#got.settings.types[1].options, 5)
+    for i = 1, 5 do eq(got.settings.types[1].options[i].model, "m" .. i) end
+    eq(got.settings.types[1].always, 4)
+
+    local forms = 0
+    local ctx = { cwd = core.cwd(), chat = chat, turn = Turn.new(), notify = function() end,
+      approve = function() forms = forms + 1 end }
+    local t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(forms, 0); eq(t.agent, "mf-agent"); eq(t.model, "m4")
+    store.delete_chat(chat)
+  end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
 test("agent: the prompt says that providers are not agents", function()
   local worker, config = require("teia.worker"), require("teia.config")
   local saved = {}
