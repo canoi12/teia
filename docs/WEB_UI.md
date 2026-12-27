@@ -515,10 +515,10 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   fades in the last 15 seconds. One that failed waits for you and has no clock. Each conversation (or
   directory, for script tasks) keeps at most 10 finished ones, the oldest leaving first, and those
   still working never leave. Settings → Workers changes both numbers and can turn the time off
-  (`workers.close_minutes`, 0 for never, and `workers.max_finished` in `prefs.json`). Closing only
-  hides: the button **N closed** on the conversation or project lists them, to read or bring back,
-  and one brought back stays until you close it. Closing a conversation asks what to do with workers
-  that are still running; deleting it asks whether to delete its workers or keep them, closed, in the
+  (`workers.close_minutes`, 0 for never, and `workers.max_finished` in `prefs.json`). Closing, with the
+  X on the card or in its menu, only hides: the button **N closed** on the conversation or project lists
+  them, to read or bring back, and one brought back stays until you close it. Closing a conversation asks
+  what to do with workers that are still running; deleting it asks whether to delete its workers or keep them, closed, in the
   project.
 - **Questions of the workers:** a worker of `aranha`, `claude` or `pi` that needs a permission beyond its
   level, or an `aranha` one at its step limit, waits for you instead of being refused. Answer in the inbox or in

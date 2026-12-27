@@ -23,7 +23,7 @@ export function Countdown({ at }) {
   return html`<span class="countdown" role="timer" aria-label=${"Closes in " + text}><${Svg} name="clock" size=${12} />${text}</span>`;
 }
 
-const working = t => t.status === "running" || t.status === "queued";
+export const working = t => t.status === "running" || t.status === "queued";
 const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 // groups: rows of /api/state already placed in the workspace -> Map of "chat:<id>" or "project:<id>" to { n, chat, dirs }.

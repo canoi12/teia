@@ -19,7 +19,7 @@ import {
   agentClass, botHue, nameOf, notice, seconds, shortModel, summary, taskColor, wtLabel, wtTitle, zoomAt,
 } from "./canvas.js";
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
-import { ClosedButton, Countdown, isLeaving } from "./closed.js";
+import { ClosedButton, Countdown, isLeaving, working } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
 import { ModelFilterForm, extensionSummary } from "./extensions.js";
@@ -603,6 +603,16 @@ function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   </div>`;
 }
 
+// The X of a worker or a conversation, only where closing keeps everything: what deletes stays in the menu, which asks first.
+export function CloseX({ node, act, cls = "cut g-close" }) {
+  const t = node.task;
+  const close = node.kind === "chat" ? () => act.closeChat(node.key)
+    : node.kind === "task" && !working(t) && t.closed !== 1 ? () => act.closeTask(t.id) : null;
+  const label = `Close; the ${t ? "worker" : "conversation"} is kept`;
+  return close && html`<button type="button" class=${cls} title=${label} aria-label=${label}
+    onClick=${e => { e.stopPropagation(); close(); }}><${CloseIcon} /></button>`;
+}
+
 export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
   if (!node) return [];
   switch (node.kind) {
@@ -989,8 +999,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
               onClick=${e => { e.stopPropagation(); act.expandToModal(node); }}><${ExpandModalIcon} /></button>
             <button type="button" class="icon head-btn" title="Collapse to bubble" aria-label="Collapse to bubble"
               onClick=${e => { e.stopPropagation(); act.collapseChat(node.key); }}><${CollapseIcon} /></button>
-            <button type="button" class="icon head-btn" title="Close; the conversation is kept" aria-label="Close; the conversation is kept"
-              onClick=${e => { e.stopPropagation(); act.closeChat(node.key); }}><${CloseIcon} /></button>
+            <${CloseX} node=${node} act=${act} cls="icon head-btn" />
           </div>
         </div>
         <div class="g-chat-inline-body">
@@ -1010,6 +1019,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <span class="g-chat-title">${node.title || "new conversation"}</span>
         ${node.tasksCount > 0 && html`<span class="g-badge">${node.tasksCount}</span>`}
         <${ClosedButton} n=${node.closed} cls="on-card" onClick=${() => act.showClosed(node.key)} />
+        <${CloseX} node=${node} act=${act} />
       </div>
     </div>`;
   }
@@ -1117,7 +1127,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   }
   const t = node.task, model = t.model ? shortModel(t.model) : "";
   const stColor = taskColor(t);
-  const live = t.status === "running" || t.status === "queued";
+  const live = working(t);
   if (expanded) {
     return html`<div class=${"g-node g-task-inline" + (selected ? " selected" : "")}
         data-gnode=${node.key}
@@ -1136,8 +1146,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             onClick=${e => { e.stopPropagation(); act.openTaskSide(t.id); }}><${ExpandModalIcon} /></button>
           <button type="button" class="icon head-btn" title="Collapse to bubble" aria-label="Collapse to bubble"
             onClick=${e => { e.stopPropagation(); act.collapseTask(node.key); }}><${CollapseIcon} /></button>
-          ${!live && t.closed !== 1 && html`<button type="button" class="icon head-btn" title="Close; the worker is kept" aria-label="Close; the worker is kept"
-            onClick=${e => { e.stopPropagation(); act.closeTask(t.id); }}><${CloseIcon} /></button>`}
+          <${CloseX} node=${node} act=${act} cls="icon head-btn" />
         </div>
       </div>
       <div class="g-task-inline-body">
@@ -1163,6 +1172,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         ${ended && html`<span class="g-task-end">${t.status}</span>`}
         <span class="g-task-time">${live && html`<i class="dot" />`}${notice(t) ? notice(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
       </div>
+      <${CloseX} node=${node} act=${act} />
     </div>
   </div>`;
 }

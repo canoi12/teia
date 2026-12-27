@@ -5,7 +5,7 @@ import { openContextMenu } from "./contextmenu.js";
 import { Countdown } from "./closed.js";
 import { drag } from "./drag.js";
 import { describeNode, edgeHue, isEdgeActive } from "./elements.js";
-import { ActionPill, GraphNode, PlanPopover, buildGraph, canvasMenuItems, nodeMenuItems, openNode } from "./graph.js";
+import { ActionPill, CloseX, GraphNode, PlanPopover, buildGraph, canvasMenuItems, nodeMenuItems, openNode } from "./graph.js";
 import { dropPart } from "./parts.js";
 import { currentTheme, isLight, tint, useTheme } from "./theme.js";
 
@@ -190,14 +190,16 @@ export function SceneView(props) {
       onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { isScene: true }))}>
     <div class="scene-stage" ref=${stage}></div>
     <div class="scene-world" ref=${world}>
-      ${ready && !(scene.current && scene.current.labels === false) && elements.map(el => html`<button type="button" key=${"label " + el.id} data-at=${el.id}
+      ${ready && !(scene.current && scene.current.labels === false) && elements.map(el => html`<div key=${"label " + el.id} data-at=${el.id}
           class=${`scene-label scene-${el.kind}` + (el.active ? " active" : "") + (el.selected ? " selected" : "")}
-          onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}
           onContextMenu=${e => { const n = byKey.get(el.id); if (n) openContextMenu(e, nodeMenuItems(n, { act, setPlanPopoverBot })); }}>
-        <b>${el.name}</b>
-        ${(el.activity || el.status) && html`<small>${el.activity || el.status}</small>`}
-        ${closesAt(el.id) && html`<small><${Countdown} at=${closesAt(el.id)} /></small>`}
-      </button>`)}
+        <button type="button" class="scene-open" onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}>
+          <b>${el.name}</b>
+          ${(el.activity || el.status) && html`<small>${el.activity || el.status}</small>`}
+          ${closesAt(el.id) && html`<small><${Countdown} at=${closesAt(el.id)} /></small>`}
+        </button>
+        <${CloseX} node=${byKey.get(el.id)} act=${act} />
+      </div>`)}
       ${open.map(n => html`<div key=${"window " + n.key} data-at=${n.key} class="scene-window" style=${{ zIndex: 20 + (order[n.key] || 0) }}>
         <${GraphNode} node=${n} pos=${{ x: 0, y: 0, r: n.r }} now=${now} selected=${n.key === selected} actionActive=${false}
           expanded=${true} zOrder=${0} workspaceId=${workspaceId} bots=${bots} projects=${projects} again=${again} onChat=${onChat}
