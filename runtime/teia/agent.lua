@@ -23,6 +23,7 @@ local ADVICE = "this tool failed 3 times in a row: read the errors and its argum
 -- PRUNE_SHARE of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
 local KEEP_RECENT, KEEP_LEAST, PRUNE_OVER, PRUNE_BYTES = 6, 2, 1200, 64 * 1024
 local PRUNE_SHARE, COMPACT_SHARE, PRUNE_GAIN = 0.6, 0.75, 0.2
+M.COMPACT_SHARE = COMPACT_SHARE -- shown by the page
 -- Auto: everything, if the tools and instructions take at most this share of the window, else the
 -- first of these sets that does, else the last one.
 local AUTO_SHARE = 0.25

@@ -488,20 +488,56 @@ function ComposerMenu({
 
 const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
   : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
-const usageTitle = u => {
-  const parts = [`Context after the last call: ${u.input.toLocaleString("en-US")} input`];
-  if (u.output != null) parts.push(`${u.output.toLocaleString("en-US")} output`);
-  if (u.cache_hit != null) {
-    const pct = u.input > 0 ? Math.round((u.cache_hit / u.input) * 100) : 0;
-    const miss = u.cache_miss ?? Math.max(0, u.input - u.cache_hit);
-    parts.push(`${u.cache_hit.toLocaleString("en-US")} cache hit (${pct}%)`);
-    parts.push(`${miss.toLocaleString("en-US")} cache miss`);
-  } else if (u.cache_miss != null) {
-    parts.push(`${u.cache_miss.toLocaleString("en-US")} cache miss`);
-  }
-  if (u.reasoning > 0) parts.push(`${u.reasoning.toLocaleString("en-US")} reasoning`);
-  return parts.join(" · ") + " tokens";
-};
+// What the context holds, by part. An agent that only tells the total gets one part.
+function contextParts(u) {
+  if (u.output == null && u.cache_hit == null) return [{ id: "input", label: "In use", tokens: u.input }];
+  const cached = Math.min(u.input, u.cache_hit || 0);
+  return [
+    { id: "cache", label: "Input, from cache", tokens: cached },
+    { id: "input", label: cached > 0 ? "Input, new" : "Input", tokens: u.input - cached },
+    { id: "output", label: "Output", tokens: u.output || 0 },
+  ].filter(p => p.tokens > 0);
+}
+
+// How full the context is, with what is in it on a click. size and compactAt may be unknown.
+function ContextMeter({ usage, size, compactAt, engine, canCompact, sending, onCompact }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(), popRef = useRef();
+  usePopoverClose(open, setOpen, rootRef);
+  const down = usePopoverPos(open, popRef);
+  const parts = contextParts(usage), used = usage.input + (usage.output || 0);
+  const percent = n => Math.min(100, n * 100 / size);
+  const share = size ? percent(used) : null, limit = compactAt ? compactAt * 100 : 90;
+  const shown = share == null ? "" : share > 0 && share < 1 ? "<1%" : Math.round(share) + "%";
+  const tone = share == null ? "" : share >= limit ? " full" : share >= limit * 0.8 ? " high" : "";
+  const exact = n => n.toLocaleString("en-US");
+  const bar = html`<span class="ctx-bar" aria-hidden="true">
+    ${parts.map(p => html`<i key=${p.id} class=${"ctx-part " + p.id} style=${{ width: (size ? percent(p.tokens) : p.tokens * 100 / used) + "%" }} />`)}
+    ${size && compactAt && html`<b style=${{ left: compactAt * 100 + "%" }} />`}
+  </span>`;
+  return html`<div class="picker ctx-meter" ref=${rootRef}>
+    <button type="button" class=${"ctx-badge" + tone} aria-expanded=${open}
+      aria-label=${"Context: " + (size ? `${shown} used, ${exact(used)} of ${exact(size)} tokens` : `${exact(used)} tokens`)}
+      title="What is in the context" onClick=${() => setOpen(o => !o)}>
+      ${size && html`<span class="ctx-mini" aria-hidden="true"><i style=${{ width: share + "%" }} /></span>`}
+      ${size ? shown : formatTokens(used) + " ctx"}
+    </button>
+    ${open && html`<div ref=${popRef} class=${"popover right popover-ctx" + (down ? " down" : "")} role="dialog" aria-label="Context">
+      <div class="ctx-head"><b>${formatTokens(used)}${size ? " of " + formatTokens(size) : ""} tokens</b>${size && html`<span>${shown}</span>`}</div>
+      ${bar}
+      <dl class="ctx-rows">
+        ${parts.map(p => html`<div key=${p.id}><dt><i class=${"ctx-part " + p.id} />${p.label}</dt><dd>${exact(p.tokens)}</dd></div>`)}
+        ${size && html`<div key="free"><dt><i class="ctx-part free" />Free</dt><dd>${exact(Math.max(0, size - used))}</dd></div>`}
+      </dl>
+      <p>After the last call to the model.${usage.reasoning > 0 ? ` ${exact(usage.reasoning)} of the output is reasoning.` : ""}${size ? "" : " The size of this context is not known."}</p>
+      <p>${engine ? `${engine} compacts on its own.`
+        : compactAt && size ? `Compacts on its own when the next call would pass ${Math.round(compactAt * 100)}%, about ${formatTokens(Math.round(size * compactAt))}.`
+        : "With no known size, it compacts only when the provider refuses a call for being too long."}</p>
+      ${canCompact && html`<div class="options-footer"><button type="button" class="options-compact-btn" disabled=${sending}
+        onClick=${() => { setOpen(false); onCompact(); }}><${CompactIcon} /><span>Compact context</span></button></div>`}
+    </div>`}
+  </div>`;
+}
 
 const SendIcon = () => html`<${Svg} name="send" size=${16} />`;
 const StopIcon = () => html`<${Svg} name="stop" size=${14} />`;
@@ -737,6 +773,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       if (model && chosen !== baseModel) switchedModel = chosen;
     }
   }
+  const canCompact = !!(id && !chat.engine && !chat.busy && chat.items.length >= 2);
+  const compact = () => act(`/api/chats/${id}/compact`, {});
   const jumpToTurn = i => {
     const el = log.current;
     const target = el && el.querySelector(`[data-turn="${i}"]`);
@@ -939,16 +977,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             context=${chat.context}
             isBot=${isBot}
             onChangeTools=${groups => { toolGroupsDirty.current = true; setToolGroups(groups); }}
-            canCompact=${!!(id && !chat.engine && !chat.busy && chat.items.length >= 2)}
+            canCompact=${canCompact}
             sending=${sending}
-            onCompact=${() => act(`/api/chats/${id}/compact`, {})} />
+            onCompact=${compact} />
         </div>
         <div class="composer-right">
-          ${chat.usage && chat.usage.input > 0 && html`<span class="ctx-badge" title=${usageTitle(chat.usage)}>
-            ${formatTokens(chat.usage.input + (chat.usage.output || 0))}${chat.context ? " / " + formatTokens(chat.context) : ""} ctx${chat.usage.cache_hit > 0
-              ? html` · <span class="ctx-cache">${Math.round((chat.usage.cache_hit / chat.usage.input) * 100)}% cache</span>`
-              : ""}
-          </span>`}
+          ${chat.usage && chat.usage.input > 0 && html`<${ContextMeter} usage=${chat.usage} size=${chat.context} compactAt=${chat.compact_at}
+            engine=${chat.engine} canCompact=${canCompact} sending=${sending} onCompact=${compact} />`}
           <${VoiceButton} disabled=${chat.busy || sending} onTranscript=${appendTranscript} onError=${setProblem} />
           ${chat.busy
             ? html`${draft.trim() && html`<button type="button" class="queue-btn" aria-label="Queue message"

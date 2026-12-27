@@ -723,7 +723,8 @@ function M.view(id, rev)
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = pref_agent, delegate_model = pref_model,
     tool_groups = tg and core.json_array(tg) or nil,
-    active_tool_groups = active and core.json_array(active) or nil, usage = u, context = window, rev = now,
+    active_tool_groups = active and core.json_array(active) or nil, usage = u, context = window,
+    compact_at = not c.engine and agent.COMPACT_SHARE or nil, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
     approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }

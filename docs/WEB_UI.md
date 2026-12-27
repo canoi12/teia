@@ -363,6 +363,10 @@ the canvas.
   answer; both can be set in the agent's profile, where `false` turns them off. Every kind of update
   counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
   limits are suspended while a permission question is open: a slow human is not a stuck agent.
+- **Context meter:** beside the send button, how full the context was after the last call to the model.
+  A click shows what is in it (input from cache, new input, output, free) and when it compacts; the mark
+  on the bar is that point. An agent that only tells the total shows one part, and without a known size
+  there is no percentage.
 - **Tasks & Git Diffs:** the canvas shows up to 100 tasks, those still working first (script tasks
   hang from their project). A card shows the prompt, and says so when the task failed, was cancelled or
   was interrupted. Click it for prompt, answer, diff, and raw output. A card turns yellow when

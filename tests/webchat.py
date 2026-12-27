@@ -1492,7 +1492,7 @@ try:
         check(any("tools and instructions take about" in l for l in v["log"]), v["log"])
         id = send(words[0], model="small/m1", tool_groups=["search"])
         v = finish(id)
-        check(v["context"] == 4000, v)
+        check(v["context"] == 4000 and v["compact_at"] == 0.75, v)
         for w in words[1:]:
             send(w, id, model="small/m1"); v = finish(id)
         roles = [i["role"] for i in v["items"]]
@@ -1862,7 +1862,7 @@ try:
         v = finish(id)
         sid = v.get("ext_session_id")
         check(v["engine"] == "claude" and sid == "cli-s1" and v["model"] == "claude-sonnet-test", v)
-        check(v["usage"] == {"input": 80, "output": 15, "cache_hit": 50} and v["context"] == 1000000, v)
+        check(v["usage"] == {"input": 80, "output": 15, "cache_hit": 50} and v["context"] == 1000000 and "compact_at" not in v, v)
         check([(i["role"], i.get("name"), i.get("text") or i.get("result")) for i in v["items"]] == [
             ("user", None, "hello cli"),
             ("tool", "Read", "file content\n"),
