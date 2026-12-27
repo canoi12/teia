@@ -3,6 +3,21 @@ local store = require("teia.store")
 local core = require("teia.core")
 local util = require("teia.util")
 local tmp_root = (util.is_windows and (os.getenv("TEMP") or os.getenv("TMP")) or os.getenv("TMPDIR") or "/tmp"):gsub("\\", "/"):gsub("/+$", "")
+local function rm_tree(p)
+  for _, e in ipairs(core.scandir(p) or {}) do
+    if e.type == "dir" then rm_tree(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+  end
+  core.rmdir(p)
+end
+-- Isolate the whole suite from the user's real config directory (e.g. ~/.config/teia).
+local suite_cfg = tmp_root .. "/teia-suite-cfg-" .. util.random_hex()
+assert(core.mkdir(suite_cfg))
+local suite_getenv = os.getenv
+os.getenv = function(k)
+  if k == "TEIA_CONFIG_DIR" then return suite_cfg end
+  if k == "MICO_CONFIG_DIR" then return nil end
+  return suite_getenv(k)
+end
 local count = 0
 local function test(name, fn)
   local t0 = core.hrtime()
@@ -11,6 +26,7 @@ local function test(name, fn)
     return debug.traceback(e)
   end)
   if not ok then
+    rm_tree(suite_cfg)
     local msg = type(err) == "string" and err or (core.json_encode(err) or tostring(err))
     error("FAILED: " .. name .. "\n" .. msg, 0)
   end
@@ -5966,44 +5982,55 @@ test("tools: resolve_groups, specs filtering, and call rejection", function()
   eq(names.edit_file, nil)
   eq(names.cancel_task, nil)
 
-  local ws = store.workspaces()[1] and store.workspaces()[1].id or store.create_workspace("tg-ws")
-  local bid = require("teia.bots").create(ws, "ToolGroupBot")
-  local bot = assert(store.bot(bid))
-  local plans_filter = tools.resolve_groups({ "plans" })
-  local plan_specs = tools.specs({ bot = bot, allowed_tools = plans_filter })
-  local plan_names = {}
-  for _, s in ipairs(plan_specs) do plan_names[s["function"].name] = true end
-  require("teia.web.blocks")
-  plan_names = {}
-  for _, s in ipairs(tools.specs({ bot = bot, allowed_tools = plans_filter })) do plan_names[s["function"].name] = true end
-  for _, name in ipairs(tools.GROUPS.plans) do assert(plan_names[name], name) end
-  for _, name in ipairs({ "save_widget", "save_sketch", "save_block" }) do eq(plan_names[name], nil) end
-  eq(plan_names.read_file, nil)
-  eq(plan_names.update_memory, nil)
+  local config = require("teia.config")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-tg-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+  local ok_tg, err_tg = xpcall(function()
+    local ws = store.workspaces()[1] and store.workspaces()[1].id or store.create_workspace("tg-ws")
+    local bid = require("teia.bots").create(ws, "ToolGroupBot")
+    local bot = assert(store.bot(bid))
+    local plans_filter = tools.resolve_groups({ "plans" })
+    local plan_specs = tools.specs({ bot = bot, allowed_tools = plans_filter })
+    local plan_names = {}
+    for _, s in ipairs(plan_specs) do plan_names[s["function"].name] = true end
+    require("teia.web.blocks")
+    plan_names = {}
+    for _, s in ipairs(tools.specs({ bot = bot, allowed_tools = plans_filter })) do plan_names[s["function"].name] = true end
+    for _, name in ipairs(tools.GROUPS.plans) do assert(plan_names[name], name) end
+    for _, name in ipairs({ "save_widget", "save_sketch", "save_block" }) do eq(plan_names[name], nil) end
+    eq(plan_names.read_file, nil)
+    eq(plan_names.update_memory, nil)
 
-  tools.register({
-    name = "tg_user_demo",
-    description = "demo user tool",
-    user = true,
-    parameters = {},
-    required = {},
-    run = function() return "user-ok" end,
-  })
-  local user_specs = tools.specs({ allowed_tools = tools.resolve_groups({ "user" }) })
-  local user_names = {}
-  for _, s in ipairs(user_specs) do user_names[s["function"].name] = true end
-  assert(user_names.tg_user_demo)
-  eq(user_names.delegate, nil)
+    tools.register({
+      name = "tg_user_demo",
+      description = "demo user tool",
+      user = true,
+      parameters = {},
+      required = {},
+      run = function() return "user-ok" end,
+    })
+    local user_specs = tools.specs({ allowed_tools = tools.resolve_groups({ "user" }) })
+    local user_names = {}
+    for _, s in ipairs(user_specs) do user_names[s["function"].name] = true end
+    assert(user_names.tg_user_demo)
+    eq(user_names.delegate, nil)
+    tools.unregister("tg_user_demo")
+
+    local res, ok = tools.call("read_file", '{"path":"CMakeLists.txt"}', {
+      cwd = core.cwd(),
+      allowed_tools = only_dispatch,
+      turn = Turn.new(),
+      approve = function() return true end,
+    })
+    eq(ok, false)
+    assert(res:find("tool not allowed in this conversation: read_file", 1, true), res)
+  end, debug.traceback)
   tools.unregister("tg_user_demo")
-
-  local res, ok = tools.call("read_file", '{"path":"CMakeLists.txt"}', {
-    cwd = core.cwd(),
-    allowed_tools = only_dispatch,
-    turn = Turn.new(),
-    approve = function() return true end,
-  })
-  eq(ok, false)
-  assert(res:find("tool not allowed in this conversation: read_file", 1, true), res)
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok_tg then error(err_tg, 0) end
 end)
 
 test("agent: tool_groups persistence, filtering, and adaptive system prompt", function()
@@ -8192,19 +8219,29 @@ end)
 
 test("agent: the system prompt is built once a turn", function()
   local bots = require("teia.bots")
-  local bot = store.bot(bots.create(store.workspaces()[1].id, "PrefixBot"))
-  with_session({ bot = bot }, function(s, fake)
-    s:set_tool_groups({ "bot" })
-    fake.reply = function(n)
-      if n > 1 then return fake.done() end
-      return { role = "assistant", content = "", tool_calls = { { id = "u1", type = "function", ["function"] = {
-        name = "update_memory", arguments = '{"add":"REMEMBERED"}' } } } }, {}
-    end
-    eq(fake.run(s), "done")
-    eq(fake.requests[2][1], fake.requests[1][1])
-    fake.run(s, "again")
-    assert(fake.requests[3][1]:find("REMEMBERED", 1, true), "the next turn sees the memory")
-  end)
+  local config = require("teia.config")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-prefix-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+  local ok, err = xpcall(function()
+    local bot = store.bot(bots.create(store.workspaces()[1].id, "PrefixBot"))
+    with_session({ bot = bot }, function(s, fake)
+      s:set_tool_groups({ "bot" })
+      fake.reply = function(n)
+        if n > 1 then return fake.done() end
+        return { role = "assistant", content = "", tool_calls = { { id = "u1", type = "function", ["function"] = {
+          name = "update_memory", arguments = '{"add":"REMEMBERED"}' } } } }, {}
+      end
+      eq(fake.run(s), "done")
+      eq(fake.requests[2][1], fake.requests[1][1])
+      fake.run(s, "again")
+      assert(fake.requests[3][1]:find("REMEMBERED", 1, true), "the next turn sees the memory")
+    end)
+  end, debug.traceback)
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(err, 0) end
 end)
 
 test("agent: a result over the budget is cut", function()
@@ -8366,10 +8403,9 @@ local function with_auto(fn)
   local llm, agent, config, context = require("teia.llm"), require("teia.agent"), require("teia.config"), require("teia.context")
   for _, name in ipairs({ "fs", "search", "code", "agents", "models", "lua", "user" }) do require("teia.tools_" .. name) end
   local bots = require("teia.bots")
-  local bot = store.bot(bots.create(store.workspaces()[1].id, "Auto" .. util.random_hex():sub(1, 8)))
   local orig, orig_dir = llm.complete, config.dir
   local tmp = tmp_root .. "/teia-auto-" .. util.random_hex()
-  core.mkdir(tmp)
+  assert(core.mkdir(tmp))
   config.dir = function() return tmp end
   local offered, system, reply
   llm.complete = function(_, messages, specs)
@@ -8389,10 +8425,13 @@ local function with_auto(fn)
       retry = function() end, approve = function() return true end, notify = function(n) notes[#notes + 1] = n end }), "done")
     return s, offered, system, notes
   end
-  local ok, err = pcall(fn, run, bot, agent)
+  local ok, err = xpcall(function()
+    local bot = store.bot(bots.create(store.workspaces()[1].id, "Auto" .. util.random_hex():sub(1, 8)))
+    return fn(run, bot, agent)
+  end, debug.traceback)
   llm.complete, config.dir = orig, orig_dir
   context.forget()
-  os.remove(tmp .. "/prefs.json"); core.rmdir(tmp)
+  rm_tree(tmp)
   if not ok then error(err, 0) end
 end
 
@@ -8956,4 +8995,5 @@ test("tools: feedback says what to do", function()
   if not ok then error(err, 0) end
 end)
 
+rm_tree(suite_cfg)
 print(count .. " tests ok")
