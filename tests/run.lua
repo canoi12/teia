@@ -8122,16 +8122,19 @@ test("policy: save_tool, manage_agents, and save_block enforce policy gates", fu
 
     local ask_ps = make_ctx({ write_prompt_state = "ask" })
     assert(spec_names(ask_ps).save_tool)
-    allow = false
-    res, call_ok = tools.call("save_tool", core.json_encode({
-      name = "pol_gate_tool",
-      description = "test tool",
-      code = "return 1",
-      test = "assert(tool({}) == 1)",
-    }), ask_ps)
-    eq(call_ok, false); eq(asked, 1); eq(kinds[1], "tool")
-    assert(res:find("did not authorize", 1, true), res)
-    allow = true
+    if not util.is_macos and not util.is_windows then
+      -- save_tool runs its test in --sandbox before prompting, which requires Linux seccomp
+      allow = false
+      res, call_ok = tools.call("save_tool", core.json_encode({
+        name = "pol_gate_tool",
+        description = "test tool",
+        code = "return 1",
+        test = "assert(tool({}) == 1)",
+      }), ask_ps)
+      eq(call_ok, false); eq(asked, 1); eq(kinds[1], "tool")
+      assert(res:find("did not authorize", 1, true), res)
+      allow = true
+    end
 
     -- 2. manage_agents: stays visible under deny; list works; save/remove refused; ask prompts once
     deny_ps = make_ctx({ write_prompt_state = "deny" })
