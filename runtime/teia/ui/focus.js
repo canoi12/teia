@@ -2,6 +2,7 @@
 import { html, useState, useEffect } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { openContextMenu, taskMenuItems, copyText } from "./contextmenu.js";
 import { Chat } from "./chat.js";
 import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
@@ -38,7 +39,11 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
         <div class="focus-launcher-grid">
           ${workspace.bots.map(b => {
             const sub = `${b.model ? shortModel(b.model) : "default model"} · ${b.projects.length} project${b.projects.length === 1 ? "" : "s"}`;
-            return html`<div key=${b.id} class="focus-card">
+            return html`<div key=${b.id} class="focus-card"
+              onContextMenu=${e => openContextMenu(e, [
+                { label: "New chat", icon: "chat-new", onSelect: () => onNewChat("bot:" + b.id) },
+                { label: "Bot settings", icon: "sliders", onSelect: () => onBotSettings("bot:" + b.id) },
+              ])}>
               <div class="focus-card-head">
                 <${BotAvatar} name=${b.name} id=${b.id} color=${b.color} avatar=${b.avatar} avatarUrl=${b.avatar_url} />
                 <div class="focus-card-meta">
@@ -62,7 +67,11 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
         <div class="focus-launcher-grid">
           ${projects.map(p => {
             const wts = p.worktrees || [];
-            return html`<div key=${p.id} class="focus-card">
+            return html`<div key=${p.id} class="focus-card"
+              onContextMenu=${e => openContextMenu(e, [
+                ...(wts.length === 0 ? [{ label: "New chat", icon: "chat-new", onSelect: () => onNewChat("project:" + p.id) }] : []),
+                { label: "Copy path", icon: "file", onSelect: () => copyText(p.path) },
+              ])}>
               <div class="focus-card-head">
                 <div class="proj-badge"><${FolderIcon} /></div>
                 <div class="focus-card-meta">
@@ -74,7 +83,11 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
                 </button>`}
               </div>
               ${wts.length > 0 && html`<div class="focus-card-wts">
-                ${wts.map(wt => html`<div key=${wt.path} class="focus-card-wt" title=${wtTitle(wt)}>
+                ${wts.map(wt => html`<div key=${wt.path} class="focus-card-wt" title=${wtTitle(wt)}
+                  onContextMenu=${e => openContextMenu(e, [
+                    { label: "New chat in " + wtLabel(wt), icon: "chat-new", onSelect: () => onNewChat("project:" + p.id, wt.path) },
+                    { label: "Copy path", icon: "file", onSelect: () => copyText(wt.path) },
+                  ])}>
                   <span class="focus-card-wt-name">
                     <${BranchIcon} />
                     <span>${wtLabel(wt)}</span>
@@ -264,7 +277,15 @@ export function FocusView({
             class=${"focus-task-pill" + (isSel ? " active" : "")}
             style=${{ "--state": t.quiet ? "var(--other)" : color(t.status) }}
             title=${tip}
-            onClick=${() => selectPanel(s => s === "task:" + t.id ? null : "task:" + t.id)}>
+            onClick=${() => selectPanel(s => s === "task:" + t.id ? null : "task:" + t.id)}
+            onContextMenu=${e => openContextMenu(e, taskMenuItems(t, {
+              onOpen: () => selectPanel("task:" + t.id),
+              onCancel: () => act.cancelTask(t.id),
+              onRepeat: () => act.again(t.id, "repeat"),
+              onContinue: () => act.again(t.id, "continue"),
+              onClose: () => act.closeTask(t.id),
+              onDelete: () => act.removeTask(t.id),
+            }))}>
             <span class=${"focus-task-dot" + (t.status === "running" ? " live" : "")}></span>
             <span class="focus-task-id">#${t.id}</span>
             <span class=${agentClass(t.agent)}>${t.agent}</span>
@@ -292,7 +313,7 @@ export function FocusView({
 
   return html`${body}
     ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
-      onOpen=${id => selectPanel("task:" + id)} onReopen=${act.reopenTask} onClose=${() => setSelected(null)} />`}
+      onOpen=${id => selectPanel("task:" + id)} onReopen=${act.reopenTask} onDelete=${act.removeTask} onClose=${() => setSelected(null)} />`}
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd}
       title=${explorer.title} onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home}

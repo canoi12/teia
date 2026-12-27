@@ -2,6 +2,7 @@
 // of what to do with the workers of a conversation.
 import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { openContextMenu, taskMenuItems } from "./contextmenu.js";
 import { Svg } from "./theme.js";
 import { CloseIcon, agentClass, color, seconds, shortModel } from "./canvas.js";
 
@@ -42,7 +43,7 @@ export const ClosedButton = ({ n, cls = "", onClick }) => n > 0 && html`<button 
   title=${`${many(n, "closed worker")}: see or bring back`}
   onClick=${e => { e.stopPropagation(); onClick(); }}>${n} closed</button>`;
 
-export function ClosedPanel({ group, now, onOpen, onReopen, onClose }) {
+export function ClosedPanel({ group, now, onOpen, onReopen, onDelete, onClose }) {
   const [list, setList] = useState(null), [problem, setProblem] = useState("");
   const { n, chat, dirs } = group || { n: 0, chat: null, dirs: [] };
   useEffect(() => {
@@ -60,7 +61,12 @@ export function ClosedPanel({ group, now, onOpen, onReopen, onClose }) {
     <p class="hint">Their answers and changes are kept. One that you bring back stays until you close it.</p>
     ${problem && html`<p class="problem">${problem}</p>`}
     ${list && !list.length && html`<p class="hint">No closed workers here.</p>`}
-    ${(list || []).map(t => html`<div key=${t.id} class="closed-row" style=${{ "--state": color(t.status) }}>
+    ${(list || []).map(t => html`<div key=${t.id} class="closed-row" style=${{ "--state": color(t.status) }}
+      onContextMenu=${e => openContextMenu(e, taskMenuItems(t, {
+        onOpen: () => onOpen(t.id),
+        onReopen: () => onReopen(t.id),
+        onDelete: onDelete ? async () => { if (await onDelete(t.id)) setList(prev => prev && prev.filter(x => x.id !== t.id)); } : null,
+      }))}>
       <button type="button" class="closed-open" title=${t.prompt} onClick=${() => onOpen(t.id)}>
         <span class="closed-top"><i class="focus-task-dot"></i><span class="focus-task-id">#${t.id}</span>
           <span class=${agentClass(t.agent)}>${t.agent}</span>

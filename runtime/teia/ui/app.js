@@ -11,6 +11,7 @@ import { part } from "./parts.js";
 import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
 import { Choice, ClosedPanel, askClosing, askDeleting, closedByOwner } from "./closed.js";
+import { ContextMenuHost, openPromptModal } from "./contextmenu.js";
 import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
@@ -713,6 +714,39 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       focusChatNode(key);
     },
     removeProject: project => ask(`/api/workspaces/${id}/projects/${project}/remove`, {}),
+    createBot: () => openPromptModal({
+      title: "New bot",
+      placeholder: "Bot name",
+      action: "Create",
+      submit: async name => {
+        if (!name) throw new Error("Bot name is required.");
+        const r = await api(`/api/workspaces/${id}/bots`, { name });
+        await reload();
+        if (r && r.id) selectPanel("bot:" + r.id);
+      },
+    }),
+    addProject: () => openPromptModal({
+      title: "Add project",
+      placeholder: "/full/path/of/the/project",
+      action: "Add",
+      options: home.projects.map(p => p.path),
+      submit: async path => {
+        if (!path) throw new Error("Project path is required.");
+        await api("/api/projects", { path, workspace: id });
+        await reload();
+      },
+    }),
+    fitView: () => fitGraph(1),
+    tidy: () => tidy(),
+    resetZoom: () => { if (!sceneDef) zoom(1 / camera.z); },
+    promptNewBlock: (parentKey = "") => openPromptModal({
+      title: "New note",
+      placeholder: "Note title",
+      action: "Create",
+      submit: async title => {
+        await act.createBlock({ ...(parentKey ? { parent_key: parentKey } : {}), kind: "note", title: title || "New note", body: "" });
+      },
+    }),
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
     cancelTask: task => ask(`/api/tasks/${task}/cancel`, {}),
@@ -838,7 +872,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
       onChat=${openTaskChat} />`}
     ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
-      onOpen=${act.showTask} onReopen=${act.reopenTask} onClose=${() => setSelected(null)} />`}`;
+      onOpen=${act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask} onClose=${() => setSelected(null)} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.
@@ -1207,6 +1241,7 @@ function App() {
       onOpenSettings=${() => setSidePanel("settings")}
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     ${asking && html`<${Choice} ask=${asking} />`}
+    <${ContextMenuHost} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 

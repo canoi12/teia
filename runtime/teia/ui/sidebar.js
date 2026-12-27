@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { openContextMenu, copyText } from "./contextmenu.js";
 import { BranchIcon, ConfirmDelete, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
 
 const LIST_MS = 4000;
@@ -70,7 +71,20 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
   const fold = () => { localStorage.setItem("fold " + board, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;
   const go = what => act.go(workspace, { board, ...what });
-  const renderChatRow = (c, cwd) => html`<div key=${c.id} class="side-chat-row">
+  const renderChatRow = (c, cwd) => html`<div key=${c.id} class="side-chat-row"
+    onContextMenu=${e => openContextMenu(e, [
+      { label: "Open conversation", icon: "chat", onSelect: () => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) }) },
+      { sep: true },
+      {
+        label: "Delete conversation",
+        icon: "trash",
+        danger: true,
+        confirm: true,
+        onSelect: async () => {
+          if (await act.removeChat(c.id)) setChats(prev => prev.filter(x => x.id !== c.id));
+        },
+      },
+    ])}>
     <button type="button" class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
       onClick=${() => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) })}>
       <${Dot} activity=${state(c.id)} />${c.title || "(no text)"}
@@ -92,8 +106,40 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
       groups[wi].push(c);
     }
   }
+  const boardMenu = e => {
+    const items = [{ label: "New conversation", icon: "chat-new", onSelect: () => go({ create: true }) }];
+    if (board.startsWith("bot:")) {
+      items.push(
+        { label: "Bot settings", icon: "sliders", onSelect: () => go({ details: true }) },
+        { label: "Create plan", icon: "plan", onSelect: () => go({ newPlan: true }) },
+        { label: "New sketch", icon: "sketch", onSelect: () => go({ newSketch: true }) },
+        { label: "New widget", icon: "widget", onSelect: () => go({ newWidget: true }) },
+      );
+    } else if (board.startsWith("project:")) {
+      const projId = board.slice(8);
+      items.push(
+        { label: "Copy path", icon: "file", onSelect: () => copyText(title) },
+        {
+          label: "Remove from workspace",
+          icon: "close",
+          danger: true,
+          confirm: true,
+          onSelect: async () => {
+            try {
+              await api("/api/workspaces/" + workspace + "/projects/" + projId + "/remove", {});
+              act.problem("");
+              await act.reload();
+            } catch (err) {
+              act.problem(err.message);
+            }
+          },
+        },
+      );
+    }
+    openContextMenu(e, items);
+  };
   return html`<section>
-    <div class="row">
+    <div class="row" onContextMenu=${boardMenu}>
       <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} onClick=${fold}>
         <${ChevronIcon} open=${expanded} />
       </${Icon}>
@@ -104,7 +150,11 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
       </${Icon}>
     </div>
     ${expanded && hasWorktrees && worktrees.map((wt, wi) => html`<div key=${wt.path} class="side-wt">
-      <div class="side-wt-head" title=${wtTitle(wt)}>
+      <div class="side-wt-head" title=${wtTitle(wt)}
+        onContextMenu=${e => openContextMenu(e, [
+          { label: "New conversation in " + wtLabel(wt), icon: "chat-new", onSelect: () => go({ cwd: wt.path, create: true }) },
+          { label: "Copy path", icon: "file", onSelect: () => copyText(wt.path) },
+        ])}>
         <${BranchIcon} />
         <span class="side-wt-name">${wtLabel(wt)}</span>
         ${wt.main && html`<span class="wt-main-tag">main</span>`}
@@ -145,7 +195,15 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
   // By id, not by last use: things must not move under the pointer.
   const projects = workspace.projects.map(p => home.projects.find(q => q.id === p)).filter(Boolean);
   return html`<div class=${"workspace" + (current ? " current" : "")}>
-    <div class="row">
+    <div class="row" onContextMenu=${e => openContextMenu(e, [
+      { label: "New bot", icon: "bot-bot", onSelect: () => { if (!current) act.go(id); setAddingBot(true); } },
+      { label: "Add project", icon: "project", onSelect: () => { if (!current) act.go(id); setAddingProject(true); } },
+      { label: "Rename workspace", icon: "edit", onSelect: () => setEditing(true) },
+      ...(home.workspaces.length > 1 ? [
+        { sep: true },
+        { label: "Remove workspace", icon: "trash", danger: true, confirm: true, onSelect: remove },
+      ] : []),
+    ])}>
       <button class="name" aria-current=${current ? "true" : undefined} title=${name} onClick=${() => act.go(id)}>
         <${Dot} activity=${summary(active)} />${name}</button>
       <${Icon} label=${"Rename or remove " + name} active=${editing} onClick=${() => setEditing(!editing)}>

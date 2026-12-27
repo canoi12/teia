@@ -1,5 +1,6 @@
 // Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { openContextMenu, taskMenuItems, copyText } from "./contextmenu.js";
 import { Svg, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { createSim } from "./physics.js";
@@ -605,8 +606,105 @@ function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   </div>`;
 }
 
+export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
+  if (!node) return [];
+  switch (node.kind) {
+    case "bot":
+      return [
+        { label: "New chat", icon: "chat-new", onSelect: () => act.newChat(node.key) },
+        { label: "Create plan", icon: "plan", onSelect: () => setPlanPopoverBot && setPlanPopoverBot(node.id) },
+        { label: "New sketch", icon: "sketch", onSelect: () => act.createSketch(node.id) },
+        { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
+        { sep: true },
+        { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "bot", id: node.id, title: node.name }) },
+        { label: "Open soul", icon: "soul", onSelect: () => act.openDoc(node.id, "soul") },
+        { label: "Open memory", icon: "memory", onSelect: () => act.openDoc(node.id, "memory") },
+        { label: "Bot settings", icon: "sliders", onSelect: () => act.select(node.key) },
+      ];
+    case "project": {
+      if (!(node.id > 0)) {
+        return node.closed > 0
+          ? [{ label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) }]
+          : [];
+      }
+      const items = [
+        { label: "New chat", icon: "chat-new", onSelect: () => act.newChat(node.key) },
+        { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "project", id: node.id, title: node.name }) },
+        { label: "Copy path", icon: "file", onSelect: () => copyText(node.path) },
+      ];
+      if (node.closed > 0) {
+        items.push({ label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) });
+      }
+      items.push(
+        { sep: true },
+        { label: "Remove from workspace", icon: "close", danger: true, confirm: true, onSelect: () => act.removeProject(node.id) }
+      );
+      return items;
+    }
+    case "wt":
+      return [
+        { label: `New chat in ${node.label}`, icon: "chat-new", onSelect: () => act.newChat(node.board, node.path) },
+        { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "project", id: node.projectId, cwd: node.path, title: `${node.label}` }) },
+        { label: "Copy path", icon: "file", onSelect: () => copyText(node.path) },
+      ];
+    case "chat": {
+      const items = [];
+      if (act.expandToModal) items.push({ label: "Open in modal", icon: "expand", onSelect: () => act.expandToModal(node) });
+      if (node.closed > 0) items.push({ label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) });
+      items.push({ label: "Close window", icon: "close", onSelect: () => act.closeChat(node.key) });
+      if (node.chatId) {
+        items.push(
+          { sep: true },
+          { label: "Delete conversation", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeChat(node.chatId) }
+        );
+      }
+      return items;
+    }
+    case "task":
+      return taskMenuItems(node.task, {
+        onOpen: () => act.showTask(node.task.id),
+        onCancel: () => act.cancelTask(node.task.id),
+        onRepeat: () => act.again(node.task.id, "repeat"),
+        onContinue: () => act.again(node.task.id, "continue"),
+        onClose: () => act.closeTask(node.task.id),
+        onDelete: () => act.removeTask(node.task.id),
+      });
+    case "widget":
+      return [
+        { label: "Open widget", icon: "widget", onSelect: () => act.openWidget(node.botId, node.slug, node.title) },
+        { label: "Delete widget", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeWidget(node.botId, node.slug) },
+      ];
+    case "sketch":
+      return [
+        { label: "Open sketch", icon: "sketch", onSelect: () => act.openSketch(node.botId, node.slug, node.title) },
+        { label: "Delete sketch", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeSketch(node.botId, node.slug) },
+      ];
+    case "block": {
+      const items = [];
+      if (act.startChatFromBlock) items.push({ label: "Start chat from block", icon: "chat-new", onSelect: () => act.startChatFromBlock(node.block) });
+      if (act.removeBlock) items.push({ label: "Delete block", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeBlock(node.block.id) });
+      return items;
+    }
+    default:
+      return [];
+  }
+}
+
+export function canvasMenuItems(act, opts = {}) {
+  const items = [];
+  if (act.createBot) items.push({ label: "New bot", icon: "bot-bot", onSelect: () => act.createBot() });
+  if (act.addProject) items.push({ label: "Add project", icon: "project", onSelect: () => act.addProject() });
+  if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
+  items.push({ sep: true });
+  if (act.fitView) items.push({ label: "See everything", icon: "fit-view", onSelect: () => act.fitView() });
+  if (act.tidy) items.push({ label: "Tidy up", icon: "tidy-up", onSelect: () => act.tidy() });
+  if (!opts.isScene && act.resetZoom) items.push({ label: "Reset zoom (100%)", icon: "refresh", onSelect: () => act.resetZoom() });
+  return items;
+}
+
 export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
+  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot }));
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
     if (expanded) {
@@ -618,6 +716,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       return html`<div class=${"g-node g-bot-inline" + (node.activity ? " " + node.activity : "") + (selected ? " selected" : "")}
           data-gnode=${node.key}
           style=${{ ...style, "--hue": node.hue, zIndex: 20 + zOrder }}
+          onContextMenu=${onCtx}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-bot-inline-actions")) act.raise(node.key); }}>
         <div class="g-bot-inline-bar">
           <${BotAvatar} name=${node.name} id=${node.id} color=${node.color} avatar=${node.avatar} avatarUrl=${node.avatar_url} />
@@ -729,7 +828,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       </div>`;
     }
     return html`<div class=${"g-node g-bot" + (node.activity ? " " + node.activity : "") + (selected || actionActive ? " selected" : "")}
-        data-gnode=${node.key} style=${{ ...style, "--hue": node.hue, "--r": node.r + "px" }}>
+        data-gnode=${node.key} style=${{ ...style, "--hue": node.hue, "--r": node.r + "px" }}
+        onContextMenu=${onCtx}>
       <div class="g-body g-bot-orb">
         <${BotAvatar} name=${node.name} id=${node.id} color=${node.color} avatar=${node.avatar} avatarUrl=${node.avatar_url} />
         <b title=${node.name}>${node.name}</b>
@@ -745,6 +845,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       return html`<div class=${"g-node g-proj-inline" + (node.activity ? " " + node.activity : "") + (wireOver ? " over" : "")}
           data-gnode=${node.key}
           style=${{ ...style, zIndex: 20 + zOrder }}
+          onContextMenu=${onCtx}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-bot-inline-actions")) act.raise(node.key); }}>
         <div class="g-proj-inline-bar">
           <div class="proj-badge"><${FolderIcon} /></div>
@@ -788,7 +889,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       </div>`;
     }
     return html`<div class=${"g-node g-project" + (node.activity ? " " + node.activity : "") + (actionActive ? " selected" : "") + (wireOver ? " over" : "")}
-        data-gnode=${node.key} style=${style} title=${node.path || node.name}>
+        data-gnode=${node.key} style=${style} title=${node.path || node.name} onContextMenu=${onCtx}>
       <div class="g-body g-proj-core">
         <div class="proj-badge"><${FolderIcon} /></div>
         <b title=${node.name}>${node.name}</b>
@@ -799,7 +900,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   }
   if (node.kind === "sketch") {
     return html`<div class=${"g-node g-sketch" + (actionActive ? " selected" : "")}
-        data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
+        data-gnode=${node.key} style=${style} title=${node.title || node.slug} onContextMenu=${onCtx}>
       <div class="g-body g-pill g-sketch-pill">
         <${Seal} icon="sketch" />
         <span class="g-pill-label">${node.title || node.slug}</span>
@@ -811,7 +912,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     </div>`;
   }
   if (node.kind === "wt") {
-    return html`<div class=${"g-node g-wt" + (actionActive ? " selected" : "")} data-gnode=${node.key} style=${style} title=${wtTitle(node.wt)}>
+    return html`<div class=${"g-node g-wt" + (actionActive ? " selected" : "")} data-gnode=${node.key} style=${style} title=${wtTitle(node.wt)} onContextMenu=${onCtx}>
       <div class="g-body g-pill">
         <${Seal} icon="branch" />
         <span class="g-pill-label">${node.label}</span>
@@ -822,7 +923,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   if (node.kind === "artifact") {
     const tip = node.sub ? `${node.label} — ${node.sub}` : node.label;
     return html`<div class=${"g-node g-artifact art-" + node.artKind + (actionActive ? " selected" : "")}
-        data-gnode=${node.key} style=${style} title=${tip}>
+        data-gnode=${node.key} style=${style} title=${tip} onContextMenu=${onCtx}>
       <div class="g-body g-pill g-files-pill">
         <${Seal} icon="files" />
         <span class="g-files-meta">
@@ -841,7 +942,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const hasSteps = !!(p && p.total > 0);
     const pct = hasSteps ? Math.round((p.done / p.total) * 100) : 0;
     return html`<div class=${"g-node g-planrun" + (node.busy ? " busy" : "") + (selected ? " selected" : "")}
-        data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
+        data-gnode=${node.key} style=${style} title=${node.title || node.slug} onContextMenu=${onCtx}>
       <div class="g-body g-planrun-card">
         <${Seal} icon="plan" />
         <div class="g-planrun-top">
@@ -881,6 +982,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       return html`<div class=${"g-node g-chat-inline" + (node.activity ? " " + node.activity : "") + (steady ? " steady" : "")}
           data-gnode=${node.key}
           style=${{ ...style, zIndex: 20 + zOrder }}
+          onContextMenu=${onCtx}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-chat-inline-actions")) act.raise(node.key); }}>
         <div class="g-chat-inline-bar">
           <${Dot} activity=${node.activity} />
@@ -909,7 +1011,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         </div>
       </div>`;
     }
-    return html`<div class=${"g-node g-chat" + (node.activity ? " " + node.activity : "")} data-gnode=${node.key} style=${style} title=${node.title || "new conversation"}>
+    return html`<div class=${"g-node g-chat" + (node.activity ? " " + node.activity : "")} data-gnode=${node.key} style=${style} title=${node.title || "new conversation"} onContextMenu=${onCtx}>
       <div class="g-body g-chat-card">
         <${Seal} icon="chat" />
         <${Dot} activity=${node.activity} />
@@ -940,6 +1042,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       return html`<div class=${"g-node g-block expanded" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
           data-gnode=${node.key}
           style=${{ ...blockStyle, zIndex: 20 + zOrder }}
+          onContextMenu=${onCtx}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-block-inline-actions")) act.raise(node.key); }}>
         <div class="g-block-inline jelly-expand">
           <div class="g-block-inline-bar">
@@ -980,7 +1083,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     }
 
     return html`<div class=${"g-node g-block" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
-        data-gnode=${node.key} style=${blockStyle} title=${bl.title || "Block"}>
+        data-gnode=${node.key} style=${blockStyle} title=${bl.title || "Block"} onContextMenu=${onCtx}>
       <div class="g-body g-block-card">
         <${Seal}><${BlockKindIcon} kind=${kind} /><//>
         <div class="g-block-head">
@@ -999,12 +1102,13 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       return html`<div class=${"g-node g-widget expanded" + (selected ? " selected" : "")}
           data-gnode=${node.key}
           style=${{ ...style, zIndex: 20 + zOrder }}
+          onContextMenu=${onCtx}
           onPointerDownCapture=${e => { if (!e.target.closest(".g-widget-inline-actions")) act.raise(node.key); }}>
         <${InlineWidgetCard} node=${node} approvalMode=${approvalMode} act=${act} zoom=${camera ? camera.z : 1} />
       </div>`;
     }
     return html`<div class=${"g-node g-widget" + (selected ? " selected" : "")}
-        data-gnode=${node.key} style=${style} title=${node.title || node.slug}>
+        data-gnode=${node.key} style=${style} title=${node.title || node.slug} onContextMenu=${onCtx}>
       <div class="g-body g-pill g-widget-pill">
         <${Seal} icon="widget" />
         <span class="g-pill-label">${node.title || node.slug}</span>
@@ -1022,6 +1126,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-task-inline" + (selected ? " selected" : "")}
         data-gnode=${node.key}
         style=${{ ...style, "--state": stColor, zIndex: 20 + zOrder }}
+        onContextMenu=${onCtx}
         onPointerDownCapture=${e => { if (!e.target.closest(".g-task-inline-actions")) act.raise(node.key); }}>
       <div class="g-task-inline-bar">
         <i class=${"g-task-inline-dot" + (live ? " live" : "")} title=${t.status} />
@@ -1052,6 +1157,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   const failed = t.status === "failed";
   return html`<div class=${"g-node g-task" + (selected ? " selected" : "") + (isLeaving(t) ? " leaving" : "")} data-gnode=${node.key}
       style=${{ ...style, "--state": stColor }}
+      onContextMenu=${onCtx}
       title=${t.closes_at ? `${t.prompt}\n\nWorked for ${seconds(t, now)}. Leaves the canvas when the time ends; opening it stops the clock.` : t.prompt}>
     <div class="g-body g-task-card">
       <${Seal}><${AgentIcon} agent=${t.agent} size=${13} /><//>
@@ -1353,6 +1459,7 @@ export function GraphCanvas({
     .filter(k => (part(nodePart(k)) || {}).bare).map(k => " bare-" + k).join("");
 
   return html`<div class=${"view graph-view" + (fxReady ? " fx-ready" : "")} ref=${view} onPointerDown=${down}
+      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act))}
       onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; }}>
     <canvas class="graph-fx" ref=${fxCanvasRef} aria-hidden="true" />
     <div ref=${worldRef} class=${"world" + bare} style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>

@@ -1,9 +1,10 @@
 // The place of the canvas when the active scene has a scene.js, which draws and moves the elements. This
 // keeps what is common: labels, open windows, connecting and errors.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { openContextMenu } from "./contextmenu.js";
 import { Countdown } from "./closed.js";
 import { describeNode, edgeHue, isEdgeActive } from "./elements.js";
-import { ActionPill, GraphNode, PlanPopover, buildGraph, openNode } from "./graph.js";
+import { ActionPill, GraphNode, PlanPopover, buildGraph, canvasMenuItems, nodeMenuItems, openNode } from "./graph.js";
 import { dropPart } from "./parts.js";
 import { currentTheme, isLight, tint, useTheme } from "./theme.js";
 
@@ -186,12 +187,14 @@ export function SceneView(props) {
   const open = nodes.filter(n => n.expanded);
   const spot = key => ({ ...(places.current.get(key) || { x: 200, y: 200 }) });
   const actionNode = actionKey && byKey.get(actionKey), planNode = planPopoverBot && byKey.get("bot:" + planPopoverBot);
-  return html`<div class="view graph-view scene-view" ref=${view} onPointerDown=${down}>
+  return html`<div class="view graph-view scene-view" ref=${view} onPointerDown=${down}
+      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { isScene: true }))}>
     <div class="scene-stage" ref=${stage}></div>
     <div class="scene-world" ref=${world}>
       ${ready && !(scene.current && scene.current.labels === false) && elements.map(el => html`<button type="button" key=${"label " + el.id} data-at=${el.id}
           class=${`scene-label scene-${el.kind}` + (el.active ? " active" : "") + (el.selected ? " selected" : "")}
-          onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}>
+          onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}
+          onContextMenu=${e => { const n = byKey.get(el.id); if (n) openContextMenu(e, nodeMenuItems(n, { act, setPlanPopoverBot })); }}>
         <b>${el.name}</b>
         ${(el.activity || el.status) && html`<small>${el.activity || el.status}</small>`}
         ${closesAt(el.id) && html`<small><${Countdown} at=${closesAt(el.id)} /></small>`}
