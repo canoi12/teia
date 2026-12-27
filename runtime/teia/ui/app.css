@@ -8,7 +8,7 @@
 *::-webkit-scrollbar-track { background:transparent; }
 *::-webkit-scrollbar-thumb { background:color-mix(in srgb, var(--contrast) 14%, transparent); border-radius:999px; border:2px solid transparent; background-clip:content-box; }
 *::-webkit-scrollbar-thumb:hover { background:color-mix(in srgb, var(--contrast) 28%, transparent); border:2px solid transparent; background-clip:content-box; }
-body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
+body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
   font:14px/1.4 var(--font-text, system-ui, sans-serif); }
 header { display:flex; gap:12px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--edge); flex-wrap:wrap; }
 header span { color:var(--muted); }
@@ -172,6 +172,7 @@ body.resizing iframe { pointer-events:none !important; }
 .confirm-del-btn:disabled { opacity:.6; cursor:default; }
 .focus-actions .confirm-del-btn { height:30px; border-radius:8px; padding:0 10px; }
 .g-chat-inline-actions .confirm-del-btn { height:26px; border-radius:7px; padding:0 8px; }
+.usage-btn.list-btn, .side-shade { display:none; } /* only where the sidebar covers the conversation: the small screens below */
 .side { width:240px; flex:none; overflow:auto; border-right:1px solid var(--edge); padding:12px 8px; }
 .side-head { display:flex; align-items:center; justify-content:space-between; gap:6px; margin:0 2px 6px 8px; }
 .side-head h2 { margin:0; font-size:12px; color:var(--muted); text-transform:uppercase; }
@@ -1773,7 +1774,7 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
   .plan-exec-badge, .g-planrun.busy .g-planrun-card, .g-edge.plan-flow.active, .g-edge.plan-target.active,
   .graph-actions, .graph-modal, .g-chat-inline, .g-task-inline, .g-bot-inline, .g-widget-inline.jelly-expand, .g-block-inline.jelly-expand, .g-task-inline-dot.live, .voice-btn.recording, .voice-btn.busy { animation:none; }
   .g-bot-orb { border-color:hsla(var(--hue, 210), 65%, 52%, 0.35); }
-  .plan-section, .plan-sec-actions, .plan-sec-btn, .plan-sec-run-btn, .plan-progress-bar i, .g-planrun-bar i, .selection-pill, .revise-model-toggle, .plan-revising-badge, .plan-exec-badge, .plan-exec-btn, .node.task, .head-btn, .usage-btn, .cmd-btn, .mode-switch button, .send-btn, .stop-btn, .queue-btn, .steer-btn, .voice-btn,
+  .plan-section, .plan-sec-actions, .plan-sec-btn, .plan-sec-run-btn, .plan-progress-bar i, .g-planrun-bar i, .selection-pill, .revise-model-toggle, .plan-revising-badge, .plan-exec-badge, .plan-exec-btn, .node.task, .head-btn, .side, .usage-btn, .cmd-btn, .mode-switch button, .send-btn, .stop-btn, .queue-btn, .steer-btn, .voice-btn,
   .g-body, .g-port, .graph-act-btn, .fg-tile, .g-task-inline, .g-bot-inline, .g-widget-inline, .g-block-inline, button.g-bot-chip, .g-bot-plan-item, .g-bot-act-btn {
     transition:none; transform:none;
   }
@@ -1785,11 +1786,45 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
 }
 @media (max-width: 800px) { main { flex-direction:column; } aside, aside.wide { width:auto; height:45%; border-left:0; border-top:1px solid var(--edge); }
   .aside-resize-handle, .widget-split-handle { display:none; }
-  .side { width:auto; max-height:30%; border-right:0; border-bottom:1px solid var(--edge); }
-  .graph-modal-backdrop { padding:8px; }
+  .usage-btn.list-btn { display:inline-flex; }
+  .side { position:absolute; inset:0 auto 0 0; z-index:30; width:min(320px, 86vw); background:var(--panel); overscroll-behavior:contain;
+    visibility:hidden; transform:translateX(-100%); transition:transform .18s var(--ease-spring), visibility .18s; }
+  .side.open { visibility:visible; transform:none; box-shadow:0 0 40px color-mix(in srgb, var(--shade) 60%, transparent); }
+  .side-shade { display:block; position:absolute; inset:0; z-index:29; background:color-mix(in srgb, var(--bg) 62%, transparent); }
+  .graph-modal-backdrop { padding:0; }
+  .graph-modal-backdrop > .graph-modal { width:100%; height:100%; max-height:none; border:0; border-radius:0; }
   .widget-window, .widget-window.with-chat { flex-direction:column; gap:10px; }
   .widget-shell { max-width:none; }
   .widget-side-chat { width:100% !important; height:45%; min-height:220px; } }
+/* A phone: one thing at a time. */
+@media (max-width: 660px) {
+  header { gap:5px; padding:6px 8px; }
+  header .brand strong, header .wide-only, .cmd-btn kbd, .mode-switch button span, .spread-ctrl, .chat-rail, .focus-owner, .focus-sep { display:none; }
+  header .problem { order:1; flex-basis:100%; }
+  .ws-btn-name { max-width:26vw; }
+  aside, aside.wide { position:absolute; inset:0; z-index:45; width:auto; height:auto; border:0; background:var(--panel); }
+  .focus-head { padding:6px 8px; }
+  .focus-body .log-inner { padding:16px 14px 20px; }
+  .focus-body .composer, .focus-body .chat-queue, .focus-body .notice, .focus-body .model-switch-alert { width:calc(100% - 16px); }
+  .focus-body .composer { margin-bottom:8px; }
+  .chat > .composer { flex:none; }
+  .chat > .notice { min-height:0; overflow:auto; } /* it gives way to the message when the keyboard is open */
+  .composer .pill svg:last-child:not(:first-child), .voice-btn:disabled { display:none; }
+  .g-chat-inline, .g-task-inline, .g-widget-inline, .g-block-inline, .g-bot-inline, .g-proj-inline { max-width:calc(100vw - 16px); max-height:calc(100dvh - 130px); }
+}
+@media (max-width: 400px) { header .brand { display:none; } }
+/* A finger needs more room than a pointer, and shows nothing by hovering. */
+@media (pointer: coarse) {
+  input, textarea, select { font-size:16px !important; } /* below this an iPhone zooms the page when writing */
+  .icon.head-btn, .usage-btn, .inbox-btn, .cmd-btn, .side .icon, .side .side-chat-del, .chat-queue-btn, .tools button { min-width:38px; min-height:38px; }
+  .mode-switch button, .ws-btn, .confirm-del-btn, .closed-btn, .graph-act-btn, .chip, .pill { min-height:36px; }
+  .mode-switch button { min-width:38px; justify-content:center; }
+  .send-btn, .stop-btn, .queue-btn, .steer-btn, .voice-btn { min-width:40px; height:40px; }
+  .side .name, .side .item, .side-wt-toggle { padding-top:9px; padding-bottom:9px; }
+  .popover-item, .ctx-item, .ws-menu-item, .palette-item { padding-top:10px; padding-bottom:10px; }
+  .side .side-chat-del { opacity:1; pointer-events:auto; }
+  .plan-section .plan-sec-actions { opacity:1; pointer-events:auto; }
+}
 
 /* Context menu & prompt modal */
 .ctx-menu { position:fixed; z-index:2000; min-width:190px; max-width:280px; padding:4px;

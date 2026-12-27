@@ -5,6 +5,7 @@ import { api } from "./api.js";
 import { CloseIcon } from "./botdoc.js";
 import { ConfirmDelete } from "./canvas.js";
 import { Chat } from "./chat.js";
+import { drag } from "./drag.js";
 
 const MAX_STATE_BYTES = 32 * 1024;
 const MAX_BRIDGE_TEXT = 16000;
@@ -757,28 +758,21 @@ export function WidgetWindow({
     const sideChatEl = sideChatRef.current;
     if (!sideChatEl) return;
     e.preventDefault();
-    const startX = e.clientX;
     const startW = sideChatEl.getBoundingClientRect().width;
     const winWidth = (windowRef.current && windowRef.current.getBoundingClientRect().width) || window.innerWidth;
     const maxW = Math.max(280, Math.min(760, Math.round(winWidth * 0.65)));
     let latestW = Math.max(280, Math.min(maxW, Math.round(startW)));
-    const onMove = ev => {
-      latestW = Math.max(280, Math.min(maxW, Math.round(startW + (startX - ev.clientX))));
-      setChatWidth(latestW);
-    };
-    const onUp = ev => {
-      removeEventListener("pointermove", onMove);
-      removeEventListener("pointerup", onUp);
-      removeEventListener("pointercancel", onUp);
-      document.body.classList.remove("resizing");
-      if (ev.type === "pointerup") {
+    drag(e, {
+      body: "resizing",
+      move: (ev, dx) => {
+        latestW = Math.max(280, Math.min(maxW, Math.round(startW - dx)));
+        setChatWidth(latestW);
+      },
+      end: cancelled => {
+        if (cancelled) return;
         try { localStorage.setItem("teia.widgetChatWidth", String(latestW)); } catch {}
-      }
-    };
-    document.body.classList.add("resizing");
-    addEventListener("pointermove", onMove);
-    addEventListener("pointerup", onUp);
-    addEventListener("pointercancel", onUp);
+      },
+    });
   };
 
   const resetSplitWidth = () => {

@@ -3,6 +3,8 @@
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme, useTheme } from "./theme.js";
 import { REMOTE, api } from "./api.js";
+import { drag } from "./drag.js";
+import { fitKeyboard, isNarrow } from "./screen.js";
 import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
 import { ChevronIcon, usePopoverClose } from "./picker.js";
 import { GraphCanvas } from "./graph.js";
@@ -179,27 +181,20 @@ function AsideResizeHandle({ onResize, onReset }) {
     const asideEl = e.currentTarget.nextElementSibling;
     if (!asideEl) return;
     e.preventDefault();
-    const startX = e.clientX;
     const startW = asideEl.getBoundingClientRect().width;
     const maxW = Math.max(280, Math.round(window.innerWidth * 0.72));
     let latestW = Math.max(280, Math.min(maxW, Math.round(startW)));
-    const onMove = ev => {
-      latestW = Math.max(280, Math.min(maxW, Math.round(startW + (startX - ev.clientX))));
-      onResize(latestW);
-    };
-    const onUp = ev => {
-      removeEventListener("pointermove", onMove);
-      removeEventListener("pointerup", onUp);
-      removeEventListener("pointercancel", onUp);
-      document.body.classList.remove("resizing");
-      if (ev.type === "pointerup") {
+    drag(e, {
+      body: "resizing",
+      move: (ev, dx) => {
+        latestW = Math.max(280, Math.min(maxW, Math.round(startW - dx)));
+        onResize(latestW);
+      },
+      end: cancelled => {
+        if (cancelled) return;
         try { localStorage.setItem("teia.asideWidth", String(latestW)); } catch {}
-      }
-    };
-    document.body.classList.add("resizing");
-    addEventListener("pointermove", onMove);
-    addEventListener("pointerup", onUp);
-    addEventListener("pointercancel", onUp);
+      },
+    });
   };
   return html`<div class="aside-resize-handle" role="separator" aria-orientation="vertical"
     aria-label="Resize side panel" title="Drag to resize (double-click to reset)"
@@ -255,9 +250,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
   cameraRef.current = camera;
   const projects = home.projects.filter(p => workspace.projects.includes(p.id));
 
-  const show = (b, most) => {
+  const show = (b, most, x = 60, y = 40) => {
     const r = view.current.getBoundingClientRect();
-    const z = Math.max(0.15, Math.min(most, (r.width - 60) / b.w, (r.height - 40) / b.h));
+    const z = Math.max(0.15, Math.min(most, (r.width - x) / b.w, (r.height - y) / b.h));
     setCamera({ x: (r.width - b.w * z) / 2 - b.x * z, y: (r.height - b.h * z) / 2 - b.y * z, z });
   };
   const fitGraph = (most = 1) => {
@@ -291,63 +286,29 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     }
   }, [saved]);
 
-  const expandChat = key => setExpandedChats(prev => prev[key] ? prev : { ...prev, [key]: true });
-  const collapseChat = key => setExpandedChats(prev => {
-    if (!prev[key]) return prev;
-    const next = { ...prev };
-    delete next[key];
-    return next;
-  });
-  const expandTask = key => {
-    setExpandedTasks(prev => prev[key] ? prev : { ...prev, [key]: true });
-    raise(key);
+  // What opens and closes the cards of one kind. On a small screen the view goes to the card that opened.
+  const cards = (set, opened) => [
+    key => { set(prev => prev[key] ? prev : { ...prev, [key]: true }); if (opened) opened(key); },
+    key => set(prev => {
+      if (!prev[key]) return prev;
+      const { [key]: _, ...rest } = prev;
+      return rest;
+    }),
+  ];
+  const inFront = key => { raise(key); if (isNarrow()) focusChatNode(key); };
+  const [expandChat, collapseChat] = cards(setExpandedChats);
+  const [expandTask, collapseTask] = cards(setExpandedTasks, inFront);
+  const [expandBot, collapseBot] = cards(setExpandedBots, inFront);
+  const [expandProject, collapseProject] = cards(setExpandedProjects, inFront);
+  const [expandWidget, collapseWidget] = cards(setExpandedWidgets, inFront);
+  const [expandBlock, collapseBlock] = cards(setExpandedBlocks, inFront);
+  // On a small screen a conversation takes the whole of it.
+  const showChat = (key, chatId, board, title, cwd) => {
+    if (isNarrow()) return setModal({ kind: "chat", key, id: chatId, board, title, cwd });
+    setModal(null);
+    expandChat(key);
+    focusChatNode(key);
   };
-  const collapseTask = key => setExpandedTasks(prev => {
-    if (!prev[key]) return prev;
-    const next = { ...prev };
-    delete next[key];
-    return next;
-  });
-  const expandBot = key => {
-    setExpandedBots(prev => prev[key] ? prev : { ...prev, [key]: true });
-    raise(key);
-  };
-  const collapseBot = key => setExpandedBots(prev => {
-    if (!prev[key]) return prev;
-    const next = { ...prev };
-    delete next[key];
-    return next;
-  });
-  const expandProject = key => {
-    setExpandedProjects(prev => prev[key] ? prev : { ...prev, [key]: true });
-    raise(key);
-  };
-  const collapseProject = key => setExpandedProjects(prev => {
-    if (!prev[key]) return prev;
-    const next = { ...prev };
-    delete next[key];
-    return next;
-  });
-  const expandWidget = key => {
-    setExpandedWidgets(prev => prev[key] ? prev : { ...prev, [key]: true });
-    raise(key);
-  };
-  const collapseWidget = key => setExpandedWidgets(prev => {
-    if (!prev[key]) return prev;
-    const next = { ...prev };
-    delete next[key];
-    return next;
-  });
-  const expandBlock = key => {
-    setExpandedBlocks(prev => prev[key] ? prev : { ...prev, [key]: true });
-    raise(key);
-  };
-  const collapseBlock = key => setExpandedBlocks(prev => {
-    if (!prev[key]) return prev;
-    const next = { ...prev };
-    delete next[key];
-    return next;
-  });
   const focusChatNode = key => { pendingFocusRef.current = key; };
   useEffect(() => {
     const key = pendingFocusRef.current;
@@ -357,6 +318,13 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     if (!box && expandedTasks[key] && !tasks.some(t => "task:" + t.id === key)) return; // closed: it is on its way
     pendingFocusRef.current = null;
     if (!box || !view.current) return;
+    if (isNarrow()) {
+      const center = () => { const b = graphRef.current && graphRef.current.cardBox(key); if (b && view.current) show(b, 1, 16, 16); };
+      center();
+      // The cards around it push it for a moment: once more, unless the user moved the view meanwhile.
+      setTimeout(() => { const placed = cameraRef.current; setTimeout(() => { if (cameraRef.current === placed) center(); }, 550); }, 50);
+      return;
+    }
     const r = view.current.getBoundingClientRect();
     const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
     const c = cameraRef.current;
@@ -512,9 +480,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     newChat: (board, cwd) => {
       const key = "new:" + ++windows;
       openWindow(key, board, "", undefined, cwd);
-      setModal(null);
-      expandChat(key);
-      focusChatNode(key);
+      showChat(key, null, board, "", cwd);
     },
     openChat: (board, chatId, title, cwd) => {
       const key = "chat:" + chatId;
@@ -522,17 +488,13 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       const finalTitle = title ?? (prev && prev.title) ?? "";
       const finalCwd = cwd ?? (prev && prev.cwd);
       openWindow(key, board, finalTitle, (current.current[key] || {}).open && { at: current.current[key].at }, finalCwd);
-      setModal(null);
-      expandChat(key);
-      focusChatNode(key);
+      showChat(key, chatId, board, finalTitle, finalCwd);
     },
     openChatNode: node => {
       if (node.chatId) act.openChat(node.board, node.chatId, node.title, node.cwd);
       else {
-        setModal(null);
-        expandChat(node.key);
         raise(node.key);
-        focusChatNode(node.key);
+        showChat(node.key, null, node.board, node.title || "", node.cwd);
       }
     },
     created: (key, chatId) => {
@@ -795,9 +757,11 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     onDone();
     if (request.focusKey && chats[request.focusKey]) {
       setModal(null);
-      expandChat(request.focusKey);
       raise(request.focusKey);
-      focusChatNode(request.focusKey);
+      if (!isNarrow()) {
+        expandChat(request.focusKey);
+        focusChatNode(request.focusKey);
+      }
     } else if (request.newPlan) {
       showNode(request.board);
       setPlanPopoverBot(+request.board.split(":")[1]);
@@ -812,6 +776,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     } else if (request.widget) {
       act.openWidget(request.widget.bot, request.widget.slug, request.widget.title);
     } else if (request.create) act.newChat(request.board, request.cwd);
+    else if (request.chat && request.behind) openWindow("chat:" + request.chat, request.board, request.title || "", undefined, request.cwd); // open, it would cover the canvas
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
     else {
       showNode(request.board);
@@ -979,12 +944,16 @@ function App() {
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));
-  const [mode, setMode] = useState(() => (localStorage.getItem("teia view") ?? localStorage.getItem("mico view")) === "chat" ? "chat" : "canvas");
+  const [mode, setMode] = useState(() => {
+    const last = localStorage.getItem("teia view") ?? localStorage.getItem("mico view") ?? (isNarrow() ? "chat" : "canvas");
+    return last === "chat" ? "chat" : "canvas";
+  });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [focusByWs, setFocusByWs] = useState({});
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
   const [chatListVersion, setChatListVersion] = useState(0);
+  const [listOpen, setListOpen] = useState(true); // the sidebar where it covers the conversation: small screens
   const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills" | "phone" | "settings"
   const [asideWidth, setAsideWidth] = useState(() => {
     try {
@@ -1075,7 +1044,7 @@ function App() {
     localStorage.setItem("teia view", next);
     if (next === "canvas" && workspace && focusChat) {
       if (focusChat.id) {
-        setRequest({ workspace: workspace.id, board: focusChat.board, chat: focusChat.id, title: focusChat.title, cwd: focusChat.cwd });
+        setRequest({ workspace: workspace.id, board: focusChat.board, chat: focusChat.id, title: focusChat.title, cwd: focusChat.cwd, behind: isNarrow() });
       } else if (isNew(focusChat.key)) {
         const kept = fresh[workspace.id] || { items: {}, chats: {} };
         fresh[workspace.id] = {
@@ -1171,8 +1140,13 @@ function App() {
     if (found) act.go(found.id, { board: "project:" + project });
   }, [!!workspace]);
 
+  // The list leaves the screen when something was chosen in it.
+  const listAct = { ...act, go: (wsId, what) => { if (what) setListOpen(false); act.go(wsId, what); } };
+
   return html`
     <header>
+      ${mode === "chat" && html`<button type="button" class="usage-btn list-btn" aria-label="Conversations" title="Conversations"
+        aria-expanded=${listOpen} onClick=${() => setListOpen(v => !v)}><${Svg} name="menu" size=${16} /></button>`}
       <span class="brand"><${Svg} name="app" size=${18} /><strong>teia</strong></span>
       <${WorkspaceSwitcher} workspaces=${home.workspaces} current=${workspace} active=${home.active}
         onSelect=${wsId => act.go(wsId)}
@@ -1200,13 +1174,13 @@ function App() {
         <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
       <${Inbox} home=${home} tasks=${tasks} now=${now} current=${workspace} act=${act} onGo=${act.go} onClose=${act.closeTasks} />
-      <button type="button" class=${sidePanel === "skills" ? "usage-btn active" : "usage-btn"}
+      <button type="button" class=${"usage-btn wide-only" + (sidePanel === "skills" ? " active" : "")}
         aria-label="Skills & Tools" title="Skills & Tools"
         onClick=${() => setSidePanel(v => v === "skills" ? null : "skills")}><${SkillsIcon} /></button>
-      <button type="button" class=${sidePanel === "usage" ? "usage-btn active" : "usage-btn"}
+      <button type="button" class=${"usage-btn wide-only" + (sidePanel === "usage" ? " active" : "")}
         aria-label="Usage & Quotas" title="Usage & Quotas"
         onClick=${() => setSidePanel(v => v === "usage" ? null : "usage")}><${UsageIcon} /></button>
-      ${!REMOTE && html`<button type="button" class=${sidePanel === "phone" ? "usage-btn active" : "usage-btn"}
+      ${!REMOTE && html`<button type="button" class=${"usage-btn wide-only" + (sidePanel === "phone" ? " active" : "")}
         aria-label="Phone access" title="Phone access"
         onClick=${() => setSidePanel(v => v === "phone" ? null : "phone")}><${PhoneIcon} /></button>`}
       <button type="button" class=${sidePanel === "settings" ? "usage-btn active" : "usage-btn"}
@@ -1215,7 +1189,8 @@ function App() {
     </header>
     <main style=${asideWidth ? { "--aside-w": asideWidth + "px" } : undefined}>
       ${workspace && mode === "chat" && html`
-        <${Sidebar} home=${home} current=${workspace.id} act=${act} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
+        ${listOpen && html`<div class="side-shade" onClick=${() => setListOpen(false)} />`}
+        <${Sidebar} home=${home} current=${workspace.id} act=${listAct} open=${listOpen} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
         <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
           closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}
           catalog=${catalog} refreshModels=${() => loadModels(true)}
@@ -1269,6 +1244,7 @@ function App() {
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 
+fitKeyboard();
 await pair();
 await loadTheme(); // the icons are part of the first drawing
 render(html`<${App} />`, document.body);

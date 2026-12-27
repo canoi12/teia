@@ -75,6 +75,7 @@ the real CLI and say so in your report.
 | `runtime/teia/web/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
+| `runtime/teia/ui/drag.js`, `screen.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger |
 | `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | Shared icons and helpers, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/teia/ui/installed.js`, `sw.js`, `app/` | The page as an installed app: install tab, service worker (only says that teia is stopped), manifest and icons |

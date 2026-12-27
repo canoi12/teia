@@ -297,9 +297,9 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
   </div>`;
 }
 
-export function Sidebar({ home, current, isOpen, chatListVersion = 0, act }) {
+export function Sidebar({ home, current, open, isOpen, chatListVersion = 0, act }) {
   const [addingWorkspace, setAddingWorkspace] = useState(false);
-  return html`<nav class="side" aria-label="Workspaces">
+  return html`<nav class=${"side" + (open ? " open" : "")} aria-label="Workspaces">
     <div class="side-head">
       <h2>workspaces</h2>
       <${Icon} label="New workspace" active=${addingWorkspace}

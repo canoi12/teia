@@ -3,6 +3,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { openContextMenu } from "./contextmenu.js";
 import { Countdown } from "./closed.js";
+import { drag } from "./drag.js";
 import { describeNode, edgeHue, isEdgeActive } from "./elements.js";
 import { ActionPill, GraphNode, PlanPopover, buildGraph, canvasMenuItems, nodeMenuItems, openNode } from "./graph.js";
 import { dropPart } from "./parts.js";
@@ -165,22 +166,20 @@ export function SceneView(props) {
       }
       return best;
     };
-    const move = ev => {
-      if (!port) return offsets.current.set(id, { x: start.off.x + ev.clientX - start.x, y: start.off.y + ev.clientY - start.y });
-      const r = stage.current.getBoundingClientRect(), over = near(ev), p = over && places.current.get(over.key);
-      const to = p || { x: ev.clientX - r.left, y: ev.clientY - r.top };
-      wireRef.current.setAttribute("d", `M${start.x - r.left},${start.y - r.top} L${to.x},${to.y}`);
-    };
-    const up = ev => {
-      removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
-      document.body.classList.remove("dragging");
-      wireRef.current.setAttribute("d", "");
-      const over = port && ev.type === "pointerup" && near(ev), from = port && find(id);
-      if (over && from) latest.current.act.connect(from.id, over.id, !(from.projects || []).includes(over.id));
-    };
     e.preventDefault();
-    addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
-    document.body.classList.add("dragging");
+    drag(e, {
+      move: (ev, dx, dy) => {
+        if (!port) return offsets.current.set(id, { x: start.off.x + dx, y: start.off.y + dy });
+        const r = stage.current.getBoundingClientRect(), over = near(ev), p = over && places.current.get(over.key);
+        const to = p || { x: ev.clientX - r.left, y: ev.clientY - r.top };
+        wireRef.current.setAttribute("d", `M${start.x - r.left},${start.y - r.top} L${to.x},${to.y}`);
+      },
+      end: (cancelled, ev) => {
+        wireRef.current.setAttribute("d", "");
+        const over = port && !cancelled && near(ev), from = port && find(id);
+        if (over && from) latest.current.act.connect(from.id, over.id, !(from.projects || []).includes(over.id));
+      },
+    });
   };
 
   const closesAt = id => (byKey.get(id).task || {}).closes_at;

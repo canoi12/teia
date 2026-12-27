@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { isTouch } from "./screen.js";
 import { Markdown } from "./markdown.js";
 import { AgentSelect, EffortPicker, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
 import { VoiceButton } from "./voice.js";
@@ -978,11 +979,12 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       </div>`}
       <textarea ref=${input} aria-label="Message" rows="2"
         placeholder=${chat.busy
-          ? "Queue a follow-up (Enter) or interrupt & send now (Ctrl+Enter)..."
-          : "Message (Enter sends, Shift+Enter breaks line)"}
+          ? isTouch() ? "Queue a follow-up..." : "Queue a follow-up (Enter) or interrupt & send now (Ctrl+Enter)..."
+          : isTouch() ? "Message" : "Message (Enter sends, Shift+Enter breaks line)"}
         value=${draft}
         onInput=${e => setDraft(e.target.value)}
         onKeyDown=${e => {
+          if (isTouch() && !e.ctrlKey && !e.metaKey) return; // that keyboard has no Shift+Enter: the button sends
           if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             if (chat.busy) send(e.ctrlKey || e.metaKey ? "steer" : "queue");

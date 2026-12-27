@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { openContextMenu, taskMenuItems, copyText } from "./contextmenu.js";
 import { Svg, useTheme } from "./theme.js";
 import { api } from "./api.js";
+import { drag, pinch, swallowClick } from "./drag.js";
 import { createSim } from "./physics.js";
 import { botStyle } from "./bot_styles.js";
 import { createFxLayer } from "./fx.js";
@@ -531,31 +532,22 @@ function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
     if (!el) return;
     e.stopPropagation();
     e.preventDefault();
-    const startX = e.clientX, startY = e.clientY;
     const startW = el.offsetWidth, startH = el.offsetHeight;
     const z = zoom || 1;
     let latest = { w: startW, h: startH };
-    const onMove = ev => {
-      const dx = (ev.clientX - startX) / z;
-      const dy = (ev.clientY - startY) / z;
-      const w = dir.includes("e") ? Math.max(300, Math.min(960, Math.round(startW + dx))) : startW;
-      const h = dir.includes("s") ? Math.max(220, Math.min(760, Math.round(startH + dy))) : startH;
-      latest = { w, h };
-      setSize(latest);
-    };
-    const onUp = ev => {
-      removeEventListener("pointermove", onMove);
-      removeEventListener("pointerup", onUp);
-      removeEventListener("pointercancel", onUp);
-      document.body.classList.remove("resizing");
-      if (ev.type === "pointerup") {
+    drag(e, {
+      body: "resizing",
+      move: (ev, dx, dy) => {
+        const w = dir.includes("e") ? Math.max(300, Math.min(960, Math.round(startW + dx / z))) : startW;
+        const h = dir.includes("s") ? Math.max(220, Math.min(760, Math.round(startH + dy / z))) : startH;
+        latest = { w, h };
+        setSize(latest);
+      },
+      end: cancelled => {
+        if (cancelled) return;
         try { localStorage.setItem(sizeKey, JSON.stringify(latest)); } catch {}
-      }
-    };
-    document.body.classList.add("resizing");
-    addEventListener("pointermove", onMove);
-    addEventListener("pointerup", onUp);
-    addEventListener("pointercancel", onUp);
+      },
+    });
   };
 
   const resetSize = e => {
@@ -1326,6 +1318,12 @@ export function GraphCanvas({
     graphRef.current = {
       bounds: () => sim.bounds(),
       nodeBox: key => { const n = sim.nodes.get(key); return n ? { x: n.x - n.r - 60, y: n.y - n.r - 60, w: n.r * 2 + 120, h: n.r * 2 + 120 } : null; },
+      // Only the card, as it is drawn.
+      cardBox: key => {
+        const n = sim.nodes.get(key), el = n && [...worldRef.current.querySelectorAll("[data-gnode]")].find(x => x.dataset.gnode === key);
+        const body = el && (el.querySelector(":scope > .g-body") || el), w = body && body.offsetWidth, h = body && body.offsetHeight;
+        return w && h ? { x: n.x - w / 2, y: n.y - h / 2, w, h } : null;
+      },
       rename: (oldKey, newKey) => {
         const n = sim.nodes.get(oldKey);
         if (n && !sim.nodes.has(newKey)) {
@@ -1349,7 +1347,11 @@ export function GraphCanvas({
       setCamera(c => zoomAt(c, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
     };
     el.addEventListener("wheel", wheel, { passive: false });
-    return () => el.removeEventListener("wheel", wheel);
+    const stopPinch = pinch(el, (factor, x, y, dx, dy) => setCamera(c => {
+      const next = zoomAt(c, factor, x, y);
+      return { ...next, x: next.x + dx, y: next.y + dy };
+    }));
+    return () => { el.removeEventListener("wheel", wheel); stopPinch(); };
   }, []);
 
   const startWire = (e, botKey) => {
@@ -1366,22 +1368,16 @@ export function GraphCanvas({
       });
       return { from, x, y, over: over && over.key };
     };
-    const move = ev => setWire(at(ev));
-    const up = ev => {
-      for (const [n, fn] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) removeEventListener(n, fn);
-      document.body.classList.remove("dragging");
-      setWire(null);
-      const res = at(ev);
-      if (ev.type === "pointerup" && res.over) {
-        const pid = +res.over.split(":")[1];
-        const connected = (from.projects || []).includes(pid);
-        latest.current.act.connect(from.id, pid, !connected);
-      }
-    };
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
-    addEventListener("pointercancel", up);
-    document.body.classList.add("dragging");
+    drag(e, {
+      move: ev => setWire(at(ev)),
+      end: (cancelled, ev) => {
+        setWire(null);
+        const over = !cancelled && at(ev).over;
+        if (!over) return;
+        const pid = +over.split(":")[1];
+        latest.current.act.connect(from.id, pid, !(from.projects || []).includes(pid));
+      },
+    });
   };
 
   const down = e => {
@@ -1398,54 +1394,50 @@ export function GraphCanvas({
     const key = el && el.dataset.gnode;
     const node = key && latest.current.gNodes.find(n => n.key === key);
     const simNode = key && sim.nodes.get(key);
-    const from = { x: e.clientX, y: e.clientY }, startCam = latest.current.camera;
+    const startCam = latest.current.camera;
     const startPos = simNode ? { x: simNode.x, y: simNode.y } : null;
     let moved = false;
 
-    const move = ev => {
-      const dx = ev.clientX - from.x, dy = ev.clientY - from.y;
-      if (!moved && Math.hypot(dx, dy) < 4) return;
-      moved = true;
-      if (node && startPos) {
-        draggingRef.current = true;
-        dragRef.current = key;
-        const c = latest.current.camera;
-        sim.setDrag(key, startPos.x + dx / c.z, startPos.y + dy / c.z);
-        wake();
-      } else {
-        setCamera({ ...startCam, x: startCam.x + dx, y: startCam.y + dy });
-      }
-    };
-
-    const up = () => {
-      for (const [n, fn] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) removeEventListener(n, fn);
-      document.body.classList.remove("dragging");
-      if (moved) {
-        if (node) {
-          draggingRef.current = false;
-          dragRef.current = null;
-          sim.endDrag();
-          const finalPos = sim.nodes.get(key);
-          if (finalPos && !key.startsWith("new:") && key.length < 90) {
-            latest.current.act.change({ [key]: { x: Math.round(finalPos.x), y: Math.round(finalPos.y) } });
-          }
+    drag(e, {
+      move: (ev, dx, dy) => {
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        moved = true;
+        if (node && startPos) {
+          draggingRef.current = true;
+          dragRef.current = key;
+          const c = latest.current.camera;
+          sim.setDrag(key, startPos.x + dx / c.z, startPos.y + dy / c.z);
           wake();
+        } else {
+          setCamera({ ...startCam, x: startCam.x + dx, y: startCam.y + dy });
         }
-        return;
-      }
-      if (!node) {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        latest.current.act.select(null);
-        return;
-      }
-      openNode(node, latest.current.act, setActionKey, setPlanPopoverBot);
-    };
-
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
-    addEventListener("pointercancel", up);
-    document.body.classList.add("dragging");
+      },
+      end: cancelled => {
+        if (moved) {
+          if (node) {
+            draggingRef.current = false;
+            dragRef.current = null;
+            if (cancelled && startPos) sim.setDrag(key, startPos.x, startPos.y);
+            sim.endDrag();
+            const finalPos = sim.nodes.get(key);
+            if (!cancelled && finalPos && !key.startsWith("new:") && key.length < 90) {
+              latest.current.act.change({ [key]: { x: Math.round(finalPos.x), y: Math.round(finalPos.y) } });
+            }
+            wake();
+          }
+          return;
+        }
+        if (cancelled) return;
+        if (!node) {
+          setActionKey(null);
+          setPlanPopoverBot && setPlanPopoverBot(null);
+          latest.current.act.select(null);
+          return;
+        }
+        if (e.pointerType === "touch") swallowClick();
+        openNode(node, latest.current.act, setActionKey, setPlanPopoverBot);
+      },
+    });
   };
 
   const activeNode = actionKey && gNodes.find(n => n.key === actionKey);

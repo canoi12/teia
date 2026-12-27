@@ -81,6 +81,10 @@ the app of the Home Screen does not share access with Safari: ask for another co
 A phone can do everything the page does, agents that run commands included, but it cannot connect other phones.
 **Phone access** lists them and removes one at once.
 
+On a small screen the page starts in Chat, the list of conversations opens over it with the menu button, and panels
+and conversations take the whole screen. Enter breaks the line there, and the button sends. Two fingers zoom the
+canvas; a scene with its own `scene.js` decides what they do in it. Usage, Skills and Tools are in the command palette.
+
 #### Local Network
 
 It is off until you press **Turn on**, and it stays on across restarts until you turn it off. teia then also listens
