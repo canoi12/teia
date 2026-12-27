@@ -27,12 +27,12 @@ add_custom_command(
   DEPENDS ${TEIA_LUA_ABS} ${TEIA_ASSET_ABS} cmake/embed.cmake
   COMMENT "Embedding Lua runtime" VERBATIM)
 
-# The page is not embedded: it goes beside the binary, where ui_files.lua looks for it.
-# Copied whole on every build, so a file removed from the source does not linger in the copy.
+# The runtime tree goes beside the binary, where it looks for it. Kept in step on every build
+# without removing it first: a running daemon reads it.
 add_custom_target(teia_ui
-  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${CMAKE_BINARY_DIR}/runtime"
-  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/runtime/teia/ui" "${CMAKE_BINARY_DIR}/runtime/teia/ui"
-  COMMENT "Copying the web page" VERBATIM)
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}" "-DDEST=${CMAKE_BINARY_DIR}/runtime"
+          -P "${CMAKE_SOURCE_DIR}/cmake/runtime.cmake"
+  COMMENT "Copying the runtime tree" VERBATIM)
 
 add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c src/tls.c "${CMAKE_BINARY_DIR}/embedded.c")
 target_include_directories(teia PRIVATE src)

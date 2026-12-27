@@ -352,6 +352,24 @@ function M.read_file(path, max)
   return s
 end
 
+-- Files of the runtime tree that the source tree keeps elsewhere: where the build puts each one
+-- comes first, then where TEIA_RUNTIME=$PWD/runtime finds it.
+local RUNTIME_FILES = {
+  ["extensions.md"] = { "teia/extensions.md", "../docs/extensions.md" },
+  ["preact.js"] = { "teia/ui/vendor/preact.js", "../third_party/htm/standalone.module.js" },
+}
+
+function M.runtime_file(name)
+  local tried = {}
+  for _, rel in ipairs(RUNTIME_FILES[name] or error("unknown runtime file: " .. tostring(name))) do
+    local path = core.runtime .. "/" .. rel
+    local s = M.read_file(path, 1024 * 1024)
+    if s then return s end
+    tried[#tried + 1] = path
+  end
+  error(("cannot read %s, tried %s"):format(name, table.concat(tried, " and ")), 0)
+end
+
 -- Atomic for readers and keeps the mode; raises on failure.
 function M.write_file(path, s)
   assert(core.replace_file(path, s))

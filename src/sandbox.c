@@ -168,6 +168,7 @@ static int open_core(lua_State *L) {
   lua_newtable(L);
   luaL_setfuncs(L, fns, 0);
   teia_json_init(L);
+  teia_push_runtime(L);
   return 1;
 }
 

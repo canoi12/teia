@@ -1,6 +1,6 @@
 -- The files of the page. They live outside the binary, in two trees with the same layout:
 --   <config dir>/runtime/teia/ui/   what the user changed or added; wins file by file
---   <original>/teia/ui/             what teia ships: $TEIA_RUNTIME, or runtime/ beside the binary
+--   <original>/teia/ui/             what teia ships, in core.runtime
 -- "Safe" answers ignore the first tree, so a broken change never locks the user out.
 local config = require("teia.config")
 local core = require("teia.core")
@@ -18,17 +18,11 @@ M.TYPES = {
   woff2 = "font/woff2", woff = "font/woff", ttf = "font/ttf",
 }
 
-local function original()
-  for _, name in ipairs({ "TEIA_RUNTIME", "MICO_RUNTIME" }) do
-    local dir = os.getenv(name)
-    if dir and dir ~= "" then return dir .. "/teia/ui" end
-  end
-  return (assert(core.exepath()):match("^(.*)[/\\]") or ".") .. "/runtime/teia/ui"
-end
+local ORIGINAL = core.runtime .. "/teia/ui"
 
 local function trees(safe)
-  if safe then return { original() } end
-  return { config.dir() .. "/runtime/teia/ui", original() }
+  if safe then return { ORIGINAL } end
+  return { config.dir() .. "/runtime/teia/ui", ORIGINAL }
 end
 
 -- Only plain names: no "..", no hidden files, nothing a platform would read in another way.
@@ -54,8 +48,8 @@ function M.read(path, safe)
     local body = read_in(tree, path)
     if body then return body, kind end
   end
-  -- Third-party code stays in the binary: in the source tree it is not under runtime/.
-  if path == "vendor/preact.js" then return core.asset("preact.js"), kind end
+  -- In the source tree, third-party code is not under runtime/.
+  if path == "vendor/preact.js" then return util.runtime_file("preact.js"), kind end
 end
 
 -- The names in a directory of all the trees that fit a pattern, sorted.
@@ -284,7 +278,7 @@ end
 function M.check()
   if M.read("index.html", true) then return end
   error(("the files of the page are not in %s: keep the runtime directory of the build beside the teia binary, "
-    .. "or set TEIA_RUNTIME to the runtime directory of the source"):format(original()), 0)
+    .. "or set TEIA_RUNTIME to the runtime directory of the source"):format(ORIGINAL), 0)
 end
 
 return M

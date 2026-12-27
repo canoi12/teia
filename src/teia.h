@@ -41,6 +41,7 @@ void teia_db_init(lua_State *L);       /* core.db */
 int teia_hrtime(lua_State *L);
 void teia_preload(lua_State *L, lua_CFunction open_core); /* embedded modules */
 int teia_sandbox_main(void);           /* teia --sandbox */
+void teia_push_runtime(lua_State *L);  /* core.runtime, in the table on top */
 
 void teia_http_init(lua_State *L);     /* core.http */
 void teia_http_close(void);

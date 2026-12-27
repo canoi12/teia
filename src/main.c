@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
@@ -135,6 +139,72 @@ static const char *runtime_dir(void) {
   return (dir && *dir) ? dir : NULL;
 }
 
+/* The runtime tree on disk, canonical: core.runtime. */
+static char runtime_root[4096];
+
+static int has_boot(const char *root) {
+  char path[4200];
+  uv_fs_t q;
+  snprintf(path, sizeof path, "%s/teia/boot.lua", root);
+  int ok = uv_fs_stat(NULL, &q, path, NULL) == 0 && (q.statbuf.st_mode & S_IFMT) == S_IFREG;
+  uv_fs_req_cleanup(&q);
+  return ok;
+}
+
+static int canonical_root(const char *root) {
+  uv_fs_t q;
+  int ok = uv_fs_realpath(NULL, &q, root, NULL) == 0 && strlen(q.ptr) < sizeof runtime_root;
+  if (ok) strcpy(runtime_root, q.ptr);
+  else fprintf(stderr, "teia: cannot resolve the runtime directory %s\n", root);
+  uv_fs_req_cleanup(&q);
+  return ok;
+}
+
+/* What is found without being asked for runs as teia: nobody else may have put it there. */
+static int trusted_root(void) {
+#ifndef _WIN32
+  uv_fs_t q;
+  int ok = uv_fs_stat(NULL, &q, runtime_root, NULL) == 0 &&
+           (q.statbuf.st_uid == geteuid() || q.statbuf.st_uid == 0) &&
+           !(q.statbuf.st_mode & (S_IWGRP | S_IWOTH));
+  uv_fs_req_cleanup(&q);
+  if (!ok) {
+    fprintf(stderr, "teia: refusing the runtime in %s: it must belong to you or root, "
+                    "and not be writable by group or others\n", runtime_root);
+    return 0;
+  }
+#endif
+  return 1;
+}
+
+static int find_runtime(void) {
+  static const char *const beside[] = {"runtime", "../share/teia/runtime"};
+  const char *env = runtime_dir();
+  if (env) {
+    if (has_boot(env)) return canonical_root(env);
+    fprintf(stderr, "teia: no teia/boot.lua in the runtime directory set by the environment: %s\n", env);
+    return 0;
+  }
+  char exe[4096], root[4160];
+  size_t n = sizeof exe;
+  if (uv_exepath(exe, &n)) return fputs("teia: cannot find the path of the binary\n", stderr), 0;
+  while (n && exe[n - 1] != '/' && exe[n - 1] != '\\') n--;
+  exe[n ? n - 1 : 0] = 0;
+  for (int i = 0; i < 2; i++) {
+    snprintf(root, sizeof root, "%s/%s", n ? exe : ".", beside[i]);
+    if (has_boot(root)) return canonical_root(root) && trusted_root();
+  }
+  fprintf(stderr, "teia: the runtime is not in %s/%s or %s/%s: keep the runtime directory of the build "
+                  "beside the teia binary, or set TEIA_RUNTIME to the runtime directory of the source\n",
+          exe, beside[0], exe, beside[1]);
+  return 0;
+}
+
+void teia_push_runtime(lua_State *L) {
+  lua_pushstring(L, runtime_root);
+  lua_setfield(L, -2, "runtime");
+}
+
 /* core.asset(name): an embedded file, or its copy under $TEIA_RUNTIME (or $MICO_RUNTIME). */
 static int l_asset(lua_State *L) {
   const char *name = luaL_checkstring(L, 1), *dir = runtime_dir();
@@ -183,6 +253,7 @@ static int open_core(lua_State *L) {
   lua_setfield(L, -2, "modules");
   lua_pushinteger(L, teia.depth); lua_setfield(L, -2, "depth");
   lua_pushliteral(L, TEIA_VERSION); lua_setfield(L, -2, "version");
+  teia_push_runtime(L);
   return 1;
 }
 
@@ -246,6 +317,7 @@ int main(int argc, char **argv) {
 #endif
   };
   static uv_signal_t sigs[sizeof signums / sizeof *signums];
+  if (!find_runtime()) return 1;
   if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return teia_sandbox_main();
   argv = uv_setup_args(argc, argv);
 #ifdef _WIN32

@@ -1,7 +1,7 @@
 # teia
 
 A small, general-purpose code agent: a C core (event loop, processes, HTTP, limits, SQLite) with a LuaJIT
-runtime embedded in one static binary (the web page is a directory of files beside it). Its
+runtime embedded in one static binary (which needs the runtime tree of the build beside it). Its
 built-in agent, Aranha, reads, edits and runs commands with nothing but a model provider connected.
 External coding agents are optional: teia can also hand them tasks via CLI or ACP. It runs headless
 over CLI/MCP or visually in a Web IDE.

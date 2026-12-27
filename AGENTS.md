@@ -1,7 +1,7 @@
 # Working on teia
 
 teia is a general-purpose code agent that can also run others: a small C core plus a Lua (LuaJIT) runtime embedded in one static
-binary, with the web page in files beside it. [README.md](README.md) covers usage. This file is for
+binary, with the runtime tree (and the web page) in files beside it. [README.md](README.md) covers usage. This file is for
 agents that change the code.
 
 ## Rules
@@ -65,7 +65,7 @@ the real CLI and say so in your report.
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
 | `src/serve.c`, `src/tls.c` | Request/response server: loopback, and over TLS on a private address; certificates |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
-| `runtime/teia/web/ui_files.lua` | Finds the files of the page: `<config dir>/runtime/teia/ui` first, then `$TEIA_RUNTIME` or `runtime/` beside the binary |
+| `runtime/teia/web/ui_files.lua` | Finds the files of the page: `<config dir>/runtime/teia/ui` first, then `core.runtime/teia/ui` |
 | `runtime/teia/ui/bot_styles.js`, `ui/themes/teia/` | Lists the looks of the bots; one file each in `themes/teia/bots/` |
 | `runtime/teia/ui/parts.js`, `fx.js`, `links.js` | Load the files of a scene (a directory of `themes/` with code) that draw the canvas, run them on every frame, and shape the threads |
 | `runtime/teia/ui/scene_view.js`, `elements.js` | Run the `scene.js` of a scene in place of the canvas, with labels and windows over it; describe the elements to what draws them |
@@ -150,6 +150,8 @@ Changes that touch these need a test that tries to break them.
   for a code shown on the computer, and cannot give access to others. A key of one way does not work in the other, and a
   request of either is never taken for a local one. The authority of teia signs only private addresses and `.local`
   names, and its key (`lan` in `settings`) never leaves the database.
+- The runtime tree (`core.runtime`) is `$TEIA_RUNTIME`, or `runtime/` or `../share/teia/runtime` from the binary. One
+  found without the variable must belong to the user or root and not be writable by group or others, or teia does not start.
 - Files of the page are served without the token: only plain names of known types, never through links that
   leave their directory. The only service worker is the shipped `sw.js`, and it stores nothing. Those of the user run with all the page can do, so `edit_file` and `write_file`
   always ask there, whatever the approval level, and `/safe/` never serves them.

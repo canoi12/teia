@@ -50,6 +50,13 @@ end
 teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", o.prompt }, stdin = o.input } end })
 local function sh(prompt, o) o = o or {}; o.prompt = prompt; return teia.spawn("sh", o) end
 
+test("runtime: the tree on disk and the files read from it", function()
+  eq(core.stat(core.runtime .. "/teia/boot.lua").type, "file")
+  assert(util.runtime_file("extensions.md"):find("filter", 1, true))
+  assert(util.runtime_file("preact.js"):find("export", 1, true))
+  throws("unknown runtime file", util.runtime_file, "boot.lua")
+end)
+
 test("json: round trip", function()
   local s = [[{"a":[],"b":{},"c":null,"d":[1,2.5,"\u00e7"],"e":true}]]
   local v = teia.json.decode(s)

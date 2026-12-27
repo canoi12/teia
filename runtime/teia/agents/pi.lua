@@ -354,7 +354,8 @@ return {
     end
     local pictures = o.images and o.images[1] and o.images
     if o.ask then
-      local src = assert(core.asset("pi_approval.js"))
+      local src = assert(util.read_file(core.runtime .. "/teia/agents/pi_approval.js", 1024 * 1024),
+        "cannot read pi_approval.js in the runtime directory")
       local dir = temp_dir()
       local ext_path = dir .. "/pi_approval.js"
       local function cleanup()

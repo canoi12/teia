@@ -97,13 +97,21 @@ function M.general()
   return t
 end
 
+-- Names of the built-in providers or agents: the files of that directory of the runtime tree.
+local function builtin_names(kind)
+  local names = {}
+  for _, e in ipairs(assert(core.scandir(core.runtime .. "/teia/" .. kind))) do
+    local name = e.type ~= "dir" and e.name:match("^([%w_-]+)%.lua$")
+    if name then names[#names + 1] = name end
+  end
+  table.sort(names)
+  return names
+end
+
 -- Merges built-ins and user files of one kind ("providers" or "agents").
 local function collect(kind)
   local builtin, user, out = {}, {}, {}
-  for _, mod in ipairs(core.modules) do
-    local name = mod:match("^teia%." .. kind .. "%.(.+)$")
-    if name then builtin[name] = require(mod) end
-  end
+  for _, name in ipairs(builtin_names(kind)) do builtin[name] = require("teia." .. kind .. "." .. name) end
   local dir = M.dir() .. "/" .. kind
   for _, e in ipairs(core.scandir(dir) or {}) do
     local name = e.name:match("^([%w_-]+)%.lua$")
@@ -151,10 +159,7 @@ end
 
 function M.builtin_agents()
   local out = {}
-  for _, mod in ipairs(core.modules) do
-    local name = mod:match("^teia%.agents%.(.+)$")
-    if name then out[name] = true end
-  end
+  for _, name in ipairs(builtin_names("agents")) do out[name] = true end
   return out
 end
 
