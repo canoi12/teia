@@ -1,6 +1,6 @@
 // Access to the teia server that served this page.
 
-// Only Tailscale serves the page over https (web/phones.lua): there the token is the key of this phone, which stays.
+// Only phones get the page over https (web/phones.lua): there the token is the key of this phone, which stays.
 export const REMOTE = location.protocol === "https:";
 const keep = REMOTE ? localStorage : sessionStorage;
 export const hasToken = () => !!keep.getItem("token");

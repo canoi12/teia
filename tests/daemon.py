@@ -228,8 +228,8 @@ try:
             phone["X-Teia-Token"] = json.loads(body)["token"]
             check(status == 200 and req("GET", "/api/state", phone)[0] == 200, "the code connects the phone")
             # The page asks the daemon for the same.
-            def ask(method="GET", path="/api/phones"):
-                s, b = req(method, path, {**h, "Content-Type": "application/json"}, "{}" if method == "POST" else None)
+            def ask(method="GET", path="/api/phones", body={"way": "tailscale"}):
+                s, b = req(method, path, {**h, "Content-Type": "application/json"}, json.dumps(body) if method == "POST" else None)
                 check(s == 200, (s, b))
                 return json.loads(b)
             def invite():
@@ -241,7 +241,7 @@ try:
             got = invite()
             check(got["state"] == "ready" and got["url"] == "https://note.tail1.ts.net/#phone=" + got["code"] and len(got["qr"]) == len(got["qr"][0]), got)
             check(req("POST", "/api/token", {**phone, "X-Teia-Phone-Code": got["code"]})[0] == 200, "the code of the page")
-            check(ask()["invite"] == {"state": "connected"} and len(ask()["phones"]) == 2, "the page sees the phone arrive")
+            check(ask()["invite"] == {"state": "connected", "way": "tailscale"} and len(ask()["phones"]) == 2, "the page sees the phone arrive")
             state["BackendState"] = "Stopped"; tailscale()
             check(invite()["missing"]["command"] == "sudo tailscale up", "the page explains what is missing")
             stop(daemon); daemon = start()

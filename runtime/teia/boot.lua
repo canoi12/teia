@@ -27,7 +27,7 @@ usage: teia chat [-c] [-m provider/model] [--effort level]
        teia daemon uninstall       stop doing it
        teia open [--safe] [dir]    open the page of the daemon in this project; --safe ignores
                                    your changes to the interface
-       teia phone                  connect a phone to the daemon, through Tailscale
+       teia phone [lan]            connect a phone to the daemon, through Tailscale or the local network
        teia tasks [n]              list the latest tasks
        teia show <id>              show a task and its answer
        teia events <id>            show a task's raw output
@@ -181,7 +181,7 @@ return function(args)
         local safe = args[2] == "--safe"
         return daemon.open(args[safe and 3 or 2], safe)
       end
-      if first == "phone" then return daemon.phone() end
+      if first == "phone" then return daemon.phone(args[2]) end
       return daemon.command({ args[2], args[3] })
     end):on_done(function(f)
       if not f.value[1] then io.stderr:write("teia: ", tostring(f.value[2]), "\n") end

@@ -3,6 +3,7 @@ local config = require("teia.config")
 local effort = require("teia.effort")
 local core = require("teia.core")
 local files_api = require("teia.web.files_api")
+local lan = require("teia.web.lan")
 local mcp = require("teia.mcp")
 local closing = require("teia.web.closing")
 local phones = require("teia.web.phones")
@@ -426,7 +427,9 @@ local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
   { "^/api/app%-key$", app_key },
   { "^/api/app%-key/remove$", function() store.set_setting("app_key", ""); return {} end },
-  { "^/api/phones/invite$", function() return phones.invite() end },
+  { "^/api/phones/invite$", function(b) return phones.invite(b.way) end },
+  { "^/api/phones/lan$", function(b) lan.turn(b.on); return phones.list() end },
+  { "^/api/phones/lan/code$", function() return phones.lan_code() end },
   { "^/api/phones/code$", function(b) return phones.new_code(b.host, b.login) end },
   { "^/api/phones/(%d+)/remove$", function(_, id) return phones.remove(tonumber(id)) end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
@@ -538,8 +541,8 @@ local function route(routes, path, body)
   return fail(404)
 end
 
--- request is what arrived so far; nil asks for more.
-local function handle(request, hosts, token, codes)
+-- request is what arrived so far; nil asks for more. lan_host: its address, when it came by the local network.
+local function handle(request, hosts, token, codes, lan_host)
   local head, start = request:sub(1, MAX_HEAD):match("^(.-\r\n)\r\n()")
   if not head then return #request >= MAX_HEAD and fail(400) or nil end
   local method, path = head:match("^(%u+) (/[^ \r\n]*) HTTP/1%.[01]\r\n")
@@ -557,9 +560,16 @@ local function handle(request, hosts, token, codes)
   end
   -- A foreign name resolving to 127.0.0.1 (DNS rebinding) or a foreign page is refused.
   -- One that came through a proxy is only welcome at the address of Tailscale, never as a local one.
-  local remote = not hosts[headers.host or ""]
-  if remote and not phones.allows(headers) then return fail(403) end
-  if not remote and (headers["x-forwarded-for"] or headers["x-forwarded-host"]) then return fail(403) end
+  local remote
+  if lan_host then
+    if headers.host ~= lan_host then return fail(403) end
+    remote = "lan"
+  elseif not hosts[headers.host or ""] then
+    if not phones.allows(headers) then return fail(403) end
+    remote = "tailscale"
+  elseif (headers["x-forwarded-for"] or headers["x-forwarded-host"]) then
+    return fail(403)
+  end
   if headers.origin and headers.origin ~= (remote and "https://" or "http://") .. headers.host then return fail(403) end
   if method ~= "GET" and method ~= "POST" then return fail(405) end
 
@@ -570,6 +580,9 @@ local function handle(request, hosts, token, codes)
     local is_worker = file == "sw.js"
     if headers["service-worker"] and not is_worker then return fail(403) end
     local body, kind
+    if lan_host and file == "teia.crt" then
+      return method == "GET" and response(200, "application/x-x509-ca-cert", lan.authority()) or fail(405)
+    end
     if file:match("^theme%.css%??%d*$") then -- the number keeps a changed theme out of the cache of the page
       body, kind = ui_files.theme_css(not safe and ui_files.active_theme() or nil, safe), ui_files.TYPES.css
     else
@@ -589,10 +602,10 @@ local function handle(request, hosts, token, codes)
   -- The files above are public; everything else needs the token, or a code or key to get it.
   if remote then
     if method == "POST" and path == "/api/token" then
-      local key = phones.pair(headers["x-teia-phone-code"], headers["x-teia-phone-name"])
+      local key = phones.pair(remote, headers["x-teia-phone-code"], headers["x-teia-phone-name"])
       return key and json({ token = key }) or fail(403)
     end
-    if not phones.known(headers["x-teia-token"]) then return fail(403) end
+    if not phones.known(remote, headers["x-teia-token"]) then return fail(403) end
     -- A phone does not give access to others, here or there: what it has ends when it is removed.
     if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key") then
       return response(403, "json", core.json_encode({ error = "only on the computer" }))
@@ -642,17 +655,19 @@ function M.start(arg, lasting)
     codes[c] = core.hrtime() + CODE_MS
     return c
   end
-  local bound, err = core.serve(port, function(request)
-    local ok, res = pcall(handle, request, hosts, token, codes)
+  local function answer(request, lan_host)
+    local ok, res = pcall(handle, request, hosts, token, codes, lan_host)
     if ok then return res end
     io.stderr:write("teia: ui: ", util.printable(res), "\n")
     return fail(500)
-  end)
+  end
+  local bound, err = core.serve(port, function(request) return answer(request) end)
   if not bound then
     error(("cannot listen on port %d: %s (is the daemon running? use `teia open`; or try another port)"):format(port, err), 0)
   end
   voice.sync()
   phones.port = bound
+  lan.start(bound % 65535 + 1, answer)
   hosts["127.0.0.1:" .. bound], hosts["localhost:" .. bound] = true, true
   if lasting then
     store.set_setting("daemon", core.json_encode({ pid = core.pid(), port = bound, token = token }))

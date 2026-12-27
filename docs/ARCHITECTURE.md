@@ -36,7 +36,8 @@ Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 - `ui.lua` — loopback HTTP server, token/origin checks, static asset serving, route dispatch
 - `ui_files.lua` — finds the files of the page: the user's first, then the shipped ones
 - `daemon.lua` — systemd user service management, `teia open` and `teia phone`
-- `phones.lua` — phones through Tailscale Serve: setup, who is let in, codes and keys
+- `phones.lua` — phones, by the local network or Tailscale Serve: setup, who is let in, codes and keys
+- `lan.lua` — the page in the local network: turning it on, teia's own certificates, the address
 - `qr.lua` — QR codes for short texts
 - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua` — browser-facing conversation turns and workspace state
 - `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua` — interactive IDE block backends

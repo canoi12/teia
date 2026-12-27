@@ -1,6 +1,6 @@
 // The service worker of the installed app. It keeps nothing: every request goes to teia, so the page is
 // always the one of the running version. It only answers when a window opens and teia is not there.
-const REMOTE = location.protocol === "https:"; // a phone, through Tailscale
+const REMOTE = location.protocol === "https:"; // a phone
 const STOPPED = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17,7 +17,7 @@ const STOPPED = `<!DOCTYPE html>
 </head>
 <body><main>
 ${REMOTE ? `<h1>The computer is not answering</h1>
-<p>Check that it is on, that teia runs there and that Tailscale is connected on both sides. This window opens on its own.</p>`
+<p>Check that it is on, that teia runs there, and that both are on the same network or have Tailscale connected. This window opens on its own.</p>`
   : `<h1>teia is not running</h1>
 <p>Start it in a terminal, and this window opens on its own:</p>
 <p><code>systemctl --user start teia</code></p>

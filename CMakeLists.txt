@@ -33,13 +33,13 @@ add_custom_target(teia_ui
   COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/runtime/teia/ui" "${CMAKE_BINARY_DIR}/runtime/teia/ui"
   COMMENT "Copying the web page" VERBATIM)
 
-add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c "${CMAKE_BINARY_DIR}/embedded.c")
+add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c src/tls.c "${CMAKE_BINARY_DIR}/embedded.c")
 target_include_directories(teia PRIVATE src)
 target_compile_definitions(teia PRIVATE _GNU_SOURCE TEIA_VERSION="${PROJECT_VERSION}-alpha.1")
 set_target_properties(teia PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
   RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}>") # beside runtime/, whatever the generator
 target_compile_options(teia PRIVATE -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(teia PRIVATE teia_luajit uv_a teia_yyjson teia_sqlite libcurl_static)
+target_link_libraries(teia PRIVATE teia_luajit uv_a teia_yyjson teia_sqlite libcurl_static mbedtls mbedx509 tfpsacrypto)
 if(WIN32)
   target_link_libraries(teia PRIVATE ws2_32 iphlpapi psapi userenv dbghelp crypt32 bcrypt advapi32)
   if(MSVC)
@@ -69,6 +69,7 @@ if(Python3_FOUND)
   add_test(NAME ui COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/ui.py" $<TARGET_FILE:teia>)
   add_test(NAME webchat COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/webchat.py" $<TARGET_FILE:teia>)
   if(NOT WIN32)
+    add_test(NAME lan COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/lan.py" $<TARGET_FILE:teia>)
     add_test(NAME daemon COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/daemon.py" $<TARGET_FILE:teia>)
     add_test(NAME agent COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/agent.py" $<TARGET_FILE:teia>)
   endif()

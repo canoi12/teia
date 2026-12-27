@@ -1,9 +1,13 @@
--- Phones that use the page through Tailscale Serve, which forwards https://<this computer>.ts.net to the
--- loopback port and says whose device is asking. teia answers there only to the account of this computer.
--- Each phone has a key of its own, given for a short code; the token of the daemon never leaves by here.
+-- Phones that use the page, by one of two ways:
+--   tailscale  Tailscale Serve forwards https://<this computer>.ts.net to the loopback port and says whose
+--              device is asking. teia answers there only to the account of this computer.
+--   lan        the listener of the local network (lan.lua), which anyone in it reaches.
+-- Each phone has a key of its own, given for a short code and good for one way; the token of the daemon never
+-- leaves by here.
 local core = require("teia.core")
 local exec = require("teia.exec")
 local future = require("teia.future")
+local lan = require("teia.web.lan")
 local qr = require("teia.web.qr")
 local store = require("teia.store")
 local util = require("teia.util")
@@ -12,10 +16,10 @@ local M = {}
 local CODE_MS, TRIES = 10 * 60000, 5
 local MAX_PHONES = 20
 local SEEN_MS = 10 * 60000 -- how old the time of the last use may get before it is saved again
-local pending -- the code that waits for a phone: { code, expires, tries }
+local pending -- the code that waits for a phone: { code, way, expires, tries }
 local invite = {} -- what the page shows while it connects one: see M.invite
 
--- { host, login, phones = { { id, key, name, added, seen } } }
+-- { host, login, phones = { { id, key, name, way, added, seen } } }
 local function read()
   local saved = core.json_decode(store.setting("phones") or "")
   if type(saved) ~= "table" then saved = {} end
@@ -24,7 +28,7 @@ local function read()
 end
 local function write(saved) store.set_setting("phones", core.json_encode(saved)) end
 
--- Whether a request that reached the address of Tailscale may see anything. The login header is written by
+-- Whether a request that came through Tailscale may see anything. The login header is written by
 -- Tailscale, which removes the one a client sends; it does not write it for the internet (Funnel).
 function M.allows(headers)
   local saved = read()
@@ -33,21 +37,31 @@ function M.allows(headers)
     and not headers["tailscale-funnel-request"]
 end
 
+local function make_code(way, host)
+  if #read().phones >= MAX_PHONES then util.raise(409, "too many phones: remove one in Phone access") end
+  local n = 0
+  for b in assert(core.random(6)):gmatch(".") do n = (n * 256 + b:byte()) % 2 ^ 45 end
+  pending = { code = ("%08d"):format(n % 1e8), way = way, expires = core.hrtime() + CODE_MS, tries = 0 }
+  local url = ("https://%s/#phone=%s"):format(host, pending.code) -- the browser never sends what follows the #
+  return { code = pending.code, host = host, url = url, qr = core.json_array(qr(url)) }
+end
+
+function M.lan_code()
+  local host = lan.host()
+  if not host then util.raise(409, lan.state().problem or "the local network is off: turn it on in Phone access") end
+  return make_code("lan", host)
+end
+
 -- A new code for one phone. host and login come from `tailscale status`, on this computer.
 function M.new_code(host, login)
   if type(host) ~= "string" or #host > 253 or not host:match("^[%l%d%-]+%.[%l%d%-%.]*%l$") then util.raise(400, "invalid Tailscale name") end
   if type(login) ~= "string" or login == "" or #login > 320 or login:find("[%c]") then util.raise(400, "invalid Tailscale account") end
   local saved = read()
-  if #saved.phones >= MAX_PHONES then util.raise(409, "too many phones: remove one in Phone access") end
   if saved.host ~= host or saved.login ~= login then
     saved.host, saved.login = host, login
     write(saved)
   end
-  local n = 0
-  for b in assert(core.random(6)):gmatch(".") do n = (n * 256 + b:byte()) % 2 ^ 45 end
-  pending = { code = ("%08d"):format(n % 1e8), expires = core.hrtime() + CODE_MS, tries = 0 }
-  local url = ("https://%s/#phone=%s"):format(host, pending.code) -- the browser never sends what follows the #
-  return { code = pending.code, url = url, qr = core.json_array(qr(url)) }
+  return make_code("tailscale", host)
 end
 
 local function tailscale(...)
@@ -97,28 +111,35 @@ function M.setup(port)
   return { host = host, login = user.LoginName, ip = type(me.TailscaleIPs) == "table" and me.TailscaleIPs[1] or nil }
 end
 
+local function ready(new, ip)
+  invite = { state = "ready", way = pending.way, host = new.host, ip = ip, code = new.code, url = new.url, qr = new.qr, pending = pending }
+end
+
 -- Starts connecting a phone from the page, which follows it through M.list().
-function M.invite()
+function M.invite(way)
+  if way == "lan" then ready(M.lan_code()); return M.list() end
+  if way ~= "tailscale" then util.raise(400, 'way must be "lan" or "tailscale"') end
   if invite.state == "checking" then return M.list() end
-  invite = { state = "checking" }
+  local mine = { state = "checking", way = way }
+  invite = mine
   future.go(function()
     local found, missing = M.setup(M.port)
-    if not found then invite = { state = "missing", missing = missing }; return end
-    local new = M.new_code(found.host, found.login)
-    invite = { state = "ready", host = found.host, ip = found.ip, code = new.code, url = new.url, qr = new.qr, pending = pending }
+    if invite ~= mine then return end -- the other way was chosen meanwhile
+    if not found then invite = { state = "missing", way = way, missing = missing }; return end
+    ready(M.new_code(found.host, found.login), found.ip)
   end):on_done(function(f)
     if f.value[1] then return end
     local e = f.value[2]
     if not util.is_status_error(e) then io.stderr:write("teia: phones: ", util.printable(e), "\n") end
-    invite = { state = "missing", missing = { text = util.is_status_error(e) and e.message or "Could not check Tailscale." } }
+    invite = { state = "missing", way = way, missing = { text = util.is_status_error(e) and e.message or "Could not check Tailscale." } }
   end)
   return M.list()
 end
 
 -- The key for a phone that has the code, or nil. A code works once and dies after a few wrong ones.
-function M.pair(code, name)
+function M.pair(way, code, name)
   local p = pending
-  if not p then return nil end
+  if not p or p.way ~= way then return nil end
   if core.hrtime() > p.expires then pending = nil; return nil end
   if code ~= p.code then
     p.tries = p.tries + 1
@@ -126,21 +147,21 @@ function M.pair(code, name)
     return nil
   end
   pending = nil
-  if invite.pending == p then invite = { state = "connected" } end
+  if invite.pending == p then invite = { state = "connected", way = way } end
   local saved, id = read(), 0
   for _, d in ipairs(saved.phones) do id = math.max(id, d.id) end
   name = util.oneline(util.utf8(util.printable(name or "")), 40)
-  local phone = { id = id + 1, key = util.random_hex(), name = name ~= "" and name or "Phone", added = core.now(), seen = core.now() }
+  local phone = { id = id + 1, key = util.random_hex(), name = name ~= "" and name or "Phone", way = way, added = core.now(), seen = core.now() }
   saved.phones[#saved.phones + 1] = phone
   write(saved)
   return phone.key
 end
 
-function M.known(key)
+function M.known(way, key)
   if not key or key == "" then return false end
   local saved = read()
   for _, d in ipairs(saved.phones) do
-    if d.key == key then
+    if d.key == key and (d.way or "tailscale") == way then
       if core.now() - d.seen > SEEN_MS then d.seen = core.now(); write(saved) end
       return true
     end
@@ -151,11 +172,11 @@ end
 -- What the page shows, without the keys.
 function M.list()
   local saved, out = read(), core.json_array()
-  for i, d in ipairs(saved.phones) do out[i] = { id = d.id, name = d.name, added = d.added, seen = d.seen } end
-  if invite.pending and (invite.pending ~= pending or core.hrtime() > pending.expires) then invite = { state = "expired" } end
+  for i, d in ipairs(saved.phones) do out[i] = { id = d.id, name = d.name, way = d.way or "tailscale", added = d.added, seen = d.seen } end
+  if invite.pending and (invite.pending ~= pending or core.hrtime() > pending.expires) then invite = { state = "expired", way = invite.way } end
   local shown = {}
   for k, v in pairs(invite) do if k ~= "pending" then shown[k] = v end end
-  return { phones = out, invite = shown }
+  return { phones = out, invite = shown, lan = lan.state() }
 end
 
 function M.remove(id)

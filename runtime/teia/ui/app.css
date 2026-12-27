@@ -1830,6 +1830,7 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
 .pair input { font:24px var(--mono); letter-spacing:.08em; text-align:center; padding:10px; }
 .pair button { padding:12px; font-size:16px; }
 .phone-row { display:flex; align-items:center; gap:10px; }
+.phone-ways { align-self:flex-start; }
 .phone-invite { display:flex; flex-direction:column; gap:8px; }
 .phone-invite p { margin:0; }
 .phone-qr { width:min(260px, 100%); border-radius:8px; }

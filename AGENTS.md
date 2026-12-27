@@ -46,6 +46,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 | `tests/ui.py` | `teia ui` over real sockets: token, host and origin checks, limits, shutdown |
 | `tests/webchat.py` | Chat of `teia ui` against a fake provider and a fake agent: approvals, stop, workspaces, bots, tasks (cancel, repeat, continue, diff), canvas layout, abuse |
 | `tests/daemon.py` | `teia daemon` and `teia open` with a fake systemctl; database upgrades |
+| `tests/lan.py` | The page in the local network: TLS, certificates, who is refused. Skips without a private address |
 | `tests/agent.py` | Agent loop and chat against a fake provider and a fake agent, on a real pty |
 
 The tests never call a real model. If you change an agent profile or a prompt, also try it against
@@ -59,7 +60,7 @@ the real CLI and say so in your report.
 | `src/process.c` | Child processes: groups, timeouts, output limits |
 | `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
-| `src/serve.c` | Loopback-only request/response server |
+| `src/serve.c`, `src/tls.c` | Request/response server: loopback, and over TLS on a private address; certificates |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
 | `runtime/teia/web/ui_files.lua` | Finds the files of the page: `<config dir>/runtime/teia/ui` first, then `$TEIA_RUNTIME` or `runtime/` beside the binary |
 | `runtime/teia/ui/bot_styles.js`, `ui/themes/teia/` | Lists the looks of the bots; one file each in `themes/teia/bots/` |
@@ -67,7 +68,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/scene_view.js`, `elements.js` | Run the `scene.js` of a scene in place of the canvas, with labels and windows over it; describe the elements to what draws them |
 | `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes, one file each in `colors/` of their scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`, `teia phone`; the systemd unit |
-| `runtime/teia/web/phones.lua`, `qr.lua`, `ui/phone.js`, `ui/pair.js` | Phones through Tailscale Serve: who is let in, codes and keys, QR codes; the panel on the computer and the first screen of the phone |
+| `runtime/teia/web/phones.lua`, `lan.lua`, `qr.lua`, `ui/phone.js`, `ui/pair.js` | Phones by the local network or Tailscale Serve: who is let in, codes and keys, QR codes; the panel on the computer and the first screen of the phone |
 | `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/web/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
 | `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
@@ -111,14 +112,17 @@ Changes that touch these need a test that tries to break them.
 - Self-made tools are data to the core: it parses `tool.json` and never loads `run.lua` or `test.lua`
   outside the sandbox. Installing one needs a passing test and an explicit approval that shows
   everything the model will see later.
-- `teia ui` listens on loopback only and checks `Host` and `Origin`. Without the token it gives nothing
+- `teia ui` listens on loopback, and on a private address only while the user has the local network turned on
+  (Phone access), always over TLS. C refuses any other address and any peer outside private networks. It checks `Host` and `Origin`. Without the token it gives nothing
   from the database and starts nothing. Only `POST` with a JSON body acts. The token of the
   daemon never goes to its log or to a command line: `teia open` passes a code that works once, for one
   minute. The installed app keeps a key (`app_key` in `settings`) that only gets the token and can be removed.
   The page builds elements from text, never markup, `markdown.js` included.
-- The only other name `teia ui` answers to is the one Tailscale Serve forwards, for the account of this computer
-  (`Tailscale-User-Login`, never Funnel), over https. There the token is refused: each phone has its own key, given
-  for a code shown on the computer, and cannot give access to others. A forwarded request is never taken for a local one.
+- Besides those, `teia ui` answers only to the name Tailscale Serve forwards, for the account of this computer
+  (`Tailscale-User-Login`, never Funnel), over https. In both ways of a phone the token is refused: each phone has its own key, given
+  for a code shown on the computer, and cannot give access to others. A key of one way does not work in the other, and a
+  request of either is never taken for a local one. The authority of teia signs only private addresses and `.local`
+  names, and its key (`lan` in `settings`) never leaves the database.
 - Files of the page are served without the token: only plain names of known types, never through links that
   leave their directory. The only service worker is the shipped `sw.js`, and it stores nothing. Those of the user run with all the page can do, so `edit_file` and `write_file`
   always ask there, whatever the approval level, and `/safe/` never serves them.

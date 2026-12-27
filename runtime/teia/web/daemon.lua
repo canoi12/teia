@@ -137,16 +137,19 @@ function M.open(dir, safe)
   teia.exec(open_cmd, { timeout = 10 })
 end
 
--- `teia phone`: the QR code and the code that connect one phone, on the terminal.
-function M.phone()
+-- `teia phone`: the QR code and the code that connect one phone, on the terminal. way: "lan", or Tailscale.
+function M.phone(way)
+  if way and way ~= "lan" then error("usage: teia phone [lan]", 0) end
   local d = M.running()
   if not d then error("the daemon is not running; use `teia daemon install`", 0) end
-  local phones = require("teia.web.phones")
-  local found, missing = phones.setup(d.port)
-  if not found then
+  local invite
+  if way == "lan" then invite = post(d, "/api/phones/lan/code", {}) end
+  local found, missing
+  if not invite then found, missing = require("teia.web.phones").setup(d.port) end
+  if not invite and not found then
     error(missing.text .. (missing.command and "\n\n  " .. missing.command or "") .. (missing.link and "\n\n  " .. missing.link or ""), 0)
   end
-  local invite = post(d, "/api/phones/code", { host = found.host, login = found.login })
+  invite = invite or post(d, "/api/phones/code", { host = found.host, login = found.login })
   if core.isatty(1) then
     -- Two rows of the drawing in each line, dark on light whatever the colors of the terminal.
     local qr, half = invite.qr, { ["00"] = " ", ["10"] = "▀", ["01"] = "▄", ["11"] = "█" }
@@ -157,8 +160,8 @@ function M.phone()
       print("\27[30;107m  " .. line .. "  \27[0m")
     end
   end
-  print(("Point the camera of the phone at the QR code, with Tailscale connected there. Or open\n\n  https://%s/\n\nand type this code:\n\n  %s %s\n\nIt works once, for 10 minutes.")
-    :format(found.host, invite.code:sub(1, 4), invite.code:sub(5)))
+  print(("Point the camera of the phone at the QR code, with %s. Or open\n\n  https://%s/\n\nand type this code:\n\n  %s %s\n\nIt works once, for 10 minutes.")
+    :format(way == "lan" and "it on the same network" or "Tailscale connected there", invite.host, invite.code:sub(1, 4), invite.code:sub(5)))
 end
 
 -- args: what follows "daemon". The server itself is started by boot.lua.

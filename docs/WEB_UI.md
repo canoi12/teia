@@ -34,7 +34,7 @@ the session. `teia chat`, `teia ask`, and scripts never need the daemon.
 
 ### Security Model & Asset Reloading
 
-The server listens on `127.0.0.1` only (default port `7878`), validates `Host` and `Origin`, and
+The server listens on `127.0.0.1` only (default port `7878`; see [phones](#using-it-from-a-phone) for the one exception), validates `Host` and `Origin`, and
 requires a token. The URL printed by `teia open` works once, for one minute; `teia ui`'s URL works
 while it runs. Treat both as secrets: whoever has them can read your conversations, start agents,
 and approve edits. The daemon's token lives in teia's database, so programs running as your user
@@ -63,24 +63,52 @@ to the address it was installed from (`127.0.0.1` and the port).
 
 ### Using It from a Phone
 
-teia listens only on this computer, so a phone reaches it through [Tailscale](https://tailscale.com/download),
-which also gives the HTTPS that the microphone and the installed app need. Once:
+Press the phone button in the top bar (or **Settings > Phone access**), choose how the phone gets here, and point
+its camera at the QR code. Each way has its own address, so each has its own code and its own phones.
+
+| | Local network | Tailscale |
+|---|---|---|
+| Works | On the same network as the computer | Anywhere |
+| Needs | Nothing | An account, and its app on both devices |
+| The browser | Warns once that the connection is not private, or trusts a certificate you install | No warning |
+| Installed app | Only with the certificate installed | Yes |
+
+The link of the QR code carries a code that works once, for 10 minutes, and that can also be typed. On an iPhone,
+the app of the Home Screen does not share access with Safari: ask for another code and type it there. `teia phone`
+(Tailscale) and `teia phone lan` show the address and the code in a terminal.
+
+A phone can do everything the page does, agents that run commands included, but it cannot connect other phones.
+**Phone access** lists them and removes one at once.
+
+#### Local Network
+
+It is off until you press **Turn on**, and it stays on across restarts until you turn it off. teia then also listens
+on the private address of this computer (`10.*`, `172.16.*` to `172.31.*` or `192.168.*`), on the port after its own
+(`7879`), with HTTPS only. Addresses outside those ranges are refused. A firewall on the computer has to let that
+port in.
+
+- **The warning:** no public authority signs addresses of a private network, so teia signs its own certificate. By
+  accepting the warning you trust whoever answered: someone in the same network could be in the middle and use teia
+  as you. Accept it only in a network you trust.
+- **Without the warning:** open `/teia.crt` at the same address on the phone and install it as an authority. The panel
+  has the steps. It can only vouch for private addresses and `.local` names, never for sites of the internet.
+- **The key** of that authority stays in teia's database. Whoever copies it can pretend to be teia, in private
+  addresses, to the phones that installed the certificate.
+- **When the address of the computer changes,** the phone has to connect again, with another code. Reserve the
+  address in the router to avoid it.
+
+#### Tailscale
+
+teia stays on `127.0.0.1` and [Tailscale](https://tailscale.com/download) brings the phone to it. Once:
 
 1. Install Tailscale on the computer and on the phone, signed in to the same account.
 2. Turn on MagicDNS and HTTPS Certificates in its [DNS page](https://login.tailscale.com/admin/dns). The name of
    the computer goes to a public list of certificates.
 3. Run `sudo tailscale serve --bg 7878`, with the port of the daemon.
 
-Then, for each phone, press the phone button in the top bar (or **Settings > Phone access**) and point its camera
-at the QR code. The panel checks the steps above and says which one is missing. `teia phone` shows the same in a
-terminal. The link of the QR code carries a code that works once, for 10 minutes, and that can also be typed.
-On an iPhone, the app of the Home Screen does not share access with Safari: ask for another code and type it there.
-
-- **Who gets in:** only devices signed in to the Tailscale account of this computer, and of those only the ones
-  with a key. Tailscale Funnel, which publishes to the internet, is refused.
-- **What a phone can do:** everything the page does, agents that run commands included. It cannot connect other
-  phones. **Phone access** lists them and removes one at once.
-- **To stop it all:** `sudo tailscale serve --https=443 off`.
+The panel checks these steps and says which one is missing. Only devices signed in to the Tailscale account of this
+computer get in, and of those only the ones with a key. Tailscale Funnel, which publishes to the internet, is
+refused. To stop it: `sudo tailscale serve --https=443 off`.
 
 ## Changing the Interface
 
