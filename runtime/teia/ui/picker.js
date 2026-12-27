@@ -192,8 +192,8 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
   };
 
   const selected = (agents || []).find(a => a.name === value);
-  // In a conversation that exists the choice is the preferred worker, and Aranha can be one too.
-  const workers = (agents || []).filter(a => !directAcp || a.name !== "aranha");
+  // Aranha has one entry, the first: it is who answers, and also a worker that it can start.
+  const others = (agents || []).filter(a => a.name !== "aranha");
   const isAcp = !!(directAcp && selected && selected.acp);
   const isCli = !!(directAcp && selected && selected.direct && !selected.acp);
   const title = value
@@ -204,7 +204,7 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
     <button type="button" class=${"pill" + (value ? " active" : "")} aria-label="Agent"
       aria-expanded=${open} title=${title} onClick=${() => setOpen(o => !o)}>
       <${AgentIcon} agent=${value || "aranha"} />
-      <span class="pill-text">${value === "aranha" ? "Aranha worker" : value || "Aranha"}</span>
+      <span class="pill-text">${value || "Aranha"}</span>
       ${isAcp && html`<span class="acp-tag">ACP</span>`}
       ${isCli && html`<span class="cli-tag">CLI</span>`}
       <${ChevronIcon} />
@@ -212,20 +212,20 @@ export function AgentSelect({ value, agents, directAcp, locked, lockedTag, down,
     ${open && html`<div ref=${popRef} class=${"popover popover-narrow" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose agent">
       <div class="popover-list">
         <button type="button" class=${"popover-item agent-item" + (!value ? " active" : "")}
-          title=${directAcp ? "Aranha — Built-in general-purpose agent" : "Aranha — Does the work itself; any worker can help"} onClick=${() => choose("")}>
+          title="Aranha — Built-in general-purpose agent" onClick=${() => choose("")}>
           <div class="agent-item-head">
             <${AgentIcon} agent="aranha" />
             <b>Aranha</b>
           </div>
-          <small>${directAcp ? "Built-in general-purpose agent" : "Does the work itself; any worker can help"}</small>
+          <small>Built-in general-purpose agent</small>
         </button>
-        ${workers.map(a => html`<button type="button" key=${a.name}
+        ${others.map(a => html`<button type="button" key=${a.name}
           class=${"popover-item agent-item" + (value === a.name ? " active" : "")}
           title=${a.description ? `${a.name} — ${a.description}` : a.name}
           onClick=${() => choose(a.name)}>
           <div class="agent-item-head">
             <${AgentIcon} agent=${a.name} />
-            <b>${a.name === "aranha" ? "Aranha worker" : a.name}</b>
+            <b>${a.name}</b>
             ${directAcp && a.acp && html`<span class="acp-tag">ACP</span>`}
             ${directAcp && a.direct && !a.acp && html`<span class="cli-tag">CLI</span>`}
           </div>

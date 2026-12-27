@@ -71,7 +71,7 @@ function M.plan(t, ctx)
     o.agent, o.session, o.cwd, o.model = old.agent, old.session_id, old.cwd, o.model or old.model
     o.continue_task = nil
   else
-    if not o.agent and ctx and ctx.delegate_agent then o.agent = ctx.delegate_agent end
+    if not o.agent then o.agent = ctx and ctx.delegate_agent or worker.profile("aranha") and "aranha" or nil end
     if not o.model and ctx and ctx.delegate_model and o.agent == ctx.delegate_agent then o.model = ctx.delegate_model end
   end
   -- Aranha has no model of its own: with no default configured, it works with the conversation's.

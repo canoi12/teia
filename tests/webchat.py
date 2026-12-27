@@ -1471,6 +1471,9 @@ try:
         check(req("/api/tasks/%d" % t["id"])[1]["model"] == "clinepass/glm-test", t)
         v = finish(send("clear", id, delegate_agent=""))
         check(v.get("delegate_agent") is None and v.get("delegate_model") is None, v)
+        v = finish(send("aranha is no preference", id, delegate_agent="aranha", delegate_model="cline/a"))
+        check(v.get("delegate_agent") is None and v.get("delegate_model") is None, v)
+        check("Preferred delegation agent" not in requests[-1]["messages"][0]["content"], requests[-1])
 
     @test
     def automatic_compaction_on_the_page():

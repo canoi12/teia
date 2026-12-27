@@ -46,7 +46,7 @@ tools.register({
       items = {
         type = "object", required = { "prompt" },
         properties = {
-          agent = { type = "string", description = "Agent name (not needed with continue_task)" },
+          agent = { type = "string", description = "Agent name (default: the preferred agent, else aranha)" },
           prompt = { type = "string", description = "Complete instructions: context, files, expected result" },
           mode = { type = "string", enum = { "read", "edit" }, description = "read (default) only investigates; edit changes files and asks the user for approval" },
           cwd = { type = "string", description = "Working directory (default: the project's)" },

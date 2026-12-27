@@ -683,6 +683,13 @@ local function should_auto_approve(mode, kind)
   return allowed ~= nil and allowed[kind] == true
 end
 
+-- The agent preferred for a conversation's workers and its model. Aranha is who answers and what
+-- delegate uses by default: choosing it, as older conversations could, is no preference.
+local function preferred(agent, model)
+  if agent == "aranha" then return nil, nil end
+  return agent, model
+end
+
 -- rev is what the page already has; the messages are only sent again when they changed.
 function M.view(id, rev)
   local c, t = chat(id), turns[id]
@@ -708,9 +715,10 @@ function M.view(id, rev)
   end
   local tg = (t and t.session and t.session.tool_groups) or tools.parse_groups(c.tool_groups)
   local active = not tg and not c.engine and agent.active_groups(id) or nil
+  local pref_agent, pref_model = preferred(c.delegate_agent, c.delegate_model)
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
-    delegate_agent = c.delegate_agent, delegate_model = c.delegate_model,
+    delegate_agent = pref_agent, delegate_model = pref_model,
     tool_groups = tg and core.json_array(tg) or nil,
     active_tool_groups = active and core.json_array(active) or nil, usage = u, context = window, rev = now,
     busy = t ~= nil and t.busy,
@@ -1103,7 +1111,7 @@ local function resolve_delegation(c, opts)
   end
   if da and not worker.profile(da) then refuse(400, "unknown agent: " .. da) end
   if dm and not da then refuse(400, "choose an agent before setting a delegation model") end
-  return da, dm
+  return preferred(da, dm)
 end
 
 local function start_native_turn(id, target, text, req, pol, sent_at)
