@@ -35,9 +35,10 @@ local function claude_dir()
   return cfg_dir
 end
 
-local function models()
+-- The catalog of models that the CLI keeps, the newest one. nil before its first use.
+local function catalog()
   local dir = claude_dir() .. "/cache/model-catalog"
-  local best_ts, best_ids = -1, nil
+  local best_ts, best = -1, nil
   for _, e in ipairs(core.scandir(dir) or {}) do
     if e.type == "file" and e.name:match("%-cc%.json$")
       and not e.name:match("%.badges%.json$") and not e.name:match("%-ccd%.json$")
@@ -46,14 +47,36 @@ local function models()
       if raw then
         local d = core.json_decode(raw)
         local ts = type(d) == "table" and tonumber(d.fetchedAt) or 0
-        local ids = parse_models(raw)
-        if ids and ts > best_ts then
-          best_ts, best_ids = ts, ids
-        end
+        if ts > best_ts and parse_models(raw) then best_ts, best = ts, raw end
       end
     end
   end
-  return best_ids or { "opus", "sonnet", "haiku" }
+  return best
+end
+
+local function models() return parse_models(catalog()) or { "opus", "sonnet", "haiku" } end
+
+local EFFORT_LEVELS = { "low", "medium", "high", "xhigh", "max" }
+local EFFORTS = {}
+for _, level in ipairs(EFFORT_LEVELS) do EFFORTS[level] = true end
+
+local function parse_efforts(text)
+  local out = { ["*"] = { levels = EFFORT_LEVELS } }
+  if not parse_models(text) then return out end
+  for _, m in ipairs(core.json_decode(text).catalog.config.models) do
+    local rt = type(m) == "table" and type(m.id) == "string" and type(m.runtime) == "table" and m.runtime
+    if rt then
+      local e = { levels = core.json_array() }
+      for _, level in ipairs(type(rt.effort_levels) == "table" and rt.effort_levels or {}) do
+        if EFFORTS[level] then e.levels[#e.levels + 1] = level end
+      end
+      if EFFORTS[rt.default_effort] then e.default = rt.default_effort end
+      out[m.id] = e
+      local alias = m.section == "main" and type(m.short_name) == "string" and m.short_name:lower() or ""
+      if alias ~= "" and not out[alias] then out[alias] = { levels = e.levels, default = e.default, id = m.id } end
+    end
+  end
+  return out
 end
 
 local function add_window(windows, label, t)
@@ -163,7 +186,6 @@ local function context_size(usage, model)
   end
 end
 
-local EFFORTS = { low = true, medium = true, high = true, xhigh = true, max = true }
 
 -- Permission questions over stdin and stdout, the protocol of the Claude Agent SDK
 -- (--permission-prompt-tool stdio). Only a chat of `teia ui` uses it: see command().
@@ -443,6 +465,8 @@ return {
   description = "Claude Code; good at complex code, review and investigation",
   parse_models = parse_models,
   models = models,
+  parse_efforts = parse_efforts,
+  efforts = function() return parse_efforts(catalog()) end,
   parse_usage = parse_usage,
   usage = usage,
   parse_subagent_call = parse_subagent_call,

@@ -117,7 +117,7 @@ teia events 12            # the agent's raw output
 | `teia.json.encode/decode` | JSON |
 
 - **`opts`:** `prompt`, `cwd`, `mode`, `model`, `session` (continues a session), `timeout`
-  (1800 s), `idle_timeout` (600 s without output), `max_cost_usd` and `effort` (claude only), `acp` (`true` to
+  (1800 s), `idle_timeout` (600 s without output), `max_cost_usd` (claude only), `effort` (claude and codex), `acp` (`true` to
   run over ACP instead of CLI JSONL for agents that support it, e.g. `agy`, `opencode`, `hermes`),
   `on_line`, `quiet` (60 s without output gives a warning in conversations and on the page; `false`
   turns it off), `cancel_grace` (ACP only: 5 s for the agent to answer `session/cancel` before teia

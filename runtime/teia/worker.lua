@@ -1,6 +1,7 @@
 -- Workers: an external agent running one task in a child process.
 local changes = require("teia.changes")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local store = require("teia.store")
 local util = require("teia.util")
@@ -65,6 +66,7 @@ end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
+  efforts = true, parse_efforts = true,
   usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
   discover_subagents = true }
@@ -631,6 +633,7 @@ function M.validate(agent, opts)
   local o = {}
   for k, v in pairs(profile.defaults or {}) do o[k] = v end
   for k, v in pairs(opts or {}) do o[k] = v end
+  if not (opts and opts.effort) then o.effort = effort.resolve(agent, profile, o.model) end
   o.mode = o.mode or "read"
   if not MODES[o.mode] then error('mode must be "read" or "edit"', 0) end
   if type(o.prompt) ~= "string" or o.prompt == "" then error("prompt is required", 0) end

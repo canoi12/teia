@@ -3,7 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, themeOf, useTheme } from "./theme.js";
 import { api } from "./api.js";
-import { AgentIcon } from "./picker.js";
+import { AgentIcon, effortOf } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
 export const SettingsIcon = () => html`<${Svg} name="settings" size=${16} />`;
@@ -70,6 +70,40 @@ function WorkersPane({ saved: prefs, onError, onSaved }) {
     </label>
     <p class="settings-hint">Closing only hides a worker: "closed" on its conversation or project lists them.</p>
   </div></div>`;
+}
+
+// The effort saved for an agent and for some of its models. Each choice is stored at once.
+function EffortFields({ agent, efforts, saved, onError, onSaved }) {
+  const [busy, setBusy] = useState(false);
+  const own = saved || {}, models = own.models || {};
+  const save = async next => {
+    setBusy(true); onError("");
+    try { onSaved(await api("/api/settings", { efforts: { [agent]: next } })); } catch (e) { onError(e.message); } finally { setBusy(false); }
+  };
+  const setModel = (id, level) => save({ ...own, models: { ...models, [id]: level || null } });
+  const all = [...new Set([...effortOf(efforts, "").levels, ...Object.values(efforts).flatMap(e => e.levels || [])])];
+  const known = Object.keys(efforts).filter(id => id !== "*" && !efforts[id].id && (efforts[id].levels || []).length);
+  const options = (levels, value) => [...levels, ...(value && !levels.includes(value) ? [value] : [])].map(l => html`<option key=${l} value=${l}>${l}</option>`);
+  const free = known.filter(id => !models[id]).sort();
+  return html`<div class="effort-fields">
+    <label><span>Effort</span>
+      <select value=${own.default || ""} disabled=${busy} onChange=${e => save({ ...own, default: e.currentTarget.value || null })}>
+        <option value="">Leave to ${agent}</option>
+        ${options(all, own.default)}
+      </select>
+    </label>
+    ${Object.keys(models).sort().map(id => html`<label key=${id}><span title=${id}>${id}</span>
+      <select value=${models[id]} disabled=${busy} onChange=${e => setModel(id, e.currentTarget.value)}>
+        <option value="">Same as the agent</option>
+        ${options(effortOf(efforts, id).levels, models[id])}
+      </select>
+    </label>`)}
+    ${free.length > 0 && html`<select class="effort-add" aria-label=${"Set the effort of one model of " + agent} value="" disabled=${busy}
+      onChange=${e => { const id = e.currentTarget.value, info = effortOf(efforts, id); e.currentTarget.value = ""; if (id) setModel(id, own.default && info.levels.includes(own.default) ? own.default : info.usual || info.levels[0]); }}>
+      <option value="">Set for one model...</option>
+      ${free.map(id => html`<option key=${id} value=${id}>${id}${efforts[id].default ? ` (default: ${efforts[id].default})` : ""}</option>`)}
+    </select>`}
+  </div>`;
 }
 
 function CopyPath({ path }) {
@@ -565,9 +599,12 @@ export function SettingsPanel({ onClose, onSaved }) {
                 ${a.default_model && html`<code class="settings-item-model" title=${a.default_model}>${a.default_model}</code>`}
               </div>
               ${a.description && html`<div class="settings-item-desc">${a.description}</div>`}
+              ${a.efforts && html`<${EffortFields} agent=${a.name} efforts=${a.efforts} saved=${(settings.efforts || {})[a.name]} onError=${setErr}
+                onSaved=${res => { setData(res); if (onSaved) onSaved(); }} />`}
             </div>`)}
           </div>`}
 
+        <small class="settings-hint">The effort counts for new turns and for workers. A conversation can choose its own beside the model.</small>
         <small class="settings-hint settings-footer-hint">Custom agents live in ~/.config/teia/agents/*.lua.</small>
       </div>`}
 

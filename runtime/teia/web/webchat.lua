@@ -7,6 +7,7 @@ local bot_assets = require("teia.web.bot_assets")
 local bots = require("teia.bots")
 local changes = require("teia.changes")
 local config = require("teia.config")
+local effort = require("teia.effort")
 local context = require("teia.context")
 local core = require("teia.core")
 local delegation = require("teia.delegation")
@@ -340,7 +341,7 @@ function M.home()
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
   local approval_mode = (prefs.get("permissions").approval_mode) or "ask"
-  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode }
+  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts") }
 end
 
 local function name_of(name)
@@ -720,7 +721,7 @@ function M.view(id, rev)
   local active = not tg and not c.engine and agent.active_groups(id) or nil
   local pref_agent, pref_model = preferred(c.delegate_agent, c.delegate_model)
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
-    model = c.model, engine = c.engine, ext_session_id = c.ext_session_id,
+    model = c.model, effort = c.effort, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = pref_agent, delegate_model = pref_model,
     tool_groups = tg and core.json_array(tg) or nil,
     active_tool_groups = active and core.json_array(active) or nil, usage = u, context = window,
@@ -983,6 +984,8 @@ local function parse_send(text, ref, opts)
     end
   end
   local req_approval = (type(opts.approval_mode) == "string" and opts.approval_mode ~= "") and opts.approval_mode or nil
+  local chosen_effort = opts.effort ~= core.null and opts.effort or ""
+  if opts.effort ~= nil and chosen_effort ~= "" and not effort.valid(chosen_effort) then refuse(400, "invalid effort") end
   local max_steps = opts.max_steps ~= core.null and opts.max_steps or nil
   if max_steps ~= nil and not (type(max_steps) == "number" and max_steps >= 0 and max_steps <= 1000 and max_steps % 1 == 0) then
     refuse(400, "max_steps must be an integer between 0 (no limit) and 1000")
@@ -1009,6 +1012,7 @@ local function parse_send(text, ref, opts)
     tool_groups = tool_groups,
     approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask",
     max_steps = max_steps,
+    effort = opts.effort ~= nil and chosen_effort or nil, -- "" goes back to the default
     policy_set = policy_set,
     policy = req_policy,
   }
@@ -1025,6 +1029,9 @@ local function resolve_send_target(id, place, req)
   if req_cwd ~= nil and type(req_cwd) ~= "string" then refuse(400, "cwd must be a string") end
   if req_cwd ~= nil and (id or b) then refuse(400, "cwd can only be set for a new project conversation") end
   local engine = c and c.engine or req.engine
+  if (req.effort or "") ~= "" and not (engine and effort.known(worker.profile(engine))) then
+    refuse(400, "effort cannot be chosen for this agent")
+  end
   if engine and req.tool_groups ~= nil then
     refuse(400, "tool_groups is only supported for native chats")
   end
@@ -1183,10 +1190,10 @@ function M.send(id, place, text, ref, opts, sent_at)
         target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
     elseif webchat_codex.supported(target.engine) then
       res = codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
     elseif webchat_cli.supported(target.engine) then
       res = cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
     else
       refuse(400, "agent " .. target.engine .. " is not available for direct chat")
     end
@@ -1460,7 +1467,7 @@ function M.agent_models(name, refresh)
     refuse(400, tostring(state.meta))
   end
   return { agent = name, models = core.json_array(state.ids), providers = core.json_array(models_mod.subproviders(state.ids)),
-    default = state.meta.default, listable = true, loading = false }
+    default = state.meta.default, efforts = effort.known(profile), listable = true, loading = false }
 end
 
 function M.usage(window, refresh)

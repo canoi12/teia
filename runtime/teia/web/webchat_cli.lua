@@ -1,6 +1,7 @@
 -- Direct CLI JSONL chat turns for `teia ui` (non-ACP agents such as claude, codex, pi).
 local bots = require("teia.bots")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local files = require("teia.files")
 local future = require("teia.future")
 local policy = require("teia.policy")
@@ -94,7 +95,7 @@ function M.new(deps)
     return "ask", "policy"
   end
 
-  local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at)
+  local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort)
     if not M.supported(engine) then
       refuse(400, "agent " .. tostring(engine) .. " is not available for direct chat")
     end
@@ -107,6 +108,10 @@ function M.new(deps)
     end
     local prof = worker.profile(engine)
     local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
+    -- What the conversation has, unless this message changes it.
+    local chat_effort = req_effort or (c and c.effort) or ""
+    if chat_effort == "" then chat_effort = nil end
+    local level, unavailable = effort.resolve(engine, prof, chosen_model, chat_effort)
     local sid = c and c.ext_session_id or nil
     local fresh_session = sid == nil
     local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
@@ -117,7 +122,7 @@ function M.new(deps)
         mode = mode,
         ask = ask,
         model = chosen_model,
-        effort = prof.defaults and prof.defaults.effort,
+        effort = level,
         session = sid,
         live = true,
       })
@@ -173,6 +178,7 @@ function M.new(deps)
         if joins then store.set_chat_workspace(id, workspace_id) end
         if ref and ref ~= c.model then store.set_chat_model(id, ref) end
       end
+      if req_effort then store.set_chat_effort(id, chat_effort) end
       local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }), sent_at)
       local turn = Turn.new()
       turn.policy = pol
@@ -193,6 +199,9 @@ function M.new(deps)
       }
       turns[id] = t
       local ui = make_ui(t)
+      if unavailable and chat_effort then
+        ui.notify(("! %s has no effort %s: %s"):format(chosen_model or engine, unavailable, level and "using " .. level or "it has no levels"))
+      end
       if #cant > 0 then
         ui.notify(("! policy warning: %s cannot enforce %s"):format(engine, table.concat(cant, ", ")))
       end

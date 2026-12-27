@@ -363,6 +363,9 @@ the canvas.
   answer; both can be set in the agent's profile, where `false` turns them off. Every kind of update
   counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
   limits are suspended while a permission question is open: a slow human is not a stuck agent.
+- **Reasoning effort:** `claude` and `codex` conversations choose it beside the model, with the levels that
+  model has. **Default** follows Settings (Agents tab), where each agent and model can have its own; see
+  [CONFIGURATION.md](CONFIGURATION.md).
 - **Context meter:** beside the send button, how full the context was after the last call to the model.
   A click shows what is in it (input from cache, new input, output, free) and when it compacts; the mark
   on the bar is that point. An agent that only tells the total shows one part, and without a known size

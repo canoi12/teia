@@ -8096,6 +8096,60 @@ test("llm: the cached part is in the input, also when the server counts it apart
   if not ok then error(err, 0) end
 end)
 
+test("effort: catalogs, closest level, saved defaults and commands", function()
+  local effort, prefs, worker = require("teia.effort"), require("teia.prefs"), require("teia.worker")
+  local claude, codex = require("teia.agents.claude"), require("teia.agents.codex")
+  local enc = core.json_encode
+  local c = claude.parse_efforts(enc({ catalog = { config = { models = {
+    { id = "claude-opus-9", short_name = "Opus", section = "main", runtime = { effort_levels = { "low", "medium", "high", "max", "bad level" }, default_effort = "high" } },
+    { id = "claude-haiku-9", short_name = "Haiku", section = "main", runtime = {} },
+    { id = "claude-opus-8", short_name = "Opus", section = "main", runtime = { effort_levels = { "low" } } }, "junk" } } } }))
+  eq(c.opus.id, "claude-opus-9"); eq(c.opus.default, "high"); eq(#c["claude-opus-9"].levels, 4); eq(#c.haiku.levels, 0)
+  eq(#claude.parse_efforts("not json")["*"].levels, 5); eq(#claude.parse_efforts(nil)["*"].levels, 5)
+  local x = codex.parse_efforts(enc({ models = { { slug = "g", default_reasoning_level = "medium",
+    supported_reasoning_levels = { { effort = "low" }, { effort = "medium" }, { effort = 'x"; rm' } } }, { slug = 3 } } }))
+  eq(#x.g.levels, 2); eq(x.g.default, "medium"); eq(#codex.parse_efforts("[]")["*"].levels, 4)
+
+  local config = require("teia.config")
+  local dir, conf = config.dir, tmp_root .. "/teia-test-effort-" .. require("teia.util").random_hex()
+  config.dir = function() return conf end
+  local prof = { defaults = { effort = "low" }, efforts = function() return c end, command = function(o) return { argv = { "x" }, effort = o.effort } end }
+  local ok, err = xpcall(function()
+    local function got(model, chosen) return effort.resolve("claude", prof, model, chosen) end
+    eq(got("opus"), "low") -- of the profile
+    prefs.save({ efforts = { claude = { default = "medium", models = { ["claude-opus-9"] = "max" } } } })
+    eq(got("opus"), "max"); eq(got("claude-opus-9[1m]"), "max"); eq(got("claude-opus-8"), "low"); eq(got(nil), "medium"); eq(got("other"), "medium")
+    eq(got("opus", "low"), "low")
+    local level, asked = got("opus", "xhigh"); eq(level, "high"); eq(asked, "xhigh")
+    level, asked = got("haiku", "high"); eq(level, nil); eq(asked, "high")
+    eq(effort.resolve("pi", { defaults = {} }, "m"), nil)
+    worker.register("effort-test", prof)
+    prefs.save({ efforts = { ["effort-test"] = { default = "max" } } })
+    local _, _, cmd = worker.validate("effort-test", { prompt = "p", model = "opus" }); eq(cmd.effort, "max")
+    _, _, cmd = worker.validate("effort-test", { prompt = "p", model = "opus", effort = "low" }); eq(cmd.effort, "low")
+    prefs.save({ efforts = { claude = { default = core.null, models = {} } } })
+    eq(prefs.get("efforts").claude, nil); eq(got("opus"), "low")
+    throws("invalid effort", prefs.save, { efforts = { claude = { default = 'high" x' } } })
+    throws("invalid effort", prefs.save, { efforts = { claude = { models = { m = 3 } } } })
+    throws("invalid agent", prefs.save, { efforts = { ["../x"] = { default = "low" } } })
+    throws("expected an object", prefs.save, { efforts = { claude = "high" } })
+    local many = {}
+    for i = 1, 101 do many["m" .. i] = "low" end
+    throws("too many models", prefs.save, { efforts = { claude = { models = many } } })
+    prefs.save({ workers = { max_finished = 5 } })
+    for i = 1, 100 do many["m" .. i], many["m101"] = nil, nil; many[("m"):rep(190) .. i] = "low" end
+    throws("too many preferences", prefs.save, { efforts = { a = { models = many }, b = { models = many }, c = { models = many }, d = { models = many } } })
+    eq(prefs.get("workers").max_finished, 5)
+  end, debug.traceback)
+  config.dir = dir
+  os.remove(conf .. "/prefs.json"); os.remove(conf)
+  if not ok then error(err, 0) end
+
+  local argv = table.concat(codex.command({ prompt = "p", mode = "read", effort = "high", session = "s" }).argv, " ")
+  ok = argv:find('-c model_reasoning_effort="high" resume s', 1, true); eq(ok ~= nil, true)
+  throws("invalid effort", codex.command, { prompt = "p", mode = "read", effort = 'a" b' })
+end)
+
 test("claude and pi: the context is the last call, not the sum", function()
   local enc = core.json_encode
   local claude, r = require("teia.agents.claude"), {}

@@ -326,3 +326,44 @@ export function ModelPicker({
     </div>`}
   </div>`;
 }
+
+// What a model takes, from the "efforts" of its agent: { id, levels, default }. null: no such choice.
+export function effortOf(efforts, model) {
+  if (!efforts) return null;
+  const base = (model || "").replace(/\[.*\]$/, "");
+  const e = efforts[model] || efforts[base];
+  const { levels, default: usual } = e || efforts["*"] || {};
+  return { id: e && e.id || base, levels: levels || [], usual: usual || "" };
+}
+
+// value "" follows the default. saved: { default, models } from Settings for this agent.
+export function EffortPicker({ agent, value, efforts, model, saved, onSelect }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(), popRef = useRef();
+  usePopoverClose(open, setOpen, rootRef);
+  const down = usePopoverPos(open, popRef);
+  const info = effortOf(efforts, model);
+  if (!info || !info.levels.length) return null;
+  const fixed = saved && (saved.models && saved.models[info.id] || saved.default);
+  const usual = fixed || info.usual;
+  const choose = level => { onSelect(level); setOpen(false); };
+  return html`<div class="picker" ref=${rootRef}>
+    <button type="button" class=${"pill" + (value ? " active" : "")} aria-label=${"Reasoning effort: " + (value || (usual ? `default, ${usual}` : "default"))}
+      aria-expanded=${open} title="Reasoning effort" onClick=${() => setOpen(o => !o)}>
+      <${Svg} name="effort" size=${14} />
+      <span class="pill-text">${value || usual || "default"}</span>
+      <${ChevronIcon} />
+    </button>
+    ${open && html`<div ref=${popRef} class=${"popover popover-effort" + (down ? " down" : "")} role="dialog" aria-label="Choose reasoning effort">
+      <div class="popover-list">
+        <button type="button" class=${"popover-item agent-item" + (value ? "" : " active")} onClick=${() => choose("")}>
+          <b>Default${usual ? ` (${usual})` : ""}</b>
+          <small>${fixed ? "From Settings" : info.usual ? `Of the model, unless ${agent} is set to another` : `What ${agent} is set to`}</small>
+        </button>
+        ${info.levels.map(l => html`<button type="button" key=${l} class=${"popover-item" + (value === l ? " active" : "")}
+          onClick=${() => choose(l)}>${l}</button>`)}
+        ${value && !info.levels.includes(value) && html`<div class="popover-note">This model has no ${value}: the closest level below is used.</div>`}
+      </div>
+    </div>`}
+  </div>`;
+}

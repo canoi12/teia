@@ -3,7 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
-import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
+import { AgentSelect, EffortPicker, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
 import { VoiceButton } from "./voice.js";
 
 const BUSY_MS = 250, SUBAGENT_MS = 1000, IDLE_MS = 3000;
@@ -552,6 +552,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
   const [delegateModel, setDelegateModel] = useState("");
+  const [effort, setEffort] = useState("");
   const [toolGroups, setToolGroups] = useState([]);
   const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
   const [maxSteps, setMaxSteps] = useState(() => stepLimits.get(modeKey) ?? "");
@@ -562,7 +563,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [activeTurn, setActiveTurn] = useState(0);
   const [switchDismissed, setSwitchDismissed] = useState(false);
   const log = useRef(), pinned = useRef(true), known = useRef({});
-  const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false);
+  const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false), effortDirty = useRef(false);
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
@@ -605,6 +606,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           setDelegateAgent(next.engine || next.delegate_agent || "");
           setDelegateModel((next.engine ? next.model : next.delegate_model) || "");
         }
+        if (!effortDirty.current) setEffort(next.effort || "");
         if (!toolGroupsDirty.current) {
           setToolGroups(Array.isArray(next.tool_groups) ? next.tool_groups : []);
         }
@@ -683,6 +685,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       if (approvalMode) body.approval_mode = approvalMode;
       if (directEngine) {
         body.engine = directEngine;
+        if (effort) body.effort = effort;
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
@@ -700,6 +703,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       if (approvalMode) body.approval_mode = approvalMode;
       if (directEngine) {
         if (!id) body.engine = directEngine;
+        if (id ? effortDirty.current : effort) body.effort = effort;
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
@@ -726,7 +730,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       setModel("");
       setSwitchDismissed(false);
       delegateDirty.current = false;
-      toolGroupsDirty.current = false;
+      toolGroupsDirty.current = effortDirty.current = false;
       if (!id) {
         const newId = r.chat_id ?? r.id;
         if (approvalMode) approvalModes.set("chat:" + newId, approvalMode);
@@ -950,7 +954,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
             directAcp=${!id} locked=${!!chat.engine}
             lockedTag=${selectedAgentObj && selectedAgentObj.acp ? "ACP" : "CLI"}
-            onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); }} />
+            onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); setEffort(""); }} />
           ${!pickerAgent
             ? html`<${ModelPicker} key="teia" value=${effectiveModel} placeholder=${defaults.model || "provider/model"}
                 models=${catalog && catalog.models} loading=${catalog && catalog.loading}
@@ -964,6 +968,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 listable=${agentModels.entry ? agentModels.entry.listable : true}
                 onRefresh=${agentModels.refresh} label=${pickerAgent + " model"} defaultLabel="Agent default"
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
+          ${directEngine && html`<${EffortPicker} key=${"effort " + directEngine} agent=${directEngine} value=${effort} model=${delegateModel || chat.model || (agentModels.entry && agentModels.entry.default)}
+            efforts=${agentModels.entry && agentModels.entry.efforts} saved=${(defaults.efforts || {})[directEngine]}
+            onSelect=${level => { effortDirty.current = true; setEffort(level); }} />`}
           <${ComposerMenu}
             approvalMode=${approvalMode}
             globalApproval=${defaults && defaults.approval_mode}

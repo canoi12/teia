@@ -1,5 +1,6 @@
 -- Codex: codex exec --json
 local core = require("teia.core")
+local effort = require("teia.effort")
 local exec = require("teia.exec")
 local util = require("teia.util")
 
@@ -41,6 +42,27 @@ local function models(opts)
   local raw = util.read_file(codex_dir() .. "/models_cache.json", 4 * 1024 * 1024)
   if raw then return parse_models(raw) end
   return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or "could not list codex models", 200)
+end
+
+local function parse_efforts(text)
+  local out = { ["*"] = { levels = { "low", "medium", "high", "xhigh" } } }
+  local d = core.json_decode(text or "")
+  for _, m in ipairs(type(d) == "table" and type(d.models) == "table" and d.models or {}) do
+    if type(m) == "table" and type(m.slug) == "string" and type(m.supported_reasoning_levels) == "table" then
+      local e = { levels = core.json_array() }
+      for _, l in ipairs(m.supported_reasoning_levels) do
+        local level = type(l) == "table" and l.effort or l
+        if effort.valid(level) then e.levels[#e.levels + 1] = level end
+      end
+      if effort.valid(m.default_reasoning_level) then e.default = m.default_reasoning_level end
+      out[m.slug] = e
+    end
+  end
+  return out
+end
+
+local function efforts()
+  return parse_efforts(util.read_file(codex_dir() .. "/models_cache.json", 4 * 1024 * 1024))
 end
 
 local function window_label(sec)
@@ -117,6 +139,8 @@ return {
   description = "Codex; good at implementation, debugging and review",
   parse_models = parse_models,
   models = models,
+  parse_efforts = parse_efforts,
+  efforts = efforts,
   parse_usage = parse_usage,
   usage = usage,
   approvals = { protocol = "app-server" },
@@ -125,6 +149,11 @@ return {
     local argv = { "codex", "exec", "--json", "--skip-git-repo-check",
       "--sandbox", o.mode == "read" and "read-only" or "workspace-write" }
     if o.model then argv[#argv + 1] = "--model"; argv[#argv + 1] = o.model end
+    if o.effort then
+      if not effort.valid(o.effort) then error("invalid effort", 0) end
+      -- --effort does the same, but only in newer versions.
+      argv[#argv + 1] = "-c"; argv[#argv + 1] = ('model_reasoning_effort="%s"'):format(o.effort)
+    end
     if o.session then argv[#argv + 1] = "resume"; argv[#argv + 1] = o.session end
     argv[#argv + 1] = "-" -- prompt on standard input
     return { argv = argv, stdin = (o.mode == "read" and READ_NOTE or "") .. o.prompt }

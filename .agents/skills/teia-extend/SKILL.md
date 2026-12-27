@@ -56,6 +56,9 @@ return {
   models = function(opts)              -- optional: returns list of model IDs (or nil, err)
     return { "model-a", "model-b" }    -- or a static table { "model-a", ... }
   end,
+  efforts = function()                 -- optional: reasoning levels by model, "*" for one not listed
+    return { ["model-a"] = { levels = { "low", "high" }, default = "low" }, ["*"] = { levels = { "low" } } }
+  end,                                 -- the level to use arrives in command as opts.effort, or nil
   usage = function(opts)               -- optional: returns { label, plan, windows, metrics, note } or nil, err
     return { label = "Acme", windows = { { label = "5h", used_pct = 20 } } }
   end,

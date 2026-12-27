@@ -2146,6 +2146,60 @@ try:
         check("--no-mcp" in am and "--exclude-tools" in am and no_tmp_ext(), am)
 
     @test
+    def effort():
+        def put_json(path, data):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f: json.dump(data, f)
+        def claude_effort():
+            with open(P + "/bin/claude_args") as f: args = json.load(f)
+            return args[args.index("--effort") + 1] if "--effort" in args else None
+        def codex_effort():
+            with open(P + "/bin/codex_rpc.json") as f: return json.load(f)[-1]["params"].get("effort")
+        def save(value): return req("/api/settings", {"efforts": value})
+        catalog, cache = T.name + "/.claude/cache/model-catalog/a-cc.json", T.name + "/.codex/models_cache.json"
+        put_json(catalog, {"fetchedAt": 1, "catalog": {"config": {"models": [
+            {"id": "claude-big", "short_name": "Big", "section": "main", "runtime": {"effort_levels": ["low", "medium", "high"], "default_effort": "medium"}},
+            {"id": "claude-tiny", "short_name": "Tiny", "section": "main", "runtime": {}}]}}})
+        put_json(cache, {"models": [{"slug": "gpt-big", "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]}]})
+        try:
+            agents = {a["name"]: a for a in req("/api/settings")[1]["agents"]}
+            check(agents["claude"]["efforts"]["big"] == {"id": "claude-big", "levels": ["low", "medium", "high"], "default": "medium"}, agents["claude"])
+            check(agents["claude"]["efforts"]["claude-tiny"] == {"levels": []} and "efforts" not in agents["opencode"], agents)
+
+            id = send("one", engine="claude", model="big")
+            check(finish(id).get("effort") is None and claude_effort() is None, "nothing chosen, nothing sent")
+            send("two", id=id, effort="low")
+            check(finish(id)["effort"] == "low" and claude_effort() == "low", "chosen in the conversation")
+            send("three", id=id)
+            check(finish(id)["effort"] == "low" and claude_effort() == "low", "kept")
+            r = save({"claude": {"default": "high", "models": {"claude-big": "medium"}}})
+            check(r[0] == 200 and r[1]["efforts"] == {"claude": {"default": "high", "models": {"claude-big": "medium"}}}, r)
+            check(req("/api/home")[1]["efforts"]["claude"]["default"] == "high", "home")
+            send("four", id=id)
+            finish(id); check(claude_effort() == "low", "the conversation wins")
+            send("five", id=id, effort="")
+            check(finish(id).get("effort") is None and claude_effort() == "medium", "back to what is saved for the model")
+            send("six", id=id, model="claude-tiny")
+            finish(id); check(claude_effort() is None, "a model without levels")
+            send("seven", id=id, model="unknown", effort="max")
+            finish(id); check(claude_effort() == "max", "an unknown model takes any of the agent")
+
+            id = send("one", engine="codex", model="gpt-big", effort="ultra")
+            check(finish(id)["effort"] == "ultra" and codex_effort() == "high", "the closest level")
+            send("two", id=id, effort="")
+            finish(id); check(codex_effort() is None, "default")
+
+            check(req("/api/chats/%d" % id, {"text": "x", "effort": 'a" b'})[0] == 400, "invalid effort")
+            check(req("/api/chats/%d" % id, {"text": "x", "effort": 3})[0] == 400, "effort type")
+            native = send("ACTIVE"); finish(native)
+            check(req("/api/chats/%d" % native, {"text": "x", "effort": "low"})[0] == 400, "not for this agent")
+            check(save({"claude": {"default": "a b"}})[0] == 400 and save([1])[0] == 400 and save("x")[0] == 400, "invalid settings")
+        finally:
+            save({"claude": None})
+            os.remove(catalog); os.remove(cache)
+
+    @test
     def codex_direct_approvals():
         def codex_rpc():
             with open(P + "/bin/codex_rpc.json") as f:

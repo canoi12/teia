@@ -1,5 +1,6 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
 local config = require("teia.config")
+local effort = require("teia.effort")
 local core = require("teia.core")
 local files_api = require("teia.web.files_api")
 local mcp = require("teia.mcp")
@@ -236,6 +237,7 @@ local function settings_payload()
         acp = has_acp,
         direct = has_acp or (type(p.command) == "function" and type(p.on_line) == "function"),
         default_model = (type(p.defaults) == "table" and p.defaults.model) or nil,
+        efforts = effort.known(p),
         description = p.description,
       }
     end
@@ -315,6 +317,7 @@ local function settings_payload()
     },
     agent = { tool_groups = prefs.get("agent").tool_groups or "auto" },
     workers = closing.settings(),
+    efforts = prefs.get("efforts"),
     default_model = ok and m.ref or nil,
     providers = core.json_array(config.providers()),
     agents = agents,
@@ -479,13 +482,17 @@ local POST = {
       if type(b.workers) ~= "table" then util.raise(400, "workers settings must be an object") end
       patch.workers = b.workers
     end
+    if b.efforts ~= nil then
+      if type(b.efforts) ~= "table" then util.raise(400, "efforts must be an object") end
+      patch.efforts = b.efforts
+    end
     if b.appearance ~= nil then
       if type(b.appearance) ~= "table" then util.raise(400, "appearance settings must be an object") end
       local theme = b.appearance.theme
       if type(theme) == "string" and theme ~= "" and not ui_files.has_theme(theme) then util.raise(400, "no such theme") end
       patch.appearance = b.appearance
     end
-    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers or appearance settings must be provided") end
+    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts or appearance settings must be provided") end
     call_api(prefs.save, patch)
     return settings_payload()
   end },

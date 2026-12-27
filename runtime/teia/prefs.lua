@@ -2,6 +2,7 @@
 -- Never touches config.lua and never stores API keys.
 local config = require("teia.config")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local tools = require("teia.tools")
 local util = require("teia.util")
 
@@ -103,7 +104,33 @@ local function validate_workers_field(k, v)
   return v
 end
 
+-- For each agent: { default = level, models = { [model] = level } }.
+local function validate_efforts_field(agent, v)
+  if type(agent) ~= "string" or #agent > 64 or not agent:match("^[%w_-]+$") then error("invalid agent in efforts", 0) end
+  if is_unset(v) then return nil end
+  local function check(level, what)
+    if is_unset(level) or level == "" then return nil end
+    if not effort.valid(level) then error(("invalid effort for %s"):format(what), 0) end
+    return level
+  end
+  if type(v) ~= "table" then error(("invalid efforts.%s: expected an object"):format(agent), 0) end
+  local out, count = { default = check(v.default, agent) }, 0
+  if not is_unset(v.models) and type(v.models) ~= "table" then error(("invalid efforts.%s.models"):format(agent), 0) end
+  for model, level in pairs(is_unset(v.models) and {} or v.models) do
+    if type(model) ~= "string" or model == "" or #model > 200 or model:find("%c") then error("invalid model in efforts." .. agent, 0) end
+    level = check(level, util.oneline(model, 60))
+    if level then
+      count = count + 1
+      if count > 100 then error(("too many models in efforts.%s"):format(agent), 0) end
+      out.models = out.models or {}
+      out.models[model] = level
+    end
+  end
+  return next(out) and out or nil
+end
+
 local ALLOWED_SECTIONS = {
+  efforts = { validate = validate_efforts_field }, -- one key for each agent
   workers = { keys = WORKERS_KEYS, validate = validate_workers_field },
   appearance = { keys = APPEARANCE_KEYS, validate = validate_appearance_field },
   agent = { keys = AGENT_KEYS, validate = validate_agent_field },
@@ -122,7 +149,7 @@ local function sanitize_section(sec, raw_sec, expand)
   local spec = ALLOWED_SECTIONS[sec]
   local out = {}
   for k, val in pairs(raw_sec) do
-    if spec.keys[k] then
+    if not spec.keys or spec.keys[k] then
       local ok, clean = pcall(spec.validate, k, val)
       if ok and clean ~= nil then
         out[k] = (expand and sec == "voice" and k == "models_dir") and M.expand_home(clean) or clean
@@ -171,7 +198,9 @@ function M.save(patch)
   end
   local dir = config.dir()
   assert(core.mkdir(dir))
-  util.write_file(dir .. "/prefs.json", assert(core.json_encode(next_raw)))
+  local text = assert(core.json_encode(next_raw))
+  if #text > MAX_BYTES then error("too many preferences to save", 0) end -- load() would ignore the file
+  util.write_file(dir .. "/prefs.json", text)
   return sanitize_loaded(next_raw)
 end
 

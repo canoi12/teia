@@ -28,7 +28,7 @@ end
 function M.send_prompt(deps, bot_id, bot_row, b, prompt, forward_send_opts)
   local is_acp = M.is_external_engine(b.engine)
   local ref = (b.model ~= nil and b.model ~= "") and b.model or (not is_acp and bot_row.model or nil)
-  local send_opts = { engine = b.engine }
+  local send_opts = { engine = b.engine, effort = b.effort }
   if forward_send_opts then
     send_opts.approval_mode = b.approval_mode
     send_opts.max_steps = b.max_steps
