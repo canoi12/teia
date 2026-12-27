@@ -49,8 +49,10 @@ Browser UI served from files outside the binary (no build step): `web/ui_files.l
 directory of the user first and then in the shipped one, file by file. `themes/teia/` holds the parts a
 theme can replace: the icons, the base colors and the files that draw the canvas (bots, other elements,
 threads). Other directories of `themes/` replace them one by one. `parts.js` loads those that draw and
-puts the default in place of one that fails; `fx.js` runs them on every frame. The server writes the colors of the chosen theme into
-`theme.css`, `shades.css` mixes the rest from them, and `theme.js` gives the page the icons.
+puts the default in place of one that fails; `fx.js` runs them on every frame. A theme with a
+`scene.js` replaces the canvas itself: `scene_view.js` runs it and keeps the labels and windows over
+it. The server writes the colors of the chosen theme into `theme.css`, `shades.css` mixes the rest
+from them, and `theme.js` gives the page the icons.
 
 ## Keeping Core vs IDE Clean (Roadmap)
 

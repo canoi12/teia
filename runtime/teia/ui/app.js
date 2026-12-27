@@ -6,6 +6,8 @@ import { api } from "./api.js";
 import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
 import { ChevronIcon, SpiderIcon, usePopoverClose } from "./picker.js";
 import { GraphCanvas } from "./graph.js";
+import { SceneView } from "./scene_view.js";
+import { part } from "./parts.js";
 import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
 import { ExplorerPanel } from "./explorer.js";
@@ -202,6 +204,8 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   const [spread, setSpread] = useState(storedSpread);
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
+  useTheme();
+  const sceneDef = part("scene"); // the theme may bring its own place for the elements
   const [again, setAgain] = useState(null); // what the panel of a task is asking about
   const selectPanel = val => {
     setSelected(prev => {
@@ -246,8 +250,14 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     setCamera({ x: (r.width - b.w * z) / 2 - b.x * z, y: (r.height - b.h * z) / 2 - b.y * z, z });
   };
   const fitGraph = (most = 1) => {
+    if (graphRef.current && graphRef.current.scene) return graphRef.current.fit();
     const b = graphRef.current && graphRef.current.bounds();
     if (b) show(b, most);
+  };
+  const showNode = key => {
+    if (sceneDef) return graphRef.current && graphRef.current.focus(key);
+    const b = graphRef.current && graphRef.current.nodeBox(key);
+    if (b) show(b, 1);
   };
   useEffect(() => { if (!first.current) localStorage.setItem(cameraKey, JSON.stringify(camera)); }, [camera]);
   useEffect(() => { localStorage.setItem("teia graph spread", String(spread)); }, [spread]);
@@ -331,6 +341,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   useEffect(() => {
     const key = pendingFocusRef.current;
     if (!key || !saved) return;
+    if (sceneDef && graphRef.current) { pendingFocusRef.current = null; return graphRef.current.focus(key); }
     const box = graphRef.current && graphRef.current.nodeBox(key);
     pendingFocusRef.current = null;
     if (!box || !view.current) return;
@@ -725,8 +736,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       raise(request.focusKey);
       focusChatNode(request.focusKey);
     } else if (request.newPlan) {
-      const b = graphRef.current && graphRef.current.nodeBox(request.board);
-      if (b) show(b, 1);
+      showNode(request.board);
       setPlanPopoverBot(+request.board.split(":")[1]);
     } else if (request.plan) {
       act.openPlan(request.plan.bot, request.plan.slug, request.plan.title, request.plan.chatId);
@@ -741,8 +751,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     } else if (request.create) act.newChat(request.board, request.cwd);
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
     else {
-      const b = graphRef.current && graphRef.current.nodeBox(request.board);
-      if (b) show(b, 1);
+      showNode(request.board);
     }
     if (request.details) selectPanel(request.board);
   });
@@ -755,7 +764,11 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
     if (graphRef.current) graphRef.current.reset();
     fitGraph(1);
   };
-  const zoom = f => { const r = view.current.getBoundingClientRect(); setCamera(c => zoomAt(c, f, r.width / 2, r.height / 2)); };
+  const zoom = f => {
+    if (sceneDef) return graphRef.current.zoom(f);
+    const r = view.current.getBoundingClientRect();
+    setCamera(c => zoomAt(c, f, r.width / 2, r.height / 2));
+  };
   const bot = selected && workspace.bots.find(b => "bot:" + b.id === selected);
   const task = selected && tasks.find(t => "task:" + t.id === selected);
   const openTaskChat = t => {
@@ -765,7 +778,7 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
   };
 
   return html`<div class="stage">
-      <${GraphCanvas} view=${view} graphRef=${graphRef} workspaceId=${id}
+      <${sceneDef ? SceneView : GraphCanvas} key=${sceneDef ? "scene" : "canvas"} def=${sceneDef} view=${view} graphRef=${graphRef} workspaceId=${id}
         bots=${workspace.bots} projects=${projects} tasks=${tasks} chats=${chats} blocks=${blocks}
         active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
         expandedChats=${expandedChats} expandedTasks=${expandedTasks} expandedBots=${expandedBots}
@@ -779,15 +792,15 @@ function Workspace({ workspace, home, tasks, now, catalog, refreshModels, reques
       <div class="tools">
         <span class="group">
           <button type="button" class="tool-icon" aria-label="Zoom out" title="Zoom out" onClick=${() => zoom(1 / 1.25)}><${MinusIcon} /></button>
-          <button type="button" title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>
+          ${!sceneDef && html`<button type="button" title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>`}
           <button type="button" class="tool-icon" aria-label="Zoom in" title="Zoom in" onClick=${() => zoom(1.25)}><${PlusIcon} /></button>
         </span>
-        <div class="spread-ctrl" title="Node spacing">
+        ${!sceneDef && html`<div class="spread-ctrl" title="Node spacing">
           <${SpreadIcon} />
           <input type="range" min="0.7" max="2" step="0.1" value=${spread}
             title="Node spacing" aria-label="Node spacing"
             onInput=${e => setSpread(parseFloat(e.currentTarget.value))} />
-        </div>
+        </div>`}
         <button type="button" class="tool-icon" aria-label="See everything" title="See everything" onClick=${() => fitGraph(1)}><${FitViewIcon} /></button>
         <button type="button" class="tool-icon" aria-label="Tidy up" title="Tidy up — forget positions and arrange everything again" onClick=${tidy}><${GridIcon} /></button>
       </div>

@@ -71,7 +71,7 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/paper/theme.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/parts.js", "/links.js", "/vendor/preact.js"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/paper/theme.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/parts.js", "/links.js", "/elements.js", "/scene_view.js", "/vendor/preact.js"):
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
@@ -110,7 +110,7 @@ try:
     put("themes/night/icons/spider.svg", "<svg>mine</svg>")
     put("themes/night/style.css", "b { color: red }\n")
     check(not next(x for x in themes()["themes"] if x["id"] == "night")["code"], "a theme without code")
-    for part in ("nodes/task", "nodes/chat", "links", "background", "helper", "bots/moon"):
+    for part in ("nodes/task", "nodes/chat", "links", "background", "scene", "helper", "bots/moon"):
         put("themes/night/" + part + ".js", "// mine\n")
     put("themes/bad/theme.json", json.dumps({"scheme": "blue", "colors": {"bg": "red;} b{x:y", "fg": "url(//evil.example/x)", "a;b": "#fff", "ok": 3, "err": "#f00"}, "bot": "../x", "fonts": {"text": "a;b"}}))
     put("themes/worse/theme.json", "{")
@@ -123,7 +123,7 @@ try:
           and [x["id"] for x in themes("?safe=1")["themes"]] == ["paper", "teia"], "safe theme")
     parts = themes()["parts"]
     check(parts["nodes/task"] == ["night", "teia"] and parts["nodes/chat"] == ["night"] and parts["nodes/bot"] == ["teia"]
-          and parts["links"] == ["night", "teia"] and parts["background"] == ["night"] and "helper" not in parts
+          and parts["links"] == ["night", "teia"] and parts["background"] == parts["scene"] == ["night"] and "helper" not in parts
           and parts["bots/moon"] == ["night"] and parts["bots/web"] == ["teia"], "parts of the theme over the default: %r" % parts)
     check(next(x for x in themes()["themes"] if x["id"] == "night")["code"], "a theme with code says so")
     check(all(v == ["teia"] for v in themes("?safe=1")["parts"].values()) and not any(x["code"] for x in themes("?safe=1")["themes"]), "safe parts")

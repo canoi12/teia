@@ -90,6 +90,7 @@ What it leaves out comes from `Teia`. A new theme appears in the list, but is us
 | `theme.json` | `scheme`: `"dark"` or `"light"`. `colors`: `bg`, `card`, `panel`, `line`, `fg` (text), `dim` (secondary text), `accent`, `ok`, `warn`, `err`, `alt`. `fonts`: `text`, `mono` |
 | `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>` |
 | `bots/`, `nodes/`, `links.js`, `background.js` | [What is drawn on the canvas](#drawing-the-canvas) |
+| `scene.js` | [The canvas itself](#scenes): its camera, positions and every drawing, such as a 3D world |
 | `style.css` | Any other rule, such as `@font-face` with a font file of the theme. Use `:root:root` to override a variable |
 
 The page mixes every other shade from these colors, in `shades.css`; `colors` may also set one of
@@ -172,6 +173,70 @@ export default {
 The threads at rest are SVG: change `.world > svg path` in `style.css`. A file that fails to load or
 draw gives way to the one of `Teia` until the page reloads, and Settings → Appearance or the bot panel
 shows why. The page asks before using a theme of yours that has code.
+
+### Scenes
+
+With a `scene.js`, a theme replaces the whole canvas: it decides where things are, how the camera moves
+and what a click does. The page still writes the names, opens the windows (conversations, tasks, bots,
+projects) and runs the actions. `nodes/`, `links.js`, `background.js` and `bots/` are not used then.
+
+```js
+// ~/.config/teia/runtime/teia/ui/themes/ring/scene.js
+export default {
+  create(el, teia) { // el: an empty element that fills the canvas
+    const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d");
+    el.append(canvas);
+    let elements = [], links = [], width = 0, height = 0, turn = 0;
+    const at = id => {
+      const i = elements.findIndex(e => e.id === id), angle = turn + (i / elements.length) * Math.PI * 2;
+      return i < 0 ? null : { x: width / 2 + Math.cos(angle) * height * 0.35, y: height / 2 + Math.sin(angle) * height * 0.35 };
+    };
+    canvas.addEventListener("click", e => {
+      const hit = elements.find(o => Math.hypot(at(o.id).x - e.offsetX, at(o.id).y - e.offsetY) < 20);
+      if (hit) teia.open(hit.id); else teia.close();
+    });
+    return {
+      at,
+      update(newElements, newLinks) { elements = newElements; links = newLinks; },
+      resize(w, h) { canvas.width = width = w; canvas.height = height = h; },
+      draw(frame) {
+        if (!frame.reduced) turn += frame.dt * 0.05;
+        ctx.clearRect(0, 0, width, height);
+        for (const link of links) {
+          const a = at(link.from), b = at(link.to);
+          ctx.strokeStyle = teia.tint(link.active ? "accent" : "line");
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        }
+        for (const e of elements) {
+          ctx.fillStyle = e.kind === "bot" ? `hsl(${e.hue}, 60%, 50%)` : teia.tint("dim");
+          ctx.beginPath(); ctx.arc(at(e.id).x, at(e.id).y, 16, 0, Math.PI * 2); ctx.fill();
+        }
+      },
+    };
+  },
+};
+```
+
+| `create` returns | |
+|---|---|
+| `update(elements, links)` | Required. Called at the start and when something changes. An element has the fields of `node` above without sizes, and `parent` (the `id` it belongs to, or `null`). A link has `id`, `kind`, `from`, `to`, `active` and `hue` |
+| `at(id)` | Required. Where the name of the element goes, in pixels of `el`: `{ x, y }`, with `hidden: true` when it is out of view and `fade` (0 to 1) if you want. `null` for one you do not show |
+| `draw(frame)` | On every frame, with `time`, `dt`, `light`, `reduced` and `tint` |
+| `resize(width, height)`, `theme()`, `destroy()` | The room changed, the colors changed, the scene is going away: stop timers and free what you hold |
+| `fit()`, `zoom(factor)`, `focus(id)`, `reset()` | See everything, zoom, bring one into view, tidy up: the buttons of the canvas and the palette |
+| `windows: "scene"` | Open windows follow their element. Otherwise they open at the right, over the scene. May change at any time |
+| `labels: false` | The scene writes the names itself |
+
+| `teia` | |
+|---|---|
+| `open(id)`, `close()` | Do what a click on the element, or on nothing, does on the canvas |
+| `connect(bot, project, on)` | Gives a bot access to a project, by `id`; `false` removes it |
+| `memory`, `remember(value)` | What the scene kept in this browser for this workspace, such as positions. `{}` at first |
+| `tint(name, alpha)`, `isLight()` | Colors of the theme |
+
+Libraries go in `ui/lib/` of your directory and are imported by relative path, such as
+`import * as THREE from "../../lib/three/three.module.js"`. The page loads nothing from other sites. If
+the scene fails, the canvas comes back until the page reloads, and Settings → Appearance shows why.
 
 ## Workspaces, Projects & Worktrees
 

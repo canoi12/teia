@@ -39,6 +39,23 @@ body.resizing iframe { pointer-events:none !important; }
 .view { flex:1; position:relative; isolation:isolate; overflow:hidden; cursor:grab; touch-action:none;
   background-image:radial-gradient(var(--steel-16) 1px, transparent 1px); background-size:24px 24px; }
 .graph-fx { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }
+/* A scene of the theme in place of the canvas: scene_view.js. */
+.scene-view { background-image:none; cursor:default; }
+.scene-stage { position:absolute; inset:0; }
+.scene-world { position:absolute; inset:0; pointer-events:none; }
+.scene-world > * { position:absolute; left:0; top:0; }
+.scene-world > .scene-window { width:0; height:0; }
+.scene-window > .g-node { pointer-events:auto; }
+.scene-label { display:flex; flex-direction:column; align-items:center; max-width:150px; padding:1px 5px; border:0; background:none; color:var(--fg);
+  pointer-events:auto; cursor:pointer; font-size:12px; line-height:1.25; text-shadow:0 1px 3px var(--bg), 0 0 8px var(--bg); }
+.scene-label[hidden] { display:none; }
+.scene-label b { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; }
+.scene-label small { font-size:10.5px; color:var(--dim); }
+.scene-label.active small { color:var(--accent); }
+.scene-label.selected b, .scene-label:hover b { color:var(--accent); }
+.scene-label.scene-bot b { font-size:14px; font-weight:650; }
+.scene-wire { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:30; }
+.scene-wire path { fill:none; stroke:var(--accent); stroke-width:2.5; stroke-linecap:round; }
 .dragging { cursor:grabbing; user-select:none; }
 .world { position:absolute; left:0; top:0; transform-origin:0 0; z-index:1; }
 .world > div, .more, .node.artifact-card { position:absolute; }

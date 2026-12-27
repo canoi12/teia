@@ -189,7 +189,7 @@ function M.theme_parts(id, safe)
       for _, file in ipairs(names_in("themes/" .. name .. "/" .. dir, NAME .. "%.js$", safe)) do add(dir .. "/" .. file) end
     end
     for _, file in ipairs(names_in("themes/" .. name, NAME .. "%.js$", safe)) do
-      if file == "links" or file == "background" then add(file) end
+      if file == "links" or file == "background" or file == "scene" then add(file) end
     end
   end
   return parts

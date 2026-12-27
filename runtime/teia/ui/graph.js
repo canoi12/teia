@@ -310,7 +310,7 @@ export function buildGraph({
     const hue = kind === "bot" ? botHueById.get(+oid) : undefined;
     pushNode({
       key: c.key, kind: "chat", chatId: c.chatId, board: c.board, cwd: c.cwd, title: displayTitle,
-      activity: actItem && actItem.activity, tasksCount: mine.length,
+      activity: actItem && actItem.activity, tasksCount: mine.length, expanded: isExpanded,
       r: isExpanded ? 225 : 40, mass: isExpanded ? 2.4 : 1.0, parent: parentKey,
     });
     const edgeCls = pr ? pr.cls : (parentKey.startsWith("wt:") ? "wt-link" : "chat-link");
@@ -355,7 +355,7 @@ const ChatBubbleIcon = () => html`<${Svg} name="chat" size=${13} />`;
 
 const EyeToggleIcon = ({ hidden }) => html`<${Svg} name=${hidden ? "hidden" : "visible"} size=${13} />`;
 
-function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, onClose }) {
+export function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, onClose }) {
   const [goal, setGoal] = useState("");
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
@@ -422,7 +422,7 @@ function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, 
   </form>`;
 }
 
-function ActionPill({ node, pos, camera, viewEl, planning, onPlanToggle, act, onDismiss }) {
+export function ActionPill({ node, pos, camera, viewEl, planning, onPlanToggle, act, onDismiss }) {
   const btns = [];
   if (node.kind === "bot") {
     btns.push({ label: "+ Chat", icon: html`<${ChatPlusIcon} />`, run: () => { onDismiss(); act.newChat(node.key); } });
@@ -608,7 +608,7 @@ function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   </div>`;
 }
 
-function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act, camera }) {
+export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
@@ -1056,6 +1056,24 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
   </div>`;
 }
 
+// What a click on an element does, in any scene.
+export function openNode(node, act, setActionKey, setPlanPopoverBot) {
+  const { key, kind } = node;
+  if (kind === "wt") setActionKey(cur => cur === key ? null : key);
+  else setActionKey(null);
+  if (setPlanPopoverBot) setPlanPopoverBot(null);
+  if (kind === "sketch") act.openSketch(node.botId, node.slug, node.title);
+  else if (kind === "planrun") act.openPlan(node.botId, node.slug, node.title, node.chatId);
+  else if (kind === "artifact") act.openBotFiles(node.botId, node.botName);
+  else if (node.expanded) return;
+  else if (kind === "bot") act.expandBot(key);
+  else if (kind === "project" && node.id > 0) act.expandProject(key);
+  else if (kind === "chat") act.openChatNode(node);
+  else if (kind === "task") act.expandTask(key);
+  else if (kind === "widget") act.expandWidget(key);
+  else if (kind === "block") act.expandBlock(key);
+}
+
 export function GraphCanvas({
   view, graphRef, workspaceId, bots, projects, tasks, chats, blocks = [], active, planRuns = [], saved, now, selected,
   expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
@@ -1254,46 +1272,7 @@ export function GraphCanvas({
         latest.current.act.select(null);
         return;
       }
-      if (node.kind === "bot") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        if (!latest.current.expandedBots[key]) latest.current.act.expandBot(key);
-      } else if (node.kind === "project") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        if (node.id > 0 && !latest.current.expandedProjects[key]) latest.current.act.expandProject(key);
-      } else if (node.kind === "wt") {
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        setActionKey(cur => cur === key ? null : key);
-      } else if (node.kind === "sketch") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        latest.current.act.openSketch(node.botId, node.slug, node.title);
-      } else if (node.kind === "planrun") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        latest.current.act.openPlan(node.botId, node.slug, node.title, node.chatId);
-      } else if (node.kind === "chat") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        if (!latest.current.expandedChats[key]) latest.current.act.openChatNode(node);
-      } else if (node.kind === "artifact") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        latest.current.act.openBotFiles(node.botId, node.botName);
-      } else if (node.kind === "task") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        if (!latest.current.expandedTasks[key]) latest.current.act.expandTask(key);
-      } else if (node.kind === "widget") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        if (!latest.current.expandedWidgets[key]) latest.current.act.expandWidget(key);
-      } else if (node.kind === "block") {
-        setActionKey(null);
-        setPlanPopoverBot && setPlanPopoverBot(null);
-        if (!latest.current.expandedBlocks[key]) latest.current.act.expandBlock(key);
-      }
+      openNode(node, latest.current.act, setActionKey, setPlanPopoverBot);
     };
 
     addEventListener("pointermove", move);

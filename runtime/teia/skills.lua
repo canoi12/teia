@@ -121,7 +121,7 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
   - `bots.lua`, `skills.lua`, `files.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `usage.lua`, `models.lua`
   - `tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua`, `tools_user.lua`
 - **Web backend (`runtime/teia/web/`)**: `ui.lua`, `daemon.lua`, `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua`, `blocks.lua`, `bot_assets.lua`, `files_api.lua`, `voice.lua`.
-- **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `widget.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
+- **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `scene_view.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `widget.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
 
 ## Adding New Capabilities
 1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).

@@ -8,7 +8,7 @@ const failed = new Map(); // url -> why. A changed file needs a reload: the brow
 const listeners = new Set();
 const changed = () => { for (const fn of listeners) fn(); };
 
-const functions = { bots: ["draw"], nodes: ["draw", "over"], links: ["curve", "draw"], background: ["draw"] };
+const functions = { bots: ["draw"], nodes: ["draw", "over"], links: ["curve", "draw"], background: ["draw"], scene: ["create"] };
 
 const between = (v, min, max) => Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : undefined;
 

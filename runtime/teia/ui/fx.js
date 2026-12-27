@@ -1,47 +1,10 @@
 // The canvas under the elements: runs the parts of the theme on every frame, and gives them the motion
 // they react to.
 import { botStyle } from "./bot_styles.js";
-import { kindName, linkOf, nodePart, nodeSize } from "./links.js";
+import { describeNode, edgeHue, hashSeed, isEdgeActive } from "./elements.js";
+import { linkOf, nodePart } from "./links.js";
 import { dropPart, part } from "./parts.js";
 import { isLight, tint } from "./theme.js";
-
-const TAU = Math.PI * 2;
-
-function hashSeed(key) {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
-  return ((h >>> 0) / 4294967295) * TAU;
-}
-
-function isNodeActive(n) {
-  if (!n) return false;
-  if (n.kind === "bot") return n.activity === "busy" || n.activity === "waiting";
-  if (n.kind === "chat") return n.activity === "busy";
-  if (n.kind === "task") return !!(n.task && n.task.status === "running");
-  return n.kind === "planrun" && !!n.busy;
-}
-
-function isEdgeActive(e, nodeByKey) {
-  if (typeof e.active === "boolean") return e.active;
-  const cls = e.cls || "";
-  if (cls.includes("widget-link") || cls.includes("sketch-link") || cls.includes("block-link")) return false;
-  if (cls.includes("plan-flow") || cls.includes("plan-target")) return cls.includes("active");
-  const nb = nodeByKey.get(e.b);
-  if (cls.includes("chat-link") || cls.includes("wt-link")) return !!(nb && nb.kind === "chat" && nb.activity === "busy");
-  if (cls.includes("task-link") || cls.includes("session")) return !!(nb && nb.kind === "task" && nb.task && nb.task.status === "running");
-  if (cls.includes("access")) return false;
-  return isNodeActive(nb);
-}
-
-function edgeHue(e, nodeByKey) {
-  if (Number.isFinite(e.hue)) return e.hue;
-  const cls = e.cls || "";
-  if (cls.includes("plan-flow")) return 152;
-  if (cls.includes("widget-link")) return 170;
-  const na = nodeByKey.get(e.a);
-  if (na && na.kind === "bot" && Number.isFinite(na.hue)) return na.hue;
-  return 211;
-}
 
 export function createFxLayer(canvas, getState) {
   const ctx = canvas && canvas.getContext ? canvas.getContext("2d") : null;
@@ -121,11 +84,7 @@ export function createFxLayer(canvas, getState) {
       const pos = positions.get(n.key);
       if (!pos) continue;
       const st = updateMotion(n.key, pos.x, pos.y, dt, dragKey === n.key);
-      const node = {
-        id: n.key, kind: kindName(n.kind), name: n.name || n.title || n.label || (n.task && n.task.agent) || (n.block && n.block.title) || "",
-        ...nodeSize(n), expanded: !!n.expanded, active: isNodeActive(n) || !!n.preyActive, activity: n.activity || null,
-        status: n.task ? n.task.status : null, caught: !!n.caught, selected: n.key === state.selected, hue: Number.isFinite(n.hue) ? n.hue : 210,
-      };
+      const node = describeNode(n, state.selected);
       items.push({ n, pos, node, def: part(nodePart(n.kind)), seed: st.seed, motion: { x: st.jx, y: st.jy } });
     }
     for (const k of motions.keys()) if (!nodeByKey.has(k)) motions.delete(k);
