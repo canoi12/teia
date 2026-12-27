@@ -1,8 +1,9 @@
 # teia
 
 An agent orchestrator: a small C core (event loop, processes, HTTP, limits, SQLite) with a LuaJIT
-runtime embedded in one static binary. teia investigates projects itself and delegates edits or
-commands to external coding agents via CLI or ACP, headless over CLI/MCP or visually in a Web IDE.
+runtime embedded in one static binary (the web page is a directory of files beside it). teia
+investigates projects itself and delegates edits or commands to external coding agents via CLI or
+ACP, headless over CLI/MCP or visually in a Web IDE.
 
 > **Status:** `teia` is currently in **alpha (`0.1.0-alpha.1`)**. Linux is the primary platform
 > (with full seccomp sandbox and systemd daemon); macOS and Windows (MinGW-w64) builds are

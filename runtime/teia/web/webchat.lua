@@ -19,6 +19,7 @@ local store = require("teia.store")
 local tools = require("teia.tools")
 local Turn = require("teia.turn")
 local usage_mod = require("teia.usage")
+local ui_files = require("teia.web.ui_files")
 local util = require("teia.util")
 local webchat_acp = require("teia.web.webchat_acp")
 local webchat_assets = require("teia.web.webchat_assets")
@@ -480,8 +481,8 @@ function M.update_bot(id, b)
     if type(style) ~= "string" then refuse(400, "style must be a string") end
     if style == "" then
       style = nil
-    elseif style ~= "web" and style ~= "spider" and style ~= "orb" then
-      refuse(400, "style must be web, spider, or orb")
+    elseif style ~= old.style and not ui_files.has_bot_style(style) then
+      refuse(400, "no such canvas style: " .. style)
     end
   end
   for _, what in ipairs({ "soul", "memory" }) do

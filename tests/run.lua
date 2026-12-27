@@ -4242,7 +4242,7 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     local sketch_txt = skills.read("@skills/sketches/SKILL.md")
     assert(sketch_txt:find("save_sketch", 1, true) and sketch_txt:find("arrow", 1, true))
     local self_txt = skills.read("@skills/teia-self/SKILL.md")
-    assert(self_txt:find("TEIA_ASSETS", 1, true) and self_txt:find("save_tool", 1, true))
+    assert(self_txt:find("themes/teia/bots/", 1, true) and self_txt:find("save_tool", 1, true))
     local widget_txt = skills.read("@skills/widgets/SKILL.md")
     assert(widget_txt:find("save_widget", 1, true) and widget_txt:find("window.teia", 1, true) and widget_txt:find("saveState", 1, true))
     assert(widget_txt:find("teia.fs.tree", 1, true) and widget_txt:find("teia.fs.read", 1, true) and widget_txt:find("teia.fs.write", 1, true) and widget_txt:find("teia.tasks()", 1, true))

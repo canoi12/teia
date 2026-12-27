@@ -136,6 +136,8 @@ try:
             check(stored["token"] not in out + err, "the token is not printed")
             status, body = req("POST", "/api/token", {"X-Teia-Code": fragment["code"]})
             check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
+            rc, out, err = run("open", "--safe", D + "/proj")
+            check(rc == 0 and "/safe/#code=" in out and calls() == ["xdg-open " + out.split()[0]], (rc, out, err))
             h = {"X-Teia-Token": stored["token"]}
             ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/home", h)[1])["projects"]}
             check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)

@@ -118,7 +118,8 @@ local function post(d, path, body)
     or type(data) == "table" and data.error or "the daemon answered " .. tostring(r.status), 0)
 end
 
-function M.open(dir)
+-- safe: the page as teia ships it, without the changes of the user.
+function M.open(dir, safe)
   local d = M.running()
   if not d then error("the daemon is not running; use `teia daemon install`, or `teia ui` for a page that lasts while the terminal does", 0) end
   local fragment = ""
@@ -128,7 +129,7 @@ function M.open(dir)
     fragment = "&project=" .. post(d, "/api/projects", { path = path }).id
   end
   -- Command lines are visible to other programs, so the address carries a code that works once.
-  local url = ("http://127.0.0.1:%d/#code=%s%s"):format(d.port, post(d, "/api/codes", {}).code, fragment)
+  local url = ("http://127.0.0.1:%d/%s#code=%s%s"):format(d.port, safe and "safe/" or "", post(d, "/api/codes", {}).code, fragment)
   print(url .. "\n(works once, for one minute)")
   local open_cmd = util.is_macos and { "open", url }
     or util.is_windows and { "rundll32.exe", "url.dll,FileProtocolHandler", url }

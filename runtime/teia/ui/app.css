@@ -124,6 +124,13 @@ body.resizing iframe { pointer-events:none !important; }
 .bot-avatar-opt:hover { border-color:var(--dim); }
 .bot-avatar-opt.active { border-color:var(--running); background:#1d2838; }
 .bot-avatar-opt-letter { width:14px; height:14px; display:inline-flex; align-items:center; justify-content:center; font-weight:700; font-size:11px; }
+.bot-style-opt { display:flex; flex-direction:column; align-items:center; gap:2px; width:84px; padding:4px 4px 6px; border-radius:10px;
+  font-size:12px; color:var(--fg); background:var(--card); border:1px solid var(--line); cursor:pointer; }
+.bot-style-opt:hover { border-color:var(--dim); }
+.bot-style-opt.active { border-color:var(--running); background:#1d2838; }
+.bot-style-opt canvas { width:72px; height:72px; display:block; }
+.bot-style-opt span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.field-group > .problem { margin:4px 0 0; font-size:12px; }
 .bot-avatar-opt-thumb { width:16px; height:16px; border-radius:50%; object-fit:cover; display:block; }
 .proj-badge { border-radius:8px; background:#242934; border:1px solid var(--line); color:#9fb2cc; }
 .bot-avatar svg, .proj-badge svg { display:block; flex:none; }
@@ -1042,8 +1049,8 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .g-body { position:relative; display:flex; transition:transform .18s var(--ease-spring), border-color .18s var(--ease-spring), box-shadow .18s var(--ease-spring), background .18s var(--ease-spring); }
 .g-node:hover .g-body { transform:scale(1.03); }
 .g-node:active .g-body { transform:scale(0.97); }
-.g-bot { width:116px; height:116px; }
-.g-bot-orb { width:116px; height:116px; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:12px; text-align:center;
+.g-bot { width:calc(var(--r, 58px) * 2); height:calc(var(--r, 58px) * 2); }
+.g-bot-orb { width:100%; height:100%; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:12px; text-align:center;
   background:transparent; border:1.5px solid transparent; border-radius:50%; box-shadow:none; }
 .graph-view:not(.fx-ready) .g-bot-orb {
   background:radial-gradient(circle at 32% 28%, hsla(var(--hue, 210), 55%, 24%, 0.95), #151b26 78%);

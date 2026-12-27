@@ -1,4 +1,5 @@
 -- Coding tools: direct file edits, writes, and shell commands with approval.
+local config = require("teia.config")
 local core = require("teia.core")
 local diff = require("teia.diff")
 local edit = require("teia.edit")
@@ -164,6 +165,14 @@ local function parse_warning(path, old, new)
     util.cut(util.utf8(util.oneline(tostring(err or "invalid JSON"), 200)), 200))
 end
 
+-- The interface of teia runs with everything the page can do, approvals included. Changing it is
+-- asked every time: "interface" is a kind of question no approval level answers by itself.
+local function edit_question(full, decision)
+  local conf = core.realpath(config.dir())
+  if conf and util.inside(full, conf .. "/runtime") then return "ask", "interface", 20000 end
+  return decision, "edit"
+end
+
 tools.register({
   name = "edit_file", access = "write", capability = "write_project",
   advice = "read the file again and copy old_text exactly, with fewer lines, or use write_file",
@@ -183,6 +192,8 @@ tools.register({
     if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
     local full = files.resolve(a.path, ctx, "Edit")
     if files.own(full, ctx) then error(OWN_MSG, 0) end
+    local kind, max_preview
+    decision, kind, max_preview = edit_question(full, decision)
 
     return with_file_lock(ctx, full, function()
       local st, err = core.stat(full)
@@ -197,8 +208,8 @@ tools.register({
       local new_content, n = edit.replace(old_content, a.old_text, a.new_text, a.replace_all, a.path, readable)
       if #new_content > MAX_FILE then error(("edited file too large (%d bytes, max %d)"):format(#new_content, MAX_FILE), 0) end
 
-      local preview = diff.unified(old_content, new_content, a.path, { max_bytes = 3500 })
-      if decision == "ask" and not ctx.approve("Edit " .. full .. "?\n" .. preview, "edit") then
+      local preview = diff.unified(old_content, new_content, a.path, { max_bytes = max_preview or 3500 })
+      if decision == "ask" and not ctx.approve("Edit " .. full .. "?\n" .. preview, kind) then
         error("the user did not authorize the edit", 0)
       end
       if ctx.turn.cancelled then error("cancelled", 0) end
@@ -226,6 +237,8 @@ tools.register({
     check_not_skills(a.path)
     if #a.content > MAX_FILE then error(("content too large (%d bytes, max %d)"):format(#a.content, MAX_FILE), 0) end
     local full, missing = resolve_write_target(a.path, ctx)
+    local kind, max_preview
+    decision, kind, max_preview = edit_question(full, decision)
 
     return with_file_lock(ctx, full, function()
       local st = core.stat(full)
@@ -235,13 +248,13 @@ tools.register({
         if st.size > MAX_FILE then error(("%s is too large (%d bytes, max %d)"):format(a.path, st.size, MAX_FILE), 0) end
         old_content = util.read_file(full, MAX_FILE)
         if not old_content then error("cannot read " .. a.path, 0) end
-        preview = diff.unified(old_content, a.content, a.path, { max_bytes = 3500 })
+        preview = diff.unified(old_content, a.content, a.path, { max_bytes = max_preview or 3500 })
         if preview == "" then preview = "(no changes)" end
       else
-        preview = cap_text(a.content, 2000)
+        preview = cap_text(a.content, max_preview or 2000)
       end
 
-      if decision == "ask" and not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, "edit") then
+      if decision == "ask" and not ctx.approve((exists and "Overwrite " or "Create ") .. full .. "?\n" .. preview, kind) then
         error("the user did not authorize the write", 0)
       end
       if ctx.turn.cancelled then error("cancelled", 0) end

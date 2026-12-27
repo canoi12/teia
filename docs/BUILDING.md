@@ -14,8 +14,10 @@ cmake --build build --target teia -j
 ctest --test-dir build --output-on-failure -j3
 ```
 
-The `build/teia` binary embeds the Lua runtime and web UI assets and depends only on libc. It needs
-a glibc at least as new as the build machine's: to distribute it, build on an older distro.
+The `build/teia` binary embeds the Lua runtime and depends only on libc. The web page is not in it:
+the build copies `runtime/teia/ui/` to `build/runtime/`, where `teia ui` and the daemon look for it, so
+to move or distribute the binary, take the `runtime` directory along, beside it. The rest of teia works
+without it. A link to `build/teia` is fine. The binary needs a glibc at least as new as the build machine's: to distribute it, build on an older distro.
 
 ### Sanitizers (ASan & UBSan)
 
@@ -58,7 +60,8 @@ ctest --test-dir build --output-on-failure -j2
 
 - **`TEIA_RUNTIME`:** Run `TEIA_RUNTIME=$PWD/runtime build/teia ...` to load Lua files and
   `runtime/teia/ui/` assets directly from disk without rebuilding. Rebuild before running `ctest`
-  or finishing, as tests use the embedded copy.
+  or finishing, as tests use the embedded copy. Without it, only a change to the page also shows after a
+  build, without restarting `teia ui`.
 - **`TEIA_DB`:** Set `TEIA_DB` to a scratch file (or `:memory:`) when testing by hand so you do not
   touch `~/.local/state/teia/teia.db`.
 - **`TEIA_CONFIG_DIR`:** Point `TEIA_CONFIG_DIR` at an empty directory to test without relying on

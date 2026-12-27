@@ -1,7 +1,8 @@
 # Working on teia
 
 teia is an agent orchestrator: a small C core plus a Lua (LuaJIT) runtime embedded in one static
-binary. [README.md](README.md) covers usage. This file is for agents that change the code.
+binary, with the web page in files beside it. [README.md](README.md) covers usage. This file is for
+agents that change the code.
 
 ## Rules
 
@@ -32,7 +33,8 @@ ctest --test-dir build-asan --output-on-failure -j3
 ```
 
 `TEIA_RUNTIME=$PWD/runtime build/teia ...` loads the Lua files from disk, so Lua changes need no
-rebuild while you iterate. Rebuild before finishing: the tests use the embedded copy.
+rebuild while you iterate. Rebuild before finishing: the tests use the embedded Lua and the page copied to
+`build/runtime`.
 
 Set `TEIA_DB` to a scratch file (or `:memory:`) and `TEIA_CONFIG_DIR` to an empty directory when you
 try things by hand, so you do not touch the user's history or depend on their configuration.
@@ -59,6 +61,8 @@ the real CLI and say so in your report.
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
 | `src/serve.c` | Loopback-only request/response server |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
+| `runtime/teia/web/ui_files.lua` | Finds the files of the page: `<config dir>/runtime/teia/ui` first, then `$TEIA_RUNTIME` or `runtime/` beside the binary |
+| `runtime/teia/ui/bot_styles.js`, `ui/themes/teia/` | Loads the looks of the bots; one file each in `themes/teia/bots/` |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`; the systemd unit |
 | `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
@@ -103,6 +107,9 @@ Changes that touch these need a test that tries to break them.
   from the database and starts nothing. Only `POST` with a JSON body acts. The token of the
   daemon never goes to its log or to a command line: `teia open` passes a code that works once, for one
   minute. The page builds elements from text, never markup, `markdown.js` included.
+- Files of the page are served without the token: only plain names of known types, never through links that
+  leave their directory. Those of the user run with all the page can do, so `edit_file` and `write_file`
+  always ask there, whatever the approval level, and `/safe/` never serves them.
 - Approval is asked on the terminal or on the page, one question at a time, and an answer names the
   question it is for. With neither (`teia ask`, scripts), the answer is no. A CLI agent asks through the
   `approvals` of its profile (`claude.lua`); one without them runs read-only when the level is **Ask**.
@@ -123,7 +130,7 @@ Changes that touch these need a test that tries to break them.
   once teia is stopping.
 - `chats.workspace_id` may be NULL (terminal, removed workspace): the conversation shows in every workspace
   that holds its project, and the first to send from joins it.
-- A new file of the page goes in `TEIA_ASSETS` (`CMakeLists.txt`) and in `FILES` (`ui.lua`).
+- The page refers to its own files with relative paths: an absolute one breaks `/safe/`.
 - Schema changes in `store.lua` must bump `VERSION` and upgrade old databases (`upgrade`, `tests/daemon.py`).
 - `ctx.cwd` is nil for a bot, which has several projects: turn paths from a model into real ones with `files.lua`.
 - The daemon serves many projects: use `ctx.cwd` or the directory of the conversation, never `core.cwd()`.

@@ -1204,13 +1204,19 @@ try:
         check(save(style="spider")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "spider", "style spider")
         check(save(style="orb")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "orb", "style orb")
         check(save(style="web")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "web", "style web")
+        looks = conf + "/runtime/teia/ui/themes/teia/bots"
+        os.makedirs(looks); put(looks + "/owl.js", "export default {}")
+        check(save(style="owl")[0] == 200 and req("/api/bots/%d" % a)[1].get("style") == "owl", "style of the user")
+        os.unlink(looks + "/owl.js")
+        check(save(name="Ana Silva", style="owl")[0] == 200, "a style whose file is gone does not block the panel")
+        check(save(style="web")[0] == 200 and save(style="owl")[0] == 400, "but cannot be chosen again")
         check(save(soul="lost", was={"soul": ""})[0] == 409 and save(soul="x")[0] == 409, "stale")
         for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "},
                     {"color": 3}, {"color": "red"}, {"color": "#fff"}, {"color": "#zzzzzz"},
                     {"avatar": 3}, {"avatar": "emoji"},
                     {"avatar_url": "data:image/svg+xml;base64,PHN2Zz4="},
                     {"avatar_url": "javascript:alert(1)"},
-                    {"style": 3}, {"style": "cube"}): check(save(**bad)[0] == 400, bad)
+                    {"style": 3}, {"style": "cube"}, {"style": "../gel"}): check(save(**bad)[0] == 400, bad)
         c, q = call(a, "update_memory", add="likes tea\n\x1b# fake")
         check(q["question"] == "Change the memory of Ana Silva?\nRemember: likes tea # fake", q)
         check("did not authorize" in answer(c, q, False) and req("/api/bots/%d" % a)[1]["memory"] == "", "denied")
@@ -3569,6 +3575,26 @@ try:
             check(v["active_tool_groups"] == ["lua"] and sent() == {"run_lua"}, (v, sent()))
         finally:
             check(req("/api/settings", {"agent": {"tool_groups": "auto"}})[1]["agent"] == {"tool_groups": "auto"}, "restore")
+
+    @test
+    def changing_the_interface_always_asks():
+        os.makedirs(conf + "/runtime/teia/ui", exist_ok=True)
+        pid = req("/api/projects", {"path": conf, "workspace": 1})[1]["id"]
+        target = conf + "/runtime/teia/ui/new/x.js"
+        steps = [("notes.txt", False), ("runtime/teia/ui/new/x.js", True)]
+        for path, asks in steps:
+            id = send(tool("write_file", path=path, content="let mine = 1;\n" + "// filler\n" * 400 + "// the end\n"), project=pid, approval_mode="full")
+            v = until(id, lambda v: v.get("approval") or not v["busy"], path)
+            check(bool(v.get("approval")) == asks, (path, v))
+        check("the end" in v["approval"]["question"] and not os.path.exists(target), "shows all the code first")
+        req("/api/chats/%d/approve" % id, {"approval": v["approval"]["id"], "allow": False}); finish(id)
+        check(not os.path.exists(target), "refused")
+        put(conf + "/runtime/teia/ui/x.js", "let a = 1;\n")
+        id = send(tool("edit_file", path="runtime/teia/ui/x.js", old_text="1", new_text="2"), project=pid, approval_mode="full")
+        v = until(id, lambda v: v.get("approval") or not v["busy"], "edit")
+        check(v.get("approval") and open(conf + "/runtime/teia/ui/x.js").read() == "let a = 1;\n", v)
+        req("/api/chats/%d/approve" % id, {"approval": v["approval"]["id"], "allow": True}); finish(id)
+        check(open(conf + "/runtime/teia/ui/x.js").read() == "let a = 2;\n", "approved")
 
     @test
     def ctrl_c_stops_the_workers():

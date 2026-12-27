@@ -2,7 +2,8 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { BOT_COLORS, BOT_ICONS, BotAvatar, BotIconSvg, ConfirmDelete, botHue, nameOf } from "./canvas.js";
-import { ModelPicker, SpiderIcon } from "./picker.js";
+import { DEFAULT_BOT_STYLE, dropBotStyle, useBotStyles } from "./bot_styles.js";
+import { ModelPicker } from "./picker.js";
 
 // One file of the directory of the bot: opens to show its text, and can be deleted.
 function File({ path, file }) {
@@ -24,16 +25,25 @@ function File({ path, file }) {
 
 const FIELDS = ["name", "color", "avatar", "avatar_url", "style", "model", "soul", "memory"];
 
-const WebStyleIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />
-  <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.6 1.8" />
-  <path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
-</svg>`;
-
-const OrbStyleIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.4" />
-  <path d="M5.6 5.8a3.2 3.2 0 0 1 2.8-1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-</svg>`;
+// A canvas style as it looks at rest, in the color of the bot.
+const PREVIEW = 72;
+function StylePreview({ style, name, hue }) {
+  const ref = useRef();
+  useEffect(() => {
+    const canvas = ref.current, dpr = window.devicePixelRatio || 1;
+    canvas.width = canvas.height = PREVIEW * dpr; // also clears it
+    const ctx = canvas.getContext("2d"), scale = PREVIEW * dpr / (style.radius * 3.4);
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.scale(scale, scale);
+    try {
+      style.draw(ctx, { name, hue, radius: style.radius, activity: null },
+        { time: 0, seed: 1, active: false, reduced: true, motion: { x: 0, y: 0 } });
+    } catch (e) {
+      dropBotStyle(style.id, e);
+    }
+  }, [style, hue]);
+  return html`<canvas ref=${ref} aria-hidden="true" />`;
+}
 
 function resizeAvatarFile(file) {
   return new Promise((resolve, reject) => {
@@ -68,6 +78,7 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const [note, setNote] = useState("");
   const [removing, setRemoving] = useState(false);
   const fileRef = useRef();
+  const styles = useBotStyles();
   const path = "/api/bots/" + bot.id;
   const changed = was ? FIELDS.filter(f => form[f] !== undefined && form[f] !== (was[f] || "")) : [];
   const attempt = async fn => {
@@ -122,9 +133,10 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
     }
   };
   const curAvatar = value("avatar") || "spider";
-  const curStyle = value("style") || "web";
+  const curStyle = value("style") || DEFAULT_BOT_STYLE;
   const curAvatarUrl = value("avatar_url");
   const previewName = value("name") || bot.name;
+  const hue = botHue(bot.id, previewName, value("color") || null);
   const previewLetter = ((previewName || "").trim().match(/[a-zA-Z0-9]/) || ["?"])[0].toUpperCase();
   return html`<aside>
     <h2 class="bot-panel-head">
@@ -159,19 +171,13 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
       <div class="field-group">
         <span class="field-label">canvas style</span>
         <div class="bot-avatars" role="radiogroup" aria-label="Bot canvas style">
-          <button type="button" class=${"bot-avatar-opt" + (curStyle === "web" ? " active" : "")}
-            onClick=${() => { setNote(""); setForm({ ...form, style: "web" }); }}>
-            <${WebStyleIcon} /><span>Web</span>
-          </button>
-          <button type="button" class=${"bot-avatar-opt" + (curStyle === "spider" ? " active" : "")}
-            onClick=${() => { setNote(""); setForm({ ...form, style: "spider" }); }}>
-            <${SpiderIcon} size=${14} /><span>Spider</span>
-          </button>
-          <button type="button" class=${"bot-avatar-opt" + (curStyle === "orb" ? " active" : "")}
-            onClick=${() => { setNote(""); setForm({ ...form, style: "orb" }); }}>
-            <${OrbStyleIcon} /><span>Orb</span>
-          </button>
+          ${styles.map(s => html`<button key=${s.id} type="button" role="radio" aria-checked=${curStyle === s.id}
+            class=${"bot-style-opt" + (curStyle === s.id ? " active" : "")} title=${s.error || s.label}
+            onClick=${() => { setNote(""); setForm({ ...form, style: s.id }); }}>
+            <${StylePreview} style=${s} name=${previewName} hue=${hue} /><span>${s.label}</span>
+          </button>`)}
         </div>
+        ${styles.filter(s => s.error).map(s => html`<p key=${s.id} class="problem">${s.label}: ${s.error}</p>`)}
       </div>
       <div class="field-group">
         <span class="field-label">color</span>

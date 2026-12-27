@@ -23,7 +23,8 @@ usage: teia chat [-c] [-m provider/model]          conversation (-c resumes the 
                                    MCP JSON-RPC 2.0 stdio server
        teia daemon install [port]  keep that page running in the background (systemd)
        teia daemon uninstall       stop doing it
-       teia open [dir]             open the page of the daemon in this project
+       teia open [--safe] [dir]    open the page of the daemon in this project; --safe ignores
+                                   your changes to the interface
        teia tasks [n]              list the latest tasks
        teia show <id>              show a task and its answer
        teia events <id>            show a task's raw output
@@ -173,7 +174,10 @@ return function(args)
   if first == "open" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
     future.go(function()
       local daemon = require("teia.web.daemon")
-      if first == "open" then return daemon.open(args[2]) end
+      if first == "open" then
+        local safe = args[2] == "--safe"
+        return daemon.open(args[safe and 3 or 2], safe)
+      end
       return daemon.command({ args[2], args[3] })
     end):on_done(function(f)
       if not f.value[1] then io.stderr:write("teia: ", tostring(f.value[2]), "\n") end

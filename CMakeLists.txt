@@ -11,38 +11,8 @@ add_subdirectory(third_party)
 file(GLOB_RECURSE TEIA_LUA RELATIVE "${CMAKE_SOURCE_DIR}/runtime" CONFIGURE_DEPENDS "runtime/*.lua")
 list(TRANSFORM TEIA_LUA PREPEND "${CMAKE_SOURCE_DIR}/runtime/" OUTPUT_VARIABLE TEIA_LUA_ABS)
 string(REPLACE ";" "|" TEIA_LUA_ARG "${TEIA_LUA}")
-# Files served by `teia ui`, as name=path relative to runtime/.
+# Data files kept in the binary, as name=path relative to runtime/.
 set(TEIA_ASSETS
-  "index.html=teia/ui/index.html"
-  "app.js=teia/ui/app.js"
-  "app.css=teia/ui/app.css"
-  "api.js=teia/ui/api.js"
-  "chat.js=teia/ui/chat.js"
-  "canvas.js=teia/ui/canvas.js"
-  "graph.js=teia/ui/graph.js"
-  "physics.js=teia/ui/physics.js"
-  "fx.js=teia/ui/fx.js"
-  "overlay.js=teia/ui/overlay.js"
-  "layout.js=teia/ui/layout.js"
-  "sidebar.js=teia/ui/sidebar.js"
-  "focus.js=teia/ui/focus.js"
-  "palette.js=teia/ui/palette.js"
-  "bot.js=teia/ui/bot.js"
-  "task.js=teia/ui/task.js"
-  "usage.js=teia/ui/usage.js"
-  "skills_panel.js=teia/ui/skills_panel.js"
-  "settings_panel.js=teia/ui/settings_panel.js"
-  "picker.js=teia/ui/picker.js"
-  "plan.js=teia/ui/plan.js"
-  "sketch.js=teia/ui/sketch.js"
-  "widget.js=teia/ui/widget.js"
-  "botdoc.js=teia/ui/botdoc.js"
-  "filetree.js=teia/ui/filetree.js"
-  "filegrid.js=teia/ui/filegrid.js"
-  "explorer.js=teia/ui/explorer.js"
-  "highlight.js=teia/ui/highlight.js"
-  "markdown.js=teia/ui/markdown.js"
-  "voice.js=teia/ui/voice.js"
   "preact.js=../third_party/htm/standalone.module.js"
   "pi_approval.js=teia/agents/pi_approval.js")
 set(TEIA_ASSET_ABS ${TEIA_ASSETS})
@@ -56,10 +26,18 @@ add_custom_command(
   DEPENDS ${TEIA_LUA_ABS} ${TEIA_ASSET_ABS} cmake/embed.cmake
   COMMENT "Embedding Lua runtime" VERBATIM)
 
+# The page is not embedded: it goes beside the binary, where ui_files.lua looks for it.
+# Copied whole on every build, so a file removed from the source does not linger in the copy.
+add_custom_target(teia_ui
+  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${CMAKE_BINARY_DIR}/runtime"
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/runtime/teia/ui" "${CMAKE_BINARY_DIR}/runtime/teia/ui"
+  COMMENT "Copying the web page" VERBATIM)
+
 add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c "${CMAKE_BINARY_DIR}/embedded.c")
 target_include_directories(teia PRIVATE src)
 target_compile_definitions(teia PRIVATE _GNU_SOURCE TEIA_VERSION="${PROJECT_VERSION}-alpha.1")
-set_target_properties(teia PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+set_target_properties(teia PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
+  RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}>") # beside runtime/, whatever the generator
 target_compile_options(teia PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(teia PRIVATE teia_luajit uv_a teia_yyjson teia_sqlite libcurl_static)
 if(WIN32)
@@ -70,7 +48,7 @@ if(WIN32)
     target_sources(teia PRIVATE cmake/teia.rc)
   endif()
 endif()
-add_dependencies(teia luajit_build)
+add_dependencies(teia luajit_build teia_ui)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   target_link_options(teia PRIVATE -static-libgcc)
 endif()

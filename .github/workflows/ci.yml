@@ -27,7 +27,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: teia-linux-x86_64
-          path: build/teia
+          path: |
+            build/teia
+            build/runtime
           retention-days: 7
 
   linux-asan:
@@ -60,7 +62,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: teia-macos-arm64
-          path: build/teia
+          path: |
+            build/teia
+            build/runtime
           retention-days: 7
 
   windows:
@@ -101,5 +105,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: teia-windows-x86_64
-          path: build/teia.exe
+          path: |
+            build/teia.exe
+            build/runtime
           retention-days: 7

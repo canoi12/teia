@@ -8,6 +8,7 @@ local skills = require("teia.skills")
 local store = require("teia.store")
 local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
+local ui_files = require("teia.web.ui_files")
 local util = require("teia.util")
 local voice = require("teia.web.voice")
 local webchat = require("teia.web.webchat")
@@ -19,15 +20,11 @@ local CODE_MS = 60000
 local MAX_TASKS, MAX_EVENTS = 100, 40
 local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
-local TYPES = { html = "text/html", js = "text/javascript", css = "text/css", json = "application/json", txt = "text/plain" }
-local FILES = { ["/"] = "index.html", ["/app.css"] = "app.css", ["/app.js"] = "app.js",
-  ["/api.js"] = "api.js", ["/chat.js"] = "chat.js", ["/canvas.js"] = "canvas.js", ["/graph.js"] = "graph.js", ["/physics.js"] = "physics.js", ["/fx.js"] = "fx.js", ["/overlay.js"] = "overlay.js", ["/layout.js"] = "layout.js",
-  ["/sidebar.js"] = "sidebar.js", ["/focus.js"] = "focus.js", ["/palette.js"] = "palette.js", ["/bot.js"] = "bot.js", ["/task.js"] = "task.js", ["/usage.js"] = "usage.js", ["/skills_panel.js"] = "skills_panel.js", ["/settings_panel.js"] = "settings_panel.js",
-  ["/picker.js"] = "picker.js", ["/plan.js"] = "plan.js", ["/sketch.js"] = "sketch.js", ["/widget.js"] = "widget.js", ["/botdoc.js"] = "botdoc.js", ["/filetree.js"] = "filetree.js", ["/filegrid.js"] = "filegrid.js", ["/explorer.js"] = "explorer.js", ["/highlight.js"] = "highlight.js", ["/markdown.js"] = "markdown.js", ["/voice.js"] = "voice.js", ["/vendor/preact.js"] = "preact.js" }
+local TYPES = { html = "text/html; charset=utf-8", json = "application/json; charset=utf-8", txt = "text/plain; charset=utf-8" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
-local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
+local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
   .. "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 -- A widget is a blob-less document served by us: a blob: iframe inherits the policy above, which
 -- refuses the inline script and style every widget is made of. Here it is all it may use.
@@ -37,10 +34,11 @@ local FRAME_MS, FRAME_MAX = 60000, 160 * 1024
 
 local M = {}
 
+-- kind: a name of TYPES, or a whole Content-Type.
 local function response(status, kind, body, csp)
   return table.concat({
     ("HTTP/1.1 %d %s"):format(status, REASONS[status]),
-    "Content-Type: " .. TYPES[kind] .. "; charset=utf-8",
+    "Content-Type: " .. (TYPES[kind] or kind),
     "Content-Length: " .. #body,
     "Connection: close",
     "Cache-Control: no-store",
@@ -302,6 +300,8 @@ end
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
+  { "^/api/bot%-styles$", function() return { styles = ui_files.bot_styles(false) } end },
+  { "^/api/bot%-styles%?safe=1$", function() return { styles = ui_files.bot_styles(true) } end },
   { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },
   { "^/api/projects/(%d+)/worktrees%?(.+)$", function(_, id, qs)
     local refresh = false
@@ -485,9 +485,13 @@ local function handle(request, hosts, token, codes)
   if headers.origin and headers.origin ~= "http://" .. headers.host then return fail(403) end
   if method ~= "GET" and method ~= "POST" then return fail(405) end
 
-  local file = FILES[path]
-  if file and method == "POST" then return fail(405) end
-  if file then return response(200, file:match("%w+$"), (assert(core.asset(file), "missing asset"))) end
+  if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" then
+    local safe = path:sub(1, 6) == "/safe/" -- the page as teia ships it
+    local file = path:sub(safe and 7 or 2)
+    local body, kind = ui_files.read(file == "" and "index.html" or file, safe)
+    if not body then return fail(404) end
+    return method == "POST" and fail(405) or response(200, kind, body)
+  end
   local frame = method == "GET" and path:match("^/frame/(%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x)$")
   if frame then
     purge_frames()
@@ -525,6 +529,7 @@ end
 function M.start(arg, lasting)
   local port = arg == nil and DEFAULT_PORT or tonumber(arg)
   if not port or port < 0 or port > 65535 or port % 1 ~= 0 then error("invalid port: " .. tostring(arg), 0) end
+  ui_files.check()
   store.reap() -- fail now, not on the first request, if the database cannot be opened
   local saved = lasting and core.json_decode(store.setting("daemon") or "")
   local token, hosts, codes = type(saved) == "table" and saved.token or util.random_hex(), {}, {}

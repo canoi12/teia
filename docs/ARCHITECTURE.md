@@ -34,6 +34,7 @@ provider until teia exits. The page does not show it.
 
 Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 - `ui.lua` — loopback HTTP server, token/origin checks, static asset serving, route dispatch
+- `ui_files.lua` — finds the files of the page: the user's first, then the shipped ones
 - `daemon.lua` — systemd user service management and `teia open`
 - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua` — browser-facing conversation turns and workspace state
 - `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua` — interactive IDE block backends
@@ -44,7 +45,9 @@ Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 
 ### 3. Web Frontend (`runtime/teia/ui/`)
 
-Browser UI served directly from embedded assets (no build step).
+Browser UI served from files outside the binary (no build step): `web/ui_files.lua` looks in the
+directory of the user first and then in the shipped one, file by file. `themes/teia/` holds the parts a
+theme can replace, today the looks of the bots, loaded by `bot_styles.js`.
 
 ## Keeping Core vs IDE Clean (Roadmap)
 

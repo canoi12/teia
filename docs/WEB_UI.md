@@ -40,8 +40,64 @@ while it runs. Treat both as secrets: whoever has them can read your conversatio
 and approve edits. The daemon's token lives in teia's database, so programs running as your user
 (including agents with a shell) can reach it.
 
-The frontend is Preact + htm embedded in the binary with no build step; with `TEIA_RUNTIME` set,
-`runtime/teia/ui/` is read from disk on every reload.
+The page is Preact + htm with no build step, and its files are read from disk on every reload. See
+[Changing the Interface](#changing-the-interface).
+
+## Changing the Interface
+
+The files of the page are not in the binary. teia looks for each one in two directories with the
+same layout, and the first that has it wins:
+
+1. `~/.config/teia/runtime/teia/ui/`: yours. Put here only what you change or add.
+2. `runtime/teia/ui/` beside the `teia` binary (`build/runtime/teia/ui/` after a build), or under
+   `$TEIA_RUNTIME`: what teia ships. A build replaces it, so do not edit it there.
+
+To change the colors, for example, copy `app.css` from the second to the first, edit it, and reload
+the page. A copy of yours no longer receives what later versions change in the original. The page
+loads only files teia serves (`html`, `js`, `css`, `json`, `png`, `jpg`, `webp`; names with letters,
+digits, `.`, `_` and `-`), never from the network, so save libraries in your directory, such as `lib/`.
+
+- **Safe mode:** `teia open --safe`, or `/safe/` after the port in the address (keep what follows
+  `#`), shows the page as teia ships it. Use it when a change breaks the page.
+- **Trust:** these files run with everything the page can do: read conversations, start agents and
+  approve edits. Read what others wrote before you save it there. `edit_file` and `write_file` of
+  teia's own agent ask before changing this directory at every approval level, showing the code;
+  commands and other agents follow their own approvals.
+- **Not private:** like the rest of the page, these files are served without the token to programs
+  on this machine. Keep secrets out of them.
+
+### Canvas Styles of Bots
+
+Each look a bot can have on the canvas is one file of `themes/teia/bots/`, listed in the panel of the
+bot with a preview. To add one, save a file in your directory:
+
+```js
+// ~/.config/teia/runtime/teia/ui/themes/teia/bots/moon.js
+export default {
+  label: "Moon",
+  radius: 58, // 30 to 120: its size for the physics, the threads and clicks
+  draw(ctx, bot, frame) {
+    ctx.translate(frame.motion.x * 0.5, frame.motion.y * 0.5);
+    ctx.fillStyle = `hsl(${bot.hue}, 40%, ${frame.active ? 40 : 25}%)`;
+    ctx.beginPath();
+    ctx.arc(0, 0, bot.radius, 0, Math.PI * 2);
+    ctx.fill();
+  },
+};
+```
+
+`draw` runs on every frame of a [2D canvas](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D),
+with the origin at the center of the bot. The avatar, the name and the model go on top.
+
+| Argument | Fields |
+|---|---|
+| `bot` | `name`, `hue` (0 to 360, from its color), `radius`, `activity` (`"busy"`, `"waiting"` or `null`) |
+| `frame` | `time` in seconds, `active` (working or waiting for you), `motion` (`x`, `y`: how much it is being pulled, about -26 to 26), `reduced` (the user asked for less motion: draw it still), `seed` (a number of this bot, to vary it) |
+
+`themes/teia/gel.js` has the gelatinous body of `Orb` and `Spider`: `import { drawGel } from "../gel.js"`.
+A new file shows up when a bot panel opens; a changed one, when the page reloads. A file with the name
+of a shipped style replaces it. One that fails gives way to the original or a plain circle, and the
+panel shows the error.
 
 ## Workspaces, Projects & Worktrees
 
@@ -74,7 +130,8 @@ Stop.
   - The bot asks before changing its memory, saving a skill, replacing a file, or deleting one. The
     bot panel lists these files and lets you delete them.
 - **Customization:** customize each bot's color, avatar (built-in icon, initial letter, or uploaded
-  image), and canvas style (`Web`, `Spider`, or `Orb`).
+  image), and canvas style (`Web`, `Spider`, `Orb`, or
+  [your own](#canvas-styles-of-bots)).
 
 ## Interactive IDE Features
 

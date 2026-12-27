@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`teia ui` seen from outside: what it serves, what it refuses and how it stops."""
-import http.client, json, os, signal, socket, subprocess, sys, tempfile, time
+import http.client, json, os, shutil, signal, socket, subprocess, sys, tempfile, time
 
 TEIA = os.path.abspath(sys.argv[1])
 tmp = tempfile.TemporaryDirectory()
@@ -11,6 +11,26 @@ teia.agent.register("sh", { command = function(o) return { argv = { "sh", "-c", 
 teia.spawn("sh", { prompt = "printf 'ok \\377\n'; # </script><img src=x>" }):wait()
 '''
 subprocess.run([TEIA, "-e", SEED], env=env, check=True, capture_output=True)
+
+# What the user changed in the page: beside them, things that must never be served.
+mine = os.path.join(tmp.name, "runtime", "teia", "ui")
+def put(path, text):
+    path = os.path.join(mine, *path.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+put("voice.js", "// my voice\n")
+put("lib/extra.js", "// my library\n")
+put("themes/teia/bots/orb.js", "// my orb\n")
+put("themes/teia/bots/owl.js", "// my owl\n")
+for name in (".hidden.js", "notes.md", "themes/teia/bots/bad name.js", "themes/teia/bots/readme.txt", "../ui-secret/x.js", "../outside.js"):
+    put(name, "not served")
+linked = True
+try:
+    os.symlink(os.path.join(tmp.name, "runtime", "teia", "outside.js"), os.path.join(mine, "leak.js"))
+    os.symlink(os.path.join(tmp.name, "runtime", "teia", "ui-secret"), os.path.join(mine, "leaks"))
+except OSError:
+    linked = False # Windows without the privilege
 
 ui = subprocess.Popen([TEIA, "ui", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 url = ui.stdout.readline().split()[-1]
@@ -51,12 +71,39 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/vendor/preact.js"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/vendor/preact.js"):
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
         check("script-src 'self'" in csp and "unsafe-inline" not in csp and "frame-src 'self'" in csp, "csp " + path)
         check(token.encode() not in body, "token in " + path)
+
+    # Files of the user win one by one; /safe/ is the page without them.
+    for path, body in (("/voice.js", b"// my voice\n"), ("/lib/extra.js", b"// my library\n"), ("/themes/teia/bots/owl.js", b"// my owl\n")):
+        check(get(path, auth=False)[2] == body, "file of the user " + path)
+    for path in ("/safe/", "/safe/app.js", "/safe/voice.js", "/safe/vendor/preact.js", "/safe/themes/teia/gel.js", "/safe/themes/teia/bots/orb.js"):
+        status, headers, body = get(path, auth=False)
+        check(status == 200 and body and b"// my" not in body and "default-src 'none'" in headers["Content-Security-Policy"], "safe " + path)
+    check(b'"/app' not in get("/safe/", auth=False)[2], "the safe page asks for its own files")
+    for path in ("/safe/lib/extra.js", "/safe/themes/teia/bots/owl.js", "/.hidden.js", "/notes.md", "/themes/teia/bots/bad%20name.js",
+                 "/../outside.js", "/lib/../../outside.js", "/%2e%2e/outside.js", "/lib/..%2f..%2foutside.js", "/safe/../../outside.js", "//voice.js",
+                 "/lib", "/lib/", "/lib/extra.js/", "/themes/teia/bots", "/voice.js?x", "/ui.lua", "/pi_approval.js", "/preact.js",
+                 "/..\\outside.js", "/safe", *(["/leak.js", "/leaks/x.js"] if linked else [])):
+        check(get(path, auth=False)[0] == 404, "must not serve " + path)
+    check(get("/voice.js", method="POST", auth=False)[0] == 405, "post to a file")
+    styles = lambda q="": json.loads(get("/api/bot-styles" + q)[2])["styles"]
+    check(styles() == ["orb", "owl", "spider", "web"] and styles("?safe=1") == ["orb", "spider", "web"], "bot styles")
+    check(get("/api/bot-styles", auth=False)[0] == 403, "no token on the styles")
+    put("themes/teia/bots/late.js", "// added while it runs\n")
+    check("late" in styles(), "a new style needs no restart")
+
+    # The binary alone, without the runtime directory beside it, explains itself.
+    alone = os.path.join(tmp.name, "alone", os.path.basename(TEIA))
+    os.mkdir(os.path.dirname(alone))
+    shutil.copy(TEIA, alone)
+    bare = {k: v for k, v in env.items() if k not in ("TEIA_RUNTIME", "MICO_RUNTIME")}
+    r = subprocess.run([alone, "ui", "0"], env=bare, capture_output=True, text=True, timeout=10)
+    check(r.returncode == 1 and "beside the teia binary" in r.stderr and not r.stdout, "missing page: " + r.stderr)
 
     status, _, body = get("/api/state")
     state = json.loads(body)

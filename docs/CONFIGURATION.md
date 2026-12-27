@@ -11,6 +11,7 @@ secrets.env           optional NAME=value API keys (fallback when unset; never p
 providers/<name>.lua
 agents/<name>.lua
 skills/<name>/SKILL.md global skills (overrides/additions over built-ins, available as `@skills/...`)
+runtime/teia/ui/       your changes to the web page; see docs/WEB_UI.md ("Changing the Interface")
 tools/<name>/          written by teia; see docs/CLI.md ("Self-Made Tools")
 ```
 

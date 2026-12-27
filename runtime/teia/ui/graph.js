@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { createSim } from "./physics.js";
+import { botStyle, useBotStyles } from "./bot_styles.js";
 import { createFxLayer, edgeEndpoints } from "./fx.js";
 import { Chat } from "./chat.js";
 import { TaskPanel } from "./task.js";
@@ -61,7 +62,7 @@ export function buildGraph({
       has_memory: !!b.has_memory,
       expanded: isExpanded,
       hue: botHue(b.id, b.name, b.color),
-      r: isExpanded ? 155 : 58,
+      r: isExpanded ? 155 : botStyle(b.style).radius,
       mass: isExpanded ? 2.1 : 1.8,
       anchor: true,
       activity: summary(active.filter(a => a.bot === b.id)),
@@ -768,7 +769,7 @@ function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded,
       </div>`;
     }
     return html`<div class=${"g-node g-bot" + (node.activity ? " " + node.activity : "") + (selected || actionActive ? " selected" : "")}
-        data-gnode=${node.key} style=${{ ...style, "--hue": node.hue }}>
+        data-gnode=${node.key} style=${{ ...style, "--hue": node.hue, "--r": node.r + "px" }}>
       <div class="g-body g-bot-orb">
         <${BotAvatar} name=${node.name} id=${node.id} color=${node.color} avatar=${node.avatar} avatarUrl=${node.avatar_url} />
         <b title=${node.name}>${node.name}</b>
@@ -1113,6 +1114,7 @@ export function GraphCanvas({
   const rafRef = useRef(0), draggingRef = useRef(false), warmupRef = useRef(false), lastTsRef = useRef(0);
   const latest = useRef();
 
+  useBotStyles(); // draws again when they arrive
   const { nodes: gNodes, edges: gEdges } = buildGraph({
     workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved,
     expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts,
