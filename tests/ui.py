@@ -23,6 +23,7 @@ put("voice.js", "// my voice\n")
 put("lib/extra.js", "// my library\n")
 put("themes/teia/bots/orb.js", "// my orb\n")
 put("themes/teia/bots/owl.js", "// my owl\n")
+put("sw.js", "// my worker\n")
 for name in (".hidden.js", "notes.md", "themes/teia/bots/bad name.js", "themes/teia/bots/readme.txt", "../ui-secret/x.js", "../outside.js"):
     put(name, "not served")
 linked = True
@@ -71,7 +72,7 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/teia/colors/paper.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/themes/orbit/bots/planet.js", "/parts.js", "/links.js", "/elements.js", "/scene_view.js", "/vendor/preact.js"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/teia/colors/paper.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/themes/orbit/bots/planet.js", "/parts.js", "/links.js", "/elements.js", "/scene_view.js", "/vendor/preact.js", "/installed.js", "/sw.js", "/app/manifest.json", "/app/icon.svg", "/app/icon-192.png"):
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
@@ -91,6 +92,32 @@ try:
                  "/..\\outside.js", "/safe", *(["/leak.js", "/leaks/x.js"] if linked else [])):
         check(get(path, auth=False)[0] == 404, "must not serve " + path)
     check(get("/voice.js", method="POST", auth=False)[0] == 405, "post to a file")
+
+    # The installed app: a service worker sees every page of this address, so it is never a file of the user.
+    worker = {"Service-Worker": "script"}
+    check(b"my worker" not in get("/sw.js", worker, auth=False)[2] and get("/sw.js", worker, auth=False)[0] == 200, "the worker is the shipped one")
+    for path in ("/voice.js", "/lib/extra.js", "/safe/app.js", "/app.js"):
+        check(get(path, worker, auth=False)[0] == 403, "another service worker: " + path)
+    manifest = json.loads(get("/app/manifest.json", auth=False)[2])
+    check(manifest["start_url"] == "/" and "token" not in json.dumps(manifest), "manifest")
+    for icon in manifest["icons"]:
+        status, headers, body = get("/app/" + icon["src"], auth=False)
+        check(status == 200 and headers["Content-Type"] == "image/png" and b"\x89PNG" == body[:4], "icon " + icon["src"])
+    js = {"Content-Type": "application/json"}
+    def enter(key): return get("/api/token", {"X-Teia-App-Key": key}, "POST", auth=False)
+    for key in ("", "0" * 32, token):
+        check(enter(key)[0] == 403, "app key before there is one: %r" % key)
+    check(get("/api/app-key", js, "POST", auth=False, body=b"{}")[0] == 403, "an app key needs the token")
+    key = json.loads(get("/api/app-key", js, "POST", body=b"{}")[2])["key"]
+    check(len(key) == 32 and key != token and json.loads(get("/api/app-key", js, "POST", body=b"{}")[2])["key"] == key, "one app key")
+    check(json.loads(enter(key)[2])["token"] == token, "the app key gets the token")
+    check(get("/api/state", {"X-Teia-Token": key})[0] == 403, "the app key is not the token")
+    check(get("/api/token", {"X-Teia-App-Key": key}, auth=False)[0] == 403, "only POST")
+    for bad in ({"Host": "evil.example:%d" % port}, {"Origin": "http://evil.example"}):
+        check(get("/api/token", {"X-Teia-App-Key": key, **bad}, "POST", auth=False)[0] == 403, "app key from elsewhere")
+    check(get("/api/app-key/remove", js, "POST", auth=False, body=b"{}")[0] == 403 and enter(key)[0] == 200, "removing needs the token")
+    check(get("/api/app-key/remove", js, "POST", body=b"{}")[0] == 200 and enter(key)[0] == 403 and enter("")[0] == 403, "a removed key is refused")
+    check(json.loads(get("/api/app-key", js, "POST", body=b"{}")[2])["key"] != key and enter(key)[0] == 403, "the next key is another")
     themes = lambda q="": json.loads(get("/api/theme" + q)[2])
     styles = lambda q="": sorted(p[5:] for p in themes(q)["parts"] if p.startswith("bots/"))
     check(styles() == ["orb", "owl", "spider", "web"] and styles("?safe=1") == ["orb", "spider", "web"], "bot styles")

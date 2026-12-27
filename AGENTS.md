@@ -75,6 +75,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
 | `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | Shared icons and helpers, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
+| `runtime/teia/ui/installed.js`, `sw.js`, `app/` | The page as an installed app: install tab, service worker (only says that teia is stopped), manifest and icons |
 | `runtime/teia/boot.lua` | Command line |
 | `runtime/teia/init.lua` | Public script API (`teia.*`) |
 | `runtime/teia/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
@@ -112,9 +113,10 @@ Changes that touch these need a test that tries to break them.
 - `teia ui` listens on loopback only and checks `Host` and `Origin`. Without the token it gives nothing
   from the database and starts nothing. Only `POST` with a JSON body acts. The token of the
   daemon never goes to its log or to a command line: `teia open` passes a code that works once, for one
-  minute. The page builds elements from text, never markup, `markdown.js` included.
+  minute. The installed app keeps a key (`app_key` in `settings`) that only gets the token and can be removed.
+  The page builds elements from text, never markup, `markdown.js` included.
 - Files of the page are served without the token: only plain names of known types, never through links that
-  leave their directory. Those of the user run with all the page can do, so `edit_file` and `write_file`
+  leave their directory. The only service worker is the shipped `sw.js`, and it stores nothing. Those of the user run with all the page can do, so `edit_file` and `write_file`
   always ask there, whatever the approval level, and `/safe/` never serves them.
 - Approval is asked on the terminal or on the page, one question at a time, and an answer names the
   question it is for. With neither (`teia ask`, scripts), the answer is no. A CLI agent asks through the

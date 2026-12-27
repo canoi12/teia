@@ -960,7 +960,9 @@ function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) 
 function App() {
   const watched = useRef(""); // the tasks open on the page: the server neither closes them nor leaves them out
   const statePath = () => "/api/state" + (watched.current && "?open=" + watched.current);
-  const [{ tasks, now, closed = [] }, offline, setState, pollState] = usePoll(statePath, 1500, { tasks: [], now: 0 });
+  const [{ tasks, now, closed = [], run }, offline, setState, pollState] = usePoll(statePath, 1500, { tasks: [], now: 0 });
+  const firstRun = useRef();
+  firstRun.current = firstRun.current || run;
   const watch = ids => {
     if (watched.current === ids) return;
     watched.current = ids;
@@ -1186,6 +1188,8 @@ function App() {
         </button>
       </div>
       ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
+      ${run !== firstRun.current && html`<button type="button" class="explorer-btn primary" title="teia started again, maybe in another version. Text you have not sent is lost."
+        onClick=${() => location.reload()}>Reload the page</button>`}
       <button type="button" class="cmd-btn" aria-label="Command palette" title="Command palette (Ctrl+K)"
         onClick=${() => setPaletteOpen(true)}>
         <${SearchIcon} />

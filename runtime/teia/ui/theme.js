@@ -18,6 +18,7 @@ export async function loadTheme() {
   await loadParts(theme.parts);
   parsed.clear();
   tints.clear();
+  document.querySelector("meta[name=theme-color]")?.setAttribute("content", tint("bg")); // the title bar of the installed app
   for (const fn of listeners) fn();
 }
 

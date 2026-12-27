@@ -189,9 +189,14 @@ try:
             check(run("open", "nope")[0] == 1, "missing directory")
             rc, _, err = run("ui", str(port))
             check(rc == 1 and "teia open" in err, "port taken: " + err)
+            first_run = json.loads(req("GET", "/api/state", h)[1])["run"]
+            app_key = json.loads(req("POST", "/api/app-key", {**h, "Content-Type": "application/json"}, "{}")[1])["key"]
             check(stop(daemon) == 143, "exit code")
             daemon = start()
-            check(req("GET", "/api/state", h)[0] == 200, "the token survives a restart")
+            status, body = req("GET", "/api/state", h)
+            check(status == 200, "the token survives a restart")
+            check(json.loads(body)["run"] != first_run, "a page can tell that the daemon started again")
+            check(json.loads(req("POST", "/api/token", {"X-Teia-App-Key": app_key})[1])["token"] == stored["token"], "the key of the installed app survives it too")
             check(stop(daemon) == 143 and run("open")[0] == 1, "stopped")
 
         @test

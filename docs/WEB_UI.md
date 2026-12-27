@@ -43,6 +43,24 @@ and approve edits. The daemon's token lives in teia's database, so programs runn
 The page is Preact + htm with no build step, and its files are read from disk on every reload. See
 [Changing the Interface](#changing-the-interface).
 
+### Installing It as an App
+
+In Chrome, Chromium, Edge or Brave, open the page with `teia open` and use **Settings > Install**, or the
+install option of the browser. teia gets its own window and icon. Install it from the daemon: the app belongs
+to the address it was installed from (`127.0.0.1` and the port).
+
+- **Always the current page:** nothing of the page or of the conversations is stored for offline use. If teia
+  is not running, the window says how to start it and opens on its own once it answers. When teia starts
+  again under an open window, which may be a new version, the top bar offers **Reload the page**.
+- **Access:** the icon opens the address without a token, so the app keeps a key in the storage of that browser
+  profile and exchanges it for the token. Treat the profile as you treat `teia.db`: whoever reads the key can
+  use teia from this computer. **Settings > Install > Disconnect installed apps** makes the key useless.
+  Windows already open keep their access until they close.
+- **An app without access** says so. Run `teia open` once and open its address in the same browser: the app then
+  connects on its own.
+- **Icon:** the files of `ui/app/`. `icon.svg` is the source, and the PNG files are drawn from it. The browser may
+  take a while to replace the icon of an app that is already installed.
+
 ## Changing the Interface
 
 The files of the page are not in the binary. teia looks for each one in two directories with the
@@ -65,6 +83,8 @@ digits, `.`, `_` and `-`), never from the network, so save libraries in your dir
   approve edits. Read what others wrote before you save it there. `edit_file` and `write_file` of
   teia's own agent ask before changing this directory at every approval level, showing the code;
   commands and other agents follow their own approvals.
+- **Service worker:** `sw.js` always comes from teia, and no other file can be one, since it would outlive the
+  page and also act on `/safe/`.
 - **Not private:** like the rest of the page, these files are served without the token to programs
   on this machine. Keep secrets out of them.
 

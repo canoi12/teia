@@ -28,7 +28,7 @@ local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
 local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
-  .. "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  .. "manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 -- A widget is a blob-less document served by us: a blob: iframe inherits the policy above, which
 -- refuses the inline script and style every widget is made of. Here it is all it may use.
 local FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
@@ -82,6 +82,7 @@ end
 
 local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes, closed"
 local MAX_OPEN, MAX_CLOSED = 50, 200
+local run = util.random_hex() -- a page that sees another one was loaded before teia started again
 
 -- list: the ids of the tasks that the page has open, separated by commas. It gets those even if closed.
 local function state(list)
@@ -122,7 +123,7 @@ local function state(list)
     closed[#closed + 1] = clean({ chat_id = c.chat_id, cwd = c.dir, n = c.n,
       project = c.dir and webchat.project_for_cwd(c.dir, proj_list) or nil })
   end
-  return json({ now = now, tasks = tasks, closed = closed })
+  return json({ now = now, run = run, tasks = tasks, closed = closed })
 end
 
 -- Closed tasks of a conversation, or those that no conversation started in a directory.
@@ -408,8 +409,21 @@ local GET = {
   { "^/api/voice/jobs/([%w_-]+)$", function(_, id) return voice.job(id) end },
 }
 local new_code -- set by M.start
+
+-- What an installed app keeps to get the token when its icon opens it. Unlike the token, it can be taken back.
+local function app_key()
+  local key = store.setting("app_key")
+  if not key or key == "" then
+    key = util.random_hex()
+    store.set_setting("app_key", key)
+  end
+  return { key = key }
+end
+
 local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
+  { "^/api/app%-key$", app_key },
+  { "^/api/app%-key/remove$", function() store.set_setting("app_key", ""); return {} end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
@@ -544,11 +558,14 @@ local function handle(request, hosts, token, codes)
   if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" then
     local safe = path:sub(1, 6) == "/safe/" -- the page as teia ships it
     local file = path:sub(safe and 7 or 2)
+    -- A service worker outlives the page and also sees /safe/, so only the one teia ships can be one.
+    local is_worker = file == "sw.js"
+    if headers["service-worker"] and not is_worker then return fail(403) end
     local body, kind
     if file:match("^theme%.css%??%d*$") then -- the number keeps a changed theme out of the cache of the page
       body, kind = ui_files.theme_css(not safe and ui_files.active_theme() or nil, safe), ui_files.TYPES.css
     else
-      body, kind = ui_files.read(file == "" and "index.html" or file, safe)
+      body, kind = ui_files.read(file == "" and "index.html" or file, safe or is_worker)
     end
     if not body then return fail(404) end
     return method == "POST" and fail(405) or response(200, kind, body)
@@ -561,13 +578,17 @@ local function handle(request, hosts, token, codes)
     return response(200, "html", f.html, FRAME_CSP)
   end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
-  -- The files above are public; everything else needs the token, or a code to get it.
-  local code = method == "POST" and path == "/api/token" and headers["x-teia-code"]
-  if code then
-    local expires = codes[code]
-    codes[code] = nil
-    if not expires or core.hrtime() > expires then return fail(403) end
-    return json({ token = token })
+  -- The files above are public; everything else needs the token, or a code or key to get it.
+  if method == "POST" and path == "/api/token" then
+    local code, key = headers["x-teia-code"], headers["x-teia-app-key"]
+    if code then
+      local expires = codes[code]
+      codes[code] = nil
+      if expires and core.hrtime() <= expires then return json({ token = token }) end
+    elseif key and key ~= "" and key == store.setting("app_key") then
+      return json({ token = token })
+    end
+    return fail(403)
   end
   if headers["x-teia-token"] ~= token then return fail(403) end
   if method == "POST" then

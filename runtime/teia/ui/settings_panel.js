@@ -1,8 +1,9 @@
-// Settings & Preferences side panel: Permissions, Workers, Appearance, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
+// Settings & Preferences side panel: Permissions, Workers, Appearance, Voice, Providers, Agents, Aranha (Native Tools), MCP, and Install.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, themeOf, useTheme } from "./theme.js";
 import { api } from "./api.js";
+import { InstallPane } from "./installed.js";
 import { AgentIcon, effortOf, providerKey, useAgentModels } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
@@ -24,6 +25,8 @@ const McpIcon = () => html`<${Svg} name="mcp" size=${16} />`;
 
 const AranhaTabIcon = () => html`<${AgentIcon} agent="aranha" size=${16} />`;
 
+const InstallIcon = () => html`<${Svg} name="app" size=${16} />`;
+
 const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
 
 const STEP_LIMITS = ["20", "40", "100", "200", "0"];
@@ -36,6 +39,7 @@ const TABS = [
   { id: "agents", title: "Agents", Icon: AgentsIcon },
   { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
   { id: "mcp", title: "MCP Server", Icon: McpIcon },
+  { id: "install", name: "Install", title: "Install as an App", Icon: InstallIcon },
 ];
 
 const CLOSE_AFTER = [["1", "1 minute"], ["2", "2 minutes (default)"], ["5", "5 minutes"], ["15", "15 minutes"], ["60", "1 hour"], ["0", "Never"]];
@@ -511,6 +515,8 @@ export function SettingsPanel({ onClose, onSaved }) {
         onSaved=${res => { setData(res); if (onSaved) onSaved(); }} />`}
 
       ${tab === "appearance" && html`<${AppearancePane} onError=${setErr} />`}
+
+      ${tab === "install" && html`<${InstallPane} onError=${setErr} />`}
 
       ${tab === "voice" && html`<form class="settings-form" onSubmit=${handleSave}>
         <div class="settings-section">
