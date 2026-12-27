@@ -33,11 +33,24 @@ local PRUNE_SHARE, SUMMARY_SHARE, PRUNE_GAIN = 0.8, 0.75, 0.2
 local AUTO_SHARE = 0.25
 local AUTO_SETS = {
   project = { { "search", "code", "user" }, { "search", "code" }, { "basic" } },
-  bot = { { "dispatch", "search", "bot", "plans", "widgets" }, { "dispatch", "search", "bot", "plans" },
-    { "dispatch", "search", "bot" }, { "search", "bot" } },
+  bot = { { "dispatch", "search", "bot", "plans" }, { "dispatch", "search", "bot" }, { "search", "bot" } },
 }
--- With a model that is not loaded the window is unknown: bots go without the costly widget tools.
-local UNLOADED = { project = AUTO_SETS.project[1], bot = AUTO_SETS.bot[2] }
+-- With a model that is not loaded the window is unknown: bots go without the costly groups added to the agent.
+local UNLOADED = { project = AUTO_SETS.project[1], bot = AUTO_SETS.bot[1] }
+
+-- For a bot, first the largest set with the groups added to the agent, if any wants that.
+local function auto_sets(kind)
+  local sets, first = AUTO_SETS[kind], nil
+  if kind ~= "bot" then return sets end
+  for _, name in ipairs(tools.GROUP_ORDER) do
+    if tools.ADDED[name] and tools.ADDED[name].auto then
+      first = first or { unpack(sets[1]) }
+      first[#first + 1] = name
+    end
+  end
+  return first and { first, unpack(sets) } or sets
+end
+
 -- Notes a tool adds around a result that already fits its budget.
 local CUT_SLACK = 1000
 -- What outlives a turn, by conversation: the page makes a new session for each message, and a
@@ -72,8 +85,8 @@ local function system_prompt(self, allowed, ctx, project)
   local made = {}
   if offers("write_file") or offers("edit_file") or offers("write_own_file") then made[1] = "file" end
   local files = #made
-  for _, what in ipairs({ "plan", "widget", "sketch", "block" }) do
-    if offers("save_" .. what) then made[#made + 1] = what end
+  for _, m in ipairs(tools.MAKES) do
+    if offers(m[1]) then made[#made + 1] = m[2] end
   end
   if #made > files or allowed == nil and files > 0 then
     local last = table.remove(made)
@@ -177,7 +190,7 @@ local function auto_groups(self, ctx, unloaded)
   end
   if not keep then
     local kind = self.bot and "bot" or "project"
-    local sets = AUTO_SETS[kind]
+    local sets = auto_sets(kind)
     local function fits(groups)
       local allowed = tools.visible(ctx, tools.choose(groups))
       ctx.allowed_tools = allowed
@@ -226,7 +239,7 @@ local function choose_tools(self, ctx, turn)
     end
   end
   self.chosen = default ~= "auto"
-  local allowed, list = tools.choose(groups)
+  local allowed, list = tools.choose(groups, true)
   self.used_groups = list or { "all" }
   self.state.active = default and self.used_groups or nil
   return tools.visible(ctx, allowed)

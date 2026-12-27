@@ -17,7 +17,7 @@ local EOF_GRACE_MS = 2000
 
 M.GROUPS = {}
 for name, spec in pairs(tools.GROUPS) do
-  if not tools.WEB_GROUPS[name] then M.GROUPS[name] = spec end
+  if not tools.ADDED[name] then M.GROUPS[name] = spec end
 end
 
 M.DEFAULT_GROUPS = { "orchestration", "plans", "search", "user" }

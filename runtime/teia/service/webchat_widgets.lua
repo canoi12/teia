@@ -1,17 +1,17 @@
 -- Bot widget CRUD, "Ask bot" action prompt builder, and deterministic command runs for `teia ui`.
-local blocks_mod = require("teia.web.blocks")
-local bot_assets = require("teia.web.bot_assets")
+local blocks_mod = require("teia.service.blocks")
+local bot_assets = require("teia.service.bot_assets")
 local bots = require("teia.bots")
 local core = require("teia.core")
 local exec = require("teia.exec")
-local files_api = require("teia.web.files_api")
+local files_api = require("teia.service.files_api")
 local future = require("teia.future")
 local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
 local Turn = require("teia.turn")
 local util = require("teia.util")
-local webchat_assets = require("teia.web.webchat_assets")
+local webchat_assets = require("teia.service.webchat_assets")
 
 local M = {}
 

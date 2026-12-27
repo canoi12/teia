@@ -7,8 +7,8 @@ local future = require("teia.future")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
 local util = require("teia.util")
-local voice_live = require("teia.web.voice_live")
-local whisper_server = require("teia.web.whisper_server")
+local voice_live = require("teia.service.voice_live")
+local whisper_server = require("teia.service.whisper_server")
 local worker = require("teia.worker")
 
 local MAX_AUDIO_BYTES = 10 * 1024 * 1024

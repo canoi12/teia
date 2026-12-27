@@ -68,45 +68,6 @@ Exact build, test, and manual verification commands and expected outcomes.
 ## Saving Plans (Bots)
 - When acting as a bot and creating or updating a plan for the user, call `save_plan(slug=..., content=...)` with the full Markdown plan so it appears in the Canvas `PlanWindow`.
 ]],
-  ["sketches/SKILL.md"] = [[---
-name: sketches
-description: Create, read, and edit Teia structured JSON wireframes/diagrams (@me/docs/sketches/<slug>.sketch.json) with boxes, text, and arrows.
----
-
-# Sketches (Canvas Wireframes & Diagrams)
-
-## File Location & Saving
-- Sketches live at `@me/docs/sketches/<slug>.sketch.json` inside the bot's directory.
-- As the native `Aranha` bot agent, use `save_sketch(slug=..., title=..., elements=[...])` to create or update a sketch cleanly.
-- As an external ACP/CLI agent, read and write `<bot_dir>/docs/sketches/<slug>.sketch.json` directly as valid JSON.
-- The Sketch editor auto-refreshes every ~2.5s when the user has no unsaved local edits, so your saved changes appear live beside the chat.
-
-## Exact JSON Schema (v1)
-```json
-{
-  "version": 1,
-  "title": "Dashboard Layout",
-  "elements": [
-    { "id": "e1", "type": "box", "x": 40, "y": 40, "w": 220, "h": 100, "label": "Header", "color": "blue" },
-    { "id": "e2", "type": "box", "x": 40, "y": 180, "w": 220, "h": 120, "label": "Sidebar", "color": "slate" },
-    { "id": "e3", "type": "text", "x": 320, "y": 60, "label": "Main flow notes", "color": "amber" },
-    { "id": "e4", "type": "arrow", "from": "e1", "to": "e2", "label": "navigates", "color": "emerald" }
-  ]
-}
-```
-
-## Element Types & Valid Colors
-- **`box`**: `{ id, type: "box", x, y, w, h, label, color }` (typical sizes: `160..280` wide, `72..140` tall).
-- **`text`**: `{ id, type: "text", x, y, label, color }` (lightweight label/note).
-- **`arrow`**: `{ id, type: "arrow", from: "<id>", to: "<id>", label?, color }` (connects borders of two existing `box` or `text` elements).
-- **Valid `color` values**: `"slate"`, `"blue"`, `"emerald"`, `"amber"`, `"purple"`.
-- Maximum 200 elements per sketch.
-
-## Layout & Editing Rules
-1. Preserve existing element `id`s when modifying a sketch so arrows (`from`/`to`) never break.
-2. Keep boxes well-spaced (`40–60px` gaps) and non-overlapping; organize flows left-to-right or top-to-bottom on positive coordinates (`x >= 32, y >= 32`).
-3. Use color semantically (e.g. `blue` for UI/frontend, `emerald` for backend/APIs, `amber` for data/storage, `purple` for agents/bots, `slate` for notes/containers).
-]],
   ["teia-self/SKILL.md"] = [[---
 name: teia-self
 description: Extend or self-program Teia itself: add Lua modules, UI components, self-made tools (save_tool), or MCP tool groups safely.
@@ -120,12 +81,13 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
   - `boot.lua`, `config.lua`, `prefs.lua`, `store.lua`, `agent.lua`, `llm.lua`, `worker.lua`, `acp.lua`, `mcp.lua`
   - `bots.lua`, `skills.lua`, `files.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `usage.lua`, `models.lua`
   - `tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua`, `tools_user.lua`
-- **Web backend (`runtime/teia/web/`)**: `ui.lua`, `daemon.lua`, `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua`, `blocks.lua`, `bot_assets.lua`, `files_api.lua`, `voice.lua`.
+- **Editor service (`runtime/teia/service/`)**: conversations of the page, workers, canvas tools, plans, sketches, widgets, blocks, files, voice. `webchat.lua`, `tasks.lua`, `settings.lua`, `canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`.
+- **Web server (`runtime/teia/web/`)**: `ui.lua` (routes and access), `ui_files.lua`, `daemon.lua`, `phones.lua`, `lan.lua`.
 - **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `scene_view.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `widget.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
 
 ## Adding New Capabilities
 1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).
-2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/web/<name>.lua` for web-only code; auto-globbed into `embedded.c` by CMake); keep modules small and focused. Core modules (`runtime/teia/`) must never `require("teia.web.*")`.
+2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/service/<name>.lua` for the editor and `runtime/teia/web/<name>.lua` for the web server; auto-globbed into `embedded.c` by CMake); keep modules small and focused. The agent (`runtime/teia/`) must never require `teia.service.*` or `teia.web.*`, nor the service `teia.web.*` (`tests/layers.py`).
 3. **New Web UI JS file**: add it to `runtime/teia/ui/` (the build copies the directory beside the binary) and to the asset checks (`tests/ui.py`), and import it with a relative path. NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
    To change or extend the page of this user only (no rebuild), write the file under `~/.config/teia/runtime/teia/ui/`, which wins over the shipped one; a look for bots is one file in `themes/teia/bots/` there, a theme of colors is one JSON file in `themes/<scene>/colors/` (`themes/teia/colors/` for the usual canvas), and a scene with drawings of its own is `themes/<name>/`; the user then chooses them in Settings. See "Changing the Interface" in `docs/WEB_UI.md`.
 4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`.
@@ -137,87 +99,10 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 - Verify UI JS: `for f in runtime/teia/ui/*.js; do node --check "$f" || exit 1; done`
 - Build & test: `cmake --build build --target teia -j && ctest --test-dir build --output-on-failure -j3` (also run `build-asan` with `-DTEIA_SANITIZE=ON` if any C file changed).
 ]],
-  ["widgets/SKILL.md"] = [[---
-name: widgets
-description: Create, read, and update interactive sandboxed HTML/CSS/JS widgets (@me/docs/widgets/<slug>.html) with the window.teia bridge.
----
-
-# Interactive HTML Widgets
-
-## File Location & Saving
-- Widgets live at `@me/docs/widgets/<slug>.html` inside the bot's directory (max 64 KB).
-- As the native `Aranha` bot agent, use `edit_widget(slug=..., old_text=..., new_text=...)` to change a widget, and `save_widget(slug=..., html=...)` for a new one or a rewrite. `read_widget` shows numbered lines (`offset`, `limit`).
-- As an external ACP/CLI agent, read and write `<bot_dir>/docs/widgets/<slug>.html` directly as standalone HTML.
-- The Widget window auto-refreshes every ~2.5s when the side-chat is open and there are no unsaved local edits, so your saved updates render live.
-
-## Sandbox Constraints
-- Widgets render inside `<iframe sandbox="allow-scripts">` from a `blob:` URL with an opaque null origin and an inner CSP:
-  `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;`
-- Put all HTML, CSS, JS, SVG, and Canvas code inline in one self-contained `.html` file.
-- External CDNs, `<script src="https://...">`, `fetch()`, `XMLHttpRequest`, `WebSocket`, and `localStorage` inside the iframe are blocked by the sandbox.
-- Prefer a crisp dark theme (`#0f1218` background, `#e6e8eb` text, responsive layout) and include a descriptive `<title>...</title>` tag.
-
-## `window.teia` Bridge API
-The host injects `window.teia` (also accessible as `teia`) before your scripts run:
-- `teia.projects()`: returns connected projects as `[{ id, name, path }]`.
-- `teia.fs.tree(path?, opts?)`: lists a directory in a connected project with **0 LLM tokens** and no approval prompt; returns `Promise<{ path, entries, truncated, project, error? }>` where each entry is `{ name, path, type: "dir"|"file", size? }`. Optional `opts`: `{ project }`.
-- `teia.fs.read(path, opts?)`: reads a UTF-8 file (up to 256 KB) in a connected project with **0 LLM tokens** and no approval prompt; returns `Promise<{ path, text?, size?, truncated?, binary?, error? }>`. Optional `opts`: `{ project }`.
-- `teia.fs.write(path, text, opts?)`: writes a UTF-8 file (up to 256 KB) in a connected project; returns `Promise<{ ok, path?, size?, error? }>`. Optional `opts`: `{ project }`. Under `"ask"` approval mode, shows an inline host confirmation bar; auto-allowed under `"edits"`, `"commands"`, and `"full"`.
-- `teia.tasks()`: returns up to 30 recent delegated tasks belonging to this bot (`Promise<tasks[] | { error }>`) with **0 LLM tokens** and no approval prompt; each task includes `{ id, agent, model?, mode?, status, cwd?, changes?, created_at, started_at?, ended_at?, prompt, chat_id }`.
-- `teia.run(cmd, opts)`: runs shell command `cmd` (max 4000 chars) in a connected project with **0 LLM tokens** and returns `Promise<{ ok, exit_code, stdout, stderr, cwd, duration_ms, error? }>`. Optional `opts`: `{ cwd, project, timeout }` (`timeout` 1..120s, default 30s). Respects global approval settings (`ask`/`edits` show an inline host confirmation bar; `commands`/`full` run immediately).
-- `teia.ask(prompt)`: opens the docked side-chat and sends `prompt` as an instruction to the bot.
-- `teia.action(name, payload)`: triggers a named action (`name`, optional JSON-serializable `payload`) into the docked side-chat with a toast badge.
-- `teia.getState()`: returns the persisted JSON state object (or `null`) stored by the host for this widget.
-- `teia.saveState(obj)`: persists JSON state (capped at 32 KB) in the host across widget reloads and live updates.
-- `teia.blocks.list()`: returns `Promise<{ blocks }>` created by this widget on the Canvas.
-- `teia.blocks.create({ title, body?, kind?, meta? })`: spawns a dynamic block on the Canvas attached to this widget. `kind` can be `"card"` (default), `"note"`, `"link"`, `"media"`, or `"checklist"`. `meta` is an optional JSON object (e.g. `{ tag, source, url, color, items: [{ text, done }] }`; `url` must be `http://` or `https://`).
-- `teia.blocks.update(id, patch)`: updates an existing block created by this widget (`title`, `body`, `kind`, `meta`).
-- `teia.blocks.remove(id)`: removes a block created by this widget.
-- `teia.blocks.clear()`: removes all blocks created by this widget.
-
-## Example: Project File Viewer
-```html
-<div id="tree"></div>
-<pre id="viewer">Select a file...</pre>
-<script>
-  const treeEl = document.getElementById("tree");
-  const viewer = document.getElementById("viewer");
-  async function loadDir(dir = "") {
-    const res = await teia.fs.tree(dir);
-    if (res.error) { viewer.textContent = res.error; return; }
-    treeEl.replaceChildren(...res.entries.map(e => {
-      const b = document.createElement("button");
-      b.textContent = (e.type === "dir" ? "[dir] " : "") + e.name;
-      b.onclick = async () => {
-        if (e.type === "dir") return loadDir(e.path);
-        const f = await teia.fs.read(e.path);
-        viewer.textContent = f.error || (f.binary ? "(binary file)" : f.text || "");
-      };
-      return b;
-    }));
-  }
-  loadDir();
-</script>
-```
-
-## Example: Project Control Panel
-```html
-<button id="test-btn">Run Tests</button>
-<button id="git-btn">Git Status</button>
-<pre id="out"></pre>
-<script>
-  const out = document.getElementById("out");
-  async function execCmd(cmd) {
-    out.textContent = "$ " + cmd + "\nRunning...";
-    const res = await teia.run(cmd);
-    out.textContent = res.ok ? (res.stdout || "(ok)") : (res.error || res.stderr || "exit " + res.exit_code);
-  }
-  document.getElementById("test-btn").onclick = () => execCmd("npm test");
-  document.getElementById("git-btn").onclick = () => execCmd("git status -sb");
-</script>
-```
-]],
 }
+
+-- For who adds tools to the agent: the skill that teaches them. rel: "name/SKILL.md".
+function M.register(rel, text) BUILTINS[rel] = text end
 
 function M.dir() return config.dir() .. "/skills" end
 

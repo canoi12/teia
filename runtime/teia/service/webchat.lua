@@ -1,9 +1,9 @@
--- Conversations for `teia ui`: starts turns, keeps what is in progress and answers for the page.
+-- Conversations of the editor: starts turns, keeps what is in progress and answers for the page.
 -- Finished messages always come from the database, so `teia chat -c` and the page see the same ones.
 local acp = require("teia.acp")
 local agent = require("teia.agent")
-local blocks_mod = require("teia.web.blocks")
-local bot_assets = require("teia.web.bot_assets")
+local blocks_mod = require("teia.service.blocks")
+local bot_assets = require("teia.service.bot_assets")
 local bots = require("teia.bots")
 local changes = require("teia.changes")
 local config = require("teia.config")
@@ -22,17 +22,16 @@ local tools = require("teia.tools")
 local tuning = require("teia.tuning")
 local Turn = require("teia.turn")
 local usage_mod = require("teia.usage")
-local ui_files = require("teia.web.ui_files")
 local util = require("teia.util")
-local webchat_acp = require("teia.web.webchat_acp")
-local webchat_assets = require("teia.web.webchat_assets")
-local webchat_cli = require("teia.web.webchat_cli")
-local webchat_codex = require("teia.web.webchat_codex")
-local webchat_plans = require("teia.web.webchat_plans")
-local webchat_sketches = require("teia.web.webchat_sketches")
-local webchat_suggest = require("teia.web.webchat_suggest")
-local webchat_subagents = require("teia.web.webchat_subagents")
-local webchat_widgets = require("teia.web.webchat_widgets")
+local webchat_acp = require("teia.service.webchat_acp")
+local webchat_assets = require("teia.service.webchat_assets")
+local webchat_cli = require("teia.service.webchat_cli")
+local webchat_codex = require("teia.service.webchat_codex")
+local webchat_plans = require("teia.service.webchat_plans")
+local webchat_sketches = require("teia.service.webchat_sketches")
+local webchat_suggest = require("teia.service.webchat_suggest")
+local webchat_subagents = require("teia.service.webchat_subagents")
+local webchat_widgets = require("teia.service.webchat_widgets")
 local worker = require("teia.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
@@ -340,7 +339,7 @@ function M.home()
     local ok_bp, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, color = b.color,
-      avatar = b.avatar, style = ui_files.bot_look(b.style),
+      avatar = b.avatar, style = b.style,
       avatar_url = avatar_url,
       policy = ok_bp and bot_policy or nil,
       policy_error = not ok_bp and tostring(bot_policy) or nil,
@@ -416,7 +415,7 @@ function M.bot(id)
   local ok_p, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
   local out = {
     id = id, name = b.name, model = b.model, color = b.color,
-    avatar = b.avatar, style = ui_files.bot_look(b.style),
+    avatar = b.avatar, style = b.style,
     avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
     policy = ok_p and bot_policy or nil,
     policy_error = not ok_p and tostring(bot_policy) or nil,
@@ -456,6 +455,7 @@ function M.remove_bot_file(id, path)
   return { ok = true }
 end
 
+-- b.style is kept as it comes: which looks exist is for who shows them (ui_files.lua).
 -- b.was holds the texts the page started from: what the bot or an editor wrote meanwhile is not lost.
 function M.update_bot(id, b)
   local old, texts = bot(id), {}
@@ -508,10 +508,7 @@ function M.update_bot(id, b)
   local style = old.style
   if b.style ~= nil then
     if type(b.style) ~= "string" then refuse(400, "style must be a string") end
-    if b.style ~= "" and b.style ~= ui_files.bot_look(style) and not ui_files.has_bot_style(b.style) then
-      refuse(400, "no such canvas style: " .. b.style)
-    end
-    style = ui_files.with_bot_look(style, b.style ~= "" and b.style or nil)
+    style = b.style ~= "" and b.style or nil
   end
   for _, what in ipairs({ "soul", "memory" }) do
     local text = b[what]
@@ -1418,12 +1415,12 @@ local function start_task(t, request)
   end
   local b = t.bot_id and (store.bot(t.bot_id) or refuse(409, "the bot of this task was removed"))
   local ctx = { cwd = t.cwd, bot = b, home = b and bots.dir(b), roots = b and function() return bots.roots(b) end,
-    chat = t.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end,
+    chat = t.chat_id, by_user = true, turn = Turn.new(), notify = function() end, approve = function() return true end,
     approval_mode = prefs.get("permissions").approval_mode, worker_level = prefs.get("workers").approval_mode }
   ensure_run()
   local ok, w = pcall(function()
     local o = delegation.plan(request, ctx)
-    delegation.authorize(o, ctx)
+    if not delegation.authorize(o, ctx) then error("the worker was not authorized", 0) end
     o.by_user = true
     return delegation.start(o, ctx)
   end)

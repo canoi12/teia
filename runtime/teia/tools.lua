@@ -21,9 +21,6 @@ M.GROUPS = {
   dispatch = { "delegate", "read_task", "list_tasks" },
   orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
   plans = { "save_plan", "list_plans", "read_plan" },
-  widgets = { "list_widgets", "read_widget", "save_widget", "edit_widget" },
-  sketches = { "list_sketches", "read_sketch", "save_sketch" },
-  blocks = { "list_blocks", "save_block" },
   search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
   code = { "edit_file", "write_file", "run_command" },
   bot = { "update_memory", "write_own_file", "delete_own_file" },
@@ -32,11 +29,25 @@ M.GROUPS = {
   user = true,
 }
 
-M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "basic", "plans", "widgets", "sketches",
-  "blocks", "bot", "lua", "user" }
+M.GROUP_ORDER = { "dispatch", "orchestration", "search", "code", "basic", "plans", "bot", "lua", "user" }
 
--- Every tool of these comes from the web modules: headless surfaces do not offer the groups.
-M.WEB_GROUPS = { widgets = true, sketches = true, blocks = true }
+-- Groups that come from outside the agent, by name. teia mcp does not offer them.
+M.ADDED = {}
+
+-- What a conversation can make with a tool of its own, for the prompt: { tool, what }.
+M.MAKES = { { "save_plan", "plan" } }
+
+-- For who offers tools on top of the agent, as the editor does with those of its canvas.
+-- g = { name, tools = names, makes = { tool, what }?, auto = true? }   auto: a bot gets it by default when it fits
+function M.register_group(g)
+  assert(type(g.name) == "string" and g.name:match("^[%w_-]+$") and g.name ~= "all", "invalid tool group name")
+  assert(not M.GROUPS[g.name], "tool group already registered")
+  M.GROUPS[g.name], M.ADDED[g.name] = g.tools, g
+  local at = #M.GROUP_ORDER + 1
+  for i, name in ipairs(M.GROUP_ORDER) do if name == "bot" then at = i end end
+  table.insert(M.GROUP_ORDER, at, g.name)
+  if g.makes then M.MAKES[#M.MAKES + 1] = g.makes end
+end
 
 function M.group_names(groups)
   local out = {}
@@ -55,8 +66,9 @@ function M.parse_groups(raw)
   return #out > 0 and out or nil
 end
 
--- offered: the groups a surface has, when not all of them.
-function M.resolve_groups(groups, offered)
+-- offered: the groups a surface has, when not all of them. saved: the list was accepted before, maybe
+-- by the editor, whose groups are unknown here: they stay in the list and allow nothing.
+function M.resolve_groups(groups, offered, saved)
   offered = offered or M.GROUPS
   if groups == nil then return nil end
   if type(groups) ~= "table" then
@@ -69,7 +81,7 @@ function M.resolve_groups(groups, offered)
   end
   local names, include_user, list, seen = {}, false, {}, {}
   for _, g in ipairs(groups) do
-    local spec = type(g) == "string" and offered[g]
+    local spec = type(g) == "string" and (offered[g] or saved and g:match("^[%w_-]+$") and {})
     if not spec then
       error(("unknown tool group: %s (available: %s)"):format(tostring(g), M.group_names(offered)), 0)
     end
@@ -89,7 +101,7 @@ end
 -- What a conversation or the preference may hold: a list of group names, or {"all"} for no filter.
 -- "all" is not a group, so MCP and the group lists do not offer it.
 -- Returns the filter (nil: everything) and the list without repeats (nil: nothing chosen).
-function M.choose(groups)
+function M.choose(groups, saved)
   if type(groups) == "table" then
     for _, g in ipairs(groups) do
       if g == "all" then
@@ -98,7 +110,7 @@ function M.choose(groups)
       end
     end
   end
-  local filter = M.resolve_groups(groups)
+  local filter = M.resolve_groups(groups, nil, saved)
   if not filter or #filter.list == 0 then return nil, nil end
   return filter, filter.list
 end

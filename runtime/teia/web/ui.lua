@@ -1,32 +1,25 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
-local config = require("teia.config")
-local context = require("teia.context")
-local effort = require("teia.effort")
 local core = require("teia.core")
-local files_api = require("teia.web.files_api")
-local images_api = require("teia.web.images_api")
+local files_api = require("teia.service.files_api")
+local images_api = require("teia.service.images_api")
 local lan = require("teia.web.lan")
-local mcp = require("teia.mcp")
-local closing = require("teia.web.closing")
 local phones = require("teia.web.phones")
 local policy = require("teia.policy")
 local prefs = require("teia.prefs")
+local settings = require("teia.service.settings")
 local skills = require("teia.skills")
 local store = require("teia.store")
-local tools = require("teia.tools")
+local tasks = require("teia.service.tasks")
 local tools_user = require("teia.tools_user")
-local tuning = require("teia.tuning")
 local ui_files = require("teia.web.ui_files")
 local util = require("teia.util")
-local voice = require("teia.web.voice")
-local webchat = require("teia.web.webchat")
+local voice = require("teia.service.voice")
+local webchat = require("teia.service.webchat")
 local worker = require("teia.worker")
 
 local DEFAULT_PORT = 7878
 local MAX_HEAD = 16 * 1024
 local CODE_MS, LINK_MS = 60000, 600000 -- a link is pasted by hand
-local MAX_TASKS, MAX_EVENTS = 100, 40
-local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
 local TYPES = { html = "text/html; charset=utf-8", json = "application/json; charset=utf-8", txt = "text/plain; charset=utf-8" }
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
@@ -58,13 +51,6 @@ local function response(status, kind, body, csp)
 end
 local function fail(status) return response(status, "txt", REASONS[status] .. "\n") end
 
-local function clean(row)
-  for k, v in pairs(row) do
-    if type(v) == "string" then row[k] = util.utf8(v) end
-  end
-  return row
-end
-
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
 
 -- The page composes a widget document; an iframe cannot send the token, so it gets a random name
@@ -85,122 +71,7 @@ local function new_frame(html)
   return { url = "/frame/" .. id }
 end
 
-local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, created_at, started_at, ended_at, chat_id, changes, closed"
-local MAX_OPEN, MAX_CLOSED = 50, 200
 local run = util.random_hex() -- a page that sees another one was loaded before teia started again
-
--- which: SQL for the ids of the tasks, about ids. Gives them for the page, with what each one asks.
-local function tasks_for_page(which, ids, proj_list)
-  -- A task belongs to the project of its conversation, even when it works in a subdirectory or worktree.
-  local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
-      WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
-      ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd) AS owner_cwd,
-      (SELECT c.workspace_id FROM chats c WHERE c.id = tasks.chat_id) AS workspace, (SELECT c.bot_id FROM chats c WHERE c.id = tasks.chat_id) AS bot,
-      substr(error, 1, 200) AS error,
-      CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
-    FROM tasks WHERE id IN (]] .. which .. [[)
-    ORDER BY status IN ('queued', 'running') DESC, id DESC LIMIT ?]],
-    MAX_SUMMARY, core.json_encode(ids), MAX_TASKS)
-  table.sort(rows, function(a, b) return a.id > b.id end) -- the limit never leaves out one that works
-  local tasks, now = core.json_array(), core.now()
-  for i = #rows, 1, -1 do
-    local t, w = clean(rows[i]), worker.live[rows[i].id]
-    if not t.project and t.owner_cwd then t.project = webchat.project_for_cwd(t.owner_cwd, proj_list) end
-    t.owner_cwd = nil
-    local limit = worker.QUIET
-    if w then limit = w.opts.quiet end
-    if t.heard_at and limit and now - t.heard_at >= limit * 1000 then t.quiet = now - t.heard_at end
-    t.heard_at = nil
-    local q = w and w.questions[1]
-    if q then
-      t.quiet = nil
-      t.ask = { id = q.id, question = q.text, at = q.at, limit = q.limit, more = #w.questions - 1 }
-    end
-    tasks[#tasks + 1] = t
-  end
-  return tasks, now
-end
-
--- What waits for the user, for a page that nobody is looking at. It must not call closing.sweep: that
--- page may have a worker open, and does not say so.
-local function inbox()
-  store.reap()
-  local asking = core.json_array()
-  for id, w in pairs(worker.live) do
-    if w.questions[1] then asking[#asking + 1] = id end
-  end
-  local tasks, now = tasks_for_page([[SELECT id FROM tasks WHERE closed IS NULL AND status NOT IN ('queued', 'running', 'succeeded', 'cancelled')
-    UNION SELECT value FROM json_each(?)]], asking, store.projects())
-  return { now = now, tasks = tasks, active = webchat.active() }
-end
-
--- list: the ids of the tasks that the page has open, separated by commas. It gets those even if closed.
-local function state(list)
-  store.reap()
-  local open, ids = {}, core.json_array()
-  for id in (list or ""):gmatch("%d+") do
-    id = tonumber(id)
-    if #ids < MAX_OPEN and id < 2 ^ 53 and not open[id] then open[id] = true; ids[#ids + 1] = id end
-  end
-  local closes_at = closing.sweep(open)
-  local proj_list = store.projects()
-  local tasks, now = tasks_for_page([[SELECT id FROM tasks WHERE closed IS NULL UNION SELECT id FROM tasks WHERE closed = 0
-      UNION SELECT value FROM json_each(?)]], ids, proj_list)
-  for _, t in ipairs(tasks) do t.closes_at = closes_at(t) end
-  local closed = core.json_array()
-  for _, c in ipairs(store.closed_counts()) do
-    closed[#closed + 1] = clean({ chat_id = c.chat_id, cwd = c.dir, n = c.n,
-      project = c.dir and webchat.project_for_cwd(c.dir, proj_list) or nil })
-  end
-  return json({ now = now, run = run, tasks = tasks, closed = closed })
-end
-
--- Closed tasks of a conversation, or those that no conversation started in a directory.
-local function closed_tasks(q)
-  local chat = tonumber(q.chat)
-  if not chat and not q.cwd then util.raise(400, "chat or cwd is required") end
-  local rows = store.query("SELECT " .. COLUMNS .. ", substr(prompt, 1, ?) AS prompt FROM tasks WHERE closed = 1 AND "
-    .. (chat and "chat_id = ?" or "chat_id IS NULL AND cwd = ?") .. " ORDER BY id DESC LIMIT ?",
-    MAX_SUMMARY, chat or q.cwd, MAX_CLOSED)
-  local out = core.json_array()
-  for i, t in ipairs(rows) do out[i] = clean(t) end
-  return { tasks = out }
-end
-
-local function task(id)
-  local t = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt,
-    substr(text, 1, ?) AS text, substr(error, 1, ?) AS error, diff FROM tasks WHERE id = ?]],
-    MAX_TEXT, MAX_TEXT, MAX_TEXT, id)[1]
-  if not t then return fail(404) end
-  local rows = store.query("SELECT stream, substr(line, 1, ?) AS line FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
-    MAX_LINE, id, MAX_EVENTS)
-  local events = core.json_array()
-  for i = #rows, 1, -1 do events[#events + 1] = clean(rows[i]) end
-  local act = worker.activity(id)
-  if not act and t.agent then
-    local ev_rows = store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stdout' ORDER BY id ASC LIMIT 2000", id)
-    if #ev_rows > 0 then
-      local lines = {}
-      for i = 1, #ev_rows do lines[i] = ev_rows[i].line end
-      act = worker.replay_activity(t.agent, lines)
-    end
-  end
-  local activity = core.json_array()
-  for _, ev in ipairs(act or {}) do
-    activity[#activity + 1] = clean({
-      at = ev.at, started_at = ev.started_at, id = ev.id, kind = ev.kind, title = ev.title,
-      detail = ev.detail, input = ev.input, output = ev.output, status = ev.status,
-    })
-  end
-  if t.status == "running" then
-    local lc, ld = worker.live_diff(id)
-    if lc then t.changes = lc end
-    if ld then t.diff = ld; t.live_diff = true end
-  end
-  clean(t).events = events
-  t.activity = activity
-  return json(t)
-end
 
 local function url_decode(s)
   return (s:gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
@@ -227,161 +98,36 @@ local function call_api(fn, ...)
   util.raise(status, msg)
 end
 
--- What each group costs in a request, for the Tools popover.
-local function tool_groups_payload()
-  local by_name, order = {}, {}
-  for _, spec in ipairs(tools.specs({ bot = true, home = "", roots = function() return {} end })) do
-    local name = spec["function"].name
-    order[#order + 1] = name
-    by_name[name] = { name = name, tokens = math.ceil(#core.json_encode(spec) / 3),
-      bot_only = tools.get(name).bot == true }
-  end
-  local grouped, groups = {}, {}
-  for _, g in ipairs(tools.GROUP_ORDER) do
-    local list = core.json_array()
-    for _, name in ipairs(order) do
-      local member = tools.allowed(tools.get(name), tools.resolve_groups({ g }))
-      if member then list[#list + 1], grouped[name] = by_name[name], true end
-    end
-    groups[#groups + 1] = { name = g, tools = list }
-  end
-  local other = core.json_array()
-  for _, name in ipairs(order) do
-    if not grouped[name] then other[#other + 1] = by_name[name] end
-  end
-  return { default = prefs.get("agent").tool_groups or "auto", groups = core.json_array(groups), other = other }
+-- The looks of the bots depend on the theme of the page: the service only keeps the text of the choice.
+local function with_look(bot)
+  bot.style = ui_files.bot_look(bot.style)
+  return bot
 end
 
-local ACCESS_ORDER = { read = 1, write = 2, orchestrate = 3, user = 4 }
-
--- The context known for the models with settings of their own, whatever limit they have.
-local function known_windows(saved)
-  local out = {}
-  for ref in pairs(saved) do
-    local ok, provider = pcall(config.model, ref)
-    out[ref] = ok and not ref:match("/%*$") and context.known(provider) or nil
+local function home()
+  local out = webchat.home()
+  for _, w in ipairs(out.workspaces) do
+    for _, b in ipairs(w.bots) do with_look(b) end
   end
   return out
 end
 
-local function settings_payload()
-  local vp = prefs.get("voice")
-  local pp = prefs.get("permissions")
-  local mp = prefs.get("models")
-  local ok, m = pcall(config.model)
-  local agents = core.json_array()
-  for _, name in ipairs(worker.names()) do
-    local p = worker.profile(name)
-    if p then
-      local has_acp = type(p.acp) == "table" and type(p.acp[1]) == "string" and p.acp[1] ~= ""
-      agents[#agents + 1] = {
-        name = name,
-        bin = p.bin,
-        installed = (not p.bin) or (util.which(p.bin) ~= nil),
-        acp = has_acp,
-        direct = has_acp or (type(p.command) == "function" and type(p.on_line) == "function"),
-        default_model = (type(p.defaults) == "table" and p.defaults.model) or nil,
-        efforts = effort.known(p),
-        description = p.description,
-      }
+local function update_bot(id, b)
+  local old = b.style ~= nil and store.bot(id)
+  if old then
+    if type(b.style) ~= "string" then util.raise(400, "style must be a string") end
+    if b.style ~= "" and b.style ~= ui_files.bot_look(old.style) and not ui_files.has_bot_style(b.style) then
+      util.raise(400, "no such canvas style: " .. b.style)
     end
+    b.style = ui_files.with_bot_look(old.style, b.style ~= "" and b.style or nil) or ""
   end
-
-  local all_specs = tools.specs({ bot = true, home = "", roots = function() return {} end })
-  local native_tools_list, user_tool_names = {}, {}
-  for _, spec in ipairs(all_specs) do
-    local f = spec["function"]
-    local t = tools.get(f.name)
-    local is_user = t and t.user == true
-    local access = is_user and "user" or (t and t.access or "write")
-    local groups = core.json_array()
-    for _, g in ipairs(tools.GROUP_ORDER) do
-      if g ~= "basic" and tools.allowed(t, tools.resolve_groups({ g })) then groups[#groups + 1] = g end
-    end
-    if is_user then user_tool_names[#user_tool_names + 1] = f.name end
-    native_tools_list[#native_tools_list + 1] = {
-      name = f.name,
-      description = util.utf8(f.description or ""),
-      access = access,
-      bot_only = (t and t.bot == true) or false,
-      groups = groups,
-    }
-  end
-  table.sort(user_tool_names)
-  table.sort(native_tools_list, function(a, b)
-    if a.access ~= b.access then
-      local ra, rb = ACCESS_ORDER[a.access] or 9, ACCESS_ORDER[b.access] or 9
-      if ra ~= rb then return ra < rb end
-      return a.access < b.access
-    end
-    return a.name < b.name
-  end)
-
-  local resolved_mcp = mcp.resolve_groups()
-  local enabled_mcp = {}
-  for _, g in ipairs(resolved_mcp.list) do enabled_mcp[g] = true end
-  local mcp_groups, seen_groups = {}, {}
-  local function add_mcp_group(g)
-    local spec = mcp.GROUPS[g]
-    if not spec or seen_groups[g] then return end
-    seen_groups[g] = true
-    local gtools
-    if spec == true then
-      gtools = user_tool_names
-    else
-      gtools = {}
-      for _, name in ipairs(spec) do
-        local t = tools.get(name)
-        if not (t and (t.web == true or t.user == true)) then
-          gtools[#gtools + 1] = name
-        end
-      end
-    end
-    mcp_groups[#mcp_groups + 1] = {
-      name = g,
-      enabled = enabled_mcp[g] == true,
-      tools = core.json_array(gtools),
-    }
-  end
-  for _, g in ipairs(tools.GROUP_ORDER) do add_mcp_group(g) end
-  local extra_groups = {}
-  for g in pairs(mcp.GROUPS) do if not seen_groups[g] then extra_groups[#extra_groups + 1] = g end end
-  table.sort(extra_groups)
-  for _, g in ipairs(extra_groups) do add_mcp_group(g) end
-
-  return {
-    voice = {
-      prefs = vp,
-      status = voice.status(),
-      models = core.json_array(voice.list_models(vp.models_dir)),
-    },
-    permissions = {
-      approval_mode = pp.approval_mode or "ask",
-      max_steps = pp.max_steps or 40,
-    },
-    agent = { tool_groups = prefs.get("agent").tool_groups or "auto" },
-    workers = closing.settings(),
-    efforts = prefs.get("efforts"),
-    models = mp,
-    model_windows = known_windows(mp),
-    default_compact_at = tuning.COMPACT_AT,
-    default_model = ok and m.ref or nil,
-    providers = core.json_array(config.providers()),
-    agents = agents,
-    mcp = {
-      transport = "stdio",
-      command = core.exepath() or "teia",
-      default_groups = core.json_array(resolved_mcp.list),
-      groups = core.json_array(mcp_groups),
-    },
-    native_tools = core.json_array(native_tools_list),
-  }
+  return with_look(webchat.update_bot(id, b))
 end
 
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
-  { "^/api/home$", function() return webchat.home() end },
-  { "^/api/inbox$", function() return inbox() end },
+  { "^/api/home$", home },
+  { "^/api/inbox$", tasks.inbox },
   { "^/api/theme$", function() return ui_files.theme_state(ui_files.active_theme(), false) end },
   { "^/api/theme%?safe=1$", function() return ui_files.theme_state(nil, true) end },
   { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },
@@ -398,7 +144,7 @@ local GET = {
   { "^/api/workspaces/(%d+)/projects/(%d+)/chats$", function(_, w, p) return webchat.list(tonumber(w), tonumber(p)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
-  { "^/api/bots/(%d+)$", function(_, b) return webchat.bot(tonumber(b)) end },
+  { "^/api/bots/(%d+)$", function(_, b) return with_look(webchat.bot(tonumber(b))) end },
   { "^/api/bots/(%d+)/chats$", function(_, b) return webchat.bot_list(tonumber(b)) end },
   { "^/api/bots/(%d+)/plans$", function(_, b) return webchat.list_plans(tonumber(b)) end },
   { "^/api/bots/(%d+)/plans/([%w_-]+)$", function(_, b, slug) return webchat.get_plan(tonumber(b), slug) end },
@@ -447,10 +193,10 @@ local GET = {
     local q = parse_query(qs)
     return call_api(tools_user.read_source, q.name)
   end },
-  { "^/api/closed%-tasks%?(.*)$", function(_, qs) return closed_tasks(parse_query(qs)) end },
+  { "^/api/closed%-tasks%?(.*)$", function(_, qs) return tasks.closed(parse_query(qs)) end },
   { "^/api/phones$", phones.list },
-  { "^/api/settings$", settings_payload },
-  { "^/api/tool%-groups$", tool_groups_payload },
+  { "^/api/settings$", settings.view },
+  { "^/api/tool%-groups$", settings.tool_groups },
   { "^/api/voice/status$", function() return voice.status() end },
   { "^/api/voice/jobs/([%w_-]+)$", function(_, id) return voice.job(id) end },
 }
@@ -494,7 +240,7 @@ local POST = {
   { "^/api/bots/(%d+)/chats/suggest$", function(b, id) return webchat.suggest(nil, { bot = tonumber(id) }, b) end },
   { "^/api/chats/(%d+)/suggest$", function(b, id) return webchat.suggest(tonumber(id), {}, b) end },
   { "^/api/workspaces/(%d+)/bots$", function(b, w) return webchat.create_bot(tonumber(w), b.name, b.policy) end },
-  { "^/api/bots/(%d+)$", function(b, id) return webchat.update_bot(tonumber(id), b) end },
+  { "^/api/bots/(%d+)$", function(b, id) return update_bot(tonumber(id), b) end },
   { "^/api/bots/(%d+)/files$", function(b, id) return webchat.read_bot_file(tonumber(id), b.path) end },
   { "^/api/bots/(%d+)/files/remove$", function(b, id) return webchat.remove_bot_file(tonumber(id), b.path) end },
   { "^/api/bots/(%d+)/remove$", function(_, id) return webchat.remove_bot(tonumber(id)) end },
@@ -575,7 +321,7 @@ local POST = {
     if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts, models or appearance settings must be provided") end
     call_api(prefs.save, patch)
     if patch.voice then voice.sync() end
-    return settings_payload()
+    return settings.view()
   end },
   { "^/api/voice/start$", function(b) return voice.start(b) end },
   { "^/api/voice/chunk$", function(b) return voice.chunk(b.id, b.data) end },
@@ -687,11 +433,17 @@ local function handle(request, hosts, token, codes, lan_host)
     if type(body) ~= "table" then return fail(400) end
     return route(POST, path, body)
   end
-  if path == "/api/state" then return state() end
-  local open = path:match("^/api/state%?open=([%d,]*)$")
-  if open then return state(open) end
+  local open = path == "/api/state" and "" or path:match("^/api/state%?open=([%d,]*)$")
+  if open then
+    local state = tasks.state(open)
+    state.run = run
+    return json(state)
+  end
   local id = path:match("^/api/tasks/(%d+)$")
-  if id then return task(tonumber(id)) end
+  if id then
+    local t = tasks.view(tonumber(id))
+    return t and json(t) or fail(404)
+  end
   return route(GET, path)
 end
 

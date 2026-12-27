@@ -4,7 +4,7 @@ local core = require("teia.core")
 local policy = require("teia.policy")
 local store = require("teia.store")
 local util = require("teia.util")
-local webchat_assets = require("teia.web.webchat_assets")
+local webchat_assets = require("teia.service.webchat_assets")
 
 return function(deps)
   local turns = deps.turns

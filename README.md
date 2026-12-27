@@ -39,7 +39,7 @@ ctest --test-dir build --output-on-failure -j3
 | [CLI, Scripting & MCP](docs/CLI.md) | `teia chat`/`ask`, tools, `run_lua` sandbox, Lua API, `teia mcp` |
 | [Configuration](docs/CONFIGURATION.md) | `config.lua`, `secrets.env`, providers, agents, model precedence |
 | [Web IDE & Organic Canvas](docs/WEB_UI.md) | `teia ui`/daemon, workspaces, bots, graph/focus/canvas, plans, widgets, blocks |
-| [Architecture](docs/ARCHITECTURE.md) | Core agent runtime vs Web IDE boundary and roadmap |
+| [Architecture](docs/ARCHITECTURE.md) | The agent, the service of the editor and the web server: what each may use, and roadmap |
 | [Contributing / Development](AGENTS.md) | Repo rules, security invariants, test suites, module map |
 
 ## License

@@ -13,11 +13,19 @@ local ROLES = {
     .. "You do not change the project yourself; what you can answer without an agent, answer directly.",
   coder = "Your role in this conversation is coder: you do the implementation yourself. "
     .. "Read what you are about to change, keep the change to what was asked, and check it before saying it is done.",
-  interface = "Your role in this conversation is interface builder: you turn what the user describes into widgets, sketches and blocks on the canvas. "
-    .. "Look at the existing ones before making another, and do not change the project's code.",
   reader = "Your role in this conversation is reader: you investigate, explain and review. "
     .. "You cannot change files here; when a change is needed, say what and where.",
 }
+
+-- The role of a conversation chosen to make something with tools added to the agent: { tools = names, role = text }.
+local builders = {}
+function M.register_builder(b) builders[#builders + 1] = b end
+
+local function builder(offers)
+  for _, b in ipairs(builders) do
+    for _, name in ipairs(b.tools) do if offers(name) then return b end end
+  end
+end
 
 -- offers(name): whether this turn has the tool. chosen: the user picked the tools; what Auto left
 -- out to save context says nothing about the role.
@@ -28,9 +36,9 @@ function M.role(ctx, offers, chosen)
     return coordinates and ROLES.orchestrator or nil
   end
   if not chosen then return nil end
-  local builds = offers("save_widget") or offers("save_sketch") or offers("save_block")
+  local builds = builder(offers)
   if edits then return not builds and ROLES.coder or nil end
-  if builds then return ROLES.interface end
+  if builds then return builds.role end
   if offers("read_file") and not offers("run_command") and not offers("run_lua") then return ROLES.reader end
 end
 

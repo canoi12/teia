@@ -739,7 +739,7 @@ test("models.overview: pi asks = true and override approvals = false", function(
 end)
 
 test("webchat_codex.policy: approval mode mapping and fallback", function()
-  local webchat_codex = require("teia.web.webchat_codex")
+  local webchat_codex = require("teia.service.webchat_codex")
   local p_ask = webchat_codex.policy("ask")
   eq(p_ask.approvalPolicy, "untrusted"); eq(p_ask.sandbox, "workspace-write"); eq(p_ask.sandboxPolicy.type, "workspaceWrite")
   local p_edits = webchat_codex.policy("edits")
@@ -760,7 +760,7 @@ end)
 test("webchat_codex.supported and models.overview: codex asks = true and override approvals = false", function()
   local config = require("teia.config")
   local models = require("teia.models")
-  local webchat_codex = require("teia.web.webchat_codex")
+  local webchat_codex = require("teia.service.webchat_codex")
   local worker = require("teia.worker")
   local orig_dir = config.dir
   local orig_which = util.which
@@ -3224,7 +3224,7 @@ test("bots: plan_progress checklist parsing", function()
 end)
 
 test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local util = require("teia.util")
@@ -3353,7 +3353,7 @@ test("bots: sketch storage helpers, symlinks, and prompt isolation", function()
 end)
 
 test("bots: save_sketch tool registration, execution, and prompt isolation", function()
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -3428,7 +3428,7 @@ test("bots: save_sketch tool registration, execution, and prompt isolation", fun
 end)
 
 test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolation", function()
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local util = require("teia.util")
@@ -3537,7 +3537,7 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
 end)
 
 test("bots: save_widget tool registration, execution, and prompt isolation", function()
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -3675,7 +3675,7 @@ test("bots: save_widget tool registration, execution, and prompt isolation", fun
 end)
 
 test("web: blocks tool registration and execution", function()
-  local blocks = require("teia.web.blocks")
+  local blocks = require("teia.service.blocks")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -4107,7 +4107,7 @@ end)
 test("files_api: tree, read, write, scopes and confinement", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
-  local files_api = require("teia.web.files_api")
+  local files_api = require("teia.service.files_api")
   local util = require("teia.util")
 
   local tmp = tmp_root .. "/teia-test-fapi-" .. util.random_hex()
@@ -4252,6 +4252,7 @@ end)
 test("skills: builtins, overrides, security, read_file, and acp_context", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
+  require("teia.service.canvas_tools")
   local skills = require("teia.skills")
   local tools = require("teia.tools")
   local util = require("teia.util")
@@ -4941,7 +4942,7 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
 end)
 
 test("voice: base64_decode and pick_model priority", function()
-  local voice = require("teia.web.voice")
+  local voice = require("teia.service.voice")
   local util = require("teia.util")
 
   eq(util.base64_decode(""), "")
@@ -4995,7 +4996,7 @@ test("voice: base64_decode and pick_model priority", function()
 end)
 
 test("voice: terms come from the settings and the conversation, within a limit", function()
-  local prefs, store, voice = require("teia.prefs"), require("teia.store"), require("teia.web.voice")
+  local prefs, store, voice = require("teia.prefs"), require("teia.store"), require("teia.service.voice")
   local get, messages = prefs.get, store.messages
   prefs.get = function(s) return s == "voice" and { terms = "Aranha,  seccomp ,aranha" } or get(s) end
   store.messages = function()
@@ -5016,7 +5017,7 @@ test("voice: terms come from the settings and the conversation, within a limit",
 end)
 
 test("voice: pieces of a live recording end at pauses", function()
-  local live = require("teia.web.voice_live")
+  local live = require("teia.service.voice_live")
   -- 16 kHz, 16 bits: a square wave stands for speech, zeros for silence.
   local function speech(s) return (("\0\16"):rep(20) .. ("\0\240"):rep(20)):rep(math.floor(s * 400)) end
   local function pause(s) return ("\0\0"):rep(math.floor(s * 16000)) end
@@ -5041,7 +5042,7 @@ end)
 test("prefs: load, save, validation, expansion and voice.list_models", function()
   local config = require("teia.config")
   local prefs = require("teia.prefs")
-  local voice = require("teia.web.voice")
+  local voice = require("teia.service.voice")
   local util = require("teia.util")
 
   local tmp = tmp_root .. "/teia-test-prefs-" .. util.random_hex()
@@ -5461,7 +5462,7 @@ test("agent.Session:run step limit asks before continuing", function()
 end)
 
 test("webchat_cli.supported validates profile fields and binary", function()
-  local webchat_cli = require("teia.web.webchat_cli")
+  local webchat_cli = require("teia.service.webchat_cli")
   local worker = require("teia.worker")
   worker.configure("cli-ok", {
     bin = "sh",
@@ -5917,7 +5918,7 @@ if util.is_windows then
   test("security: windows directory junctions are refused", function()
     local bots = require("teia.bots")
     local config = require("teia.config")
-    local files_api = require("teia.web.files_api")
+    local files_api = require("teia.service.files_api")
     local skills = require("teia.skills")
     local tools_user = require("teia.tools_user")
 
@@ -6017,7 +6018,7 @@ test("tools: every built-in declares its access", function()
   -- ctest runs from the build directory: find the repository from the path of this script.
   local root = debug.getinfo(1, "S").source:match("^@(.-)tests[/\\][^/\\]*$") or ""
   local found = 0
-  for _, sub in ipairs({ "", "web/" }) do
+  for _, sub in ipairs({ "", "service/", "web/" }) do
     local dir = root .. "runtime/teia/" .. sub
     for _, e in ipairs(assert(core.scandir(dir))) do
       local mod = e.name:match("^([%w_]+)%.lua$")
@@ -6049,7 +6050,7 @@ test("tools: resolve_groups, specs filtering, and call rejection", function()
   require("teia.tools_models")
   require("teia.tools_lua")
   require("teia.bots")
-  require("teia.web.bot_assets")
+  require("teia.service.bot_assets")
   local tools = require("teia.tools")
   local Turn = require("teia.turn")
 
@@ -6087,7 +6088,7 @@ test("tools: resolve_groups, specs filtering, and call rejection", function()
     local plan_specs = tools.specs({ bot = bot, allowed_tools = plans_filter })
     local plan_names = {}
     for _, s in ipairs(plan_specs) do plan_names[s["function"].name] = true end
-    require("teia.web.blocks")
+    require("teia.service.blocks")
     plan_names = {}
     for _, s in ipairs(tools.specs({ bot = bot, allowed_tools = plans_filter })) do plan_names[s["function"].name] = true end
     for _, name in ipairs(tools.GROUPS.plans) do assert(plan_names[name], name) end
@@ -6634,7 +6635,7 @@ test("opencode: subagent parser and task tool activity", function()
 end)
 
 test("webchat_subagents: caching, invalidation, copy safety, and forget", function()
-  local subagents = require("teia.web.webchat_subagents")
+  local subagents = require("teia.service.webchat_subagents")
   subagents.clear_cache()
   local tmp = tmp_root .. "/teia-test-wsa-" .. util.random_hex()
   assert(core.mkdir(tmp))
@@ -6782,10 +6783,10 @@ test("webchat_subagents: caching, invalidation, copy safety, and forget", functi
 end)
 
 test("structured status errors: util, bots, bot_assets, and webchat controllers", function()
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
-  local webchat = require("teia.web.webchat")
+  local webchat = require("teia.service.webchat")
 
   -- util.status_error / util.raise / tostring behavior
   local se = util.status_error(403, "plain message")
@@ -6914,10 +6915,10 @@ test("structured status errors: util, bots, bot_assets, and webchat controllers"
 end)
 
 test("webchat.home: mtime cache avoids re-reading unchanged bot files and invalidates on change", function()
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")
   local config = require("teia.config")
-  local webchat = require("teia.web.webchat")
+  local webchat = require("teia.service.webchat")
   webchat.clear_home_cache()
 
   local tmp = tmp_root .. "/teia-test-home-cache-" .. util.random_hex()
@@ -7045,7 +7046,7 @@ test("agent: records teia_duration_ms, strips it from outgoing, and webchat.view
   local agent = require("teia.agent")
   local llm = require("teia.llm")
   local Turn = require("teia.turn")
-  local webchat = require("teia.web.webchat")
+  local webchat = require("teia.service.webchat")
   local orig_complete = llm.complete
   local seen_outgoing = {}
   local calls = 0
@@ -7760,7 +7761,7 @@ test("policy: bots.lua preserves nil-policy behaviour and enforces orchestrator/
   local tools = require("teia.tools")
   require("teia.tools_fs")
   require("teia.tools_code")
-  require("teia.web.webchat")
+  require("teia.service.webchat")
 
   local tmp = tmp_root .. "/teia-test-bot-pol-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
@@ -8165,10 +8166,10 @@ end)
 
 test("policy: webchat_widgets gates preserve nil-policy behaviour and enforce policy", function()
   local bots = require("teia.bots")
-  local bot_assets = require("teia.web.bot_assets")
+  local bot_assets = require("teia.service.bot_assets")
   local config = require("teia.config")
   local prefs = require("teia.prefs")
-  local webchat_widgets = require("teia.web.webchat_widgets")
+  local webchat_widgets = require("teia.service.webchat_widgets")
 
   local tmp = tmp_root .. "/teia-test-wpol-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
@@ -8248,7 +8249,7 @@ test("policy: save_tool, manage_agents, and save_block enforce policy gates", fu
   local tools = require("teia.tools")
   require("teia.tools_agents")
   require("teia.tools_user")
-  require("teia.web.blocks")
+  require("teia.service.blocks")
 
   local tmp = tmp_root .. "/teia-test-pol-gates-" .. util.random_hex()
   assert(core.mkdir(tmp .. "/conf"))
@@ -9303,7 +9304,8 @@ test("agent: auto with a model Ollama has not loaded", function()
   end)
 end)
 
-test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuses the web ones", function()
+test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuses those of the editor", function()
+  require("teia.service.canvas_tools")
   local tools, mcp = require("teia.tools"), require("teia.mcp")
   eq(table.concat(tools.GROUPS.plans, ","), "save_plan,list_plans,read_plan")
   eq(table.concat(tools.GROUPS.widgets, ","), "list_widgets,read_widget,save_widget,edit_widget")
@@ -9322,9 +9324,49 @@ test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuse
   eq(err:find("widgets", 1, true), nil)
 end)
 
+test("tools: groups of the editor are kept where only the agent runs", function()
+  local tools, prefs = require("teia.tools"), require("teia.prefs")
+  with_auto(function(run, _, agent)
+    -- As the editor saved them; the terminal does not have the group.
+    tools.register_group({ name = "tg_editor", tools = { "tg_editor_tool" } })
+    throws("already registered", tools.register_group, { name = "tg_editor", tools = {} })
+    prefs.save({ agent = { tool_groups = { "tg_editor", "search" } } })
+    local s = run({ groups = { "tg_editor" } })
+    eq(store.chat(s.chat_id).tool_groups, "tg_editor")
+    tools.GROUPS.tg_editor, tools.ADDED.tg_editor = nil, nil
+    for i, g in ipairs(tools.GROUP_ORDER) do if g == "tg_editor" then table.remove(tools.GROUP_ORDER, i); break end end
+
+    eq(table.concat(prefs.get("agent").tool_groups, ","), "tg_editor,search")
+    prefs.save({ permissions = { max_steps = 9 } }) -- another preference must not drop it
+    eq(table.concat(prefs.get("agent").tool_groups, ","), "tg_editor,search")
+    local _, offered = run({})
+    eq(offered.read_file, true); eq(offered.run_command, nil)
+    -- A group that is not there allows nothing; it is never taken for "no choice", which is everything.
+    local resumed, none = run({ resume = s.chat_id })
+    eq(next(none), nil); eq(resumed.tool_groups[1], "tg_editor")
+    throws("unknown tool group", agent.new, { provider = { ref = "f/m", model = "m" }, cwd = core.cwd(), tool_groups = { "tg_editor" } })
+    throws("invalid agent.tool_groups", prefs.save, { agent = { tool_groups = { "tg_editor" } } })
+  end)
+end)
+
+test("delegation: the gate refuses a worker before any question", function()
+  local delegation, Turn = require("teia.delegation"), require("teia.turn")
+  local asked, seen = 0, nil
+  local ctx = { cwd = core.cwd(), turn = Turn.new(), notify = function() end, chat = 7,
+    approve = function() asked = asked + 1; return true end }
+  local o = { agent = "aranha", mode = "edit", cwd = core.cwd(), prompt = "p", model = "f/m" }
+  delegation.gate = function(plan, c) seen = { plan.model, c.chat }; error("model not in the list; use f/n", 0) end
+  local ok, err = pcall(delegation.authorize, o, ctx)
+  eq(ok, false); eq(err, "model not in the list; use f/n"); eq(asked, 0)
+  eq(seen[1], "f/m"); eq(seen[2], 7)
+  delegation.gate = function() return true end -- letting it through answers nothing for the user
+  eq(delegation.authorize(o, ctx), true); eq(asked, 1)
+  delegation.gate = nil
+end)
+
 test("agent: the prompt names only the families whose tools are offered", function()
-  require("teia.web.bot_assets")
-  require("teia.web.blocks")
+  require("teia.service.bot_assets")
+  require("teia.service.blocks")
   with_auto(function(run, bot)
     local function prompt(groups, who)
       local _, _, system = run({ groups = groups, bot = who })
@@ -9429,8 +9471,8 @@ test("agent: the AGENTS.md of the project goes in every request, within its limi
 end)
 
 test("agent: a conversation is told its role by the tools chosen for it", function()
-  require("teia.web.bot_assets")
-  require("teia.web.blocks")
+  require("teia.service.bot_assets")
+  require("teia.service.blocks")
   with_auto(function(run, bot, agent)
     local prefs, policy, instructions = require("teia.prefs"), require("teia.policy"), require("teia.instructions")
     local function role(opts)
@@ -9474,7 +9516,7 @@ test("agent: a conversation is told its role by the tools chosen for it", functi
 end)
 
 test("agent: auto gives a bot the widget tools when they fit", function()
-  require("teia.web.bot_assets")
+  require("teia.service.bot_assets")
   with_auto(function(run, bot)
     local seen = {}
     for window = 8000, 40000, 500 do
@@ -9487,8 +9529,8 @@ test("agent: auto gives a bot the widget tools when they fit", function()
 end)
 
 test("bots: edit_widget changes part of a widget; read_widget pages it", function()
-  local bot_assets = require("teia.web.bot_assets")
-  require("teia.web.webchat")
+  local bot_assets = require("teia.service.bot_assets")
+  require("teia.service.webchat")
   local bots, config, policy = require("teia.bots"), require("teia.config"), require("teia.policy")
   local tools, Turn = require("teia.tools"), require("teia.turn")
   local tmp = tmp_root .. "/teia-test-edit-widget-" .. util.random_hex()
@@ -9668,7 +9710,7 @@ test("agent: failed calls, cycles and streaks are noted, work in between is not"
 end)
 
 test("agent: reasoning is sent only where it is wanted", function()
-  local llm, agent, webchat = require("teia.llm"), require("teia.agent"), require("teia.web.webchat")
+  local llm, agent, webchat = require("teia.llm"), require("teia.agent"), require("teia.service.webchat")
   local orig, sent = llm.complete, {}
   llm.complete = function(_, messages)
     sent[#sent + 1] = teia.json.decode(teia.json.encode(messages))

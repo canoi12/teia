@@ -1,9 +1,9 @@
 -- Bot sketch CRUD and "Ask bot" prompt builder for `teia ui`.
-local bot_assets = require("teia.web.bot_assets")
+local bot_assets = require("teia.service.bot_assets")
 local bots = require("teia.bots")
 local core = require("teia.core")
 local util = require("teia.util")
-local webchat_assets = require("teia.web.webchat_assets")
+local webchat_assets = require("teia.service.webchat_assets")
 
 return function(deps)
   local bot = deps.bot

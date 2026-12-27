@@ -82,11 +82,12 @@ local function validate_permissions_field(k, v)
   end
 end
 
-local function validate_agent_field(k, v)
+-- saved: it was read from the file, where the editor may have written groups that only it has.
+local function validate_agent_field(k, v, saved)
   if not AGENT_KEYS[k] then error(("unknown agent preference: %s"):format(tostring(k)), 0) end
   if is_unset(v) or v == "" then return nil end
   if v == "auto" or v == "all" then return v end
-  local ok, filter = pcall(tools.resolve_groups, v)
+  local ok, filter = pcall(tools.resolve_groups, v, nil, saved)
   if not ok or type(v) ~= "table" then
     error('invalid agent.tool_groups: expected "auto", "all" or a list of tool group names', 0)
   end
@@ -186,7 +187,7 @@ local function sanitize_section(sec, raw_sec, expand)
   local out = {}
   for k, val in pairs(raw_sec) do
     if not spec.keys or spec.keys[k] then
-      local ok, clean = pcall(spec.validate, k, val)
+      local ok, clean = pcall(spec.validate, k, val, true)
       if ok and clean ~= nil then
         out[k] = (expand and sec == "voice" and k == "models_dir") and M.expand_home(clean) or clean
       end

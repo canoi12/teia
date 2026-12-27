@@ -97,8 +97,14 @@ function M.plan(t, ctx)
   return o
 end
 
+-- Whoever runs the agent may refuse a worker before it starts: gate(o, ctx), which may wait and refuses
+-- with error("reason", 0), told to who asked. o is the plan; ctx.by_user, that the user started it on the
+-- page. It only refuses: the policy and the questions below still apply.
+M.gate = nil
+
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
+  if M.gate then M.gate(o, ctx) end
   local pol = policy.for_ctx(ctx)
   local is_edit = o.mode == "edit"
   local prof = worker.profile(o.agent)

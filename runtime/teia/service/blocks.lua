@@ -4,6 +4,7 @@ local policy = require("teia.policy")
 local store = require("teia.store")
 local tools = require("teia.tools")
 local util = require("teia.util")
+require("teia.service.canvas_tools")
 
 local M = {}
 

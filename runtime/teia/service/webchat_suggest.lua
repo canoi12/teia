@@ -8,7 +8,7 @@ local future = require("teia.future")
 local policy = require("teia.policy")
 local tools = require("teia.tools")
 local util = require("teia.util")
-local webchat_assets = require("teia.web.webchat_assets")
+local webchat_assets = require("teia.service.webchat_assets")
 
 local MAX_FILES, MAX_QUERY = 30, 200
 local FRESH_MS, FORGET_MS = 60000, 1800000

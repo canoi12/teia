@@ -13,9 +13,11 @@ agents that change the code.
 - **No new dependencies without the user's approval**, and nothing from the system: libraries are
   vendored in `third_party/`. Do not edit code under `third_party/`.
 - Keep it small. Prefer deleting or reusing code to adding layers. Comments explain why, not what.
-- **Core vs Web boundary**: `runtime/teia/` is the headless agent runtime; `runtime/teia/web/` is the
-  web server and IDE backend; `runtime/teia/ui/` is the frontend. Core modules must never
-  `require("teia.web.*")`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Three parts that only know those below them**: `runtime/teia/web/` (web server) uses `runtime/teia/service/`
+  (what the editor keeps and does), which uses `runtime/teia/` (the agent, which runs alone). `runtime/teia/ui/` is the
+  page. Only `boot.lua` starts them all, and the agent does not name the tools the editor adds: they come with
+  their group, role and skill (`service/canvas_tools.lua`). `tests/layers.py` fails otherwise. See
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Do not commit, push or change files outside the task unless the user asked for it.
 
 ## Build and test
@@ -43,6 +45,7 @@ try things by hand, so you do not touch the user's history or depend on their co
 |---|---|
 | `tests/run.lua` | Runtime: JSON, workers, limits, concurrency, `run_lua`, CLI output parsers |
 | `tests/cli.sh` | Exit codes, signals, orphans, crash recovery |
+| `tests/layers.py` | The agent, the service of the editor and the web server only depend on those below them |
 | `tests/ui.py` | `teia ui` over real sockets: token, host and origin checks, limits, shutdown |
 | `tests/webchat.py` | Chat of `teia ui` against a fake provider and a fake agent: approvals, stop, workspaces, bots, tasks (cancel, repeat, continue, diff), canvas layout, abuse |
 | `tests/daemon.py` | `teia daemon` and `teia open` with a fake systemctl; database upgrades |
@@ -69,10 +72,12 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes, one file each in `colors/` of their scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`, `teia phone`; the systemd unit |
 | `runtime/teia/web/phones.lua`, `lan.lua`, `qr.lua`, `ui/phone.js`, `ui/pair.js` | Phones by the local network or Tailscale Serve: who is let in, codes and keys, QR codes; the panel on the computer and the first screen of the phone |
-| `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
-| `runtime/teia/web/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
-| `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
-| `runtime/teia/web/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
+| `runtime/teia/service/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
+| `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
+| `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks |
+| `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
+| `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
+| `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
 | `runtime/teia/ui/drag.js`, `screen.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger |
@@ -80,8 +85,8 @@ the real CLI and say so in your report.
 | `runtime/teia/tuning.lua` | Context limit, compaction point and temperature saved for each provider and model |
 | `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | Shared icons and helpers, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/conversation.js`, `drafts.js`, `copy.js` | Whose conversation it is, and its header and workers in Focus mode and over the canvas; messages not sent yet, kept in the browser; copying |
-| `runtime/teia/commands.lua`, `web/webchat_suggest.lua`, `ui/suggest.js` | What `/name` calls (skills and tools in teia, the own commands of an external agent); what the page offers after `@` and `/`; the list over the message |
-| `runtime/teia/images.lua`, `web/images_api.lua`, `ui/images.js` | Images of the messages: checked and kept in the database, messages hold their ids; how the page sends them in pieces; pasting and showing them |
+| `runtime/teia/commands.lua`, `service/webchat_suggest.lua`, `ui/suggest.js` | What `/name` calls (skills and tools in teia, the own commands of an external agent); what the page offers after `@` and `/`; the list over the message |
+| `runtime/teia/images.lua`, `service/images_api.lua`, `ui/images.js` | Images of the messages: checked and kept in the database, messages hold their ids; how the page sends them in pieces; pasting and showing them |
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/teia/ui/inbox.js`, `notify.js` | What waits for the user, answered there; the count in the title and the notifications. A hidden page asks only `/api/inbox`, which must not close workers |
 | `runtime/teia/ui/installed.js`, `sw.js`, `app/` | The page as an installed app: install tab, service worker (only says that teia is stopped and takes the click on a notification to the page), manifest and icons |
@@ -111,7 +116,7 @@ Changes that touch these need a test that tries to break them.
 - The boundary of `run_lua` is the **process**, not the Lua environment. Treat every message from the
   child as hostile and validate it in `runlua.lua`. If the lockdown fails, nothing runs.
 - Every path from a model goes through `files.resolve`; every delegation through `delegation.plan`
-  and `delegation.authorize`. Do not add a second way in.
+  and `delegation.authorize`. Do not add a second way in. `delegation.gate` may refuse a worker there and never lets one through.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.
 - A bot also reads its own directory (`ctx.home`, `@me/`) and writes there only through the tools in

@@ -1,4 +1,4 @@
--- UI-only bot assets (avatar, sketches, widgets) for `teia ui`.
+-- Bot assets that only the editor has: avatar, sketches and widgets.
 -- Core modules must never require this module.
 local bots = require("teia.bots")
 local core = require("teia.core")
@@ -6,6 +6,7 @@ local edit = require("teia.edit")
 local files = require("teia.files")
 local tools = require("teia.tools")
 local util = require("teia.util")
+require("teia.service.canvas_tools")
 
 local M = {}
 M.max_avatar = 128 * 1024
