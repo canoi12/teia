@@ -142,6 +142,11 @@ local function resolve(w)
   w.future:resolve(w.result)
 end
 
+-- Time spent waiting for the user, which counts for no limit.
+local function waited(w)
+  return w.waited + (w.asked_at and core.hrtime() - w.asked_at or 0)
+end
+
 -- The answer is stored first: comparing files may take a while, and teia may stop meanwhile.
 local function finish(w, result)
   if w.result then return end
@@ -149,6 +154,8 @@ local function finish(w, result)
   result.model = (type(result.model) == "string" and result.model ~= "" and result.model) or w.seen_model or w.opts.model
   result.ok = result.status == "succeeded"
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
+  if w.effort ~= "" then result.effort = w.effort end
+  if w.asked then result.waited = waited(w) / 1000 end
   w.questions = {}
   if w.cleanup then pcall(w.cleanup); w.cleanup = nil end
   w.status, w.result = result.status, result
@@ -258,11 +265,6 @@ local function record_activity(w, ev)
   end
 end
 
--- Time spent waiting for the user, which counts for no limit.
-local function waited(w)
-  return w.waited + (w.asked_at and core.hrtime() - w.asked_at or 0)
-end
-
 -- Calls stop("timeout" or "idle_timeout") when w passes one of its limits. core.timer has no handle:
 -- a timer rearms itself until the end.
 local function limit_time(w, stop)
@@ -341,6 +343,10 @@ local function launch(w)
       elseif type(result.model) == "string" and result.model ~= "" and result.model ~= w.seen_model then
         w.seen_model = result.model
         store.set_task_model(w.id, result.model)
+      end
+      if result.requests ~= w.seen_requests then
+        w.seen_requests = result.requests
+        store.set_task_requests(w.id, result.requests)
       end
     end
     if opts.on_line then
@@ -555,6 +561,8 @@ local function launch_acp(w)
       local level, eerr = client:set_effort(sid, opts.effort)
       store.event(w.id, "stderr", level and "teia: effort: " .. level
         or util.utf8(util.oneline(("teia: effort %s not applied: %s"):format(tostring(opts.effort), tostring(eerr)), 500)))
+      w.effort = effort.record(w.profile, opts.model, level)
+      store.set_task_effort(w.id, w.effort)
     end
     if not model_applied and session_model and session_model ~= w.seen_model then
       w.seen_model = session_model
@@ -769,12 +777,12 @@ function M.spawn(agent, opts)
   local o, profile, command = M.validate(agent, opts, true)
   local w = setmetatable({
     agent = agent, profile = profile, opts = o, status = "queued",
-    seen_model = o.model,
+    seen_model = o.model, effort = effort.record(profile, o.model, o.effort),
     command = command, future = future.new(),
     activity = {}, activity_by_id = {},
     questions = {}, waited = 0, cleanup = command and command.cleanup,
   }, Worker)
-  w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })
+  w.id = store.create_task({ agent = agent, model = o.model, effort = w.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })
   M.live[w.id] = w
   queue[#queue + 1] = w
   pump()

@@ -96,6 +96,7 @@ function M.run(job, ctx)
       local text, was_cut = util.cut(r.text or "", MAX_TEXT)
       reply({ worker = w.id, result = {
         id = r.id, agent = r.agent, ok = r.ok, status = r.status, duration = r.duration, cost_usd = r.cost_usd,
+        effort = r.effort, requests = r.requests,
         text = r.text and util.utf8(text) or nil, truncated = was_cut or nil, error = r.error and util.utf8(r.error),
       } })
     end)

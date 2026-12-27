@@ -4,7 +4,7 @@ import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { openContextMenu, taskMenuItems } from "./contextmenu.js";
 import { Svg } from "./theme.js";
-import { CloseIcon, agentClass, color, seconds, shortModel } from "./canvas.js";
+import { CloseIcon, agentClass, color, measures, shortModel } from "./canvas.js";
 
 const FADE = 15; // the last seconds, when the card fades
 
@@ -71,7 +71,7 @@ export function ClosedPanel({ group, now, onOpen, onReopen, onDelete, onClose })
         <span class="closed-top"><i class="focus-task-dot"></i><span class="focus-task-id">#${t.id}</span>
           <span class=${agentClass(t.agent)}>${t.agent}</span>
           ${t.model && html`<span class="focus-task-model">${shortModel(t.model)}</span>`}
-          <small>${t.status} · ${seconds(t, now)}</small></span>
+          <small>${t.status} · ${measures(t, now)}</small></span>
         <span class="closed-prompt">${t.prompt}</span>
       </button>
       <button type="button" class="explorer-btn" onClick=${() => onReopen(t.id)}>Bring back</button>

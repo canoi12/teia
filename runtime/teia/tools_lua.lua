@@ -12,7 +12,7 @@ The script cannot access files, the network or commands directly; it only has Lu
   teia.models({agent=, provider=, query=}) -> {model_ids} (or {providers=, agents=} with no filter)
   teia.spawn(agent, {prompt=, mode="read"|"edit", cwd=, model=, timeout=seconds}) -> w   (does not wait)
   w:wait() -> r; w:cancel(); teia.wait_all({w1, w2}) -> {r1, r2}; teia.wait_any({w1, w2}) -> r, w
-  r has ok, status, text, error, id, cost_usd
+  r has ok, status, text, error, id, duration, cost_usd, effort, requests
   teia.go(fn, ...) -> task with :wait(); teia.sleep(seconds); teia.json.encode/decode
 Failures in teia.* functions are Lua errors (use pcall); a worker's failure shows in r.ok and r.error. Workers still running when the script ends are cancelled. State does not persist between scripts.
 Example:

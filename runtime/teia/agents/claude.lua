@@ -173,6 +173,7 @@ local function set_context(r, message)
   if input == 0 then return end -- a message Claude Code made up, such as an API error
   local old = r.context
   local same = old and old.id ~= nil and old.id == message.id -- one answer comes in several messages
+  if message.id ~= nil and not same then r.requests = (r.requests or 0) + 1 end -- those of its subagents do not come here
   r.context = { id = message.id, input = input, output = same and old.output or nil, cache_hit = cached > 0 and cached or nil }
 end
 

@@ -4460,6 +4460,10 @@ try:
             check(not os.path.exists(P + "/ran.txt"), "waits")
             check(answer(t, allow=True)[0] == 200, "answered"); result(id)
             check(os.path.exists(P + "/ran.txt") and answer(t, allow=True)[0] == 409, "ran, and the question is over")
+            # What it took: the call that asked, the one with the answer, and the wait for the user apart.
+            check(t["requests"] == 1 and t["effort"] == "", ("while it works", t))
+            t = req("/api/tasks/%d" % t["id"])[1]
+            check(t["requests"] == 2 and 0 < t["waited_ms"] <= t["ended_at"] - t["started_at"], t)
             os.remove(P + "/ran.txt")
             id = start(run); t = asking(id); answer(t, allow=False)
             check("task #" in result(id) and not os.path.exists(P + "/ran.txt"), "denied")

@@ -108,7 +108,7 @@ end
 
 -- The effort asked for with this agent and model: the one chosen now, or what is saved for the model,
 -- for its provider or for the agent, or the one in the configuration of the agent. nil: none.
--- profile.effort_in_model(model) is true for a name that already sets it.
+-- profile.effort_in_model(model) gives the level that a name already sets, or nil.
 function M.wanted(agent, profile, model, chosen)
   local fallback = profile and profile.defaults and profile.defaults.effort or nil
   local known = M.known(profile)
@@ -132,6 +132,14 @@ function M.resolve(agent, profile, model, chosen)
     if e and e.levels then got = M.fit(e.levels, want) else got = want end
   end
   return got, got ~= want and want or nil
+end
+
+-- What to write down for a worker started with this level: the one in the name of its model comes first.
+-- "" when none was chosen, so the agent uses its own; nil when the name sets one and its profile does not say which.
+function M.record(profile, model, level)
+  local named = model and profile and profile.effort_in_model and profile.effort_in_model(model)
+  if named then return M.valid(named) and named or nil end
+  return level or ""
 end
 
 return M

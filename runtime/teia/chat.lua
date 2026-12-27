@@ -251,6 +251,7 @@ local function make_json_ui(opts)
   function ui.tool_error(name, msg)
     emit({ type = "tool_error", name = util.utf8(tostring(name or "")), error = util.utf8(tostring(msg or "")) })
   end
+  function ui.used(totals) emit({ type = "usage", usage = totals }) end
   function ui.approve(question, kind, info)
     if kind == "edit" and opts.approve_edits then return true end
     return opts.ask ~= nil and opts.ask(question, kind, info) or false

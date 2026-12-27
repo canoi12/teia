@@ -436,12 +436,43 @@ test("parser: claude", function()
   eq(parse("claude", { '{"type":"system","subtype":"init","model":"claude-haiku-4-5"}' }).model, "claude-haiku-4-5")
   eq(parse("claude", { '{"type":"result","subtype":"error_max_budget_usd","is_error":true}' }).error, "error_max_budget_usd")
 end)
+test("parser: calls to the model of claude and aranha", function()
+  local function msg(id, parent, input)
+    return ('{"type":"assistant","parent_tool_use_id":%s,"message":{"id":"%s","model":"m","usage":{"input_tokens":%d},"content":[]}}')
+      :format(parent and '"tu1"' or "null", id, input or 5)
+  end
+  -- One answer comes in several messages; those of a subagent and those Claude Code makes up do not count.
+  eq(parse("claude", { msg("a"), msg("a"), msg("s", true), msg("a"), msg("b"), msg("x", false, 0) }).requests, 2)
+  local r = parse("aranha", { '{"type":"usage","usage":{"input":7,"output":2,"requests":1}}', '{"type":"usage","usage":{"input":20,"output":5,"requests":2}}' })
+  eq(r.requests, 2); eq(r.usage.input, 20)
+end)
+test("workers: the effort, the calls to the model and the wait are written down", function()
+  local worker = require("teia.worker")
+  local function agent(name, extra)
+    local p = { command = function(o) return { argv = { "sh", "-c", o.prompt } } end,
+      on_line = function(line, r) r.text = line; r.requests = tonumber(line) or r.requests end }
+    for k, v in pairs(extra or {}) do p[k] = v end
+    worker.register(name, p)
+  end
+  local function row(id) return store.query("SELECT effort, requests, waited_ms FROM tasks WHERE id = ?", id)[1] end
+  agent("measured", { effort_in_model = function(m) return m == "odd" or m:match(":(%l+)$") end })
+  local w = worker.spawn("measured", { prompt = "echo 1; echo 2; sleep 30", effort = "high" })
+  for _ = 1, 100 do if row(w.id).requests == 2 then break end teia.sleep(0.05) end
+  eq(row(w.id).requests, 2); eq(row(w.id).effort, "high") -- while it works
+  w:cancel(); local r = w:wait()
+  eq(r.requests, 2); eq(r.effort, "high"); eq(row(w.id).requests, 2); eq(row(w.id).waited_ms, nil)
+  local function effort_of(o) o.prompt = "echo done"; local x = worker.spawn("measured", o); x:wait(); return row(x.id), x.result end
+  local none, res = effort_of({})
+  eq(none.effort, ""); eq(res.effort, nil); eq(none.requests, nil)
+  eq(effort_of({ model = "m:low" }).effort, "low") -- the name of the model sets it
+  eq(effort_of({ model = "odd" }).effort, nil) -- it sets one, and nobody says which
+end)
 test("parser: opencode", function()
   local r = parse("opencode", { '{"type":"step_start","sessionID":"s","model":"anthropic/claude-test"}', '{"type":"text","part":{"text":"draft"}}',
     '{"type":"step_finish","part":{"cost":0.1,"tokens":{"input":5,"output":1,"cache":{"read":2,"write":0}}}}',
     '{"type":"step_start","sessionID":"s"}', '{"type":"text","part":{"text":"final"}}',
     '{"type":"step_finish","part":{"providerID":"openai","modelID":"gpt-5","cost":0.2,"tokens":{"input":5,"output":1}}}' })
-  eq(r.text, "final"); eq(r.model, "openai/gpt-5"); eq(r.usage.input, 12); assert(math.abs(r.cost_usd - 0.3) < 1e-9)
+  eq(r.text, "final"); eq(r.model, "openai/gpt-5"); eq(r.usage.input, 12); assert(math.abs(r.cost_usd - 0.3) < 1e-9); eq(r.requests, 2)
   eq(parse("opencode", { '{"type":"text","part":{"model":"custom/m","text":"ok"}}' }).model, "custom/m")
   eq(parse("opencode", { '{"type":"step_finish","part":{"providerID":"openai","modelID":"openai/gpt-5-mini"}}' }).model, "openai/gpt-5-mini")
   assert(parse("opencode", { '{"type":"error","error":{"type":"x","message":"no credit"}}' }).error:find("no credit"))
@@ -450,7 +481,7 @@ test("parser: codex", function()
   local r = parse("codex", { '{"type":"thread.started","thread_id":"t","model":"gpt-5.3-codex"}',
     '{"type":"item.completed","item":{"type":"agent_message","text":"banana"}}',
     '{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":2}}' })
-  eq(r.text, "banana"); eq(r.session_id, "t"); eq(r.model, "gpt-5.3-codex"); eq(r.usage.input, 9)
+  eq(r.text, "banana"); eq(r.session_id, "t"); eq(r.model, "gpt-5.3-codex"); eq(r.usage.input, 9); eq(r.requests, nil) -- it does not tell
   eq(parse("codex", { '{"type":"item.completed","item":{"type":"agent_message","model":"gpt-5.4","text":"ok"}}' }).model, "gpt-5.4")
 end)
 test("parser: pi", function()
@@ -462,6 +493,7 @@ test("parser: pi", function()
     '{"type":"message_end","message":{"role":"assistant","provider":"cline-pass","model":"cline-pass/deepseek","stopReason":"stop","content":[{"type":"text","text":"final"}],"usage":{"input":4,"output":3,"cacheRead":6,"cacheWrite":0,"cost":{"total":0.2}}}}' })
   eq(r.text, "final"); eq(r.session_id, "s-pi"); eq(r.model, "cline-pass/deepseek"); eq(r.error, nil)
   eq(r.usage.input, 23); eq(r.usage.output, 8); assert(math.abs(r.cost_usd - 0.3) < 1e-9)
+  eq(r.requests, 2) -- not the one that failed
   eq(parse("pi", { '{"type":"message_start","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4"}}' }).model, "anthropic/claude-sonnet-4")
   eq(parse("pi", { '{"type":"message_end","message":{"role":"assistant","model":"gpt-5","stopReason":"stop","content":[]}}' }).model, "gpt-5")
   assert(parse("pi", { '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"402: no credit"}}' }).error:find("no credit"))
@@ -8496,7 +8528,7 @@ test("effort: levels of the other agents and of the providers", function()
 
   local ids, known = agy.parse_models("g-high\tG\ng-low\tG\ng-xhigh\tG\norchestrator\tO\n")
   eq(table.concat(ids, " "), "g orchestrator"); eq(levels(known.g), "low high xhigh"); eq(levels(known.orchestrator), "")
-  eq(agy.effort_in_model("g-high"), true); eq(agy.effort_in_model("g"), false); eq(agy.effort_in_model("gemini-pro"), false)
+  eq(agy.effort_in_model("g-high"), "high"); eq(agy.effort_in_model("g"), nil); eq(agy.effort_in_model("gemini-pro"), nil)
   has(argv(agy, { model = "g", effort = "low" }), "--model g --effort low"); hasnt(argv(agy, { model = "g-high", effort = "low" }), "--effort")
 
   known = oc.parse_efforts(enc({ data = { { providerID = "a", id = "x/y", variants = { { id = "high" }, { id = "low" }, { id = "b d" } } }, { providerID = "a", id = "z" }, 3 } }))
@@ -9039,7 +9071,7 @@ test("agent: automatic compaction keeps the history and resumes from it", functi
     eq(table.concat(fake.streamed):find("SECRET", 1, true), nil)
     assert(table.concat(fake.notes, "\n"):find("compacted the older part of the conversation", 1, true))
     eq(s.usage.input, 777)
-    eq(s.totals.input, 777 + 500 * #fake.compactions)
+    eq(s.totals.input, 777 + 500 * #fake.compactions); eq(s.totals.requests, #fake.requests + #fake.compactions)
 
     local resumed = fake.session(s.chat_id)
     fake.reply = fake.done
@@ -9880,6 +9912,10 @@ test("workers: waiting for the user counts for no time limit", function()
     local w = start("true")
     eq(w:answer(99, true), false); eq(w:answer(1, true), true); eq(w:answer(1, true), false)
     local r = w:wait(); eq(r.status, "succeeded"); eq(r.text, "got true")
+    -- Told apart from the time it worked.
+    assert(r.waited >= 0.7 and r.waited <= r.duration, r.waited)
+    local waited_ms = require("teia.store").query("SELECT waited_ms FROM tasks WHERE id = ?", w.id)[1].waited_ms
+    assert(math.abs(waited_ms - r.waited * 1000) <= 1, waited_ms)
     w = start("sleep 5"); w:answer(1, false)
     r = w:wait(); eq(r.status, "idle_timeout"); eq(r.error, "stopped by teia: idle_timeout"); eq(r.text, "got false")
     w = start("true"); w:cancel("enough")

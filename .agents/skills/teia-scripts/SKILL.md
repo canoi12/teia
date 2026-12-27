@@ -43,8 +43,8 @@ return failed == 0 and 0 or 1
 - `teia.set_parallel(n)` sets how many workers run at once (default 4).
 - `teia.json.encode(v)`, `teia.json.decode(s)`.
 
-A result `r` has `ok`, `status`, `text`, `error`, `id`, `agent`, `session_id`, `cost_usd`, `usage` and
-`duration`; edits in a git repository add `changes` (summary) and `diff`. A worker that fails does not raise an
+A result `r` has `ok`, `status`, `text`, `error`, `id`, `agent`, `session_id`, `cost_usd`, `usage`,
+`duration`, `effort` and `requests` (calls to the model, nil when the agent does not tell); edits in a git repository add `changes` (summary) and `diff`. A worker that fails does not raise an
 error: check `r.ok`.
 
 ## Guidelines

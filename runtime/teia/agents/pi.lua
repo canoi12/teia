@@ -279,7 +279,10 @@ end
 
 local THINKING = { xhigh = true, max = true }
 for _, l in ipairs(LEVELS) do THINKING[l] = true end
-local function effort_in_model(model) return THINKING[model:match(":(%l+)$") or ""] == true end -- "provider/model:high"
+local function effort_in_model(model) -- "provider/model:high"
+  local level = model:match(":(%l+)$")
+  return level and THINKING[level] and level or nil
+end
 
 local function add_effort(argv, o)
   if o.effort and not effort.valid(o.effort) then error("invalid effort", 0) end
@@ -461,6 +464,7 @@ return {
         set_model(r, msg)
         add_usage(r, msg.usage)
         set_context(r, msg)
+        if msg.stopReason ~= "error" and msg.stopReason ~= "aborted" then r.requests = (r.requests or 0) + 1 end
         local parts = {}
         if type(msg.content) == "table" then
           for _, b in ipairs(msg.content) do
@@ -490,6 +494,7 @@ return {
       end
     elseif ev.type == "compaction_end" and type(ev.result) == "table" then
       add_usage(r, ev.result.usage)
+      r.requests = (r.requests or 0) + 1 -- the summary is a call too
       r.context = nil -- unknown until the next call
     elseif ev.type == "auto_retry_end" and ev.success == false then
       local err = type(ev.finalError) == "string" and ev.finalError ~= "" and ev.finalError

@@ -257,7 +257,7 @@ function M.new(opts)
     delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model,
     tool_groups = normalize_tool_groups(opts.tool_groups), max_steps = opts.max_steps,
     approval_mode = opts.approval_mode, worker_level = opts.worker_level,
-    messages = {}, totals = { input = 0, output = 0, cache_hit = 0 } }, Session)
+    messages = {}, totals = { input = 0, output = 0, cache_hit = 0, requests = 0 } }, Session)
   if opts.resume then
     self.chat_id = opts.resume
     local saved = store.chat(opts.resume)
@@ -421,10 +421,14 @@ local function compaction_request(self, limit, prune, focus)
   return body
 end
 
-local function count_usage(self, usage)
+-- After each answer of the model, whether it tells its usage or not.
+local function count_call(self, usage, ui)
+  usage = usage or {}
+  self.totals.requests = self.totals.requests + 1
   self.totals.input = self.totals.input + (usage.input or 0)
   self.totals.output = self.totals.output + (usage.output or 0)
   self.totals.cache_hit = self.totals.cache_hit + (usage.cache_hit or 0)
+  if ui.used then ui.used(self.totals) end
 end
 
 local function summarize(self, messages, turn, ui, on_text)
@@ -432,7 +436,7 @@ local function summarize(self, messages, turn, ui, on_text)
     { turn = turn, on_text = on_text, on_retry = ui.retry })
   if turn.cancelled then return nil, "cancelled" end
   if not msg then return nil, info end
-  if info and info.usage then count_usage(self, info.usage) end
+  count_call(self, info and info.usage, ui)
   local summary = type(msg.content) == "string" and msg.content:match("^%s*(.-)%s*$") or ""
   if summary == "" then return nil, "the model returned an empty summary" end
   return util.utf8(summary)
@@ -743,9 +747,9 @@ function Session:run(input, turn, ui, sent_at, image_ids)
       return nil, info
     end
     fresh = false
+    count_call(self, info.usage, ui)
     if info.usage then
       self.usage = info.usage
-      count_usage(self, info.usage)
       store.set_chat_usage(self.chat_id, info.usage.input, info.usage.output, info.usage.cache_hit)
     end
     -- The answer is message #messages + 1, appended below: the server's count includes it.
@@ -830,7 +834,7 @@ function Session:compact(turn, ui, focus)
   store.replace_messages(self.chat_id, encoded)
   self.messages = pair
   self.usage = nil
-  self.totals = { input = 0, output = 0, cache_hit = 0 }
+  self.totals = { input = 0, output = 0, cache_hit = 0, requests = 0 }
   local old = self.state
   self.state = { mark = 0, warned = old.warned, auto = old.auto, told = old.told, active = old.active }
   states[self.chat_id] = self.state

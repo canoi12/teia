@@ -16,7 +16,7 @@ import { TaskPanel } from "./task.js";
 import { FilesIcon } from "./filetree.js";
 import {
   BotAvatar, BranchIcon, ChatPlusIcon, CloseIcon, ConfirmDelete, Dot, FolderIcon, SlidersIcon,
-  agentClass, botHue, nameOf, notice, seconds, shortModel, summary, taskColor, wtLabel, wtTitle, zoomAt,
+  agentClass, botHue, measures, nameOf, notice, seconds, shortModel, summary, taskColor, wtLabel, wtTitle, zoomAt,
 } from "./canvas.js";
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { ClosedButton, Countdown, isLeaving, working } from "./closed.js";
@@ -1168,12 +1168,12 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   return html`<div class=${"g-node g-task" + (selected ? " selected" : "") + (isLeaving(t) ? " leaving" : "")} data-gnode=${node.key}
       style=${{ ...style, "--state": stColor }}
       onContextMenu=${onCtx}
-      title=${t.closes_at ? `${t.prompt}\n\nWorked for ${seconds(t, now)}. Leaves the canvas when the time ends; opening it stops the clock.` : t.prompt}>
+      title=${`${t.prompt}\n\n${measures(t, now)}` + (t.closes_at ? `\nLeaves the canvas when the time ends; opening it stops the clock.` : "")}>
     <div class="g-body g-task-card">
       <${Seal}><${AgentIcon} agent=${t.agent} size=${13} /><//>
       <div class="g-task-prompt">${prompt || `${t.agent} #${t.id}`}</div>
       <div class="g-task-meta">
-        <span class="g-task-who">${t.agent} #${t.id}</span>
+        <span class="g-task-who">${t.agent} #${t.id}${t.effort ? " · " + t.effort : ""}</span>
         ${ended && html`<span class="g-task-end">${t.status}</span>`}
         <span class="g-task-time">${live && html`<i class="dot" />`}${notice(t) ? notice(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
       </div>

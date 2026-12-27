@@ -515,8 +515,14 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   session with new instructions, or remove a finished task. Edit-mode tasks in a git repository
   show the repository diff while the task ran (excluding ignored files; no diff outside git or if
   comparison times out).
+- **Comparing workers:** the panel, the column beside the conversation and the list of closed ones show the effort a
+  worker was started with, its time and its calls to the model. **default effort** means teia chose none, and the
+  agent used its own. Calls are the answers of the model, updated while it works: Aranha, Claude, OpenCode and Pi
+  tell them (Claude without those of its subagents); Codex, agy, Hermes and the workers over ACP do not, and the
+  panel says so. Time that a worker spent waiting for your answer is told apart. What a worker did not tell, tokens
+  and cost included, is never estimated. Workers from before this was recorded show **effort unknown**.
 - **Workers beside the conversation:** in Focus mode, and in a conversation opened over the canvas, a
-  column on the right lists its workers, the newest first, with state, model and time. Click one for its
+  column on the right lists its workers, the newest first, with state, model, effort, time and calls to the model. Click one for its
   panel, or right-click it to stop, repeat, close or delete it. The arrow folds the column; in a narrow
   window it becomes a strip above the conversation.
 - **Finished workers close:** one that ended well or was cancelled leaves the canvas after 2 minutes,

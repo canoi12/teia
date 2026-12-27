@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 22
+local VERSION = 23
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   tokens_in INTEGER, tokens_out INTEGER,
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
   chat_id INTEGER REFERENCES chats(id), by_user INTEGER, changes TEXT, diff TEXT,
+  effort TEXT, -- '' when teia chose none, NULL when it is not known
+  requests INTEGER, -- answers of the model; NULL when the agent does not tell
+  waited_ms INTEGER, -- part of its time spent waiting for the user
   closed INTEGER); -- off the canvas: 1 closed, 0 brought back by the user, NULL up to closing.lua
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -180,6 +183,13 @@ local function upgrade(h)
       end
       if not has_policy then h:exec("ALTER TABLE chats ADD COLUMN policy TEXT") end
     end
+    if version > 0 and version < 23 then
+      local has = {}
+      for _, col in ipairs(h:query("PRAGMA table_info(tasks)")) do has[col.name] = true end
+      for _, col in ipairs({ "effort TEXT", "requests INTEGER", "waited_ms INTEGER" }) do
+        if not has[col:match("^%S+")] then h:exec("ALTER TABLE tasks ADD COLUMN " .. col) end
+      end
+    end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
     h:exec("PRAGMA user_version = " .. VERSION)
@@ -253,8 +263,8 @@ function M.end_run(status)
 end
 
 function M.create_task(t)
-  conn():query([[INSERT INTO tasks (run_id, agent, model, mode, cwd, prompt, chat_id, by_user, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, core.now())
+  conn():query([[INSERT INTO tasks (run_id, agent, model, effort, mode, cwd, prompt, chat_id, by_user, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.effort, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, core.now())
   return db:last_id()
 end
 
@@ -266,12 +276,21 @@ function M.set_task_model(id, model)
   conn():query("UPDATE tasks SET model = ? WHERE id = ?", model, id)
 end
 
+function M.set_task_effort(id, effort)
+  conn():query("UPDATE tasks SET effort = ? WHERE id = ?", effort, id)
+end
+
+function M.set_task_requests(id, n)
+  conn():query("UPDATE tasks SET requests = ? WHERE id = ?", n, id)
+end
+
 function M.end_task(id, r)
   local usage = r.usage or {}
   local model = type(r.model) == "string" and r.model ~= "" and r.model or nil
   db:query([[UPDATE tasks SET status = ?, model = coalesce(?, model), text = ?, error = ?, session_id = ?, exit_code = ?,
-    cost_usd = ?, tokens_in = ?, tokens_out = ?, ended_at = ? WHERE id = ?]],
-    r.status, model, r.text, r.error, r.session_id, r.exit_code, r.cost_usd, usage.input, usage.output, core.now(), id)
+    cost_usd = ?, tokens_in = ?, tokens_out = ?, requests = ?, waited_ms = ?, ended_at = ? WHERE id = ?]],
+    r.status, model, r.text, r.error, r.session_id, r.exit_code, r.cost_usd, usage.input, usage.output, r.requests,
+    r.waited and math.floor(r.waited * 1000 + 0.5) or nil, core.now(), id)
 end
 
 function M.set_changes(id, summary, diff)

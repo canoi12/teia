@@ -63,7 +63,7 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["TEIA_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (22,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (23,), "version")
         check(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone() == ("blocks",), "blocks table")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "context_size", "engine", "ext_session_id", "tool_groups", "effort", "policy"} <= cols, cols)
@@ -113,7 +113,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (22,), "v14 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (23,), "v14 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("tool_groups" in cols, cols)
         check(db.execute("SELECT tool_groups FROM chats WHERE id = 10").fetchone() == (None,), "v14 chat preserved with NULL tool_groups")
@@ -134,7 +134,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (22,), "v18 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (23,), "v18 version")
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}
         check("policy" in bot_cols, bot_cols)
         check(db.execute("SELECT policy FROM bots WHERE id = 1").fetchone() == (None,), "v18 bot preserved with NULL policy")
@@ -153,10 +153,27 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (22,), "v19 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (23,), "v19 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("policy" in cols, cols)
         check(db.execute("SELECT policy FROM chats WHERE id = 1").fetchone() == (None,), "v19 chat preserved with NULL policy")
+        db.close()
+
+    @test
+    def upgrades_v22_to_v23():
+        path = D + "/v22.db"; e = {**env, "TEIA_DB": path}
+        subprocess.run([TEIA, "tasks"], env=e, check=True, capture_output=True, timeout=20)
+        db = sqlite3.connect(path)
+        db.executescript("""
+            ALTER TABLE tasks DROP COLUMN effort; ALTER TABLE tasks DROP COLUMN requests; ALTER TABLE tasks DROP COLUMN waited_ms;
+            INSERT INTO tasks (id, run_id, agent, prompt, status, created_at) VALUES (90, 1, 'claude', 'kept', 'succeeded', 1);
+            PRAGMA user_version = 22;""")
+        db.close()
+        r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0 and "kept" in r.stdout, r.stderr)
+        db = sqlite3.connect(path)
+        check(db.execute("PRAGMA user_version").fetchone() == (23,), "v22 version")
+        check(db.execute("SELECT effort, requests, waited_ms FROM tasks WHERE id = 90").fetchone() == (None, None, None), "an old worker has no data")
         db.close()
 
     @test

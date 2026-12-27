@@ -366,7 +366,7 @@ return {
     for model, e in pairs(effort.remembered("agy")) do out[model] = e end
     return out
   end,
-  effort_in_model = function(model) return select(2, split(model)) ~= nil end,
+  effort_in_model = function(model) return (select(2, split(model))) end,
   model_hint = "add -low, -medium or -high to a model to set its reasoning effort",
   parse_usage = parse_usage,
   usage = usage,

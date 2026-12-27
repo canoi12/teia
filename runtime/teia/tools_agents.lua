@@ -144,6 +144,7 @@ tools.register({
         "agent: " .. t.agent,
       }
       if t.model then lines[#lines + 1] = "model: " .. t.model end
+      if t.effort then lines[#lines + 1] = "effort: " .. (t.effort ~= "" and t.effort or "default of the agent") end
       if t.mode then lines[#lines + 1] = "mode: " .. t.mode end
       lines[#lines + 1] = "status: " .. t.status
       if t.cwd then lines[#lines + 1] = "cwd: " .. t.cwd end
@@ -156,6 +157,8 @@ tools.register({
       if t.cost_usd then lines[#lines + 1] = ("cost_usd: $%.4f"):format(t.cost_usd) end
       if t.tokens_in then lines[#lines + 1] = "tokens_in: " .. tostring(t.tokens_in) end
       if t.tokens_out then lines[#lines + 1] = "tokens_out: " .. tostring(t.tokens_out) end
+      if t.requests then lines[#lines + 1] = "requests: " .. t.requests end
+      if t.waited_ms then lines[#lines + 1] = ("waited_for_user: %.1fs"):format(t.waited_ms / 1000) end
       if t.changes then lines[#lines + 1] = "changes: " .. t.changes end
       if t.error then lines[#lines + 1] = "error: " .. t.error end
       local p, cut = util.cut(t.prompt or "", 2000)

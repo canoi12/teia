@@ -117,11 +117,13 @@ return {
         text = msg,
         status = "error",
       })
+    elseif d.type == "usage" and type(d.usage) == "table" then -- after each call, so that one that is stopped has it too
+      r.usage, r.requests = d.usage, tonumber(d.usage.requests)
     elseif d.type == "result" then
       if type(d.text) == "string" then r.text = d.text end
       if type(d.session_id) == "string" and d.session_id ~= "" then r.session_id = d.session_id end
       if type(d.model) == "string" and d.model ~= "" then r.model = d.model end
-      if type(d.usage) == "table" then r.usage = d.usage end
+      if type(d.usage) == "table" then r.usage, r.requests = d.usage, tonumber(d.usage.requests) or r.requests end
       if d.error ~= nil and d.error ~= core.null and d.error ~= "" then
         r.error = tostring(d.error)
       end

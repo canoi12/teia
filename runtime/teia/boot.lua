@@ -57,9 +57,9 @@ end
 
 function commands.show(args)
   local t = task_arg(args)
-  for _, k in ipairs({ "id", "run_id", "agent", "model", "mode", "status", "cwd", "session_id",
-    "exit_code", "cost_usd", "tokens_in", "tokens_out", "error" }) do
-    if t[k] ~= nil then print(("%-11s %s"):format(k, tostring(t[k]))) end
+  for _, k in ipairs({ "id", "run_id", "agent", "model", "effort", "mode", "status", "cwd", "session_id",
+    "exit_code", "cost_usd", "tokens_in", "tokens_out", "requests", "waited_ms", "error" }) do
+    if t[k] ~= nil and t[k] ~= "" then print(("%-11s %s"):format(k, tostring(t[k]))) end
   end
   print("\n--- prompt\n" .. t.prompt)
   if t.text then print("\n--- answer\n" .. t.text) end

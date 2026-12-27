@@ -2,7 +2,7 @@
 import { WorkersForm } from "./extensions.js";
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { seconds, silent, shortModel } from "./canvas.js";
+import { callsText, effortText, silent, shortModel, timeText } from "./canvas.js";
 import { FileTree } from "./filetree.js";
 import { highlightLine, langFromPath } from "./highlight.js";
 
@@ -239,9 +239,11 @@ export function TaskPanel({ task, now, what, act, onChat, onClose, inline = fals
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   };
 
-  const status = [t.status, "time: " + seconds(t, now), t.mode && "mode: " + t.mode, t.model && "model: " + t.model,
-    t.cost_usd !== undefined && "cost: " + money(t.cost_usd),
-    t.tokens_in !== undefined && `tokens: ${t.tokens_in} / ${t.tokens_out}`, t.cwd].filter(Boolean).join("\n");
+  const untold = active(t) ? "not told yet" : "not told by " + t.agent;
+  const status = [t.status, "time: " + timeText(t, now), t.mode && "mode: " + t.mode, t.model && "model: " + t.model,
+    "effort: " + effortText(t), "model calls: " + (t.requests === undefined ? untold : t.requests),
+    "cost: " + (t.cost_usd === undefined ? untold : money(t.cost_usd)),
+    "tokens: " + (t.tokens_in === undefined ? untold : `${t.tokens_in} / ${t.tokens_out}`), t.cwd].filter(Boolean).join("\n");
 
   const body = html`
     ${!inline && html`<h2>
@@ -253,6 +255,7 @@ export function TaskPanel({ task, now, what, act, onChat, onClose, inline = fals
       </span>
       <button class="icon" aria-label="Close the details" onClick=${onClose}>×</button>
     </h2>`}
+    <p class="task-measures">${[effortText(t), t.started_at && timeText(t, now), callsText(t) || !active(t) && "model calls not told"].filter(Boolean).join(" · ")}</p>
     ${task.ask && html`<${WorkerQuestion} task=${task} act=${act} />`}
     ${task.quiet && html`<p class="quiet">${silent(task)}. It may be stuck, or thinking for long.</p>`}
     <div class="row">

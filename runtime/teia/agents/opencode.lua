@@ -212,7 +212,7 @@ return {
     for model, e in pairs(effort.remembered("opencode")) do out[model] = e end
     return out
   end,
-  effort_in_model = function(model) return model:find("#", 1, true) ~= nil end, -- "provider/model#high"
+  effort_in_model = function(model) return model:match("#(.*)$") end, -- "provider/model#high"
   parse_usage = parse_usage,
   usage = usage,
   parse_subagent_call = parse_subagent_call,
@@ -320,6 +320,7 @@ return {
         emit({ kind = "text", title = "response", detail = part.text, input = part.text, status = "done" })
       end
     elseif ev.type == "step_finish" then
+      r.requests = (r.requests or 0) + 1 -- a step is one call to the model
       r.cost_usd = (r.cost_usd or 0) + (tonumber(part.cost) or 0)
       local t = type(part.tokens) == "table" and part.tokens or {}
       local cache = type(t.cache) == "table" and t.cache or {}

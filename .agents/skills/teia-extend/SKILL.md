@@ -69,7 +69,7 @@ return {
   enforced, or an option is not supported, fail with `error(msg, 0)`.
 - Prefer `stdin` for the prompt. If it must be an argument, put `--` before it.
 - In `on_line`, set `r.text` (final answer only), `r.error`, `r.session_id`, `r.cost_usd` and
-  `r.usage = { input =, output = }`. Ignore lines you do not recognize. Without `on_line`, all of stdout
+  `r.usage = { input =, output = }`, and count the answers of the model in `r.requests` only if the CLI tells them apart. Ignore lines you do not recognize. Without `on_line`, all of stdout
   is the answer.
 - Optional `approvals = { read(line), answer(request, allow, why) }`: the CLI asks for permission on stdout
   and waits on stdin, and the page of `teia ui` answers, in a chat or for a worker that edits (`read_mode = true`: also
