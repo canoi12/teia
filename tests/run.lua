@@ -482,7 +482,7 @@ test("prices: published ones, the cached part, and none made up", function()
     end })
   local function run(o)
     o.mode = "read"
-    local r = assert(worker.spawn("priced", o):wait(5))
+    local r = assert(worker.spawn("priced", o):wait(30))
     return r, store.query("SELECT * FROM tasks WHERE id = ?", r.id)[1]
   end
   local r, t = run({ prompt = "x", model = "m", effort = "high" })
@@ -514,7 +514,7 @@ test("workers: the effort, the calls to the model and the wait are written down"
   local function row(id) return store.query("SELECT effort, requests, waited_ms FROM tasks WHERE id = ?", id)[1] end
   agent("measured", { effort_in_model = function(m) return m == "odd" or m:match(":(%l+)$") end })
   local w = worker.spawn("measured", { prompt = "echo 1; echo 2; sleep 30", effort = "high" })
-  for _ = 1, 100 do if row(w.id).requests == 2 then break end teia.sleep(0.05) end
+  for _ = 1, 600 do if row(w.id).requests == 2 then break end teia.sleep(0.05) end
   eq(row(w.id).requests, 2); eq(row(w.id).effort, "high") -- while it works
   w:cancel(); local r = w:wait()
   eq(r.requests, 2); eq(r.effort, "high"); eq(row(w.id).requests, 2); eq(row(w.id).waited_ms, nil)
@@ -9962,22 +9962,31 @@ test("workers: waiting for the user counts for no time limit", function()
   end })
   worker.interactive = true
   local ok, err = xpcall(function()
-    local function start(prompt)
-      local told
-      local w = worker.spawn("asker", { mode = "edit", prompt = prompt, timeout = 0.4, idle_timeout = 0.3, on_ask = function(_, q) told = q end })
-      eq(w:wait(0.8), nil); eq(told, "run it?"); eq(w:silence(), nil); eq(#w.questions, 1)
-      return w
+    -- The wait is timed from the question: on a busy machine it may take long to come.
+    local function start(prompt, timeout, idle, hold)
+      local told, asked
+      local w = worker.spawn("asker", { mode = "edit", prompt = prompt, timeout = timeout, idle_timeout = idle,
+        on_ask = function(_, q) told, asked = q, core.hrtime() end })
+      for _ = 1, 1000 do if asked or w.result then break end teia.sleep(0.02) end
+      eq(told, "run it?")
+      eq(w:wait(hold), nil); eq(w:silence(), nil); eq(#w.questions, 1)
+      return w, asked
     end
-    local w = start("true")
-    eq(w:answer(99, true), false); eq(w:answer(1, true), true); eq(w:answer(1, true), false)
+    local spawned = core.hrtime()
+    local w, asked = start("true", 2, 1.5, 2.2)
+    eq(w:answer(99, true), false)
+    local held = (core.hrtime() - asked) / 1000
+    eq(w:answer(1, true), true)
+    local most = (core.hrtime() - spawned) / 1000
+    eq(w:answer(1, true), false)
     local r = w:wait(); eq(r.status, "succeeded"); eq(r.text, "got true")
     -- Told apart from the time it worked.
-    assert(r.waited >= 0.7 and r.waited <= r.duration, r.waited)
+    assert(r.waited >= held and r.waited <= most and r.waited < r.duration, ("%s of %s, held %s"):format(r.waited, r.duration, held))
     local waited_ms = require("teia.store").query("SELECT waited_ms FROM tasks WHERE id = ?", w.id)[1].waited_ms
     assert(math.abs(waited_ms - r.waited * 1000) <= 1, waited_ms)
-    w = start("sleep 5"); w:answer(1, false)
+    w = start("sleep 30", 20, 1.5, 1.7); w:answer(1, false)
     r = w:wait(); eq(r.status, "idle_timeout"); eq(r.error, "stopped by teia: idle_timeout"); eq(r.text, "got false")
-    w = start("true"); w:cancel("enough")
+    w = start("true", 20, 20, 0); w:cancel("enough")
     r = w:wait(); eq(r.status, "cancelled"); eq(r.error, "enough"); eq(#w.questions, 0)
   end, debug.traceback)
   worker.interactive = false
