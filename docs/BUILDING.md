@@ -20,6 +20,20 @@ start without it, so to move or distribute the binary, take the `runtime` direct
 (or in `../share/teia/runtime`). Found that way, it must belong to you or root and not be writable by
 group or others (`chmod -R go-w runtime`). A link to `build/teia` is fine. The binary needs a glibc at least as new as the build machine's: to distribute it, build on an older distro.
 
+### Installing
+
+```sh
+cmake --install build --prefix ~/.local
+```
+
+This puts `bin/teia` and `share/teia/runtime` there. Run it again after a build to update: files that are gone
+from teia are removed from that `runtime` directory, so keep nothing of yours in it. An installed teia is not touched
+by builds, so prefer it for the background service: run `~/.local/bin/teia daemon install` once, and
+`systemctl --user restart teia` after each update. Without `--prefix` it goes to `/usr/local`, which needs root.
+
+Both use the same database unless `TEIA_DB` says otherwise. A build whose database version is newer upgrades it, and
+then the installed teia refuses to open it until it is updated too.
+
 ### Sanitizers (ASan & UBSan)
 
 Changes to C code should pass a clean build and test run with AddressSanitizer and

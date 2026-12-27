@@ -60,6 +60,20 @@ if [ "$(id -u)" -ne 0 ] && command -v chmod >/dev/null; then
   done
 fi
 
+# Installed: works away from the build, and installing again takes away what is gone.
+if command -v cmake >/dev/null; then
+  P="$T/pre fix"
+  install_teia() { (umask 002; cmake --install "$(dirname "$T_BIN")" --prefix "$P") >"$T/install" 2>&1 || die "install: $(cat "$T/install")"; }
+  install_teia
+  touch "$P/share/teia/runtime/teia/agents/gone.lua"
+  install_teia
+  [ ! -e "$P/share/teia/runtime/teia/agents/gone.lua" ] || die "a stale file survives an install"
+  [ "$(ls "$P")" = "bin
+share" ] && [ "$(ls "$P/bin")" = teia ] || die "installed more than teia: $(cat "$T/install")"
+  env -u TEIA_RUNTIME -u MICO_RUNTIME "$P/bin/teia" -e "$FILES
+    assert(require('teia.core').runtime:sub(-27) == '/pre fix/share/teia/runtime' or error(require('teia.core').runtime))" || die "installed teia"
+fi
+
 # MCP stdio server over pipes: CLI validation + real JSON-RPC 2.0 session
 export TEIA_CONFIG_DIR="$T/cfg"
 mkdir -p "$T/cfg" "$T/mcp_proj"

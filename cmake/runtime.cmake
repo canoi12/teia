@@ -1,18 +1,27 @@
 # Keeps the runtime tree beside the binary in step with the source. Unchanged files are not touched
 # (a running daemon reads them) and what left the source is removed, so it is not discovered later.
 # Usage: cmake -DSOURCE=<repository> -DDEST=<build>/runtime -P runtime.cmake
+#        cmake -DTREE=<build>/runtime -DDEST=<prefix>/share/teia/runtime -P runtime.cmake (install: a tree already put together)
 cmake_minimum_required(VERSION 3.20)
 
-file(GLOB_RECURSE files RELATIVE "${SOURCE}/runtime" "${SOURCE}/runtime/teia/*")
+if(SOURCE)
+  set(TREE "${SOURCE}/runtime")
+endif()
+if(NOT EXISTS "${TREE}/teia/boot.lua") # nothing to copy would empty DEST
+  message(FATAL_ERROR "no runtime tree in ${TREE}: build teia first")
+endif()
+file(GLOB_RECURSE files RELATIVE "${TREE}" "${TREE}/teia/*")
 set(wanted "")
 foreach(f IN LISTS files)
   list(APPEND wanted "${f}")
-  set("from_${f}" "${SOURCE}/runtime/${f}")
+  set("from_${f}" "${TREE}/${f}")
 endforeach()
-# Kept elsewhere in the source tree; util.runtime_file knows both places.
-list(APPEND wanted "teia/ui/vendor/preact.js" "teia/extensions.md")
-set("from_teia/ui/vendor/preact.js" "${SOURCE}/third_party/htm/standalone.module.js")
-set("from_teia/extensions.md" "${SOURCE}/docs/extensions.md")
+if(SOURCE)
+  # Kept elsewhere in the source tree; util.runtime_file knows both places.
+  list(APPEND wanted "teia/ui/vendor/preact.js" "teia/extensions.md")
+  set("from_teia/ui/vendor/preact.js" "${SOURCE}/third_party/htm/standalone.module.js")
+  set("from_teia/extensions.md" "${SOURCE}/docs/extensions.md")
+endif()
 
 set(dirs "")
 foreach(f IN LISTS wanted)

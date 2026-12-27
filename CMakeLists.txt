@@ -54,6 +54,13 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   target_link_options(teia PRIVATE -static-libgcc)
 endif()
 
+# bin/teia and share/teia/runtime, where the binary also looks. The tree is the one of the build, kept in
+# step in the same way: install(DIRECTORY) would leave behind what is gone, and it would be discovered later.
+install(PROGRAMS $<TARGET_FILE:teia> DESTINATION bin)
+install(CODE "execute_process(COMMAND \"${CMAKE_COMMAND}\" \"-DTREE=${CMAKE_BINARY_DIR}/runtime\"
+  \"-DDEST=\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/share/teia/runtime\"
+  -P \"${CMAKE_SOURCE_DIR}/cmake/runtime.cmake\" COMMAND_ERROR_IS_FATAL ANY)")
+
 option(TEIA_SANITIZE "ASan + UBSan on teia's own code" OFF)
 if(TEIA_SANITIZE)
   target_compile_options(teia PRIVATE -fsanitize=address,undefined -g -fno-omit-frame-pointer)
