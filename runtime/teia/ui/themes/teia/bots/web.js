@@ -1,4 +1,4 @@
-// A round web of silk that trembles, and stretches when the bot is dragged.
+// A round web of silk that floats in the air, and stretches when the bot is dragged.
 const TAU = Math.PI * 2;
 
 export default {
@@ -25,7 +25,9 @@ export default {
         + 0.32 * Math.sin(3 * a - time * 0.83 + seed * 2)
         + 0.20 * Math.sin(5 * a + time * 1.51 + seed * 0.5);
       const ri = (maxR + amp * w) * f;
-      const px0 = Math.cos(a) * ri, py0 = Math.sin(a) * ri;
+      // The silk swings around its center, each ring a little after the one inside.
+      const at = a + (reduced ? 0 : f * (0.06 * Math.sin(time * 0.7 - f * 2.4 + seed) + 0.035 * Math.sin(time * 1.1 + a * 2 - f * 3)));
+      const px0 = Math.cos(at) * ri, py0 = Math.sin(at) * ri;
       let dx = px0, dy = py0;
       if (stretch > 0) {
         const along = px0 * ux + py0 * uy, perp = -px0 * uy + py0 * ux;

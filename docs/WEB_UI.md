@@ -150,7 +150,7 @@ A world can also redraw everything else on the canvas. Each file is optional: wi
 | File | Exports by default |
 |---|---|
 | `nodes/<kind>.js` | `draw(ctx, node, frame)`, under the threads, and `over(ctx, node, frame)`, above them. The origin is the center of the element. Kinds: `bot` (the light around any look), `project`, `worktree`, `chat`, `task` (a worker), `plan`, `widget`, `sketch`, `block` |
-| `links.js` | `curve(from, to, link)`: up to two points that bend the thread, or `[]` for a straight one. `draw(ctx, link, frame)`: what goes on it, in canvas coordinates |
+| `links.js` | `curve(from, to, link)`: up to two points that bend the thread, or `[]` for a straight one. `wave(u, link, { time, seed })`: how many pixels the point at `u` (0 to 1) is moved to the side at this moment; the ends stay tied, and it is still for who asked for less motion. `draw(ctx, link, frame)`: what goes on it, in canvas coordinates |
 | `background.js` | `draw(ctx, view, frame)`, behind everything. `view` has the visible `x`, `y`, `width` and `height` in canvas coordinates |
 
 The page writes the names, buttons and cards on top. A round mark at the corner of each card says

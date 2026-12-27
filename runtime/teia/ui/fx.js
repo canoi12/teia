@@ -2,7 +2,7 @@
 // they react to.
 import { botStyle } from "./bot_styles.js";
 import { describeNode, edgeHue, hashSeed, isEdgeActive } from "./elements.js";
-import { linkOf, nodePart } from "./links.js";
+import { linkOf, nodePart, setLinkClock } from "./links.js";
 import { dropPart, part } from "./parts.js";
 import { isLight, tint } from "./theme.js";
 
@@ -99,6 +99,8 @@ export function createFxLayer(canvas, getState) {
       busy: { nodes: items.filter(i => i.node.active && (i.n.kind === "bot" || i.n.kind === "task")).length, links: links.filter(l => l.active).length },
     };
 
+    setLinkClock(frame);
+
     const background = part("background");
     if (background && background.draw) {
       const view = { x: -camera.x / camera.z, y: -camera.y / camera.z, width: width / camera.z, height: height / camera.z };
@@ -120,10 +122,12 @@ export function createFxLayer(canvas, getState) {
     }
 
     const thread = part("links");
-    if (thread && thread.draw) {
+    if (thread && (thread.draw || thread.wave)) {
       let index = 0;
       for (const { e, a, b, active } of links) {
         const link = linkOf(e, a, nodeByKey.get(e.a), b, nodeByKey.get(e.b));
+        if (thread.wave && state.onLink) state.onLink(e, link);
+        if (!thread.draw) continue;
         link.active = active;
         link.hue = edgeHue(e, nodeByKey);
         const own = { ...frame, seed: hashSeed(e.a + ">" + e.b), index: active ? index++ : 0 };

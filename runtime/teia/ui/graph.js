@@ -1087,6 +1087,8 @@ export function GraphCanvas({
   const simRef = useRef(null);
   if (!simRef.current) simRef.current = createSim(spread);
   const sim = simRef.current;
+  const pathsRef = useRef(new Map()), cutsRef = useRef(new Map()); // the elements of each thread
+  const keep = (map, e) => el => { if (el) map.current.set(e.a + ">" + e.b, el); else map.current.delete(e.a + ">" + e.b); };
   const fxCanvasRef = useRef(null), fxRef = useRef(null), dragRef = useRef(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
@@ -1129,6 +1131,15 @@ export function GraphCanvas({
   useEffect(() => {
     const canvas = fxCanvasRef.current;
     if (!canvas || !canvas.getContext || !canvas.getContext("2d")) return;
+    // Threads that wave move on every frame, without drawing the page again.
+    const moveThread = (e, link) => {
+      const key = e.a + ">" + e.b, path = pathsRef.current.get(key), cut = cutsRef.current.get(key);
+      if (path) path.setAttribute("d", link.svg);
+      if (!cut) return;
+      const { x, y } = link.at(0.5);
+      cut.style.left = x - 10 + "px";
+      cut.style.top = y - 10 + "px";
+    };
     const fx = createFxLayer(canvas, () => ({
       camera: cameraRef.current,
       nodes: stateRef.current.nodes,
@@ -1136,6 +1147,7 @@ export function GraphCanvas({
       selected: stateRef.current.selected,
       positions: simRef.current.nodes,
       dragKey: dragRef.current,
+      onLink: moveThread,
     }));
     fxRef.current = fx;
     fx.start();
@@ -1300,7 +1312,7 @@ export function GraphCanvas({
       <svg>${gEdges.map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;
-        return html`<path key=${e.a + ">" + e.b} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${linkOf(e, a, nodeByKey.get(e.a), b, nodeByKey.get(e.b)).svg} />`;
+        return html`<path key=${e.a + ">" + e.b} ref=${keep(pathsRef, e)} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${linkOf(e, a, nodeByKey.get(e.a), b, nodeByKey.get(e.b)).svg} />`;
       })}
       ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${linkOf({ cls: "access" }, sim.nodes.get(wire.from.key), wire.from, wire, null).svg} />`}</svg>
       ${gEdges.filter(e => e.cls === "access").map(e => {
@@ -1308,7 +1320,7 @@ export function GraphCanvas({
         if (!a || !b) return null;
         const mid = linkOf(e, a, nodeByKey.get(e.a), b, nodeByKey.get(e.b)).at(0.5);
         const proj = gNodes.find(n => n.key === e.b);
-        return html`<button type="button" key=${"cut " + e.a + e.b} class="cut"
+        return html`<button type="button" key=${"cut " + e.a + e.b} ref=${keep(cutsRef, e)} class="cut"
           title=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
           aria-label=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
           style=${{ left: mid.x - 10 + "px", top: mid.y - 10 + "px" }}

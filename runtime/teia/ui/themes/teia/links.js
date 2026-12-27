@@ -1,4 +1,4 @@
-// Threads that bend a little, with small spiders walking on those at work.
+// Threads of silk that float a little, with small spiders walking on those at work.
 const TAU = Math.PI * 2, MAX_PARTICLES = 80;
 
 function drawCrawlingSpider(ctx, x, y, angle, t, phase, hue, fade, light) {
@@ -61,8 +61,16 @@ function drawCrawlingSpider(ctx, x, y, angle, t, phase, hue, fade, light) {
 
 export default {
   curve(a, b) {
-    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, bend = Math.min(22, len * 0.07);
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, bend = Math.min(9, len * 0.03);
     return [{ x: (a.x + b.x) / 2 - (dy / len) * bend, y: (a.y + b.y) / 2 + (dx / len) * bend }];
+  },
+
+  // A slow swing of the whole thread, and two ripples that run along it in opposite ways.
+  wave(u, { length }, { time: t, seed }) {
+    const size = Math.min(13, length * 0.05), tied = Math.sin(u * Math.PI), turns = Math.max(0.75, length / 420);
+    return size * tied * (0.5 * Math.sin(t * 0.55 + seed)
+      + 0.5 * Math.sin(u * turns * TAU - t * 0.9 + seed * 3)
+      + 0.2 * Math.sin(u * turns * 1.8 * TAU + t * 0.65 + seed * 5));
   },
 
   draw(ctx, link, { time: t, seed, busy, index, reduced, light }) {

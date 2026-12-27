@@ -1,4 +1,5 @@
 // The threads between elements of the canvas: where they start and end, and the way they take.
+import { hashSeed } from "./elements.js";
 import { dropPart, part } from "./parts.js";
 
 // Files of a theme have names for people; the page, short ones.
@@ -44,38 +45,79 @@ function endpoints(pa, na, pb, nb, cls) {
 
 const mix = (p, q, u) => ({ x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u });
 
+const STEP = 26, MAX_STEPS = 24; // a thread that waves is drawn through points this far apart
+
+// The moment every thread is shown at, so that its line, its button and what runs on it agree.
+const clock = { time: 0, reduced: true };
+export function setLinkClock({ time, reduced }) { Object.assign(clock, { time, reduced }); }
+
 // The thread of an edge, as the parts of a theme see it. nb may be null: a thread being pulled.
 export function linkOf(e, pa, na, pb, nb) {
   const [a, b] = endpoints(pa, na, pb, nb, e.cls), cls = e.cls || "";
   const link = { kind: cls.split(" ")[0].replace(/-link$/, ""), from: a, to: b, length: Math.hypot(b.x - a.x, b.y - a.y) };
   const def = part("links");
-  let mids = [];
-  if (def && def.curve) {
-    try {
-      mids = def.curve(a, b, link) || [];
-      if (!Array.isArray(mids) || mids.length > 2 || !mids.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) {
-        throw new Error("curve() must return up to two points: [{ x, y }]");
-      }
-    } catch (error) {
-      mids = [];
-      dropPart("links", def, error);
+  // A failure in the file of a theme gives way to a plain thread now, and to the next file later.
+  const ask = (run, otherwise) => {
+    try { return run(); } catch (error) { dropPart("links", def, error); return otherwise; }
+  };
+  const mids = def && def.curve ? ask(() => {
+    const points = def.curve(a, b, link) || [];
+    if (!Array.isArray(points) || points.length > 2 || !points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) {
+      throw new Error("curve() must return up to two points: [{ x, y }]");
     }
-  }
+    return points;
+  }, []) : [];
   const points = [a, ...mids, b];
-  // The point at u, from 0 to 1, and the direction of the thread there.
-  link.at = u => {
+  const still = u => {
     let row = points;
     while (row.length > 2) row = row.slice(1).map((p, i) => mix(row[i], p, u));
     return { ...mix(row[0], row[1], u), angle: Math.atan2(row[1].y - row[0].y, row[1].x - row[0].x) };
   };
+
+  // How far each point is from its place, to the side. The ends stay where they are tied.
+  let offsets = null;
+  const steps = Math.min(MAX_STEPS, Math.max(4, Math.ceil(link.length / STEP)));
+  if (def && def.wave && !clock.reduced) {
+    const frame = { time: clock.time, seed: hashSeed((e.a || "") + ">" + (e.b || "")) };
+    offsets = ask(() => Array.from({ length: steps + 1 }, (_, i) => {
+      const offset = i === 0 || i === steps ? 0 : def.wave(i / steps, link, frame);
+      if (!Number.isFinite(offset)) throw new Error("wave() must return a number");
+      return offset;
+    }), null);
+  }
+  const xy = p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+  if (!offsets) {
+    link.at = still;
+    link.trace = ctx => {
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      if (mids.length === 2) ctx.bezierCurveTo(mids[0].x, mids[0].y, mids[1].x, mids[1].y, b.x, b.y);
+      else if (mids.length) ctx.quadraticCurveTo(mids[0].x, mids[0].y, b.x, b.y);
+      else ctx.lineTo(b.x, b.y);
+    };
+    link.svg = `M${xy(a)} ${["L", "Q", "C"][mids.length]}${[...mids, b].map(xy).join(" ")}`;
+    return link;
+  }
+
+  const line = offsets.map((offset, i) => {
+    const p = still(i / steps);
+    return { x: p.x - Math.sin(p.angle) * offset, y: p.y + Math.cos(p.angle) * offset };
+  });
+  // Smooth: each point bends the line, which passes halfway between it and the next.
+  const bends = line.slice(1, -1).map((p, i) => [p, i === steps - 2 ? b : mix(p, line[i + 2], 0.5)]);
+  // The point at u, from 0 to 1, and the direction of the thread there.
+  link.at = u => {
+    const x = Math.min(steps - 2, Math.max(0, u * steps - 0.5)), i = Math.min(steps - 2, Math.floor(x));
+    const [c, end] = bends[i], start = i ? bends[i - 1][1] : a;
+    const lo = i ? i + 0.5 : 0, hi = i === steps - 2 ? steps : i + 1.5, v = Math.min(1, Math.max(0, (u * steps - lo) / (hi - lo)));
+    const p = mix(start, c, v), q = mix(c, end, v);
+    return { ...mix(p, q, v), angle: Math.atan2(q.y - p.y, q.x - p.x) };
+  };
   link.trace = ctx => {
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
-    if (mids.length === 2) ctx.bezierCurveTo(mids[0].x, mids[0].y, mids[1].x, mids[1].y, b.x, b.y);
-    else if (mids.length) ctx.quadraticCurveTo(mids[0].x, mids[0].y, b.x, b.y);
-    else ctx.lineTo(b.x, b.y);
+    for (const [c, end] of bends) ctx.quadraticCurveTo(c.x, c.y, end.x, end.y);
   };
-  const xy = p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
-  link.svg = `M${xy(a)} ${["L", "Q", "C"][mids.length]}${[...mids, b].map(xy).join(" ")}`;
+  link.svg = `M${xy(a)} ` + bends.map(([c, end]) => `Q${xy(c)} ${xy(end)}`).join(" ");
   return link;
 }
