@@ -104,7 +104,8 @@ a theme with icons or a style sheet, is listed among the themes of `Teia`.
 | `style.css` | Any other rule, such as `@font-face` with a font file of the directory. It applies to every theme of the scene. Use `:root:root` to override a variable |
 
 The page mixes every other shade from these colors, in `shades.css`; `colors` may also set one of
-those by name, such as `"accent-14"`. The list shows the values that teia ignored.
+those by name, such as `"accent-14"`, `"muted"` (small secondary text) or `"edge"` (the light
+outline of cards and panels). The list shows the values that teia ignored.
 Changes to a theme in use show when the page reloads.
 
 ### Canvas Styles of Bots
@@ -157,7 +158,7 @@ A scene can also redraw everything else on the canvas. Each file is optional: wi
 The page writes the names, buttons and cards on top. A round mark at the corner of each card says
 what it is. In `nodes/`, `bare: true` hides the box of the card, so that `draw` can make another
 shape under the text. `width` and `height`, or `radius` for `project`, say how much room your
-drawing takes, for the threads and the physics.
+drawing takes, for the threads and the physics, which keeps the elements from covering each other.
 
 ```js
 // ~/.config/teia/runtime/teia/ui/themes/amber/nodes/chat.js

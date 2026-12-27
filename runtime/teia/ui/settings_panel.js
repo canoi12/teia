@@ -28,10 +28,10 @@ const STEP_LIMITS = ["20", "40", "100", "200", "0"];
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon },
   { id: "appearance", title: "Appearance", Icon: AppearanceIcon },
-  { id: "voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
+  { id: "voice", name: "Voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
   { id: "providers", title: "Providers", Icon: ProvidersIcon },
   { id: "agents", title: "Agents", Icon: AgentsIcon },
-  { id: "aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
+  { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
   { id: "mcp", title: "MCP Server", Icon: McpIcon },
 ];
 
@@ -349,7 +349,10 @@ export function SettingsPanel({ onClose, onSaved }) {
       </span>
     </h2>
 
-    <div class="settings-nav" role="tablist" aria-label="Settings categories">
+    ${err && html`<div class="settings-err">${err}</div>`}
+
+    <div class="settings-body">
+    <div class="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings categories">
       ${TABS.map(t => html`<button key=${t.id} type="button" role="tab"
         aria-selected=${tab === t.id}
         aria-label=${t.title}
@@ -357,10 +360,9 @@ export function SettingsPanel({ onClose, onSaved }) {
         class=${tab === t.id ? "settings-tab active" : "settings-tab"}
         onClick=${() => { setTab(t.id); setErr(""); }}>
         <${t.Icon} />
+        <span>${t.name || t.title}</span>
       </button>`)}
     </div>
-
-    ${err && html`<div class="settings-err">${err}</div>`}
 
     <div key=${tab} class="settings-pane" role="tabpanel" aria-label=${activeTab.title}>
       ${tab === "permissions" && html`<form class="settings-form" onSubmit=${handleSave}>
@@ -621,6 +623,7 @@ export function SettingsPanel({ onClose, onSaved }) {
             })}
           </div>`}
       </div>`}
+    </div>
     </div>
   </aside>`;
 }

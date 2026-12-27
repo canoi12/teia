@@ -6,6 +6,8 @@
   --contrast:light-dark(#000, #fff); /* what stands out most from the background */
   --shade:light-dark(#9a9ea8, #000); /* shadows and sunken areas */
   --haze:light-dark(var(--bg), color-mix(in srgb, #000 40%, var(--bg))); /* behind the labels, over the web */
+  --muted:color-mix(in srgb, var(--dim) 70%, var(--fg)); /* secondary text */
+  --edge:color-mix(in srgb, var(--line) 50%, transparent); /* outline of what already stands out by its background */
   --steel:color-mix(in srgb, var(--accent) 35%, var(--dim));
   --orange:color-mix(in srgb, var(--err) 32%, var(--warn));
   --sunk-5:color-mix(in srgb, var(--shade) 5%, var(--bg));
