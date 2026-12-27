@@ -1,5 +1,5 @@
 // What waits for the user, in every workspace: questions of the agents and of their workers, and workers that failed.
-import { html, useRef, useState } from "./vendor/preact.js";
+import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { CloseIcon, nameOf } from "./canvas.js";
 import { usePopoverClose } from "./picker.js";
@@ -26,7 +26,7 @@ function placeOf(x, home, current) {
   };
 }
 
-const taskName = t => (t.prompt || "").trim() || `${t.agent} #${t.id}`;
+export const taskName = t => (t.prompt || "").trim() || `${t.agent} #${t.id}`;
 const taskPlace = (t, place) => [`${t.agent} #${t.id}`, place.name].filter(Boolean).join(" · ");
 
 // children: shown under the row.
@@ -44,18 +44,36 @@ function Row({ state, place, what, detail, at, now, onOpen, onClose, children })
   </li>`;
 }
 
-// onGo(workspace, what) shows an item; onClose(ids) closes workers.
-export function Inbox({ home, tasks, now, current, act, onGo, onClose }) {
+// What waits, for the list and for the notifications. An item: key, which no other ever has; task or chat; at;
+// place, its name; go, the workspace and what to show there.
+export function inboxOf(home, tasks, current) {
+  const taskItem = (t, kind, at) => {
+    const place = placeOf(t, home, current);
+    return { key: `task:${t.id}:${kind}:${at}`, task: t, at, place: taskPlace(t, place),
+      go: { workspace: place.workspace, what: { board: place.board, task: t.id, chat: place.board ? t.chat_id : null, title: "", cwd: t.cwd } } };
+  };
+  const chatItem = a => {
+    const place = placeOf(a, home, current);
+    return { key: `chat:${a.chat}:${a.approval}:${a.since}`, chat: a, at: a.since, place: place.name,
+      go: { workspace: place.workspace, what: { board: place.board, chat: a.chat, title: a.title, cwd: a.cwd } } };
+  };
+  return {
+    asks: home.active.filter(a => a.activity === "waiting").map(chatItem)
+      .concat(tasks.filter(t => t.ask).map(t => taskItem(t, "ask" + t.ask.id, t.ask.at))).sort((a, b) => a.at - b.at), // the longest wait first
+    broken: tasks.filter(failed).sort((a, b) => b.id - a.id).map(t => taskItem(t, "failed", t.ended_at)),
+  };
+}
+
+// asks, broken: of inboxOf. show: a number that opens the list when it changes. onGo(workspace, what) shows an
+// item; onClose(ids) closes workers.
+export function Inbox({ asks, broken, now, show, act, onGo, onClose }) {
   const [open, setOpen] = useState(false);
   const root = useRef();
   usePopoverClose(open, setOpen, root);
-  const asks = home.active.filter(a => a.activity === "waiting").map(a => ({ ...a, at: a.since }))
-    .concat(tasks.filter(t => t.ask).map(t => ({ ...t, task: t, at: t.ask.at }))).sort((a, b) => a.at - b.at); // the longest wait first
-  const broken = tasks.filter(failed).sort((a, b) => b.id - a.id);
+  useEffect(() => { if (show) setOpen(true); }, [show]);
   const total = asks.length + broken.length;
   const label = [asks.length && `${asks.length} need${asks.length === 1 ? "s" : ""} your answer`, broken.length && `${broken.length} failed`].filter(Boolean).join(", ");
-  const go = (place, what) => { setOpen(false); onGo(place.workspace, { board: place.board, ...what }); };
-  const goTask = (t, place) => go(place, { task: t.id, chat: place.board ? t.chat_id : null, title: "", cwd: t.cwd });
+  const go = item => { setOpen(false); onGo(item.go.workspace, item.go.what); };
   return html`<div class="inbox" ref=${root}>
     <button type="button" class=${"inbox-btn" + (open ? " open" : "") + (asks.length ? " waiting" : broken.length ? " failed" : "")}
       aria-haspopup="dialog" aria-expanded=${open} aria-label=${"Inbox: " + (label || "nothing waits for you")} title=${"Inbox: " + (label || "nothing waits for you")}
@@ -63,26 +81,25 @@ export function Inbox({ home, tasks, now, current, act, onGo, onClose }) {
     ${open && html`<div class="inbox-menu" role="dialog" aria-label="Inbox">
       ${!total && html`<p class="hint">Nothing waits for you.</p>`}
       ${asks.length > 0 && html`<h3>Needs your answer</h3>
-        <ul>${asks.map(a => {
-          const place = placeOf(a, home, current), t = a.task;
-          if (t) return html`<${Row} key=${"task" + t.id} state="var(--other)" place=${taskPlace(t, place)} what=${taskName(t)} at=${a.at} now=${now}
-            onOpen=${() => goTask(t, place)}><${WorkerQuestion} task=${t} act=${act} /></${Row}>`;
-          const show = () => go(place, { chat: a.chat, title: a.title, cwd: a.cwd });
-          return html`<${Row} key=${a.chat} state="var(--other)" place=${place.name} what=${a.title} at=${a.at} now=${now} onOpen=${show}>
-            <div key=${a.approval} class="approval" role="group" aria-label=${"Question of " + a.title}>
+        <ul>${asks.map(item => {
+          const { key, task: t, chat: a, at, place } = item, open = () => go(item);
+          if (t) return html`<${Row} key=${"task" + t.id} state="var(--other)" place=${place} what=${taskName(t)} at=${at} now=${now}
+            onOpen=${open}><${WorkerQuestion} task=${t} act=${act} /></${Row}>`;
+          return html`<${Row} key=${a.chat} state="var(--other)" place=${place} what=${a.title} at=${at} now=${now} onOpen=${open}>
+            <div key=${key} class="approval" role="group" aria-label=${"Question of " + a.title}>
               <pre tabindex="0">${a.question}</pre>
               ${a.cut && html`<small class="muted">This question is too long to show whole here. Open the conversation to allow it.</small>`}
-              <${ApprovalButtons} options=${a.options} partial=${a.cut} onOpen=${show}
+              <${ApprovalButtons} options=${a.options} partial=${a.cut || !a.approval} onOpen=${open}
                 onAnswer=${(allow, option) => act.answerChat(a.chat, { approval: a.approval, allow, ...(option === undefined ? {} : { option }) })} />
             </div>
           </${Row}>`;
         })}</ul>`}
-      ${broken.length > 0 && html`<h3>Failed workers${broken.length > 1 && html`<button type="button" class="link" onClick=${() => onClose(broken.map(t => t.id))}>Close all</button>`}</h3>
-        <ul>${broken.map(t => {
-          const place = placeOf(t, home, current);
-          return html`<${Row} key=${t.id} state="var(--failed)" place=${taskPlace(t, place)}
+      ${broken.length > 0 && html`<h3>Failed workers${broken.length > 1 && html`<button type="button" class="link" onClick=${() => onClose(broken.map(b => b.task.id))}>Close all</button>`}</h3>
+        <ul>${broken.map(item => {
+          const t = item.task;
+          return html`<${Row} key=${t.id} state="var(--failed)" place=${item.place}
             what=${taskName(t)} detail=${t.error || t.status} at=${t.ended_at} now=${now}
-            onOpen=${() => goTask(t, place)} onClose=${() => onClose([t.id])} />`;
+            onOpen=${() => go(item)} onClose=${() => onClose([t.id])} />`;
         })}</ul>`}
     </div>`}
   </div>`;

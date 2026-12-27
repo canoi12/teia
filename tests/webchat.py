@@ -3763,6 +3763,11 @@ try:
         a, b, d, e, f = workers(c, "1", "2", "3", "4", "5")
         check({a, b, d, e, f} <= set(shown()), "just ended")
         age(a, 3); age(b, 3, "cancelled"); age(d, 3, "failed"); age(e, 1); age(f, 3)
+        # A hidden page asks only for the inbox: what failed is there, and nothing closes.
+        box = req("/api/inbox")[1]
+        failed = [x for x in box["tasks"] if x["id"] == d]
+        check(failed and failed[0]["status"] == "failed" and failed[0]["project"] == 1 and not {a, b, e, f} & {x["id"] for x in box["tasks"]}, box)
+        check(sql("SELECT id FROM tasks WHERE closed = 1 AND chat_id = ?", c) == [] and req("/api/inbox", headers={"X-Teia-Token": None})[0] == 403, "nothing closed; token")
         now = shown(f)
         check(a not in now and b not in now and {d, e, f} <= set(now), now.keys())
         check(f in shown(), "the time starts when the page stops having it open")
@@ -3777,6 +3782,7 @@ try:
         # Brought back it stays; the user can close any that ended.
         check(act(a, "reopen") == 200 and a in shown() and "closes_at" not in shown()[a], "back, although old, and without a clock")
         check(act(a, "close") == 200 and act(d, "close") == 200 and closed(c) == {a, b, d}, "closed by hand")
+        check(d not in {x["id"] for x in req("/api/inbox")[1]["tasks"]}, "a closed failure leaves the inbox")
         check(act(a, "close", headers={"X-Teia-Token": None}) == 403 and act(999999, "close") == 404, "token, unknown")
         check(req("/api/closed-tasks?x=1")[0] == 400 and req("/api/closed-tasks?chat=%d" % c, headers={"X-Teia-Token": None})[0] == 403, "list")
 
@@ -4077,6 +4083,8 @@ try:
             run = tool("run_command", command="echo ran > ran.txt")
             id = start(run); t = asking(id)
             check("echo ran" in t["ask"]["question"] and not t["ask"].get("limit") and "quiet" not in t, t)
+            box = req("/api/inbox")[1]
+            check([x["ask"] for x in box["tasks"] if x["id"] == t["id"]] == [t["ask"]] and any(x["chat"] == id for x in box["active"]), box)
             check(any("needs your answer" in l for l in req("/api/chats/%d" % id)[1]["log"]), "told in the conversation")
             check(answer(t, allow="yes")[0] == 400 and answer({**t, "ask": {"id": 99}}, allow=True)[0] == 409, "bad answers")
             check(not os.path.exists(P + "/ran.txt"), "waits")

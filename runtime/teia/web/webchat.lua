@@ -274,9 +274,9 @@ function M.clear_home_cache()
   home_cache_seq = 0
 end
 
--- Everything the sidebar shows, whatever the workspace.
-function M.home()
-  local out, active = core.json_array(), core.json_array()
+-- The conversations that work or wait for an answer, in every workspace.
+function M.active()
+  local active = core.json_array()
   for id, t in pairs(turns) do
     local a = activity(t)
     if a then
@@ -291,6 +291,12 @@ function M.home()
       active[#active + 1] = item
     end
   end
+  return active
+end
+
+-- Everything the sidebar shows, whatever the workspace.
+function M.home()
+  local out, active = core.json_array(), M.active()
   for i, p in ipairs(store.projects()) do
     out[i] = { id = p.id, path = util.utf8(p.path), worktrees = (project_worktrees(p.path)) }
   end

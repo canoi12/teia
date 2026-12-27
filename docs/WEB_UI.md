@@ -480,7 +480,14 @@ the canvas.
   stopped to ask, the longest wait first, and workers that failed or were interrupted. Answer there, with
   the whole question in view, or click one to go to it. A question too long to show whole can only be denied there,
   or opened. If it was already answered in another place, the list says so and shows what is open now. A failure
-  leaves the list when you close the worker, here or on the canvas.
+  leaves the list when you close the worker, here or on the canvas. The title of the page starts with the same
+  count, `(2) teia`, also while the page is hidden.
+- **Notifications:** Settings → Notifications turns on those of the system, for one browser at a time; they are off
+  until you do. They tell of each new question or failed worker while the page is hidden or another window has the
+  focus, several at once in a single one, and a click goes to it. A hidden page asks teia every few seconds, but
+  browsers slow it down, so one may take up to about a minute. teia uses no push service: **with the page and
+  the installed app closed there is no notification**, and a phone soon suspends a page in the background. The
+  browser needs a secure page: this computer, or a phone connected as in [Using It from a Phone](#using-it-from-a-phone).
 - **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
   global skills (`~/.config/teia/skills/`) and inspect or delete self-made tools. Projects,
   worktrees, and bot directories share a reusable file explorer (tree or icon grid with a

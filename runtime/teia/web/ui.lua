@@ -88,15 +88,8 @@ local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, toke
 local MAX_OPEN, MAX_CLOSED = 50, 200
 local run = util.random_hex() -- a page that sees another one was loaded before teia started again
 
--- list: the ids of the tasks that the page has open, separated by commas. It gets those even if closed.
-local function state(list)
-  store.reap()
-  local open, ids = {}, core.json_array()
-  for id in (list or ""):gmatch("%d+") do
-    id = tonumber(id)
-    if #ids < MAX_OPEN and id < 2 ^ 53 and not open[id] then open[id] = true; ids[#ids + 1] = id end
-  end
-  local closes_at = closing.sweep(open)
+-- which: SQL for the ids of the tasks, about ids. Gives them for the page, with what each one asks.
+local function tasks_for_page(which, ids, proj_list)
   -- A task belongs to the project of its conversation, even when it works in a subdirectory or worktree.
   local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
       WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
@@ -104,13 +97,11 @@ local function state(list)
       (SELECT c.workspace_id FROM chats c WHERE c.id = tasks.chat_id) AS workspace, (SELECT c.bot_id FROM chats c WHERE c.id = tasks.chat_id) AS bot,
       substr(error, 1, 200) AS error,
       CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
-    FROM tasks WHERE id IN (SELECT id FROM tasks WHERE closed IS NULL UNION SELECT id FROM tasks WHERE closed = 0
-      UNION SELECT value FROM json_each(?))
+    FROM tasks WHERE id IN (]] .. which .. [[)
     ORDER BY status IN ('queued', 'running') DESC, id DESC LIMIT ?]],
     MAX_SUMMARY, core.json_encode(ids), MAX_TASKS)
   table.sort(rows, function(a, b) return a.id > b.id end) -- the limit never leaves out one that works
-  local tasks, proj_list = core.json_array(), store.projects()
-  local now = core.now()
+  local tasks, now = core.json_array(), core.now()
   for i = #rows, 1, -1 do
     local t, w = clean(rows[i]), worker.live[rows[i].id]
     if not t.project and t.owner_cwd then t.project = webchat.project_for_cwd(t.owner_cwd, proj_list) end
@@ -124,9 +115,37 @@ local function state(list)
       t.quiet = nil
       t.ask = { id = q.id, question = q.text, at = q.at, limit = q.limit, more = #w.questions - 1 }
     end
-    t.closes_at = closes_at(t)
     tasks[#tasks + 1] = t
   end
+  return tasks, now
+end
+
+-- What waits for the user, for a page that nobody is looking at. It must not call closing.sweep: that
+-- page may have a worker open, and does not say so.
+local function inbox()
+  store.reap()
+  local asking = core.json_array()
+  for id, w in pairs(worker.live) do
+    if w.questions[1] then asking[#asking + 1] = id end
+  end
+  local tasks, now = tasks_for_page([[SELECT id FROM tasks WHERE closed IS NULL AND status NOT IN ('queued', 'running', 'succeeded', 'cancelled')
+    UNION SELECT value FROM json_each(?)]], asking, store.projects())
+  return { now = now, tasks = tasks, active = webchat.active() }
+end
+
+-- list: the ids of the tasks that the page has open, separated by commas. It gets those even if closed.
+local function state(list)
+  store.reap()
+  local open, ids = {}, core.json_array()
+  for id in (list or ""):gmatch("%d+") do
+    id = tonumber(id)
+    if #ids < MAX_OPEN and id < 2 ^ 53 and not open[id] then open[id] = true; ids[#ids + 1] = id end
+  end
+  local closes_at = closing.sweep(open)
+  local proj_list = store.projects()
+  local tasks, now = tasks_for_page([[SELECT id FROM tasks WHERE closed IS NULL UNION SELECT id FROM tasks WHERE closed = 0
+      UNION SELECT value FROM json_each(?)]], ids, proj_list)
+  for _, t in ipairs(tasks) do t.closes_at = closes_at(t) end
   local closed = core.json_array()
   for _, c in ipairs(store.closed_counts()) do
     closed[#closed + 1] = clean({ chat_id = c.chat_id, cwd = c.dir, n = c.n,
@@ -361,6 +380,7 @@ end
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
+  { "^/api/inbox$", function() return inbox() end },
   { "^/api/theme$", function() return ui_files.theme_state(ui_files.active_theme(), false) end },
   { "^/api/theme%?safe=1$", function() return ui_files.theme_state(nil, true) end },
   { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },

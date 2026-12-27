@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme } from "./theme.js";
 import { REMOTE, api } from "./api.js";
 import { InstallPane } from "./installed.js";
+import { NotificationsPane } from "./notify.js";
 import { PhoneIcon, PhonePane } from "./phone.js";
 import { AgentIcon } from "./picker.js";
 import { AgentsPane, AranhaPane } from "./settings_agents.js";
@@ -30,6 +31,8 @@ const McpIcon = () => html`<${Svg} name="mcp" size=${16} />`;
 const AranhaTabIcon = () => html`<${AgentIcon} agent="aranha" size=${16} />`;
 
 const InstallIcon = () => html`<${Svg} name="app" size=${16} />`;
+
+const BellIcon = () => html`<${Svg} name="bell" size=${16} />`;
 
 const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
 
@@ -91,6 +94,7 @@ function McpPane({ title, data }) {
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon, Pane: PermissionsPane },
   { id: "workers", title: "Workers", Icon: WorkersIcon, Pane: WorkersPane },
+  { id: "notifications", title: "Notifications", Icon: BellIcon, Pane: NotificationsPane },
   { id: "appearance", title: "Appearance", Icon: AppearanceIcon, Pane: AppearancePane },
   { id: "voice", name: "Voice", title: "Voice (Speech-to-Text)", Icon: MicIcon, Pane: VoicePane },
   { id: "providers", title: "Providers", Icon: ProvidersIcon, Pane: ProvidersPane },

@@ -1,5 +1,6 @@
 // The service worker of the installed app. It keeps nothing: every request goes to teia, so the page is
-// always the one of the running version. It only answers when a window opens and teia is not there.
+// always the one of the running version. It answers when a window opens and teia is not there, and takes the
+// click on a notification to the page (notify.js).
 const REMOTE = location.protocol === "https:"; // a phone
 const STOPPED = `<!DOCTYPE html>
 <html lang="en">
@@ -38,4 +39,13 @@ addEventListener("fetch", e => {
   if (e.request.mode !== "navigate" || e.request.destination !== "document") return;
   // 502 is Tailscale speaking for a teia that is not there.
   e.respondWith(fetch(e.request).then(r => r.status === 502 ? stopped() : r, stopped));
+});
+addEventListener("notificationclick", e => {
+  e.notification.close();
+  e.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then(all => {
+    const pages = all.filter(c => c.frameType !== "nested"), page = pages.find(c => c.visibilityState === "visible") || pages[0];
+    if (!page) return clients.openWindow("/");
+    page.postMessage({ inbox: e.notification.data });
+    return page.focus();
+  }));
 });

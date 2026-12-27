@@ -23,7 +23,8 @@ import { invalidateVoiceStatus } from "./voice.js";
 import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
-import { Inbox } from "./inbox.js";
+import { Inbox, inboxOf } from "./inbox.js";
+import { useHiddenInbox, useNotifications } from "./notify.js";
 import { pair } from "./pair.js";
 import { PhoneIcon, PhonePanel } from "./phone.js";
 
@@ -1142,6 +1143,14 @@ function App() {
     if (found) act.go(found.id, { board: "project:" + project });
   }, [!!workspace]);
 
+  const hidden = useHiddenInbox(), [showInbox, setShowInbox] = useState(0);
+  const newer = hidden && hidden.now > now; // until the page is seen and asks again
+  const inbox = inboxOf(newer ? { ...home, active: hidden.active } : home, newer ? hidden.tasks : tasks, workspace);
+  useNotifications([...inbox.asks, ...inbox.broken], home.workspaces.length > 0 ? now : 0, go => {
+    if (go.workspace) act.go(go.workspace, go.what);
+    else setShowInbox(n => n + 1);
+  });
+
   // The list leaves the screen when something was chosen in it.
   const listAct = { ...act, go: (wsId, what) => { if (what) setListOpen(false); act.go(wsId, what); } };
 
@@ -1175,7 +1184,7 @@ function App() {
         <${SearchIcon} />
         <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
-      <${Inbox} home=${home} tasks=${tasks} now=${now} current=${workspace} act=${act} onGo=${act.go} onClose=${act.closeTasks} />
+      <${Inbox} ...${inbox} now=${now} show=${showInbox} act=${act} onGo=${act.go} onClose=${act.closeTasks} />
       <button type="button" class=${"usage-btn wide-only" + (sidePanel === "skills" ? " active" : "")}
         aria-label="Skills & Tools" title="Skills & Tools"
         onClick=${() => setSidePanel(v => v === "skills" ? null : "skills")}><${SkillsIcon} /></button>
