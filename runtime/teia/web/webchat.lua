@@ -35,6 +35,7 @@ local worker = require("teia.worker")
 
 local MAX_MESSAGES, MAX_CHATS, MAX_LOG, MAX_NAME = 300, 50, 200, 60
 local MAX_TEXT, MAX_ARGS, MAX_RESULT = 100000, 4000, 4000
+local MAX_HOME_QUESTION = 32000
 local MAX_QUEUE = 20
 local MAX_HOME_BOT_CACHE = 100
 
@@ -282,7 +283,11 @@ function M.home()
       local c = chat(id)
       local t_title, t_art = first_info(store.first_message(id))
       local item = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, cwd = util.utf8(c.cwd), title = t_title, activity = a, artifact = t_art }
-      if t.approval then item.question, item.since = util.oneline(t.approval.question, 200), t.approval.at end
+      if t.approval then
+        local q, cut = util.cut(t.approval.question, MAX_HOME_QUESTION)
+        item.approval, item.question, item.options, item.since = t.approval.id, q, t.approval.options, t.approval.at
+        item.cut = cut or util.is_capped(q) or nil -- nobody may allow there what is not all there
+      end
       active[#active + 1] = item
     end
   end

@@ -314,9 +314,7 @@ local function on_question(w, q)
   end
   if M.auto_answer(approvals, q, level, opts.cwd) then return reply(true) end
   local text = util.utf8(util.printable(q.question or ("Allow %s to use %s?\n%s"):format(w.agent, util.oneline(q.name or "a tool", 120), q.text or "")))
-  if #text > MAX_BODY then
-    text = ("(showing only the first %d of %d bytes)\n"):format(MAX_BODY, #text) .. util.cut(text, MAX_BODY)
-  end
+  text = util.cap_question(text, MAX_BODY)
   w.asked = (w.asked or 0) + 1
   w.questions[#w.questions + 1] = { id = w.asked, text = text, at = core.now(), limit = q.limit == true, request = q }
   w.asked_at = w.asked_at or core.hrtime()

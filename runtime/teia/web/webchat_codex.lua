@@ -63,8 +63,7 @@ local function non_empty(v)
 end
 
 local function cap_text(text)
-  if #text <= MAX_QUESTION then return text end
-  return ("(showing only the first %d of %d bytes)\n"):format(MAX_QUESTION, #text) .. util.cut(text, MAX_QUESTION)
+  return util.cap_question(text, MAX_QUESTION)
 end
 
 local function encode_args(v, max_args)

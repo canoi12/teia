@@ -73,6 +73,15 @@ function M.cut(s, n)
   return s:sub(1, n), true
 end
 
+-- What the user is asked to allow, cut to n bytes. A cut one says so at its start.
+local CAPPED = "(showing only the first "
+function M.cap_question(text, n)
+  if #text <= n then return text end
+  return ("%s%d of %d bytes)\n"):format(CAPPED, n, #text) .. M.cut(text, n)
+end
+
+function M.is_capped(text) return text:find(CAPPED, 1, true) ~= nil end
+
 function M.oneline(s, n)
   local c, was_cut = M.cut(M.printable(s or ""):gsub("%s+", " "), n)
   return was_cut and c .. "..." or c

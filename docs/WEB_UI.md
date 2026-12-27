@@ -477,8 +477,10 @@ the canvas.
   but it does hold one of the places of the workers that run at once. Settings → Workers has the level and the step
   limit; see [CONFIGURATION.md](CONFIGURATION.md).
 - **Inbox:** the button in the top bar counts what waits for you in every workspace: agents and workers that
-  stopped to ask, the longest wait first, and workers that failed or were interrupted. Click one to go
-  to it. A failure leaves the list when you close the worker, here or on the canvas.
+  stopped to ask, the longest wait first, and workers that failed or were interrupted. Answer there, with
+  the whole question in view, or click one to go to it. A question too long to show whole can only be denied there,
+  or opened. If it was already answered in another place, the list says so and shows what is open now. A failure
+  leaves the list when you close the worker, here or on the canvas.
 - **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
   global skills (`~/.config/teia/skills/`) and inspect or delete self-made tools. Projects,
   worktrees, and bot directories share a reusable file explorer (tree or icon grid with a

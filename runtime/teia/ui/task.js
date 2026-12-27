@@ -8,6 +8,27 @@ import { highlightLine, langFromPath } from "./highlight.js";
 const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
 
+// The answers to a question of a conversation: those the agent gave, or Allow and Deny. partial: the question is
+// not all on screen, so it can only be denied or opened. onAnswer(allow, option) resolves to false if it failed.
+export function ApprovalButtons({ options, partial, onAnswer, onOpen }) {
+  const [busy, setBusy] = useState(false);
+  const answer = async (allow, option) => {
+    setBusy(true);
+    if (!await onAnswer(allow, option)) setBusy(false);
+  };
+  const named = !partial && Array.isArray(options) && options.length > 0;
+  return html`<div class="approval-actions">
+    ${named ? options.map(opt => {
+      const kind = opt.kind || "";
+      const cls = kind.startsWith("allow") ? "allow" : kind.startsWith("reject") ? "danger-outline" : "";
+      return html`<button type="button" key=${opt.id} class=${cls} disabled=${busy}
+        onClick=${() => answer(!kind.startsWith("reject"), opt.id)}>${opt.label}</button>`;
+    }) : html`${partial ? html`<button type="button" onClick=${onOpen}>Open the conversation</button>`
+      : html`<button type="button" class="allow" disabled=${busy} onClick=${() => answer(true)}>Allow</button>`}
+      <button type="button" disabled=${busy} onClick=${() => answer(false)}>Deny</button>`}
+  </div>`;
+}
+
 // What a worker asks in the middle of its work, for its panel and for the inbox.
 export function WorkerQuestion({ task, act }) {
   const [busy, setBusy] = useState(false);

@@ -3,7 +3,7 @@ import { html, useRef, useState } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { CloseIcon, nameOf } from "./canvas.js";
 import { usePopoverClose } from "./picker.js";
-import { WorkerQuestion } from "./task.js";
+import { ApprovalButtons, WorkerQuestion } from "./task.js";
 
 const FINE = new Set(["queued", "running", "succeeded", "cancelled"]);
 // A worker that was closed or brought back (closed is 1 or 0) has been seen already.
@@ -67,8 +67,15 @@ export function Inbox({ home, tasks, now, current, act, onGo, onClose }) {
           const place = placeOf(a, home, current), t = a.task;
           if (t) return html`<${Row} key=${"task" + t.id} state="var(--other)" place=${taskPlace(t, place)} what=${taskName(t)} at=${a.at} now=${now}
             onOpen=${() => goTask(t, place)}><${WorkerQuestion} task=${t} act=${act} /></${Row}>`;
-          return html`<${Row} key=${a.chat} state="var(--other)" place=${place.name} what=${a.title} detail=${a.question} at=${a.at} now=${now}
-            onOpen=${() => go(place, { chat: a.chat, title: a.title, cwd: a.cwd })} />`;
+          const show = () => go(place, { chat: a.chat, title: a.title, cwd: a.cwd });
+          return html`<${Row} key=${a.chat} state="var(--other)" place=${place.name} what=${a.title} at=${a.at} now=${now} onOpen=${show}>
+            <div key=${a.approval} class="approval" role="group" aria-label=${"Question of " + a.title}>
+              <pre tabindex="0">${a.question}</pre>
+              ${a.cut && html`<small class="muted">This question is too long to show whole here. Open the conversation to allow it.</small>`}
+              <${ApprovalButtons} options=${a.options} partial=${a.cut} onOpen=${show}
+                onAnswer=${(allow, option) => act.answerChat(a.chat, { approval: a.approval, allow, ...(option === undefined ? {} : { option }) })} />
+            </div>
+          </${Row}>`;
         })}</ul>`}
       ${broken.length > 0 && html`<h3>Failed workers${broken.length > 1 && html`<button type="button" class="link" onClick=${() => onClose(broken.map(t => t.id))}>Close all</button>`}</h3>
         <ul>${broken.map(t => {

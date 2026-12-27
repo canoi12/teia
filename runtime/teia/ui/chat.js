@@ -5,6 +5,7 @@ import { api } from "./api.js";
 import { isTouch } from "./screen.js";
 import { Markdown } from "./markdown.js";
 import { AgentSelect, EffortPicker, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
+import { ApprovalButtons } from "./task.js";
 import { VoiceButton } from "./voice.js";
 
 const BUSY_MS = 250, SUBAGENT_MS = 1000, IDLE_MS = 3000;
@@ -917,17 +918,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${chat.live && html`<${Markdown} text=${chat.live} />`}
           ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
             <pre>${chat.approval.question}</pre>
-            <div class="approval-actions">
-              ${Array.isArray(chat.approval.options) && chat.approval.options.length > 0
-                ? chat.approval.options.map(opt => {
-                    const kind = opt.kind || "";
-                    const cls = kind.startsWith("allow") ? "allow" : kind.startsWith("reject") ? "danger-outline" : "";
-                    return html`<button key=${opt.id} class=${cls}
-                      onClick=${() => answer(!kind.startsWith("reject"), opt.id)}>${opt.label}</button>`;
-                  })
-                : html`<button class="allow" onClick=${() => answer(true)}>Allow</button>
-                  <button onClick=${() => answer(false)}>Deny</button>`}
-            </div>
+            <${ApprovalButtons} key=${chat.approval.id} options=${chat.approval.options} onAnswer=${answer} />
           </div>`}
           ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
           ${chat.error && html`<div class="problem">${chat.error}</div>`}

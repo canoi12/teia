@@ -97,6 +97,6 @@ export async function api(path, body, again = true) {
   }
   if (res.status === 413) throw new Error("the message is too long");
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "teia ui answered " + res.status);
+  if (!res.ok) throw Object.assign(new Error(data.error || "teia ui answered " + res.status), { status: res.status });
   return data;
 }

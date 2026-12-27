@@ -18,6 +18,7 @@ return function(deps)
   local refuse = deps.refuse
   local finish_direct_turn = deps.finish_direct_turn
   local MAX_ARGS = deps.MAX_ARGS
+  local MAX_QUESTION = 8000
   local MAX_RESULT = deps.MAX_RESULT
 
   local function acp_tool_args(input)
@@ -60,13 +61,13 @@ return function(deps)
 
   local function acp_permission_question(engine, params)
     local tc = type(params.toolCall) == "table" and params.toolCall or params
-    local what = util.oneline(tc.title or tc.kind or "tool", 120)
-    local q = ("Allow %s to run %s?"):format(engine, what)
-    local details = acp_tool_args(tc.rawInput or tc.input or params.rawInput)
-    if details and details ~= "" and details ~= "{}" then
-      q = q .. "\n" .. util.cut(details, 500)
-    end
-    return q
+    local title = tostring(tc.title or tc.kind or "tool")
+    local q = ("Allow %s to run %s?"):format(engine, util.oneline(title, 120))
+    if #title > 120 then q = q .. "\n" .. title end
+    local input = tc.rawInput or tc.input or params.rawInput
+    local details = input ~= nil and input ~= core.null and (type(input) == "string" and input or core.json_encode(input))
+    if details and details ~= "" and details ~= "{}" then q = q .. "\n" .. details end
+    return util.cap_question(q, MAX_QUESTION)
   end
 
   local ACP_EDITS_KINDS = { read = true, search = true, fetch = true, think = true, edit = true }

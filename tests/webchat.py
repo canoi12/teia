@@ -996,6 +996,9 @@ def send(text, id=None, project=1, space=1, **kw):
     status, r = req("/api/chats/%d" % id if id else "/api/workspaces/%d/projects/%d/chats" % (space, project), {"text": text, **kw})
     check(status == 200, r)
     return r["id"]
+def until_home(id): # what the inbox gets of a conversation that stopped to ask
+    until(id, lambda v: v.get("approval"), "question")
+    return next(x for x in req("/api/home")[1]["active"] if x["chat"] == id)
 def finish(id): return until(id, lambda v: not v["busy"], "did not finish")
 def tool(name, **args): return "tool %s %s" % (name, json.dumps(args))
 def alive(pid):
@@ -1629,7 +1632,12 @@ try:
         v = finish(id)
         check(v["ext_session_id"] == sid and "[perm:allow_once]" in v["items"][-1]["text"], v)
 
+        # The inbox answers with the same id and options; a question that is over answers nothing.
         send("PERM exact", id)
+        item = until_home(id)
+        check(item["question"] == a["question"] and item["options"] == a["options"] and "cut" not in item, item)
+        check(req("/api/chats/%d/approve" % id, {"approval": a["id"], "allow": True})[0] == 409, "an old approval")
+        check(until_home(id)["approval"] == item["approval"], "the next question is still open")
         v_perm2 = until(id, lambda x: x.get("approval"), "acp approval exact")
         a2 = v_perm2["approval"]
         check(req("/api/chats/%d/approve" % id, {"approval": a2["id"], "option": "bogus"})[0] == 400, "invalid acp option")
@@ -2096,6 +2104,8 @@ try:
         id = ask({"tool_name": "Bash", "input": {"command": "x" * 9000 + "HIDDEN"}})
         a = question(id)
         check("showing only the first 8000 of 9006 bytes" in a["question"] and "HIDDEN" not in a["question"], a["question"][:200])
+        item = until_home(id)
+        check(item["cut"] is True and item["question"] == a["question"], "the inbox knows that it is not whole")
         answer(id, a, False); got(id)
         id = ask({"tool_name": 5, "input": "junk"}, approval_mode="commands")
         check(answer(id, question(id), False) == 200, "broken request")

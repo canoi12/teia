@@ -1078,11 +1078,13 @@ function App() {
         await act.reload();
         return true;
       } catch (e) {
+        if (e.status === 409) await act.reload().catch(() => {}); // the page showed something that is over
         setProblem(e.message);
         return false;
       }
     },
     answerTask: (task, body) => act.ask(`/api/tasks/${task}/answer`, body),
+    answerChat: (chat, body) => act.ask(`/api/chats/${chat}/approve`, body),
     closeTasks: async ids => {
       try {
         for (const task of ids) await api(`/api/tasks/${task}/close`, {});

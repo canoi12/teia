@@ -206,8 +206,7 @@ local function question_text(inp)
   take("old_string", "--- old\n"); take("new_string", "+++ new\n"); take("content")
   if next(rest) ~= nil then out[#out + 1] = core.json_encode(rest) end
   local text = table.concat(out, "\n")
-  if #text <= MAX_QUESTION then return text end
-  return ("(showing only the first %d of %d bytes)\n"):format(MAX_QUESTION, #text) .. util.cut(text, MAX_QUESTION)
+  return util.cap_question(text, MAX_QUESTION)
 end
 
 -- One line of output -> nil, { finished = true }, { withdrawn = id } or a request:
