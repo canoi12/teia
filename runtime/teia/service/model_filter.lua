@@ -54,7 +54,74 @@ local function check(s)
   return { types = out }
 end
 
-extensions.register({ name = NAME, title = "Model filter", check = check, workspace = true,
+local function option_label(o)
+  local agent = type(o) == "table" and type(o.agent) == "string" and o.agent ~= "" and o.agent or "?"
+  local model = type(o) == "table" and type(o.model) == "string" and o.model ~= "" and o.model or "default model"
+  return agent .. " · " .. model
+end
+
+local function describe(s)
+  local list = type(s) == "table" and type(s.types) == "table" and s.types or {}
+  local lines = { ("Kinds (%d):"):format(#list) }
+  for i, k in ipairs(list) do
+    if type(k) == "table" then
+      local name = type(k.name) == "string" and k.name ~= "" and k.name or "(unnamed)"
+      lines[#lines + 1] = ("%d. %s"):format(i, name)
+      if type(k.when) == "string" and k.when ~= "" then
+        lines[#lines + 1] = "   when: " .. k.when
+      end
+      local opts = type(k.options) == "table" and k.options or {}
+      if #opts == 0 then
+        lines[#lines + 1] = "   options: (none)"
+      else
+        lines[#lines + 1] = "   options:"
+        for _, o in ipairs(opts) do
+          lines[#lines + 1] = "     - " .. option_label(o)
+        end
+      end
+      local always_opt = k.always ~= nil and k.always ~= core.null and opts[k.always]
+      lines[#lines + 1] = always_opt and ("   start: ALWAYS " .. option_label(always_opt)) or "   start: ask every time"
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
+-- Chat writes may never set 'always', because that skips asking the user who runs the task.
+local function check_tool_write(settings)
+  settings = check(settings)
+  for _, k in ipairs(settings.types) do
+    if k.always ~= nil and k.always ~= core.null then
+      refuse(400, ("%s: chat cannot set 'always', because it skips the question about who does the task; send the settings without it, and the user can mark 'always use this one' in the answer to the question or in the Model filter form"):format(k.name))
+    end
+  end
+  return settings
+end
+
+local function change_note(old_settings, new_settings)
+  if type(old_settings) ~= "table" or type(old_settings.types) ~= "table" then return nil end
+  local new_always = {}
+  if type(new_settings) == "table" and type(new_settings.types) == "table" then
+    for _, k in ipairs(new_settings.types) do
+      if type(k) == "table" and type(k.name) == "string" and k.always ~= nil and k.always ~= core.null then
+        new_always[same(k.name)] = true
+      end
+    end
+  end
+  local cleared = {}
+  for _, k in ipairs(old_settings.types) do
+    if type(k) == "table" and type(k.name) == "string" and k.always ~= nil and k.always ~= core.null then
+      local o = type(k.options) == "table" and k.options[k.always]
+      if not new_always[same(k.name)] then
+        cleared[#cleared + 1] = o and ("%s (%s)"):format(k.name, option_label(o)) or k.name
+      end
+    end
+  end
+  if #cleared == 0 then return nil end
+  return 'clears "always" on: ' .. table.concat(cleared, ", ")
+end
+
+extensions.register({ name = NAME, title = "Model filter", check = check, describe = describe,
+  tool_write = { check = check_tool_write }, change_note = change_note, workspace = true,
   defaults = function()
     return { types = {
       { name = "Planning", when = "delivers a plan or a decision about what to do; changes no files" },

@@ -1,6 +1,6 @@
 -- Extensions: a type says what it does and which settings it takes; each use of it is a block of the canvas
 -- with settings of its own, connected to a bot (all its conversations), to one conversation, to a workspace, or to nothing,
--- which turns it off. Only the page writes them: no tool and no widget does.
+-- which turns it off. Only the page writes them, or a chat tool when the type opts in via tool_write; widgets and save_block never do.
 local core = require("teia.core")
 local blocks = require("teia.service.blocks")
 local store = require("teia.store")
@@ -14,10 +14,31 @@ local refuse = util.raise
 --   body = function(text) -> text or refuses?      it also has a text, such as code
 --   many = true?      several can be connected to the same place; bots = true?      only to bots
 --   workspace = true?      it can be connected to a whole workspace, as "all:N"
---   saved = function(block)? }
+--   saved = function(block)?
+--   describe = function(settings, body) -> string?      pure legible rendering for chat tools and write approvals
+--   tool_write = true | { check = function(settings, old_settings) -> settings or refuses }?      allow chat tool writes (requires describe)
+--   tool_hint = string?      what to tell the model instead when the type has its own tools
+--   change_note = function(old_settings, new_settings) -> string? }      optional short note shown in write approvals
 function M.register(t)
   assert(type(t.name) == "string" and t.title and t.defaults and t.check, "invalid extension")
+  assert(t.describe == nil or type(t.describe) == "function", "describe must be a function")
+  if t.tool_write then assert(type(t.describe) == "function", "tool_write requires describe") end
   types[t.name] = t
+end
+
+function M.spec(name)
+  return types[name]
+end
+
+function M.types()
+  local out = {}
+  for _, t in pairs(types) do out[#out + 1] = { name = t.name, title = t.title } end
+  table.sort(out, function(a, b) return a.name < b.name end)
+  return out
+end
+
+local function get_type(name)
+  return type(name) == "string" and types[name] or refuse(400, ('unknown extension "%s"'):format(tostring(name)))
 end
 
 local function settings_of(r)
@@ -25,29 +46,74 @@ local function settings_of(r)
   return type(meta) == "table" and type(meta.type) == "string" and meta or {}
 end
 
+local function read_meta(r)
+  local meta = settings_of(r)
+  if not meta.type or type(meta.settings) ~= "table" then error(('the settings of "%s" cannot be read'):format(r.title), 0) end
+  return meta
+end
+
 -- The one of a type connected to "bot:N", "chat:N" or "all:N", read on every use: { id, title, settings } or nil.
 -- One that cannot be read is an error: a rule that broke must not look like no rule.
 function M.of(parent_key, type_name)
   for _, r in ipairs(store.extensions_of(parent_key)) do
-    local meta = settings_of(r)
-    if not meta.type or type(meta.settings) ~= "table" then error(('the settings of "%s" cannot be read'):format(r.title), 0) end
+    local meta = read_meta(r)
     if meta.type == type_name then return { id = r.id, title = r.title, settings = meta.settings } end
   end
+end
+
+local function target_hint(t)
+  local parts = { "to a bot" }
+  if not t.bots then parts[#parts + 1] = "to a conversation" end
+  if t.workspace then parts[#parts + 1] = "to all:<workspace>" end
+  local last = table.remove(parts)
+  local where = #parts == 0 and last or #parts == 1 and parts[1] .. " or " .. last or table.concat(parts, ", ") .. ", or " .. last
+  return ("a %s can be connected %s"):format(t.title:lower(), where)
 end
 
 local function check_parent(workspace_id, pk, t, id)
   if pk == nil or pk == core.null or pk == "" then return "workspace:" .. workspace_id end
   local kind, n = tostring(pk):match("^(%a+):(%d+)$")
   n = tonumber(n)
-  if kind == "workspace" and n == workspace_id then return pk end
-  local owner = kind == "all" and t.workspace and n == workspace_id and { workspace = n } or kind == "bot" and store.bot(n) or kind == "chat" and not t.bots and store.chat(n)
-  if not owner or owner.workspace ~= workspace_id then refuse(400, t.bots and "connect it to a bot of this workspace" or "connect it to a bot or a conversation of this workspace") end
-  for _, r in ipairs(t.many and {} or store.extensions_of(pk)) do
+  local why
+  if not kind or not n then
+    why = ('"%s" is not a target like bot:<id>, chat:<id>, all:<workspace>, or workspace:<workspace>'):format(util.oneline(tostring(pk), 60))
+  elseif kind == "workspace" then
+    if n == workspace_id then return pk end
+    why = ("%s belongs to another workspace (use workspace:%d to turn it off)"):format(pk, workspace_id)
+  elseif kind == "all" then
+    if not t.workspace then
+      why = ("%s cannot be connected to a whole workspace"):format(t.title:lower())
+    elseif n ~= workspace_id then
+      why = ("%s belongs to another workspace (use all:%d)"):format(pk, workspace_id)
+    end
+  elseif kind == "bot" then
+    local owner = store.bot(n)
+    if not owner then why = ("%s was not found"):format(pk)
+    elseif owner.workspace ~= workspace_id then why = ("%s belongs to another workspace"):format(pk) end
+  elseif kind == "chat" then
+    if t.bots then
+      why = ("%s is a conversation"):format(pk)
+    else
+      local owner = store.chat(n)
+      if not owner then why = ("%s was not found"):format(pk)
+      elseif owner.workspace ~= workspace_id then why = ("%s belongs to another workspace"):format(pk) end
+    end
+  else
+    why = ('"%s" is not a valid target'):format(util.oneline(tostring(pk), 60))
+  end
+  if why then refuse(400, ("%s; %s"):format(target_hint(t), why)) end
+  local norm = kind .. ":" .. n
+  for _, r in ipairs(t.many and {} or store.extensions_of(norm)) do
     if r.id ~= id and settings_of(r).type == t.name then
-      refuse(409, ('"%s" is already connected there'):format(util.utf8(r.title)))
+      refuse(409, ('"%s" (#%d) is already connected to %s; update it instead or move it to workspace:%d to turn it off'):format(
+        util.utf8(r.title), r.id, norm, workspace_id))
     end
   end
-  return kind .. ":" .. n
+  return norm
+end
+
+function M.check_target(workspace_id, pk, type_name, id)
+  return check_parent(workspace_id, pk, get_type(type_name), id)
 end
 
 -- The text of the types that have one.
@@ -59,16 +125,16 @@ end
 
 -- What create and update would keep, checked before the user is asked.
 function M.checked(type_name, body, settings)
-  local t = types[type_name]
-  return { body = body_of(t, body), settings = t.check(settings) }
+  local t = get_type(type_name)
+  return { body = body_of(t, body), settings = t.check(settings == nil and t.defaults() or settings) }
 end
 
 function M.create(workspace_id, b)
   if not store.workspace(workspace_id) then refuse(404, "workspace not found") end
-  local t = type(b.type) == "string" and types[b.type] or refuse(400, "unknown extension")
-  local settings = t.check(b.settings == nil and t.defaults() or b.settings)
-  local out = blocks.create(workspace_id, { parent_key = check_parent(workspace_id, b.parent_key, t), body = body_of(t, b.body),
-    title = b.title or t.title, meta = { type = t.name, settings = settings } }, true)
+  local t = get_type(b.type)
+  local c = M.checked(t.name, b.body, b.settings)
+  local out = blocks.create(workspace_id, { parent_key = check_parent(workspace_id, b.parent_key, t), body = c.body,
+    title = b.title or t.title, meta = { type = t.name, settings = c.settings } }, true)
   if t.saved then t.saved(out) end
   return out
 end
@@ -95,6 +161,17 @@ function M.get(id, type_name)
   if meta.type ~= type_name or type(meta.settings) ~= "table" then return nil end
   r.settings = meta.settings
   return r
+end
+
+-- One extension instance by id, whatever its type: { id, title, body, workspace_id, parent_key, type, settings }, or nil.
+-- One whose meta/settings cannot be read errors: a rule that broke must not look like no rule.
+function M.get_any(id, type_name)
+  local r = store.block(id)
+  if not r or r.kind ~= "extension" then return nil end
+  local meta = read_meta(r)
+  if type_name ~= nil and meta.type ~= type_name then return nil end
+  return { id = r.id, title = r.title, body = r.body, workspace_id = r.workspace_id, parent_key = r.parent_key,
+    type = meta.type, settings = meta.settings }
 end
 
 return M
