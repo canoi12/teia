@@ -119,6 +119,7 @@ function M.new(deps)
         model = chosen_model,
         effort = prof.defaults and prof.defaults.effort,
         session = sid,
+        live = true,
       })
       if not ok_cmd then refuse(400, tostring(cmd)) end
       return cmd
@@ -435,6 +436,9 @@ function M.new(deps)
             if parse_error then return end
             local ok, lerr = pcall(function()
               prof.on_line(line, result, emit)
+              local held, size = result.context, result.context_size
+              t.context = (held or size) and { input = held and held.input, output = held and held.output,
+                cache_hit = held and held.cache_hit, size = size } or nil
               local q = asks and prof.approvals.read(line)
               if q then on_request(q) end
             end)

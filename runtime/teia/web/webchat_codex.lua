@@ -530,11 +530,12 @@ function M.new(deps)
           end
         elseif method == "thread/tokenUsage/updated" then
           local tu = type(params.tokenUsage) == "table" and type(params.tokenUsage.last) == "table" and params.tokenUsage.last
-          if tu then
-            result.usage = {
+          if tu then -- last: the last call; total adds up all of them
+            t.context = {
               input = tonumber(tu.inputTokens),
               output = tonumber(tu.outputTokens),
-              cached_tokens = tonumber(tu.cachedInputTokens),
+              cache_hit = tonumber(tu.cachedInputTokens),
+              size = tonumber(params.tokenUsage.modelContextWindow),
             }
           end
         elseif method == "error" then

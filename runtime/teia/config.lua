@@ -63,6 +63,15 @@ local function check_context(v, what)
   return v
 end
 
+-- `context` of a provider: one window for all its models, or a table with one for each.
+local function check_contexts(v, what)
+  if type(v) ~= "table" then return check_context(v, what) end
+  for model, n in pairs(v) do
+    if type(model) ~= "string" then error(what .. " must be a number, or a table of [model] = number", 0) end
+    check_context(n, ("%s[%q]"):format(what, model))
+  end
+end
+
 local function load_table(path)
   local chunk, err = loadfile(path)
   if not chunk then error("invalid configuration: " .. err, 0) end
@@ -177,7 +186,10 @@ function M.provider(name, listing)
   if type(p.base_url) ~= "string" then error("provider " .. name .. " needs base_url", 0) end
   local out = {}
   for k, v in pairs(p) do out[k] = v end
-  check_context(p.context, "provider " .. name .. ": context")
+  check_contexts(p.context, "provider " .. name .. ": context")
+  if p.context_url ~= nil and not (type(p.context_url) == "string" and p.context_url:lower():match("^https?://[^/?#]")) then
+    error("provider " .. name .. ": context_url must be an http(s) URL", 0)
+  end
   if p.api_key_env then
     out.api_key = secret(p.api_key_env)
     if not out.api_key and not (listing and p.models_url) then error(("provider %s needs the environment variable %s"):format(name, p.api_key_env), 0) end
@@ -206,6 +218,7 @@ function M.model(ref)
   local p = M.provider(name or ref)
   p.model = model or p.model
   if not p.model then error(("missing model: use %s/<model> (see `teia models %s`)"):format(ref, ref), 0) end
+  if type(p.context) == "table" then p.context = p.context[p.model] end
   p.ref = p.name .. "/" .. p.model
   return p
 end

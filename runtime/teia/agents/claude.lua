@@ -139,6 +139,30 @@ local function tool_detail(inp)
     or non_empty(inp.subagent_type) or non_empty(inp.url)
 end
 
+-- The last call: what it read, cached or not. The count of what it wrote comes later (stream_event);
+-- the one in the message is a placeholder.
+local function set_context(r, message)
+  local u = message.usage
+  if type(u) ~= "table" then return end
+  local cached = tonumber(u.cache_read_input_tokens) or 0
+  local input = (tonumber(u.input_tokens) or 0) + (tonumber(u.cache_creation_input_tokens) or 0) + cached
+  if input == 0 then return end -- a message Claude Code made up, such as an API error
+  local old = r.context
+  local same = old and old.id ~= nil and old.id == message.id -- one answer comes in several messages
+  r.context = { id = message.id, input = input, output = same and old.output or nil, cache_hit = cached > 0 and cached or nil }
+end
+
+-- modelUsage also has the models of the subagents.
+local function context_size(usage, model)
+  if type(usage) ~= "table" or not model then return end
+  local function bare(name) return (tostring(name):gsub("%[1m%]$", "")) end
+  local function size(u) return type(u) == "table" and tonumber(u.contextWindow) or nil end
+  if size(usage[model]) then return size(usage[model]) end
+  for name, u in pairs(usage) do
+    if bare(name) == bare(model) then return size(u) end
+  end
+end
+
 local EFFORTS = { low = true, medium = true, high = true, xhigh = true, max = true }
 
 -- Permission questions over stdin and stdout, the protocol of the Claude Agent SDK
@@ -427,6 +451,7 @@ return {
   approvals = approvals,
   -- In a worker (no --permission-prompt-tool), --permission-mode acceptEdits accepts edits while leaving shell commands refused.
   separates_shell = true,
+  -- o.live: also the events of the API, the only ones with what each call wrote.
   -- o.ask ("ask" or "edits"): the caller answers questions; the result says so with approvals = true
   -- and stdin is then only the first line of an input that must stay open.
   command = function(o)
@@ -440,6 +465,7 @@ return {
     else
       add("--permission-mode", "acceptEdits")
     end
+    if o.live then add("--include-partial-messages") end
     if o.model then add("--model", o.model) end
     if o.effort then
       if not EFFORTS[o.effort] then error("effort must be low, medium, high, xhigh or max", 0) end
@@ -471,11 +497,19 @@ return {
           summary = non_empty(ev.summary),
         })
       end
+    elseif ev.type == "system" and ev.subtype == "compact_boundary" and not parent_id then
+      r.context = nil -- unknown until the next call
+    elseif ev.type == "stream_event" then
+      local e = type(ev.event) == "table" and ev.event or {}
+      if not parent_id and e.type == "message_delta" and r.context and type(e.usage) == "table" then
+        r.context.output = tonumber(e.usage.output_tokens)
+      end
     elseif ev.type == "assistant" and type(ev.message) == "table" then
       local msg_model = non_empty(ev.message.model)
       if not parent_id and msg_model then
         r.model = msg_model
       end
+      if not parent_id then set_context(r, ev.message) end
       if emit then
         local tokens_in, tokens_out
         if parent_id and type(ev.message.usage) == "table" then
@@ -582,6 +616,7 @@ return {
     elseif ev.type == "result" and not parent_id then
       if type(ev.result) == "string" then r.text = ev.result end
       r.cost_usd = tonumber(ev.total_cost_usd)
+      r.context_size = context_size(ev.modelUsage, r.model)
       if type(ev.usage) == "table" then
         local u = ev.usage
         r.usage = {

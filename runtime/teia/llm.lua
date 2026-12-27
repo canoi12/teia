@@ -96,8 +96,11 @@ local function collector(on_text)
         output = tonumber(u.completion_tokens),
         cache_hit = tonumber(u.prompt_cache_hit_tokens) or tonumber(pd.cached_tokens) or tonumber(u.cache_read_input_tokens),
         cache_miss = tonumber(u.prompt_cache_miss_tokens),
-        reasoning = tonumber(cd.reasoning_tokens),
+        reasoning = tonumber(cd.reasoning_tokens), -- already part of the output
       }
+      -- The cached part is in the input, but for servers that count it apart.
+      local hit = c.usage.cache_hit
+      if hit and c.usage.input and hit > c.usage.input then c.usage.input = c.usage.input + hit end
     end
     local choice = tbl(tbl(ev.choices)[1])
     local d = tbl(choice.delta or choice.message) -- message: a server that ignored stream=true
@@ -280,14 +283,12 @@ function M.complete(provider, messages, tools, opts)
   return msg, { usage = c.usage, finish = c.finish }
 end
 
-local function origin(url) return url:lower():match("^https?://[^/?#]+") end
-
 -- Ids the provider lists in GET /models, or in models_url under the key models_list, for providers
 -- whose /models is not the list to use. Returns a list or nil, err.
 function M.models(provider, opts)
   local done, out, headers = future.new(), {}, {}
   local url = provider.models_url or provider.base_url .. "/models"
-  if origin(url) == origin(provider.base_url) then -- the key and headers never go to another host
+  if context.origin(url) == context.origin(provider.base_url) then -- the key and headers never go to another host
     if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
     for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
   end

@@ -4,4 +4,6 @@
 return {
   base_url = "https://api.cline.bot/api/v1", api_key_env = "CLINEPASS_API_KEY", description = "Cline Pass",
   models_url = "https://api.cline.bot/api/v1/ai/cline/recommended-models", models_list = "clinePass",
+  -- Knows the vendor/model ones only: nothing published tells the windows of the cline-pass/... models.
+  context_url = "https://api.cline.bot/api/v1/ai/cline/models",
 }

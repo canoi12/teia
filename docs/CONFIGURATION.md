@@ -34,14 +34,25 @@ return {
   extra = { temperature = 0.2 },       -- optional: additional body fields
   models_url = "https://...",          -- optional: model list, if it is not at base_url/models
   models_list = "data",                -- optional: key that holds the list there
-  context = 32768,                     -- optional: context window in tokens (>= 1024)
+  context = 32768,                     -- optional: context window in tokens (>= 1024), or one for each
+                                       -- model: { ["big-model"] = 1000000, ["small-model"] = 32768 }
+  context_url = "https://...",         -- optional: model list that tells the windows (OpenAI format, with
+                                       -- context_length or context_window in each model)
 }
 ```
 
 `context` (or `TEIA_CONTEXT` with `TEIA_BASE_URL`) sizes tool results, history pruning and automatic
 compaction of teia's own agent. Without it, teia asks a server on this machine or local network
 (Ollama, llama.cpp, LM Studio) what it loaded, which may be a smaller window than the model supports:
-Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. A wrong value here is worse than none.
+Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter and the `vendor/model` ones of
+Cline it reads the model list of the provider, once an hour (`context_url`). The other providers do not
+publish it, nor does Cline for `cline-pass/...`: there the window is unknown, and automatic compaction only
+happens after the provider refuses a request, unless `context` says it. A wrong value here is worse than none.
+
+The page shows what is in the context after the last call to the model: what it read, cached or not, plus
+what it wrote, reasoning included. teia compacts only the conversations of its own agent, when the next
+request is estimated to pass 75% of the window. The other agents compact on their own, by their own settings;
+for them the page shows the numbers they give, and nothing when they give none.
 
 In a small window the tool definitions and instructions crowd out the work, so by default (**Auto**)
 teia's own agent offers all its tools only when they take at most a quarter of the window, and

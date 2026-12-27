@@ -246,6 +246,15 @@ return function(deps)
         store.set_chat_ext_session(id, sid)
         fresh_session = true
       end
+      local function on_context(seen)
+        local used = seen.used ~= 0 and seen.used or nil -- 0: a session without calls yet
+        t.context = { input = used, size = seen.size }
+        if not t.busy and used then store.set_chat_usage(id, used, nil, nil, seen.size) end
+      end
+      client.on_context[sid] = on_context
+      -- What came with a new session. A loaded one may have an older count: the next call tells.
+      local first = fresh_session and client.session_context[sid]
+      if first then on_context(first) end
       -- On every turn, as the level may differ from the last one; before the model, so that the
       -- user's choice wins over one the mode brings.
       local mode_id = worker.mode_id(prof, mode_level)
@@ -259,9 +268,12 @@ return function(deps)
         end
       end
       if chosen_model and client.session_models[sid] ~= chosen_model then
+        local before = t.context
         local ok_m, merr = client:set_model(sid, chosen_model)
         if ok_m then
           client.session_models[sid] = chosen_model
+          -- The size of the model before this one, unless the agent has already told the new one.
+          if t.context and t.context == before then t.context = nil end
         else
           ui.notify("! model: " .. tostring(merr))
         end

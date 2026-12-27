@@ -271,6 +271,9 @@ while True:
         }})
         model_name = sessions.get(sid, {}).get("model")
         reply = "acp(%s,%s): %s%s" % (sid, model_name, text, perm_note)
+        if "NOUSAGE" not in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 31000, "size": 200000}}})
         if kind:
             reply = "mode=%s calls=%s" % (sessions[sid].get("mode"), ",".join(calls))
             calls.clear()
@@ -502,7 +505,12 @@ emit({"type": "user", "message": {"content": [
     {"type": "tool_result", "tool_use_id": "tu1", "content": "file content\\n"}
 ]}})
 reply = "cli(%s,resume=%s,%s): %s" % (sid, resume or "none", model, prompt)
-emit({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": reply}]}})
+# Two calls in this turn: the result adds them up, the context holds only the last one.
+last = {"input_tokens": 10, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 50, "output_tokens": 1}
+emit({"type": "assistant", "message": {"id": "msg_2", "model": model, "usage": last, "content": [{"type": "text", "text": reply}]}})
+if "--include-partial-messages" in args:
+    emit({"type": "stream_event", "parent_tool_use_id": "tu9", "event": {"type": "message_delta", "usage": {"output_tokens": 999}}})
+    emit({"type": "stream_event", "parent_tool_use_id": None, "event": {"type": "message_delta", "usage": {"output_tokens": 15}}})
 emit({
     "type": "result",
     "subtype": "success",
@@ -511,6 +519,7 @@ emit({
     "session_id": sid,
     "total_cost_usd": 0.01,
     "usage": {"input_tokens": 100, "cache_read_input_tokens": 50, "output_tokens": 25},
+    "modelUsage": {"claude-haiku-test": {"contextWindow": 200000}, model + "[1m]": {"contextWindow": 1000000}},
 })
 """)
 put_bin("pi", "py", """#!/usr/bin/env python3
@@ -795,7 +804,8 @@ if args[:2] == ["app-server", "--stdio"]:
                         "threadId": thread_id, "turnId": turn_id,
                         "tokenUsage": {
                             "last": {"inputTokens": 300, "outputTokens": 45, "cachedInputTokens": 120, "reasoningOutputTokens": 0, "totalTokens": 345},
-                            "total": {"inputTokens": 300, "outputTokens": 45, "cachedInputTokens": 120, "reasoningOutputTokens": 0, "totalTokens": 345},
+                            "total": {"inputTokens": 9300, "outputTokens": 945, "cachedInputTokens": 4120, "reasoningOutputTokens": 0, "totalTokens": 10245},
+                            "modelContextWindow": 258400,
                         },
                     }})
                     emit({"method": "turn/completed", "params": {
@@ -1541,7 +1551,8 @@ try:
         v = finish(id)
         sid = v.get("ext_session_id")
         check(v["engine"] == "opencode" and v["model"] == "anthropic/claude-test" and sid == "acp-s1", v)
-        check(v["usage"] == {"input": 420, "output": 35, "cache_hit": 100}, v)
+        # What the agent says is in its context, not what the turn spent (420 + 35).
+        check(v["usage"] == {"input": 31000} and v["context"] == 200000, v)
         check([(i["role"], i.get("name"), i.get("text") or i.get("result")) for i in v["items"]] == [
             ("user", None, "hello acp"),
             ("tool", "read_file", "file content\n"),
@@ -1831,12 +1842,27 @@ try:
         check(sa4["summary"] == "Empty output subagent finished.", sa4)
 
     @test
+    def acp_context_unknown():
+        id = send("hello NOUSAGE", engine="opencode", model="anthropic/claude-test")
+        v = finish(id)
+        check(v.get("usage") is None and v.get("context") is None, v)
+        send("again", id=id)
+        v = finish(id)
+        check(v["usage"] == {"input": 31000} and v["context"] == 200000, v)
+        send("and NOUSAGE now", id=id)  # an old count would be wrong; the size is still that of the model
+        v = finish(id)
+        check(v.get("usage") is None and v.get("context") == 200000, v)
+        send("other NOUSAGE", id=id, model="anthropic/claude-other")
+        v = finish(id)
+        check(v.get("usage") is None and v.get("context") is None, v)
+
+    @test
     def direct_cli_chat():
         id = send("hello cli", engine="claude")
         v = finish(id)
         sid = v.get("ext_session_id")
         check(v["engine"] == "claude" and sid == "cli-s1" and v["model"] == "claude-sonnet-test", v)
-        check(v["usage"] == {"input": 150, "output": 25}, v)
+        check(v["usage"] == {"input": 80, "output": 15, "cache_hit": 50} and v["context"] == 1000000, v)
         check([(i["role"], i.get("name"), i.get("text") or i.get("result")) for i in v["items"]] == [
             ("user", None, "hello cli"),
             ("tool", "Read", "file content\n"),
@@ -2152,7 +2178,7 @@ try:
         v = finish(id)
         sid = v.get("ext_session_id")
         check(sid and sid.startswith("codex-th-") and v["model"] == "gpt-5.4" and not v.get("error"), v)
-        check(v["usage"] == {"input": 300, "output": 45, "cache_hit": 120}, v)
+        check(v["usage"] == {"input": 300, "output": 45, "cache_hit": 120} and v["context"] == 258400, v)
         check(json.loads(v["items"][-1]["text"]) == [
             {"kind": "cmd", "result": {"decision": "accept"}},
             {"kind": "file", "result": {"decision": "decline"}},

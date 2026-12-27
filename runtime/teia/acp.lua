@@ -131,6 +131,16 @@ local function handle_line(client, line)
 
   if msg.method ~= nil and not has_id then
     if msg.method == "session/update" and type(msg.params) == "table" then
+      local u = type(msg.params.update) == "table" and msg.params.update or {}
+      -- Not only during a prompt: it may come with the session or after the answer.
+      if u.sessionUpdate == "usage_update" and type(msg.params.sessionId) == "string" then
+        local used, size = tonumber(u.used), tonumber(u.size)
+        local seen = { used = used and used >= 0 and used or nil, size = size and size > 0 and size or nil }
+        client.session_context[msg.params.sessionId] = seen
+        local hook = client.on_context[msg.params.sessionId]
+        local ok, err = pcall(hook or function() end, seen)
+        if not ok then io.stderr:write("teia: acp on_context: ", tostring(err), "\n") end
+      end
       local h = find_handler(client, msg.params.sessionId)
       if h and h.on_update then
         local ok, err = pcall(h.on_update, msg.params)
@@ -194,6 +204,7 @@ function M.connect(argv, opts)
     next_id = 0,
     pending = {},
     handlers = {},
+    session_context = {}, on_context = {}, -- session id -> { used, size } as last told, and who wants to know
     session_modes = {}, -- session id -> { ids, current }, as reported when it was opened
     dead = false,
     initialized = false,

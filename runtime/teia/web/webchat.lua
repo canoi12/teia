@@ -695,6 +695,7 @@ function M.view(id, rev)
   local c, t = chat(id), turns[id]
   local now = store.chat_rev(id)
   local u = (t and t.session and t.session.usage)
+    or (t and t.context and t.context.input and { input = t.context.input, output = t.context.output, cache_hit = t.context.cache_hit })
     or (c.tokens_in and { input = c.tokens_in, output = c.tokens_out, cache_hit = c.tokens_cached })
     or nil
   local q = queues[id]
@@ -712,6 +713,8 @@ function M.view(id, rev)
     local ok, provider = true, t and t.session and t.session.provider
     if not provider then ok, provider = pcall(model, c.model) end
     window = ok and context.cached(provider) or nil
+  else
+    window = t and t.context and t.context.size or c.context_size
   end
   local tg = (t and t.session and t.session.tool_groups) or tools.parse_groups(c.tool_groups)
   local active = not tg and not c.engine and agent.active_groups(id) or nil
@@ -905,14 +908,11 @@ local function finish_direct_turn(id, t, f, opts)
     store.delete_message(opts.user_row)
     lost = opts.text
   end
-  if type(res) == "table" and type(res.usage) == "table" then
-    local u = res.usage
-    local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
-    local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
-    local tcached = tonumber(u.cachedReadTokens or u.cacheReadTokens or u.cached_tokens or u.cache_hit or u.prompt_cache_hit_tokens)
-    if tin or tout or tcached then
-      store.set_chat_usage(id, tin, tout, tcached)
-    end
+  -- res.usage is what the whole turn spent, which says nothing about the context. An agent that
+  -- finished without telling leaves it unknown.
+  local held = t.context or {}
+  if held.input or type(res) == "table" and not err and not is_cancel then
+    store.set_chat_usage(id, held.input, held.output, held.cache_hit, held.size)
   end
   finish_turn(id, t, { is_cancel = is_cancel, err = err, lost = lost })
 end

@@ -8044,6 +8044,89 @@ test("context: remote hosts are never probed", function()
   end)
 end)
 
+test("context: the catalog of a provider, asked once for all its models", function()
+  local context = require("teia.context")
+  local url = "https://api.example.com/v1/models"
+  local function p(model, more)
+    local out = { name = "p", base_url = "https://api.example.com/v1", model = model, api_key = "k1", context_url = url }
+    for k, v in pairs(more or {}) do out[k] = v end
+    return out
+  end
+  local list = { data = {
+    { id = "v/a", context_length = 400000, top_provider = { context_length = 272000 } },
+    { id = "v/b", context_window = 8192 }, { id = "v/c" }, { id = "v/d", context_length = "9000" } } }
+  context.forget()
+  eq(context.cached(p("v/a")), nil)
+  with_http({ ["/v1/models"] = list }, function(asked)
+    eq(context.window(p("v/a")), 272000); eq(context.window(p("v/b")), 8192)
+    eq(context.window(p("v/c")), nil); eq(context.window(p("v/d")), nil); eq(context.window(p("a")), nil)
+    eq(#asked, 1)
+    assert(asked[1].headers:find("Bearer k1", 1, true), asked[1].headers)
+    eq(context.window(p("v/a", { context = 2048 })), 2048)
+  end)
+  eq(context.cached(p("v/a")), 272000)
+  -- The key does not follow the catalog to another host.
+  context.forget()
+  with_http({ ["/v1/models"] = list }, function(asked)
+    eq(context.window(p("v/b", { base_url = "https://llm.example.org/v1" })), 8192)
+    assert(not asked[1].headers:find("k1", 1, true), asked[1].headers)
+  end)
+  context.forget()
+  with_http({}, function(asked)
+    eq(context.window(p("v/a")), nil); eq(context.window(p("v/b")), nil); eq(#asked, 1)
+  end)
+  context.forget()
+end)
+
+test("llm: the cached part is in the input, also when the server counts it apart", function()
+  local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
+  local function input(prompt, cached)
+    core.http = function(o)
+      o.on_data("data: " .. core.json_encode({ choices = { { delta = { content = "x" }, finish_reason = "stop" } },
+        usage = { prompt_tokens = prompt, completion_tokens = 5, prompt_tokens_details = { cached_tokens = cached } } }) .. "\n\ndata: [DONE]\n\n", 200)
+      o.on_done(200)
+      return { cancel = function() end }
+    end
+    local _, info = llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end })
+    return info.usage.input
+  end
+  local ok, err = pcall(function() eq(input(1000, 800), 1000); eq(input(200, 800), 1000) end)
+  core.http = orig
+  if not ok then error(err, 0) end
+end)
+
+test("claude and pi: the context is the last call, not the sum", function()
+  local enc = core.json_encode
+  local claude, r = require("teia.agents.claude"), {}
+  local function c(ev) claude.on_line(enc(ev), r) end
+  local function said(id, read, parent)
+    c({ type = "assistant", parent_tool_use_id = parent, message = { id = id, model = "claude-x", content = {},
+      usage = { input_tokens = 10, cache_creation_input_tokens = 90, cache_read_input_tokens = read, output_tokens = 1 } } })
+  end
+  local function wrote(n, parent) c({ type = "stream_event", parent_tool_use_id = parent, event = { type = "message_delta", usage = { output_tokens = n } } }) end
+  said("m1", 1000); eq(r.context.output, nil); wrote(300)
+  eq(r.context.input, 1100); eq(r.context.output, 300)
+  said("sub", 50000, "tu1"); wrote(7, "tu1")
+  eq(r.context.input, 1100); eq(r.context.output, 300)
+  said("m2", 2000); eq(r.context.output, nil); wrote(40)
+  c({ type = "result", subtype = "success", result = "ok", usage = { input_tokens = 20, cache_read_input_tokens = 3000, output_tokens = 340 },
+    modelUsage = { ["claude-x"] = { contextWindow = 1000000 }, ["claude-small"] = { contextWindow = 200000 } } })
+  eq(r.context.input, 2100); eq(r.context.output, 40); eq(r.context.cache_hit, 2000); eq(r.context_size, 1000000)
+  eq(r.usage.output, 340)
+  c({ type = "system", subtype = "compact_boundary" }); eq(r.context, nil)
+  c({ type = "result", subtype = "success", result = "ok", modelUsage = { ["claude-small"] = { contextWindow = 200000 } } })
+  eq(r.context_size, nil)
+
+  local pi, q = require("teia.agents.pi"), {}
+  local function said_pi(input, read, stop) pi.on_line(enc({ type = "message_end", message = { role = "assistant", content = {},
+    stopReason = stop or "stop", usage = { input = input, output = 5, cacheRead = read, cacheWrite = 1 } } }), q) end
+  pi.on_line(enc({ type = "response", command = "get_state", success = true, data = { sessionId = "s", model = { contextWindow = 262144 } } }), q)
+  said_pi(100, 1000, "toolUse"); said_pi(200, 2000); said_pi(0, 0, "error")
+  eq(q.context.input, 2201); eq(q.context.output, 5); eq(q.context_size, 262144); eq(q.usage.input, 3303)
+  pi.on_line(enc({ type = "compaction_end", result = {} }), q); eq(q.context, nil)
+end)
+
 test("context: a silent server is left after the deadline, or when the turn is cancelled", function()
   local context, Turn = require("teia.context"), require("teia.turn")
   local orig_http, orig_ms, dropped = core.http, context.timeout_ms, 0

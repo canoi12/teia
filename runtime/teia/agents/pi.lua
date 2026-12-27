@@ -150,6 +150,15 @@ local function add_usage(r, u)
   if cost then r.cost_usd = (r.cost_usd or 0) + cost end
 end
 
+-- The last call: what it read, cached or not, and wrote is what the next one starts with.
+local function set_context(r, msg)
+  local u = msg.usage
+  if type(u) ~= "table" or msg.stopReason == "error" or msg.stopReason == "aborted" then return end
+  local cached = tonumber(u.cacheRead) or 0
+  local input = (tonumber(u.input) or 0) + cached + (tonumber(u.cacheWrite) or 0)
+  if input > 0 then r.context = { input = input, output = tonumber(u.output), cache_hit = cached > 0 and cached or nil } end
+end
+
 local function set_model(r, msg)
   if msg.role ~= "assistant" or type(msg.model) ~= "string" or msg.model == "" then return end
   local prov = msg.provider
@@ -278,6 +287,7 @@ return {
       if ev.command == "get_state" and ev.success == true and type(ev.data) == "table"
         and type(ev.data.sessionId) == "string" and ev.data.sessionId ~= "" then
         r.session_id = ev.data.sessionId
+        r.context_size = type(ev.data.model) == "table" and tonumber(ev.data.model.contextWindow) or nil
       elseif ev.command == "prompt" and ev.success == false then
         local err = type(ev.error) == "string" and ev.error ~= "" and ev.error
           or (ev.error ~= nil and type(ev.error) ~= "string" and tostring(ev.error))
@@ -311,6 +321,7 @@ return {
       elseif msg.role == "assistant" then
         set_model(r, msg)
         add_usage(r, msg.usage)
+        set_context(r, msg)
         local parts = {}
         if type(msg.content) == "table" then
           for _, b in ipairs(msg.content) do
@@ -340,6 +351,7 @@ return {
       end
     elseif ev.type == "compaction_end" and type(ev.result) == "table" then
       add_usage(r, ev.result.usage)
+      r.context = nil -- unknown until the next call
     elseif ev.type == "auto_retry_end" and ev.success == false then
       local err = type(ev.finalError) == "string" and ev.finalError ~= "" and ev.finalError
       r.error = err or r.error or "pi retry failed"

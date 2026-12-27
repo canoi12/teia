@@ -1,14 +1,16 @@
 -- The model's context window in tokens: the one number that sizes what the agent sends.
--- From the provider file, or asked from a server on this machine or network.
+-- From the provider file, asked from a server on this machine or network, or read from the catalog the
+-- provider file names in context_url.
 local core = require("teia.core")
 local future = require("teia.future")
 local util = require("teia.util")
 
-local M = { timeout_ms = 2000, ttl_ms = 300000, retry_ms = 15000 }
-local STEP_MS, MAX_BODY = 50, 2 * 1024 * 1024
+local M = { timeout_ms = 2000, ttl_ms = 300000, retry_ms = 15000,
+  catalog_timeout_ms = 5000, catalog_ttl_ms = 3600000, catalog_retry_ms = 60000 }
+local STEP_MS, MAX_BODY = 50, 8 * 1024 * 1024
 local MIN_TOKENS, MAX_TOKENS = 256, 2 ^ 27
 local BYTES, MIN_OUTPUT, MAX_OUTPUT = 3, 2000, 24000
-local cache = {}
+local cache, catalogs = {}, {}
 
 -- Bytes one tool result may take: a tenth of the window.
 function M.budget(window)
@@ -28,7 +30,7 @@ local function ipv4(host)
   return out
 end
 
--- Whether the URL is this machine or the local network: nothing new is ever asked anywhere else.
+-- Whether the URL is this machine or the local network: no other host is probed.
 function M.is_local(url)
   local authority = type(url) == "string" and url:lower():match("^https?://([^/?#]+)")
   if not authority or authority:find("[@\\%%%s]") then return false end
@@ -124,10 +126,47 @@ local function get(url, headers, deadline, turn)
   return done.value and table.concat(out) or nil
 end
 
-local function probe(provider, root, turn)
+function M.origin(url) return url:lower():match("^https?://[^/?#]+") end
+
+local function headers_of(provider)
   local headers = {}
   if provider.api_key then headers[1] = "Authorization: Bearer " .. provider.api_key end
   for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
+  return headers
+end
+
+-- What the catalog says about each model. OpenRouter also tells what its main upstream takes, which may be less.
+local function parse_catalog(body)
+  local out = {}
+  for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
+    m = tbl(m)
+    local n, top = tokens(m.context_length) or tokens(m.context_window), tokens(tbl(m.top_provider).context_length)
+    if type(m.id) == "string" then out[m.id] = n and top and math.min(n, top) or n end
+  end
+  return next(out) and out or nil
+end
+
+-- One request serves all the models. A failure keeps what was known.
+local function from_catalog(provider, turn)
+  local url = provider.context_url
+  local entry = catalogs[url]
+  if not entry or core.hrtime() - entry.at >= (entry.ok and M.catalog_ttl_ms or M.catalog_retry_ms) then
+    -- The key and headers never go to another host.
+    local headers = M.origin(url) == M.origin(provider.base_url) and headers_of(provider) or {}
+    local ok, list = pcall(function()
+      return parse_catalog(get(url, headers, core.hrtime() + M.catalog_timeout_ms, turn))
+    end)
+    list = ok and list or nil
+    if not (turn and turn.cancelled and not list) then
+      entry = { ok = list ~= nil, models = list or entry and entry.models or {}, at = core.hrtime() }
+      catalogs[url] = entry
+    end
+  end
+  return entry and entry.models[provider.model] or nil
+end
+
+local function probe(provider, root, turn)
+  local headers = headers_of(provider)
   local deadline, why = core.hrtime() + M.timeout_ms, nil
   for _, p in ipairs(PROBES) do
     local body = get(root .. p[1], headers, deadline, turn)
@@ -151,6 +190,10 @@ local function key_of(root, provider) return root .. "\n" .. tostring(provider.m
 -- What is already known, without asking. An old answer still serves until the next one.
 function M.cached(provider)
   if provider.context then return provider.context end
+  if provider.context_url then
+    local entry = catalogs[provider.context_url]
+    return entry and entry.models[provider.model] or nil
+  end
   local root = root_of(provider)
   local entry = root and cache[key_of(root, provider)]
   return entry and entry.value or nil
@@ -160,6 +203,7 @@ end
 -- never raises. answered: the model has just replied, so an earlier "unloaded" is out of date.
 function M.window(provider, turn, answered)
   if provider.context then return provider.context end
+  if provider.context_url then return from_catalog(provider, turn) end
   local root = root_of(provider)
   if not root or not M.is_local(root) then return nil end
   local key = key_of(root, provider)
@@ -178,6 +222,6 @@ function M.window(provider, turn, answered)
   return n, why
 end
 
-function M.forget() cache = {} end
+function M.forget() cache, catalogs = {}, {} end
 
 return M
