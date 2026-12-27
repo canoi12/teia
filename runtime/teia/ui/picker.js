@@ -1,5 +1,6 @@
 // Searchable popovers for selecting the agent (Aranha or external) and its model.
 import { html, useState, useEffect, useLayoutEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 
 const MAX_SHOW = 120;
@@ -7,27 +8,13 @@ const agentCache = new Map(); // agent name -> { models, providers, default, lis
 
 export const shortModel = id => (id ? id.split("/").pop() : "");
 
-export const SpiderIcon = ({ size = 15 } = {}) => html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="8" cy="5.5" r="1.4" stroke="currentColor" stroke-width="1.4" />
-  <ellipse cx="8" cy="10" rx="2.2" ry="2.7" stroke="currentColor" stroke-width="1.4" />
-  <path d="M6.8 4.9 4.5 3.2 3.1 1.7M9.2 4.9 11.5 3.2 12.9 1.7M6.5 6 3.6 5.3 1.8 4.2M9.5 6 12.4 5.3 14.2 4.2M6.1 7.6 3.2 8.2 1.6 9.8M9.9 7.6 12.8 8.2 14.4 9.8M6.2 9.8 3.8 11.7 2.6 14.1M9.8 9.8 12.2 11.7 13.4 14.1"
-    stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+export const SpiderIcon = ({ size = 15 } = {}) => html`<${Svg} name="spider" size=${size} />`;
 
-const ModelIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.5L9.7 6.3L14.5 8L9.7 9.7L8 14.5L6.3 9.7L1.5 8L6.3 6.3L8 1.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-</svg>`;
+const ModelIcon = () => html`<${Svg} name="model" size=${14} />`;
 
-const AgentIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="2.5" y="3.5" width="11" height="9" rx="2" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="6" cy="8" r="1" fill="currentColor" />
-  <circle cx="10" cy="8" r="1" fill="currentColor" />
-  <path d="M8 1.5V3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-</svg>`;
+const AgentIcon = () => html`<${Svg} name="agent" size=${14} />`;
 
-export const ChevronIcon = () => html`<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.5 6.5L8 10L11.5 6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+export const ChevronIcon = () => html`<${Svg} name="chevron-down" size=${12} />`;
 
 export function usePopoverClose(open, setOpen, rootRef) {
   useEffect(() => {

@@ -47,7 +47,9 @@ Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 
 Browser UI served from files outside the binary (no build step): `web/ui_files.lua` looks in the
 directory of the user first and then in the shipped one, file by file. `themes/teia/` holds the parts a
-theme can replace, today the looks of the bots, loaded by `bot_styles.js`.
+theme can replace: the looks of the bots, loaded by `bot_styles.js`, the icons and the base colors. Other
+directories of `themes/` replace the last two. The server writes the colors of the chosen theme into
+`theme.css`, `shades.css` mixes the rest from them, and `theme.js` gives the page the icons.
 
 ## Keeping Core vs IDE Clean (Roadmap)
 

@@ -1,25 +1,16 @@
 // The sidebar: the workspaces, and the projects and conversations of the one on screen.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { BranchIcon, ConfirmDelete, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
 
 const LIST_MS = 4000;
 
-const PlusIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const PlusIcon = () => html`<${Svg} name="plus" size=${14} />`;
 
-const ChevronIcon = ({ open }) => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  ${open
-    ? html`<path d="M4.5 6.25L8 9.75l3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`
-    : html`<path d="M6.25 4.5L9.75 8l-3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`}
-</svg>`;
+const ChevronIcon = ({ open }) => html`<${Svg} name=${open ? "chevron-down" : "chevron-right"} size=${14} />`;
 
-const MoreIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="3.5" cy="8" r="1.15" fill="currentColor" />
-  <circle cx="8" cy="8" r="1.15" fill="currentColor" />
-  <circle cx="12.5" cy="8" r="1.15" fill="currentColor" />
-</svg>`;
+const MoreIcon = () => html`<${Svg} name="more" size=${14} />`;
 
 // Inline form with one field. submit throws to keep the form open.
 function Ask({ open = true, field, placeholder, value, action, options, submit, act, onClose }) {

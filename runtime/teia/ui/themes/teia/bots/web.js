@@ -6,7 +6,7 @@ export default {
   radius: 58,
   draw(ctx, bot, frame) {
     const { time: t, seed, active, reduced, motion: { x: jx, y: jy } } = frame;
-    const r = bot.radius, hue = bot.hue;
+    const r = bot.radius, hue = bot.hue, light = frame.light, tint = frame.tint;
     const spokes = 10;
     const maxR = r * 1.56;
     const ringFracs = [0.24, 0.44, 0.64, 0.83, 0.98];
@@ -46,16 +46,16 @@ export default {
 
     // Soft dark backdrop behind the hub so the icon, name and model pop clearly over silk threads.
     const haze = ctx.createRadialGradient(0, 0, 6, 0, 0, r * 0.94);
-    haze.addColorStop(0, "rgba(7, 9, 13, 0.80)");
-    haze.addColorStop(0.55, "rgba(8, 10, 15, 0.44)");
-    haze.addColorStop(1, "rgba(0, 0, 0, 0)");
+    haze.addColorStop(0, tint("haze", 0.8));
+    haze.addColorStop(0.55, tint("haze", 0.44));
+    haze.addColorStop(1, tint("haze", 0));
     ctx.fillStyle = haze;
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.94, 0, TAU);
     ctx.fill();
 
     // Radial silk spokes from center to outer tips.
-    ctx.strokeStyle = `hsla(${hue}, 74%, 64%, ${active ? 0.62 : 0.40})`;
+    ctx.strokeStyle = `hsla(${hue}, 74%, ${light ? 40 : 64}%, ${active ? 0.62 : 0.40})`;
     ctx.lineWidth = active ? 1.45 : 1.15;
     ctx.beginPath();
     for (let i = 0; i < spokes; i++) {
@@ -70,7 +70,7 @@ export default {
       const f = ringFracs[ri];
       const pts = tips.map(sp => warp(sp.a, f));
       const alpha = (active ? 0.58 : 0.36) - Math.abs(ri - 2) * 0.04;
-      ctx.strokeStyle = `hsla(${hue}, 78%, 68%, ${Math.max(0.16, alpha).toFixed(3)})`;
+      ctx.strokeStyle = `hsla(${hue}, 78%, ${light ? 42 : 68}%, ${Math.max(0.16, alpha).toFixed(3)})`;
       ctx.lineWidth = ri === ringFracs.length - 1 ? 1.05 : 1.25;
       ctx.beginPath();
       for (let i = 0; i < spokes; i++) {
@@ -88,7 +88,7 @@ export default {
     for (let i = 0; i < spokes; i++) {
       const p = tips[i].pt;
       const pulse = reduced ? 0.72 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * (active ? 3.2 : 1.4) + seed + i * 1.7));
-      ctx.fillStyle = `hsla(${hue}, 90%, 78%, ${(pulse * (active ? 0.90 : 0.52)).toFixed(3)})`;
+      ctx.fillStyle = `hsla(${hue}, 90%, ${light ? 38 : 78}%, ${(pulse * (active ? 0.90 : 0.52)).toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(p.x, p.y, active ? 2.2 : 1.7, 0, TAU);
       ctx.fill();

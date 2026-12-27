@@ -1,5 +1,6 @@
 // Local voice-to-text microphone button using MediaRecorder and chunked upload.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 
 const RAW_CHUNK_BYTES = 110 * 1024;
@@ -67,20 +68,11 @@ function bytesToBase64(bytes) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-const MicIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="5.5" y="1.75" width="5" height="8" rx="2.5" stroke="currentColor" stroke-width="1.5" />
-  <path d="M3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2M5.75 14.25h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-</svg>`;
+const MicIcon = () => html`<${Svg} name="mic" size=${15} />`;
 
-const StopRecIcon = () => html`<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="3.5" y="3.5" width="9" height="9" rx="2" fill="currentColor" />
-</svg>`;
+const StopRecIcon = () => html`<${Svg} name="stop-recording" size=${12} />`;
 
-const BusyIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="4" cy="8" r="1.3" fill="currentColor" />
-  <circle cx="8" cy="8" r="1.3" fill="currentColor" />
-  <circle cx="12" cy="8" r="1.3" fill="currentColor" />
-</svg>`;
+const BusyIcon = () => html`<${Svg} name="busy" size=${15} />`;
 
 export function VoiceButton({ onTranscript, onError, disabled }) {
   const [status, setStatus] = useState(statusCache);

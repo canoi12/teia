@@ -10,6 +10,7 @@ local MAX_BYTES = 64 * 1024
 local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = true, vad = true, bin = true }
 local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
 local AGENT_KEYS = { tool_groups = true }
+local APPEARANCE_KEYS = { theme = true }
 local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
 
 function M.expand_home(path)
@@ -82,7 +83,16 @@ local function validate_agent_field(k, v)
   return #filter.list > 0 and filter.list or nil
 end
 
+-- Only the form: whether the theme is there is for the page, which knows where themes live.
+local function validate_appearance_field(k, v)
+  if not APPEARANCE_KEYS[k] then error(("unknown appearance preference: %s"):format(tostring(k)), 0) end
+  if is_unset(v) or v == "" then return nil end
+  if type(v) ~= "string" or #v > 64 or not v:match("^[%w_][%w_-]*$") then error("invalid appearance.theme", 0) end
+  return v
+end
+
 local ALLOWED_SECTIONS = {
+  appearance = { keys = APPEARANCE_KEYS, validate = validate_appearance_field },
   agent = { keys = AGENT_KEYS, validate = validate_agent_field },
   voice = { keys = VOICE_KEYS, validate = validate_voice_field },
   permissions = { keys = PERMISSIONS_KEYS, validate = validate_permissions_field },

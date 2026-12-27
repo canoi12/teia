@@ -1,29 +1,15 @@
 // Reusable file tree widget: static diff tree or lazy dynamic FS tree.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 
-export const FilesIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h2.2c.38 0 .74.15 1.01.42L7.7 3.4h4.8A1.5 1.5 0 0 1 14 4.9v6.6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-8Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  <path d="M5.5 6.2v4.3M5.5 8.2h2M5.5 10.5h2M9.2 6.5h2.3M9.2 8.5h2.3M9.2 10.5h1.8"
-    stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-</svg>`;
+export const FilesIcon = () => html`<${Svg} name="files" size=${15} />`;
 
-const ChevronIcon = ({ open }) => html`<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"
-  style=${open ? "transform:rotate(90deg)" : ""}>
-  <path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const ChevronIcon = ({ open }) => html`<${Svg} name="chevron-right" size=${11} style=${open ? "transform:rotate(90deg)" : ""} />`;
 
-const DirIcon = ({ open }) => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.4c.38 0 .74.15 1 .42L7.9 4.5h4.6A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill=${open ? "currentColor" : "none"} fill-opacity=${open ? "0.14" : "0"} />
-</svg>`;
+const DirIcon = ({ open }) => html`<${Svg} name=${open ? "folder-open" : "folder"} size=${13} />`;
 
-const FileIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"
-    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-  <path d="M9 2.5v3.5h3.5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-</svg>`;
+const FileIcon = () => html`<${Svg} name="file" size=${13} />`;
 
 const STATUS_TAG = { new: "new", added: "new", deleted: "del", del: "del", renamed: "ren", ren: "ren" };
 const STATUS_CLS = { new: "new", added: "new", deleted: "deleted", del: "deleted", renamed: "renamed", ren: "renamed" };

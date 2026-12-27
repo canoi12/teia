@@ -4,6 +4,7 @@ import { api } from "./api.js";
 import { BOT_COLORS, BOT_ICONS, BotAvatar, BotIconSvg, ConfirmDelete, botHue, nameOf } from "./canvas.js";
 import { DEFAULT_BOT_STYLE, dropBotStyle, useBotStyles } from "./bot_styles.js";
 import { ModelPicker } from "./picker.js";
+import { isLight, tint, useTheme } from "./theme.js";
 
 // One file of the directory of the bot: opens to show its text, and can be deleted.
 function File({ path, file }) {
@@ -28,7 +29,7 @@ const FIELDS = ["name", "color", "avatar", "avatar_url", "style", "model", "soul
 // A canvas style as it looks at rest, in the color of the bot.
 const PREVIEW = 72;
 function StylePreview({ style, name, hue }) {
-  const ref = useRef();
+  const ref = useRef(), theme = useTheme();
   useEffect(() => {
     const canvas = ref.current, dpr = window.devicePixelRatio || 1;
     canvas.width = canvas.height = PREVIEW * dpr; // also clears it
@@ -37,11 +38,11 @@ function StylePreview({ style, name, hue }) {
     ctx.scale(scale, scale);
     try {
       style.draw(ctx, { name, hue, radius: style.radius, activity: null },
-        { time: 0, seed: 1, active: false, reduced: true, motion: { x: 0, y: 0 } });
+        { time: 0, seed: 1, light: isLight(), tint, active: false, reduced: true, motion: { x: 0, y: 0 } });
     } catch (e) {
       dropBotStyle(style.id, e);
     }
-  }, [style, hue]);
+  }, [style, hue, theme]);
   return html`<canvas ref=${ref} aria-hidden="true" />`;
 }
 

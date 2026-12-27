@@ -1,5 +1,6 @@
 // A conversation. Polls quickly while teia works, slowly when idle.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
 import { AgentSelect, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
@@ -200,9 +201,7 @@ const APPROVAL_OPTIONS = [
   { value: "full", label: "Full", title: "Full", desc: "Auto-approve edits, commands & reads" },
 ];
 
-const ShieldIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.75L13 3.75V7.5C13 10.85 10.85 13.45 8 14.35C5.15 13.45 3 10.85 3 7.5V3.75L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-</svg>`;
+const ShieldIcon = () => html`<${Svg} name="approval" size=${14} />`;
 
 // Custom CLI agents with approvals = false cannot ask mid-turn: the server runs them read-only instead.
 const NO_ASK_DESCS = { "": "Use global setting (Ask means read-only)", ask: "Read-only: this agent cannot ask mid-turn" };
@@ -318,10 +317,7 @@ function toolTokens(costs, groups, isBot) {
   return [...seen.values()].reduce((sum, n) => sum + n, 0);
 }
 
-const ToolsIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M9.8 2.2a3.4 3.4 0 0 0-4.1 4.4L2.4 9.9a1.2 1.2 0 0 0 0 1.7l2 2a1.2 1.2 0 0 0 1.7 0l3.3-3.3a3.4 3.4 0 0 0 4.4-4.1l-2.1 2.1-1.9-.5-.5-1.9 2.1-2.1Z"
-    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-</svg>`;
+const ToolsIcon = () => html`<${Svg} name="tools" size=${14} />`;
 
 function ToolsSelect({ value, active, context, isBot, onChange }) {
   const [open, setOpen] = useState(false);
@@ -451,21 +447,11 @@ const usageTitle = u => {
   return parts.join(" · ") + " tokens";
 };
 
-const SendIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 12.5V3.5M8 3.5L4 7.5M8 3.5L12 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
-const StopIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
-</svg>`;
-const CompactIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 2v4.5M8 6.5L5.5 4M8 6.5L10.5 4M8 14V9.5M8 9.5L5.5 12M8 9.5L10.5 12M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
-const BoltIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M9.2 1.75L3.75 9h4.1L6.8 14.25L12.25 7h-4.1L9.2 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-</svg>`;
-const QueueIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3 4.5h10M3 8h6.5M3 11.5h5M11.5 9.5v4M9.5 11.5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const SendIcon = () => html`<${Svg} name="send" size=${16} />`;
+const StopIcon = () => html`<${Svg} name="stop" size=${14} />`;
+const CompactIcon = () => html`<${Svg} name="compact" size=${13} />`;
+const BoltIcon = () => html`<${Svg} name="steer" size=${13} />`;
+const QueueIcon = () => html`<${Svg} name="queue" size=${14} />`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
 export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pollSignal = 0, onCreated, onTitle, onTask }) {

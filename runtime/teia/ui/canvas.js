@@ -1,5 +1,6 @@
 // The canvas: pans, zooms, and moves or resizes what is on it. What things mean is up to app.js.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { Chat } from "./chat.js";
 import { FilesIcon } from "./filetree.js";
 import { CHAT, DOC, HEAD, PLAN, isBoard } from "./layout.js";
@@ -40,29 +41,13 @@ export function botHue(id, name, color) {
   return BOT_HUES[h % BOT_HUES.length];
 }
 
-export const ChatPlusIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8.5 3H4a2 2 0 0 0-2 2v5.5a2 2 0 0 0 2 2h1.5v2l2.5-2h4a2 2 0 0 0 2-2V8.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M12.5 2v4M10.5 4h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-</svg>`;
+export const ChatPlusIcon = () => html`<${Svg} name="chat-new" size=${15} />`;
 
-export const SlidersIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2.5 4.5h1.5M7 4.5h6.5M2.5 8h6.5M12 8h1.5M2.5 11.5h2.5M8 11.5h5.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
-  <circle cx="5.5" cy="4.5" r="1.5" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="10.5" cy="8" r="1.5" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="6.5" cy="11.5" r="1.5" stroke="currentColor" stroke-width="1.4" />
-</svg>`;
+export const SlidersIcon = () => html`<${Svg} name="sliders" size=${15} />`;
 
-export const FolderIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6c.4 0 .78.16 1.06.44L8.2 4.5h4.3A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"
-    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
-</svg>`;
+export const FolderIcon = () => html`<${Svg} name="project" size=${15} />`;
 
-export const BranchIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="11.5" cy="5.5" r="1.75" stroke="currentColor" stroke-width="1.4" />
-  <path d="M4.5 5.25v5.5M11.5 7.25A3.25 3.25 0 0 1 8.25 10.5H4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-</svg>`;
+export const BranchIcon = () => html`<${Svg} name="branch" size=${13} />`;
 
 export const wtLabel = wt => wt.branch || (wt.detached && wt.head ? "@" + wt.head : nameOf(wt.path));
 export const wtTitle = wt => [
@@ -74,19 +59,11 @@ export const wtTitle = wt => [
   wt.prunable ? "prunable" : "",
 ].filter(Boolean).join(" · ");
 
-const MinimizeIcon = ({ min }) => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  ${min
-    ? html`<path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`
-    : html`<path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`}
-</svg>`;
+const MinimizeIcon = ({ min }) => html`<${Svg} name=${min ? "plus" : "minus"} size=${15} />`;
 
-export const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
-</svg>`;
+export const CloseIcon = () => html`<${Svg} name="close" size=${15} />`;
 
-export const TrashIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.7 8.5h4.6l.7-8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+export const TrashIcon = () => html`<${Svg} name="trash" size=${14} />`;
 
 export function ConfirmDelete({ cls = "", label = "Delete conversation", resetKey, onConfirm }) {
   const [confirming, setConfirming] = useState(false);
@@ -148,18 +125,11 @@ export function ConfirmDelete({ cls = "", label = "Delete conversation", resetKe
   </button>`;
 }
 
-const StopIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
-</svg>`;
+const StopIcon = () => html`<${Svg} name="stop" size=${15} />`;
 
-const RepeatIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M13 8a5 5 0 1 1-1.35-3.42" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M13 2.5v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const RepeatIcon = () => html`<${Svg} name="repeat" size=${15} />`;
 
-const ContinueIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const ContinueIcon = () => html`<${Svg} name="continue" size=${15} />`;
 
 export const BOT_ICONS = [
   { id: "spider", label: "Spider" },
@@ -175,52 +145,16 @@ export const BOT_ICONS = [
   { id: "bug", label: "Bug" },
 ];
 
-export function BotIconSvg({ id = "spider", size = 16 }) {
-  if (id === "bot") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <rect x="2.5" y="4.2" width="11" height="8.3" rx="2.4" stroke="currentColor" stroke-width="1.4" />
-    <circle cx="6" cy="8.3" r="1" fill="currentColor" />
-    <circle cx="10" cy="8.3" r="1" fill="currentColor" />
-    <path d="M8 1.8v2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-  </svg>`;
-  if (id === "spark") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M8 1.6 9.7 6.3 14.4 8 9.7 9.7 8 14.4 6.3 9.7 1.6 8 6.3 6.3 8 1.6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "terminal") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M3 4.5 6.8 8 3 11.5M8.2 11.5h4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "code") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M5.5 4.2 2 8l3.5 3.8M10.5 4.2 14 8l-3.5 3.8M9 3.2 7 12.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "bolt") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M9.2 1.8 3.6 8.8h4.2L6.8 14.2l5.6-7h-4.2l1-5.4Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "eye") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M1.6 8s2.4-4.3 6.4-4.3S14.4 8 14.4 8s-2.4 4.3-6.4 4.3S1.6 8 1.6 8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-    <circle cx="8" cy="8" r="1.9" stroke="currentColor" stroke-width="1.4" />
-  </svg>`;
-  if (id === "shield") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M8 1.8 3 3.8v4c0 3.2 2.1 5.4 5 6.4 2.9-1 5-3.2 5-6.4v-4L8 1.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "compass") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.35" />
-    <path d="m10.6 5.4-1.4 3.8-3.8 1.4 1.4-3.8 3.8-1.4Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "book") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M2.5 3.2h4.2A1.8 1.8 0 0 1 8.5 5v8.2a1.4 1.4 0 0 0-1.4-1.2H2.5V3.2ZM13.5 3.2H9.3A1.8 1.8 0 0 0 7.5 5v8.2a1.4 1.4 0 0 1 1.4-1.2h4.6V3.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "bug") return html`<svg width=${size} height=${size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <ellipse cx="8" cy="9.2" rx="3.1" ry="3.8" stroke="currentColor" stroke-width="1.35" />
-    <path d="M5.6 6.2a2.4 2.4 0 0 1 4.8 0M8 5.4V13M5 7.2 2.4 6M11 7.2 13.6 6M4.8 9.6H2.2M11.2 9.6h2.6M5.2 11.8 2.8 13.4M10.8 11.8l2.4 1.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-  </svg>`;
-  return html`<${SpiderIcon} size=${size} />`;
-}
+export const BotIconSvg = ({ id = "spider", size = 16 }) =>
+  html`<${Svg} name=${id === "spider" ? "spider" : "bot-" + id} size=${size} />`;
 
 export function BotAvatar({ name, id, color, avatar, avatarUrl }) {
   const hue = botHue(id, name, color);
   const letter = ((name || "").trim().match(/[a-zA-Z0-9]/) || [])[0];
   const mode = avatar || "spider";
   return html`<div class="bot-avatar" aria-hidden="true"
-    style=${{ background: `hsl(${hue} 55% 22%)`, borderColor: `hsl(${hue} 65% 42%)`, color: `hsl(${hue} 90% 82%)` }}>
+    style=${{ background: `light-dark(hsl(${hue} 60% 88%), hsl(${hue} 55% 22%))`, borderColor: `light-dark(hsl(${hue} 55% 58%), hsl(${hue} 65% 42%))`,
+      color: `light-dark(hsl(${hue} 70% 28%), hsl(${hue} 90% 82%))` }}>
     ${mode === "image" && avatarUrl
       ? html`<img class="bot-avatar-img" src=${avatarUrl} alt="" />`
       : mode === "letter" && letter

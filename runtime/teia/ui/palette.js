@@ -1,5 +1,6 @@
 // Command palette (Ctrl+K / Cmd+K): jump to conversations, bots, projects, worktrees, workspaces, or actions.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import {
   BotAvatar, BranchIcon, ChatPlusIcon, Dot, FolderIcon, PlanIcon, SlidersIcon,
@@ -8,24 +9,13 @@ import {
 import { SketchIcon } from "./sketch.js";
 import { WidgetIcon } from "./widget.js";
 
-const SearchIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5" />
-  <path d="M10.75 10.75L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-</svg>`;
+const SearchIcon = () => html`<${Svg} name="search" size=${16} />`;
 
-const WorkspaceIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2" stroke="currentColor" stroke-width="1.4" />
-  <path d="M6 2.75v10.5" stroke="currentColor" stroke-width="1.4" />
-</svg>`;
+const WorkspaceIcon = () => html`<${Svg} name="workspace" size=${15} />`;
 
-const ActionIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M5.5 3.5L11 8l-5.5 4.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const ActionIcon = () => html`<${Svg} name="action" size=${15} />`;
 
-const ChatBubbleIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3 4.5A2 2 0 0 1 5 2.5h6a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H6.5L3.5 14v-2.5A2 2 0 0 1 3 10.5v-6Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-</svg>`;
+const ChatBubbleIcon = () => html`<${Svg} name="chat" size=${15} />`;
 
 function matchScore(item, terms) {
   if (!terms.length) return 1;

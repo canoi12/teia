@@ -1,63 +1,64 @@
-// Settings & Preferences side panel: Permissions, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
+// Settings & Preferences side panel: Permissions, Appearance, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { SAFE, Svg, loadTheme, setTheme, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { SpiderIcon } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
-export const SettingsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="8" cy="8" r="2.25" stroke="currentColor" stroke-width="1.45" />
-  <path d="M6.9 1.75h2.2l.3 1.5c.39.11.76.26 1.1.45l1.3-.85 1.35 1.35-.85 1.3c.19.34.34.71.45 1.1l1.5.3v2.2l-1.5.3c-.11.39-.26.76-.45 1.1l.85 1.3-1.35 1.35-1.3-.85c-.34.19-.71.34-1.1.45l-.3 1.5H6.9l-.3-1.5a4.7 4.7 0 0 1-1.1-.45l-1.3.85-1.35-1.35.85-1.3a4.7 4.7 0 0 1-.45-1.1l-1.5-.3V6.9l1.5-.3c.11-.39.26-.76.45-1.1l-.85-1.3L4.2 2.85l1.3.85c.34-.19.71-.34 1.1-.45l.3-1.5Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-</svg>`;
+export const SettingsIcon = () => html`<${Svg} name="settings" size=${16} />`;
 
-const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const RefreshIcon = () => html`<${Svg} name="refresh" size=${14} />`;
 
-const ShieldIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.75 13 3.8v3.7c0 3.25-2.15 5.65-5 6.75-2.85-1.1-5-3.5-5-6.75V3.8L8 1.75Z"
-    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
-  <path d="M5.75 8.1 7.3 9.65 10.4 6.55" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const ShieldIcon = () => html`<${Svg} name="permissions" size=${16} />`;
 
-const MicIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="5.5" y="1.75" width="5" height="8" rx="2.5" stroke="currentColor" stroke-width="1.45" />
-  <path d="M3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2M5.75 14.25h4.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
-</svg>`;
+const MicIcon = () => html`<${Svg} name="mic" size=${16} />`;
 
-const ProvidersIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.75 12.25h6.75a2.75 2.75 0 0 0 .35-5.48A4 4 0 0 0 4.2 5.6a2.65 2.65 0 0 0 .55 6.65Z"
-    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
-</svg>`;
+const AppearanceIcon = () => html`<${Svg} name="appearance" size=${16} />`;
 
-const AgentsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.75v2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
-  <circle cx="8" cy="1.5" r=".75" fill="currentColor" />
-  <rect x="2.75" y="4" width="10.5" height="8.5" rx="2.5" stroke="currentColor" stroke-width="1.45" />
-  <circle cx="6" cy="8" r=".9" fill="currentColor" />
-  <circle cx="10" cy="8" r=".9" fill="currentColor" />
-  <path d="M6 10.5h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-</svg>`;
+const ProvidersIcon = () => html`<${Svg} name="provider" size=${16} />`;
 
-const McpIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <circle cx="8" cy="3" r="1.6" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="3.2" cy="12" r="1.6" stroke="currentColor" stroke-width="1.4" />
-  <circle cx="12.8" cy="12" r="1.6" stroke="currentColor" stroke-width="1.4" />
-  <path d="M7.15 4.4 4.05 10.6M8.85 4.4l3.1 6.2M4.8 12h6.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-</svg>`;
+const AgentsIcon = () => html`<${Svg} name="agents" size=${16} />`;
+
+const McpIcon = () => html`<${Svg} name="mcp" size=${16} />`;
 
 const AranhaTabIcon = () => html`<${SpiderIcon} size=${16} />`;
 
 const STEP_LIMITS = ["20", "40", "100", "200", "0"];
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon },
+  { id: "appearance", title: "Appearance", Icon: AppearanceIcon },
   { id: "voice", title: "Voice (Speech-to-Text)", Icon: MicIcon },
   { id: "providers", title: "Providers", Icon: ProvidersIcon },
   { id: "agents", title: "Agents", Icon: AgentsIcon },
   { id: "aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
   { id: "mcp", title: "MCP Server", Icon: McpIcon },
 ];
+
+const SWATCHES = ["bg", "card", "fg", "accent", "ok", "warn", "err"];
+
+function AppearancePane({ onError }) {
+  const { active, themes } = useTheme(), [busy, setBusy] = useState(false);
+  useEffect(() => { loadTheme(); }, []); // a theme may have been added meanwhile
+  const pick = async id => {
+    setBusy(true); onError("");
+    try { await setTheme(id); } catch (e) { onError(e.message); } finally { setBusy(false); }
+  };
+  return html`<div class="settings-section">
+    <div class="settings-section-title">Theme</div>
+    ${SAFE && html`<p class="dim">This is the safe page: it keeps the original theme. Your choice is for the normal page.</p>`}
+    <div class="theme-list" role="radiogroup" aria-label="Theme">
+      ${themes.map(t => html`<div key=${t.id}>
+        <button type="button" role="radio" aria-checked=${t.id === active} disabled=${busy}
+          class=${"theme-opt" + (t.id === active ? " active" : "")} onClick=${() => pick(t.id)}>
+          <span class="theme-name">${t.name}</span>
+          <span class="theme-swatches" aria-hidden="true">${SWATCHES.map(c => html`<i key=${c} style=${{ background: t.colors[c] }}></i>`)}</span>
+        </button>
+        ${t.problems.map(p => html`<div key=${p} class="settings-err">${p}</div>`)}
+      </div>`)}
+    </div>
+    <p class="dim">Your themes are folders in <code>runtime/teia/ui/themes</code>, inside the configuration folder of Teia.</p>
+  </div>`;
+}
 
 const TOOL_FILTERS = [
   { id: "all", label: "All" },
@@ -331,6 +332,8 @@ export function SettingsPanel({ onClose, onSaved }) {
           ${saved && html`<span class="settings-saved" role="status">Saved</span>`}
         </div>
       </form>`}
+
+      ${tab === "appearance" && html`<${AppearancePane} onError=${setErr} />`}
 
       ${tab === "voice" && html`<form class="settings-form" onSubmit=${handleSave}>
         <div class="settings-section">

@@ -1,43 +1,23 @@
 // Floating SOUL.md / MEMORY.md window and shared Markdown plan helpers.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { Markdown } from "./markdown.js";
 
 export const READY_POLL_MS = 4000;
 export const box = (n, z) => ({ left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px", zIndex: z });
 
-export const SoulIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.75L9.45 6.05L13.75 7.5L9.45 8.95L8 13.25L6.55 8.95L2.25 7.5L6.55 6.05L8 1.75Z"
-    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-  <path d="M12.75 2.25v2M11.75 3.25h2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-</svg>`;
+export const SoulIcon = () => html`<${Svg} name="soul" size=${15} />`;
 
-export const MemoryIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3 3.25A1.25 1.25 0 0 1 4.25 2H12.5v11H4.25A1.25 1.25 0 0 1 3 11.75v-8.5Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  <path d="M5.5 2v11M7.75 5.25h2.75M7.75 8h2.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-</svg>`;
+export const MemoryIcon = () => html`<${Svg} name="memory" size=${15} />`;
 
-export const EditIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M11.2 2.6a1.4 1.4 0 0 1 2 2L5.5 12.3 2.5 13l.7-3 8-7.4Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-</svg>`;
+export const EditIcon = () => html`<${Svg} name="edit" size=${14} />`;
 
-export const EyeIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M1.75 8S4 4 8 4s6.25 4 6.25 4-2.25 4-6.25 4S1.75 8 1.75 8Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  <circle cx="8" cy="8" r="1.75" stroke="currentColor" stroke-width="1.4" />
-</svg>`;
+export const EyeIcon = () => html`<${Svg} name="preview" size=${14} />`;
 
-export const MinimizeIcon = ({ min }) => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  ${min
-    ? html`<path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`
-    : html`<path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />`}
-</svg>`;
+export const MinimizeIcon = ({ min }) => html`<${Svg} name=${min ? "plus" : "minus"} size=${15} />`;
 
-export const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
-</svg>`;
+export const CloseIcon = () => html`<${Svg} name="close" size=${15} />`;
 
 const TASK_ITEM = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/;
 

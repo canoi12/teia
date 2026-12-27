@@ -1,7 +1,8 @@
 // Canvas 2D organic FX layer: node halos, living particles and the motion the looks of the bots react to.
 import { botStyle, dropBotStyle } from "./bot_styles.js";
+import { isLight, tint } from "./theme.js";
 
-const TAU = Math.PI * 2, MAX_PARTICLES = 80;
+const TAU = Math.PI * 2, MAX_PARTICLES = 80, TRANSPARENT = "rgba(0, 0, 0, 0)";
 
 function hashSeed(key) {
   let h = 2166136261;
@@ -103,8 +104,8 @@ function drawCrawlingSpider(ctx, x, y, angle, t, phase, hue, fade) {
   ctx.arc(0, 0, 9.5, 0, TAU);
   ctx.fill();
 
-  const stroke = `hsla(${hue}, 92%, 78%, ${(fade * 0.95).toFixed(3)})`;
-  const fill = `hsla(${hue}, 55%, 18%, ${(fade * 0.96).toFixed(3)})`;
+  const stroke = `hsla(${hue}, 92%, ${isLight() ? 34 : 78}%, ${(fade * 0.95).toFixed(3)})`;
+  const fill = `hsla(${hue}, 55%, ${isLight() ? 86 : 18}%, ${(fade * 0.96).toFixed(3)})`;
   const gait = t * 14 + phase;
 
   // Four pairs of tiny jointed legs with alternating walking gait.
@@ -154,7 +155,7 @@ function drawGlowHalo(ctx, x, y, r, colorMid, colorEdge) {
   const grad = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
   grad.addColorStop(0, colorMid);
   grad.addColorStop(0.55, colorEdge);
-  grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+  grad.addColorStop(1, TRANSPARENT);
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
@@ -176,15 +177,15 @@ function drawProjectPrey(ctx, x, y, r, t, seed, caught, active, reduced) {
   const pulse = reduced ? 1 : (active ? 0.92 + 0.08 * Math.sin(t * 3.1 + seed) : 1);
   const flutter = reduced ? 0 : Math.sin(t * (active ? 9.5 : 1.8) + seed) * (active ? 3.6 : 1.1);
   drawGlowHalo(ctx, x, y, r * (active ? 1.9 : 1.65) * pulse,
-    active ? "rgba(90, 169, 255, 0.24)" : caught ? "rgba(150, 175, 215, 0.12)" : "rgba(110, 145, 200, 0.09)",
-    active ? "rgba(90, 169, 255, 0.07)" : "rgba(110, 145, 200, 0.02)");
+    active ? tint("accent", 0.24) : caught ? tint("steel", 0.12) : tint("steel", 0.09),
+    active ? tint("accent", 0.07) : tint("steel", 0.02));
 
   ctx.save();
   // Soft dark center backdrop (no hard rounded box) so the folder icon and project name stand out.
   const haze = ctx.createRadialGradient(x, y, 4, x, y, r * 1.05);
-  haze.addColorStop(0, "rgba(8, 10, 14, 0.74)");
-  haze.addColorStop(0.6, "rgba(10, 12, 17, 0.34)");
-  haze.addColorStop(1, "rgba(0, 0, 0, 0)");
+  haze.addColorStop(0, tint("haze", 0.74));
+  haze.addColorStop(0.6, tint("haze", 0.34));
+  haze.addColorStop(1, tint("haze", 0));
   ctx.fillStyle = haze;
   ctx.beginPath();
   ctx.arc(x, y, r * 1.05, 0, TAU);
@@ -192,7 +193,7 @@ function drawProjectPrey(ctx, x, y, r, t, seed, caught, active, reduced) {
 
   if (!caught && !active) { ctx.restore(); return; }
   // Delicate silk-wrap cocoon strands around a project caught by a bot's web.
-  ctx.strokeStyle = active ? "rgba(155, 210, 255, 0.42)" : "rgba(180, 200, 230, 0.20)";
+  ctx.strokeStyle = active ? tint("accent-text-60", 0.42) : tint("steel", 0.20);
   ctx.lineWidth = 1.15;
   ctx.lineCap = "round";
   const rx = r * 1.24, ry = r * 1.06;
@@ -203,8 +204,8 @@ function drawProjectPrey(ctx, x, y, r, t, seed, caught, active, reduced) {
   }
 
   // Tiny stylized prey wings on the upper sides (calm when idle, fluttering when worked on).
-  const wingStroke = active ? "rgba(150, 212, 255, 0.62)" : "rgba(170, 194, 226, 0.26)";
-  const wingFill = active ? "rgba(90, 169, 255, 0.14)" : "rgba(150, 180, 220, 0.05)";
+  const wingStroke = active ? tint("accent-text-60", 0.62) : tint("steel", 0.26);
+  const wingFill = active ? tint("accent", 0.14) : tint("steel", 0.05);
   ctx.strokeStyle = wingStroke;
   ctx.fillStyle = wingFill;
   ctx.lineWidth = 1.1;
@@ -268,10 +269,10 @@ export function createFxLayer(canvas, getState) {
   }
 
   // The look is a file, maybe of the user. One that fails is dropped and the frame starts over.
-  function drawBot(n, pos, radius, hue, active, time, st, reduced) {
+  function drawBot(n, pos, radius, hue, active, time, st, reduced, light) {
     const style = botStyle(n.style);
     const bot = { name: n.name, hue, radius, activity: n.activity || null };
-    const frame = { time, seed: st.seed, active, reduced, motion: { x: st.jx, y: st.jy } };
+    const frame = { time, light, tint, seed: st.seed, active, reduced, motion: { x: st.jx, y: st.jy } };
     ctx.save();
     try {
       ctx.translate(pos.x, pos.y);
@@ -293,7 +294,7 @@ export function createFxLayer(canvas, getState) {
     const edges = state.edges || [], positions = state.positions, dragKey = state.dragKey || null;
     const dt = lastTs ? Math.min(2, Math.max(0.25, (ts - lastTs) / 16.667)) : 1;
     lastTs = ts;
-    const t = ts * 0.001, reduced = isReduced();
+    const t = ts * 0.001, reduced = isReduced(), light = isLight();
 
     resize();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -313,22 +314,22 @@ export function createFxLayer(canvas, getState) {
         const active = isNodeActive(n) || !!n.preyActive;
         if (n.expanded) {
           drawGlowHalo(ctx, pos.x, pos.y, 140,
-            active ? "rgba(90, 169, 255, 0.22)" : "rgba(110, 145, 200, 0.10)",
-            active ? "rgba(90, 169, 255, 0.06)" : "rgba(110, 145, 200, 0.02)");
+            active ? tint("accent", 0.22) : tint("steel", 0.10),
+            active ? tint("accent", 0.06) : tint("steel", 0.02));
         } else if (n.id !== 0) {
           drawProjectPrey(ctx, pos.x, pos.y, pos.r || 44, t, hashSeed(n.key), !!n.caught, active, reduced);
         } else {
           drawGlowHalo(ctx, pos.x, pos.y, (pos.r || 44) * 1.75,
-            active ? "rgba(90, 169, 255, 0.22)" : "rgba(110, 145, 200, 0.09)",
-            active ? "rgba(90, 169, 255, 0.07)" : "rgba(110, 145, 200, 0.02)");
+            active ? tint("accent", 0.22) : tint("steel", 0.09),
+            active ? tint("accent", 0.07) : tint("steel", 0.02));
         }
       } else if (n.kind === "task" && n.task && n.task.status === "running") {
         const pulse = reduced ? 1 : 0.88 + 0.12 * Math.sin(t * 2.4 + hashSeed(n.key));
-        drawGlowHalo(ctx, pos.x, pos.y, 94 * pulse, "rgba(90, 169, 255, 0.20)", "rgba(90, 169, 255, 0.06)");
+        drawGlowHalo(ctx, pos.x, pos.y, 94 * pulse, tint("accent", 0.20), tint("accent", 0.06));
         moteNodes.push({ node: n, pos });
       } else if (n.kind === "planrun" && n.busy) {
         const pulse = reduced ? 1 : 0.9 + 0.1 * Math.sin(t * 2.1 + hashSeed(n.key));
-        drawGlowHalo(ctx, pos.x, pos.y, 106 * pulse, "rgba(76, 195, 138, 0.22)", "rgba(76, 195, 138, 0.07)");
+        drawGlowHalo(ctx, pos.x, pos.y, 106 * pulse, tint("ok", 0.22), tint("ok", 0.07));
       }
     }
     for (const k of blobStates.keys()) if (!botKeys.has(k)) blobStates.delete(k);
@@ -352,7 +353,7 @@ export function createFxLayer(canvas, getState) {
       drawGlowHalo(ctx, pos.x, pos.y, r * (active ? 1.9 : 1.52),
         `hsla(${hue}, 75%, 52%, ${haloAlpha.toFixed(3)})`,
         `hsla(${hue}, 75%, 52%, ${(haloAlpha * 0.32).toFixed(3)})`);
-      if (!drawBot(n, pos, r, hue, active, t, st, reduced)) return;
+      if (!drawBot(n, pos, r, hue, active, t, st, reduced, light)) return;
     }
     if (reduced) return;
 
@@ -411,8 +412,8 @@ export function createFxLayer(canvas, getState) {
           const rx = isBot ? (pos.r || node.r) + drift : 88 + drift * 0.8, ry = isBot ? rx : 38 + drift * 0.7;
           const alpha = 0.42 + 0.38 * (0.5 + 0.5 * Math.sin(t * 1.9 + ph));
           drawParticleDot(ctx, pos.x + Math.cos(ang) * rx, pos.y + Math.sin(ang) * ry, 2.0 + (i % 3) * 0.75,
-            isBot ? `hsla(${hue}, 85%, 68%, ${(alpha * 0.28).toFixed(3)})` : `rgba(90, 169, 255, ${(alpha * 0.28).toFixed(3)})`,
-            isBot ? `hsla(${hue}, 88%, 74%, ${alpha.toFixed(3)})` : `rgba(140, 200, 255, ${alpha.toFixed(3)})`);
+            isBot ? `hsla(${hue}, 85%, 68%, ${(alpha * 0.28).toFixed(3)})` : tint("accent", alpha * 0.28),
+            isBot ? `hsla(${hue}, 88%, 74%, ${alpha.toFixed(3)})` : tint("accent-text-60", alpha));
           remaining--;
         }
       }

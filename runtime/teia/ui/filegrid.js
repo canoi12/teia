@@ -1,5 +1,6 @@
 // Unity/Finder-style icon-grid file browser for bots and project directories.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { highlightText, langFromPath } from "./highlight.js";
 
@@ -7,60 +8,23 @@ const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
 const WIDGET_RE = /^docs\/widgets\/([a-zA-Z0-9_-]+)\.html$/;
 
-const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const RefreshIcon = () => html`<${Svg} name="refresh" size=${14} />`;
 
-const CloseIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
-</svg>`;
+const CloseIcon = () => html`<${Svg} name="close" size=${15} />`;
 
-const FolderTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <path d="M4.5 9.5A3 3 0 0 1 7.5 6.5h6.1c.9 0 1.76.38 2.34 1.04l1.62 1.86H28.5a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3h-21a3 3 0 0 1-3-3v-17Z"
-    fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-  <path d="M4.5 13h27" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.45" />
-</svg>`;
+const FolderTileIcon = () => html`<${Svg} name="tile-folder" size=${36} />`;
 
-const SoulTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <path d="M18 4.5l3.2 9.3L30.5 17l-9.3 3.2L18 29.5l-3.2-9.3L5.5 17l9.3-3.2L18 4.5Z"
-    fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-  <path d="M28 5.5v4M26 7.5h4M8 25.5v3M6.5 27h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-</svg>`;
+const SoulTileIcon = () => html`<${Svg} name="tile-soul" size=${36} />`;
 
-const MemoryTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <rect x="6.5" y="5.5" width="23" height="25" rx="3" fill="currentColor" fill-opacity="0.15" stroke="currentColor" stroke-width="1.8" />
-  <path d="M12 5.5v25M16.5 12.5h8.5M16.5 18h8.5M16.5 23.5h5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-</svg>`;
+const MemoryTileIcon = () => html`<${Svg} name="tile-memory" size=${36} />`;
 
-const PlanTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <path d="M9.5 5.5h11.6L27.5 12v18.5a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2v-23a2 2 0 0 1 2-2Z"
-    fill="currentColor" fill-opacity="0.15" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-  <path d="M20.5 5.5V12H27" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
-  <path d="M12.5 17.5h11M12.5 22h11M12.5 26.5h7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-</svg>`;
+const PlanTileIcon = () => html`<${Svg} name="tile-plan" size=${36} />`;
 
-const SketchTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <rect x="5.5" y="7" width="12" height="10" rx="2.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
-  <rect x="18.5" y="19" width="12" height="10" rx="2.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" />
-  <path d="M17.5 12h4.5a2.5 2.5 0 0 1 2.5 2.5V19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-  <path d="M21.5 16l3 3 3-3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const SketchTileIcon = () => html`<${Svg} name="tile-sketch" size=${36} />`;
 
-const WidgetTileIcon = () => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <rect x="5.5" y="7" width="25" height="22" rx="3.5" fill="currentColor" fill-opacity="0.15" stroke="currentColor" stroke-width="1.8" />
-  <path d="M5.5 13.5h25" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.55" />
-  <path d="M14.5 19l-3.2 3.2 3.2 3.2M21.5 19l3.2 3.2-3.2 3.2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const WidgetTileIcon = () => html`<${Svg} name="tile-widget" size=${36} />`;
 
-const DocTileIcon = ({ skill }) => html`<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-  <path d="M9.5 5.5h11.6L27.5 12v18.5a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2v-23a2 2 0 0 1 2-2Z"
-    fill="currentColor" fill-opacity="0.13" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-  <path d="M20.5 5.5V12H27" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
-  ${skill
-    ? html`<path d="M15 20.5l-2.5 2.5L15 25.5M21 20.5l2.5 2.5L21 25.5M18.8 19.5l-1.6 7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />`
-    : html`<path d="M12.5 19h11M12.5 23.5h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />`}
-</svg>`;
+const DocTileIcon = ({ skill }) => html`<${Svg} name=${skill ? "tile-skill" : "tile-doc"} size=${36} />`;
 
 function formatSize(bytes) {
   if (bytes == null) return "";

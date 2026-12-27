@@ -1,5 +1,6 @@
 // Interactive sandboxed HTML/CSS/JS Widget window backed by @me/docs/widgets/<slug>.html.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { CloseIcon } from "./botdoc.js";
 import { ConfirmDelete } from "./canvas.js";
@@ -12,21 +13,11 @@ const DEFAULT_TABS = () => [{ tabId: "t1", chatId: null, title: "Chat 1" }];
 const widgetChatKey = (botId, slug) => `teia widget chat:${botId}:${slug}`;
 const widgetStateKey = (botId, slug) => `teia widget state:${botId}:${slug}`;
 
-export const WidgetIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.35" />
-  <path d="M2 5.5h12" stroke="currentColor" stroke-width="1.2" />
-  <path d="M6.2 8.2L4.6 9.8l1.6 1.6M9.8 8.2l1.6 1.6-1.6 1.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+export const WidgetIcon = () => html`<${Svg} name="widget" size=${15} />`;
 
-export const ReloadIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+export const ReloadIcon = () => html`<${Svg} name="refresh" size=${13} />`;
 
-const ChatIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.5l-3 2.5V11H4A1.5 1.5 0 0 1 2.5 9.5v-6Z"
-    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-</svg>`;
+const ChatIcon = () => html`<${Svg} name="ask" size=${13} />`;
 
 function maxTabSeq(tabs) {
   let max = 1;

@@ -52,9 +52,11 @@ same layout, and the first that has it wins:
 2. `runtime/teia/ui/` beside the `teia` binary (`build/runtime/teia/ui/` after a build), or under
    `$TEIA_RUNTIME`: what teia ships. A build replaces it, so do not edit it there.
 
-To change the colors, for example, copy `app.css` from the second to the first, edit it, and reload
+To change the colors, icons or fonts, write a [theme](#themes). To change something else, such as how
+chats look, copy its file (`chat.js`, for example) from the second to the first, edit it, and reload
 the page. A copy of yours no longer receives what later versions change in the original. The page
-loads only files teia serves (`html`, `js`, `css`, `json`, `png`, `jpg`, `webp`; names with letters,
+loads only files teia serves (`html`, `js`, `css`, `json`, `png`, `jpg`, `webp`, `svg`,
+`woff2`, `woff`, `ttf`; names with letters,
 digits, `.`, `_` and `-`), never from the network, so save libraries in your directory, such as `lib/`.
 
 - **Safe mode:** `teia open --safe`, or `/safe/` after the port in the address (keep what follows
@@ -65,6 +67,33 @@ digits, `.`, `_` and `-`), never from the network, so save libraries in your dir
   commands and other agents follow their own approvals.
 - **Not private:** like the rest of the page, these files are served without the token to programs
   on this machine. Keep secrets out of them.
+
+### Themes
+
+Choose a theme in Settings → Appearance. teia ships `Teia` (dark) and `Paper` (light). A theme is a
+directory of `themes/`, and one file is enough:
+
+```json
+// ~/.config/teia/runtime/teia/ui/themes/amber/theme.json (without this line)
+{
+  "name": "Amber",
+  "scheme": "dark",
+  "colors": { "bg": "#17120c", "card": "#241c13", "panel": "#1e1710", "line": "#4a3b28", "accent": "#ffb347" },
+  "fonts": { "text": "Georgia, serif" }
+}
+```
+
+What it leaves out comes from `Teia`. A new theme appears in the list, but is used only when you choose it.
+
+| File | What it changes |
+|---|---|
+| `theme.json` | `scheme`: `"dark"` or `"light"`. `colors`: `bg`, `card`, `panel`, `line`, `fg` (text), `dim` (secondary text), `accent`, `ok`, `warn`, `err`, `alt`. `fonts`: `text`, `mono` |
+| `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>` |
+| `style.css` | Any other rule, such as `@font-face` with a font file of the theme. Use `:root:root` to override a variable |
+
+The page mixes every other shade from these colors, in `shades.css`; `colors` may also set one of
+those by name, such as `"accent-14"`. The list shows the values of `theme.json` that teia ignored.
+Changes to a theme in use show when the page reloads.
 
 ### Canvas Styles of Bots
 
@@ -92,7 +121,7 @@ with the origin at the center of the bot. The avatar, the name and the model go 
 | Argument | Fields |
 |---|---|
 | `bot` | `name`, `hue` (0 to 360, from its color), `radius`, `activity` (`"busy"`, `"waiting"` or `null`) |
-| `frame` | `time` in seconds, `active` (working or waiting for you), `motion` (`x`, `y`: how much it is being pulled, about -26 to 26), `reduced` (the user asked for less motion: draw it still), `seed` (a number of this bot, to vary it) |
+| `frame` | `time` in seconds, `active` (working or waiting for you), `motion` (`x`, `y`: how much it is being pulled, about -26 to 26), `reduced` (the user asked for less motion: draw it still), `seed` (a number of this bot, to vary it), `light` (the theme is light), `tint(name, alpha)` (a color of the theme, such as `tint("accent", 0.5)`) |
 
 `themes/teia/gel.js` has the gelatinous body of `Orb` and `Spider`: `import { drawGel } from "../gel.js"`.
 A new file shows up when a bot panel opens; a changed one, when the page reloads. A file with the name

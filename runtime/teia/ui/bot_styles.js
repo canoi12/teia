@@ -10,10 +10,10 @@ const RADIUS = 58, MIN_RADIUS = 30, MAX_RADIUS = 120;
 // What is drawn when even the default look is missing or broken.
 const PLAIN = {
   id: "", label: "Plain", radius: RADIUS,
-  draw(ctx, bot, { active }) {
+  draw(ctx, bot, { active, light }) {
     ctx.beginPath();
     ctx.arc(0, 0, bot.radius, 0, Math.PI * 2);
-    ctx.fillStyle = `hsl(${bot.hue}, 40%, 16%)`;
+    ctx.fillStyle = `hsl(${bot.hue}, 40%, ${light ? 90 : 16}%)`;
     ctx.fill();
     ctx.lineWidth = active ? 2.5 : 1.5;
     ctx.strokeStyle = `hsl(${bot.hue}, 70%, 58%)`;

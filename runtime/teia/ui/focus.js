@@ -1,5 +1,6 @@
 // Focus / Chat mode: full-height conversation view with owner header, linked tasks, and empty-state launcher.
 import { html, useState, useEffect } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { Chat } from "./chat.js";
 import { BotPanel } from "./bot.js";
@@ -11,9 +12,7 @@ import {
   agentClass, color, nameOf, seconds, shortModel, silent, wtLabel, wtTitle,
 } from "./canvas.js";
 
-const PlusIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" />
-</svg>`;
+const PlusIcon = () => html`<${Svg} name="plus" size=${15} />`;
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || "");
 

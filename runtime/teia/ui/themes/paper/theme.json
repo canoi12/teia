@@ -1,0 +1,17 @@
+{
+  "name": "Paper",
+  "scheme": "light",
+  "colors": {
+    "bg": "#f6f3ec",
+    "card": "#fffdf8",
+    "panel": "#fbf8f1",
+    "line": "#cfc8ba",
+    "fg": "#2b2a27",
+    "dim": "#726d63",
+    "accent": "#2467b8",
+    "ok": "#1f7a4d",
+    "warn": "#92600a",
+    "err": "#b93a32",
+    "alt": "#7445b8"
+  }
+}

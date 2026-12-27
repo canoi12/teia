@@ -24,7 +24,7 @@ local TYPES = { html = "text/html; charset=utf-8", json = "application/json; cha
 local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
   [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
-local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
   .. "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 -- A widget is a blob-less document served by us: a blob: iframe inherits the policy above, which
 -- refuses the inline script and style every widget is made of. Here it is all it may use.
@@ -297,9 +297,13 @@ local function settings_payload()
   }
 end
 
+local function active_theme() return prefs.get("appearance").theme end
+
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
+  { "^/api/theme$", function() return ui_files.theme_state(active_theme(), false) end },
+  { "^/api/theme%?safe=1$", function() return ui_files.theme_state(nil, true) end },
   { "^/api/bot%-styles$", function() return { styles = ui_files.bot_styles(false) } end },
   { "^/api/bot%-styles%?safe=1$", function() return { styles = ui_files.bot_styles(true) } end },
   { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },
@@ -441,7 +445,13 @@ local POST = {
       if type(b.agent) ~= "table" then util.raise(400, "agent settings must be an object") end
       patch.agent = b.agent
     end
-    if next(patch) == nil then util.raise(400, "voice, permissions or agent settings must be provided") end
+    if b.appearance ~= nil then
+      if type(b.appearance) ~= "table" then util.raise(400, "appearance settings must be an object") end
+      local theme = b.appearance.theme
+      if type(theme) == "string" and theme ~= "" and not ui_files.has_theme(theme) then util.raise(400, "no such theme") end
+      patch.appearance = b.appearance
+    end
+    if next(patch) == nil then util.raise(400, "voice, permissions, agent or appearance settings must be provided") end
     call_api(prefs.save, patch)
     return settings_payload()
   end },
@@ -488,7 +498,12 @@ local function handle(request, hosts, token, codes)
   if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" then
     local safe = path:sub(1, 6) == "/safe/" -- the page as teia ships it
     local file = path:sub(safe and 7 or 2)
-    local body, kind = ui_files.read(file == "" and "index.html" or file, safe)
+    local body, kind
+    if file:match("^theme%.css%??%d*$") then -- the number keeps a changed theme out of the cache of the page
+      body, kind = ui_files.theme_css(not safe and active_theme() or nil, safe), ui_files.TYPES.css
+    else
+      body, kind = ui_files.read(file == "" and "index.html" or file, safe)
+    end
     if not body then return fail(404) end
     return method == "POST" and fail(405) or response(200, kind, body)
   end

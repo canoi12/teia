@@ -1,20 +1,12 @@
 // Global Skills & Self-made Tools Manager side panel.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { highlightText } from "./highlight.js";
 
-export const SkillsIcon = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2.5 3.25A1.5 1.5 0 0 1 4 2h3.25a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 0-1.5-1.25H4a1.5 1.5 0 0 1-1.5-1.5v-7.5Z"
-    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
-  <path d="M13.5 5.75v5a1.5 1.5 0 0 1-1.5 1.5H9.5a1.5 1.5 0 0 0-1.5 1.25v-10A1.5 1.5 0 0 1 9.5 2h.75"
-    stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M12.5 1.5v3M11 3h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-</svg>`;
+export const SkillsIcon = () => html`<${Svg} name="skills" size=${16} />`;
 
-const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const RefreshIcon = () => html`<${Svg} name="refresh" size=${14} />`;
 
 const slugify = s => (s || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "skill";
 const skillBadge = s => s.builtin ? ["built-in", "builtin"] : s.overridden ? ["override", "override"] : ["custom", "custom"];

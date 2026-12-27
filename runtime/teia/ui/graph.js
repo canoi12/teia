@@ -1,5 +1,6 @@
 // Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { createSim } from "./physics.js";
 import { botStyle, useBotStyles } from "./bot_styles.js";
@@ -350,16 +351,9 @@ function edgeCurve(pa, na, pb, nb, cls) {
     midX: 0.25 * a.x + 0.5 * mx + 0.25 * b.x, midY: 0.25 * a.y + 0.5 * my + 0.25 * b.y };
 }
 
-const ChatBubbleIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3.5 3.5h9A1.5 1.5 0 0 1 14 5v5.2a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14v-2.3h-.7A1.5 1.5 0 0 1 2 10.2V5a1.5 1.5 0 0 1 1.5-1.5Z"
-    stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
-</svg>`;
+const ChatBubbleIcon = () => html`<${Svg} name="chat" size=${13} />`;
 
-const EyeToggleIcon = ({ hidden }) => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-  <circle cx="8" cy="8" r="1.8" stroke="currentColor" stroke-width="1.35" />
-  ${hidden && html`<path d="M2.5 13.5 13.5 2.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />`}
-</svg>`;
+const EyeToggleIcon = ({ hidden }) => html`<${Svg} name=${hidden ? "hidden" : "visible"} size=${13} />`;
 
 function PlanPopover({ bot, pos, camera, defaults, catalog, refreshModels, act, onClose }) {
   const [goal, setGoal] = useState("");
@@ -456,43 +450,12 @@ function ActionPill({ node, pos, camera, viewEl, planning, onPlanToggle, act, on
   </div>`;
 }
 
-const ExpandModalIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L9 7M2.5 13.5L7 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const ExpandModalIcon = () => html`<${Svg} name="expand" size=${14} />`;
 
-const CollapseIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-</svg>`;
+const CollapseIcon = () => html`<${Svg} name="minus" size=${14} />`;
 
-function BlockKindIcon({ kind }) {
-  if (kind === "checklist") {
-    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3 4.5l1.3 1.3L6.8 3.3M8.5 4.5H13M3 9.5l1.3 1.3 2.5-2.5M8.5 9.5H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>`;
-  }
-  if (kind === "link") {
-    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M6.5 9.5l3-3M5.3 10.7a2.4 2.4 0 0 1 0-3.4l1.4-1.4a2.4 2.4 0 0 1 3.4 3.4l-.6.6M10.7 5.3a2.4 2.4 0 0 1 0 3.4l-1.4 1.4a2.4 2.4 0 0 1-3.4-3.4l.6-.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-    </svg>`;
-  }
-  if (kind === "media") {
-    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" stroke-width="1.35" />
-      <circle cx="5.6" cy="6.2" r="1.1" fill="currentColor" />
-      <path d="M3.2 11.4l2.8-2.8 2.1 2 2.1-2.2 2.6 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>`;
-  }
-  if (kind === "card") {
-    return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" stroke-width="1.35" />
-      <path d="M2.2 6.5h11.6" stroke="currentColor" stroke-width="1.2" />
-    </svg>`;
-  }
-  return html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M4 2.5h5.8L12.5 5.2V13.5H4z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-    <path d="M6 8h4.5M6 10.5h3.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-  </svg>`;
-}
+const BLOCK_ICONS = ["checklist", "link", "media", "card"];
+const BlockKindIcon = ({ kind }) => html`<${Svg} name=${"block-" + (BLOCK_ICONS.includes(kind) ? kind : "note")} size=${13} />`;
 
 function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   const sizeKey = "teia.widgetSize." + node.key;

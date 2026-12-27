@@ -5,7 +5,7 @@ const TAU = Math.PI * 2;
 
 function drawLegs(ctx, bot, frame) {
   const { time: t, seed, active, reduced, motion: { x: jx, y: jy } } = frame;
-  const r = bot.radius, hue = bot.hue;
+  const r = bot.radius, hue = bot.hue, light = frame.light;
   const specs = [
     { a: -0.58, kr: 1.30, ka: -0.82, fr: 1.54, fa: -1.04 },
     { a: -0.19, kr: 1.36, ka: -0.34, fr: 1.60, fa: -0.46 },
@@ -32,7 +32,7 @@ function drawLegs(ctx, bot, frame) {
       const fx = Math.cos(s.fa) * r * s.fr * dir + lagX;
       const fy = Math.sin(s.fa) * r * s.fr + sway + lagY;
 
-      ctx.strokeStyle = `hsla(${hue}, 46%, 12%, 0.78)`;
+      ctx.strokeStyle = `hsla(${hue}, 46%, ${light ? 92 : 12}%, 0.78)`;
       ctx.lineWidth = 4.6;
       ctx.beginPath();
       ctx.moveTo(sx, sy);
@@ -40,7 +40,7 @@ function drawLegs(ctx, bot, frame) {
       ctx.lineTo(fx, fy);
       ctx.stroke();
 
-      ctx.strokeStyle = `hsla(${hue}, 74%, 60%, ${active ? 0.88 : 0.56})`;
+      ctx.strokeStyle = `hsla(${hue}, 74%, ${light ? 44 : 60}%, ${active ? 0.88 : 0.56})`;
       ctx.lineWidth = 2.1;
       ctx.beginPath();
       ctx.moveTo(sx, sy);
@@ -48,7 +48,7 @@ function drawLegs(ctx, bot, frame) {
       ctx.lineTo(fx, fy);
       ctx.stroke();
 
-      ctx.fillStyle = `hsla(${hue}, 86%, 74%, ${active ? 0.92 : 0.62})`;
+      ctx.fillStyle = `hsla(${hue}, 86%, ${light ? 36 : 74}%, ${active ? 0.92 : 0.62})`;
       ctx.beginPath();
       ctx.arc(fx, fy, 1.9, 0, TAU);
       ctx.fill();

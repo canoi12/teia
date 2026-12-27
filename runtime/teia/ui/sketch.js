@@ -1,5 +1,6 @@
 // Interactive minimalist JSON Sketch / Canvas editor backed by @me/docs/sketches/<slug>.sketch.json.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { CloseIcon } from "./botdoc.js";
 import { ConfirmDelete } from "./canvas.js";
@@ -20,36 +21,13 @@ const TOOLS = [
   { id: "arrow", label: "Arrow" },
 ];
 
-export const SketchIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="2" y="2.5" width="5.5" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.35" />
-  <rect x="8.5" y="9" width="5.5" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.35" />
-  <path d="M7.5 4.75h2.25A1.5 1.5 0 0 1 11.25 6.25V9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-  <path d="M9.75 7.5L11.25 9l1.5-1.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+export const SketchIcon = () => html`<${Svg} name="sketch" size=${15} />`;
 
-const ToolIcon = ({ id }) => {
-  if (id === "select") return html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M3.5 2.5l9 5.2-4.1 1.2-1.9 3.9-3-10.3Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  </svg>`;
-  if (id === "box") return html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <rect x="2.5" y="3.5" width="11" height="9" rx="1.8" stroke="currentColor" stroke-width="1.45" />
-  </svg>`;
-  if (id === "text") return html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M3.5 4h9M8 4v8.5M6 12.5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  </svg>`;
-  return html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M3 12.5L12.5 3M8 3h4.5v4.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>`;
-};
+const ToolIcon = ({ id }) => html`<${Svg} name=${"sketch-" + id} size=${14} />`;
 
-const TrashIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.7 8.5h4.6l.7-8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const TrashIcon = () => html`<${Svg} name="trash" size=${14} />`;
 
-const ChatIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.5l-3 2.5V11H4A1.5 1.5 0 0 1 2.5 9.5v-6Z"
-    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-</svg>`;
+const ChatIcon = () => html`<${Svg} name="ask" size=${13} />`;
 
 const uid = p => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 const DEFAULT_TABS = () => [{ tabId: "t1", chatId: null, title: "Chat 1" }];

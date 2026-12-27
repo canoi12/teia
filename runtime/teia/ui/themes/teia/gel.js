@@ -34,15 +34,15 @@ export function traceBlob(ctx, bot, frame) {
 
 // The blob filled, outlined and shining.
 export function drawGel(ctx, bot, frame) {
-  const r = bot.radius, hue = bot.hue, active = frame.active;
+  const r = bot.radius, hue = bot.hue, active = frame.active, light = frame.light;
   traceBlob(ctx, bot, frame);
   const body = ctx.createRadialGradient(-r * 0.28, -r * 0.30, r * 0.1, 0, 0, r * 1.12);
-  body.addColorStop(0, `hsla(${hue}, 48%, 22%, 0.96)`);
-  body.addColorStop(1, `hsla(${hue}, 58%, 14%, 0.97)`);
+  body.addColorStop(0, light ? `hsla(${hue}, 70%, 93%, 0.96)` : `hsla(${hue}, 48%, 22%, 0.96)`);
+  body.addColorStop(1, light ? `hsla(${hue}, 60%, 84%, 0.97)` : `hsla(${hue}, 58%, 14%, 0.97)`);
   ctx.fillStyle = body;
   ctx.fill();
   ctx.lineWidth = active ? 2 : 1.5;
-  ctx.strokeStyle = `hsla(${hue}, 72%, 58%, ${active ? 0.86 : 0.64})`;
+  ctx.strokeStyle = `hsla(${hue}, 72%, ${light ? 46 : 58}%, ${active ? 0.86 : 0.64})`;
   ctx.stroke();
 
   ctx.save();
@@ -50,7 +50,7 @@ export function drawGel(ctx, bot, frame) {
   ctx.beginPath();
   ctx.ellipse(-r * 0.34, -r * 0.36, r * 0.44, r * 0.21, -Math.PI * 0.22, 0, TAU);
   const spec = ctx.createRadialGradient(-r * 0.38, -r * 0.40, 2, -r * 0.34, -r * 0.36, r * 0.46);
-  spec.addColorStop(0, "rgba(255, 255, 255, 0.20)");
+  spec.addColorStop(0, `rgba(255, 255, 255, ${light ? 0.8 : 0.2})`);
   spec.addColorStop(1, "rgba(255, 255, 255, 0)");
   ctx.fillStyle = spec;
   ctx.fill();

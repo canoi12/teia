@@ -1,25 +1,16 @@
 // Reusable file system explorer panel: tree or icon grid + file viewer/editor.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { FileGrid } from "./filegrid.js";
 import { FileTree, FilesIcon } from "./filetree.js";
 import { highlightText, langFromPath } from "./highlight.js";
 
-const TreeViewIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2.5 3.5h4.5M5 6.5h8.5M5 9.5h8.5M2.5 12.5h6.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
-</svg>`;
+const TreeViewIcon = () => html`<${Svg} name="view-tree" size=${13} />`;
 
-const GridViewIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <rect x="2.25" y="2.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
-  <rect x="9" y="2.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
-  <rect x="2.25" y="9" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
-  <rect x="9" y="9" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
-</svg>`;
+const GridViewIcon = () => html`<${Svg} name="view-grid" size=${13} />`;
 
-const RefreshIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const RefreshIcon = () => html`<${Svg} name="refresh" size=${14} />`;
 
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;

@@ -1,5 +1,6 @@
 // Floating Plan window on the canvas, backed by @me/docs/plans/<slug>.md.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { ConfirmDelete } from "./canvas.js";
 import {
@@ -33,34 +34,15 @@ const MAX_UNDO = 10;
 const MIN_SELECTION = 4, MAX_SELECTION = 1200;
 const shortModel = id => (id ? id.split("/").pop() : "");
 
-export const PlanIcon = () => html`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.5 2.25h5.25L12.75 5.25v8a1 1 0 0 1-1 1h-7.25a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"
-    stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  <path d="M9.5 2.25v3h3" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-  <path d="M5.75 8h4.5M5.75 10.75h3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-</svg>`;
+export const PlanIcon = () => html`<${Svg} name="plan" size=${15} />`;
 
-const SparkleIcon = () => html`<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M8 1.75L9.35 5.65L13.25 7L9.35 8.35L8 12.25L6.65 8.35L2.75 7L6.65 5.65L8 1.75Z"
-    stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-  <path d="M12.5 10.5v2.5M11.25 11.75h2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-</svg>`;
+const SparkleIcon = () => html`<${Svg} name="sparkle" size=${13} />`;
 
-const UndoIcon = () => html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.25 6.25H10a3.25 3.25 0 1 1 0 6.5H7.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M6.25 3.75L3.75 6.25l2.5 2.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-</svg>`;
+const UndoIcon = () => html`<${Svg} name="undo" size=${14} />`;
 
-const SlidersMiniIcon = () => html`<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M2.5 4.5h2M7.5 4.5h6M2.5 8h6M11.5 8h2M2.5 11.5h3M8.5 11.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  <circle cx="6" cy="4.5" r="1.4" stroke="currentColor" stroke-width="1.35" />
-  <circle cx="10" cy="8" r="1.4" stroke="currentColor" stroke-width="1.35" />
-  <circle cx="7" cy="11.5" r="1.4" stroke="currentColor" stroke-width="1.35" />
-</svg>`;
+const SlidersMiniIcon = () => html`<${Svg} name="sliders" size=${12} />`;
 
-const PlayIcon = () => html`<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-  <path d="M4.25 3.1v9.8a.45.45 0 0 0 .68.38l8.1-4.9a.45.45 0 0 0 0-.76l-8.1-4.9a.45.45 0 0 0-.68.38Z" fill="currentColor" />
-</svg>`;
+const PlayIcon = () => html`<${Svg} name="play" size=${12} />`;
 
 export function PlanWindow({ node, z, focused, modal = false, onBack, onClose, plan, botModel, defaults, planRuns, catalog, refreshModels, act }) {
   const botId = plan?.bot;
