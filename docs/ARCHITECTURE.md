@@ -16,7 +16,7 @@ runtime/teia/ui/     Web frontend (Preact + htm, Living Organic Graph canvas, pa
 Everything required to run teia as a standalone terminal agent, script runner, or MCP server:
 - Scheduler & primitives: `boot.lua`, `init.lua`, `future.lua`, `async.lua`, `config.lua`, `prefs.lua`, `util.lua`
 - Storage & git: `store.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`
-- Agent loop & providers: `agent.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`, `providers/`
+- Agent loop & providers: `agent.lua`, `instructions.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`, `providers/`
 - Delegation & external agents: `worker.lua`, `acp.lua`, `delegation.lua`, `agents/`
 - Tools & isolation: `files.lua`, `tools.lua`, `tools_*.lua`, `edit.lua`, `runlua.lua`, `sandbox.lua`, `skills.lua`, `mcp.lua`
 - Bots & orchestration: `bots.lua` (identity, soul, memory, project roots, skills, and orchestration plans)

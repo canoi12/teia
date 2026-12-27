@@ -6106,7 +6106,7 @@ test("agent: tool_groups persistence, filtering, and adaptive system prompt", fu
     local provider = { name = "fake", ref = "fake/m1" }
 
     -- Project chat restricted to dispatch
-    local s1 = agent.new({ provider = provider, cwd = core.cwd(), tool_groups = { "dispatch" } })
+    local s1 = agent.new({ provider = provider, cwd = tmp, tool_groups = { "dispatch" } })
     eq(store.chat(s1.chat_id).tool_groups, "dispatch")
     local ans1, e1 = s1:run("dispatch work", Turn.new(), ui)
     eq(e1, nil); eq(ans1, "ok")
@@ -6124,7 +6124,7 @@ test("agent: tool_groups persistence, filtering, and adaptive system prompt", fu
     eq(sys_dispatch:find("check what matters by reading the files", 1, true), nil)
 
     -- Resume inherits persisted tool_groups when opts.tool_groups is omitted
-    local s1_resumed = agent.new({ provider = provider, cwd = core.cwd(), resume = s1.chat_id })
+    local s1_resumed = agent.new({ provider = provider, cwd = tmp, resume = s1.chat_id })
     eq(#s1_resumed.tool_groups, 1)
     eq(s1_resumed.tool_groups[1], "dispatch")
 
@@ -7607,7 +7607,7 @@ test("policy: agent system prompt omits denied tools and keeps reading", functio
     notify = function() end, retry = function() end, approve = function() return false end,
   }
   local provider = { name = "fake", ref = "fake/m1" }
-  local s = agent.new({ provider = provider, cwd = core.cwd() })
+  local s = agent.new({ provider = provider, cwd = tmp_root })
 
   local turn_pol = Turn.new()
   turn_pol.policy = { read_project = "allow", write_project = "deny", run_command = "deny" }
@@ -9204,6 +9204,127 @@ test("agent: the prompt names only the families whose tools are offered", functi
     assert(project:find("creating or updating a file, call", 1, true), project)
     lacks(project, "widget, sketch")
     lacks(prompt({ "search", "widgets" }), "When a task requires")
+  end)
+end)
+
+test("agent: the AGENTS.md of the project goes in every request, within its limit", function()
+  with_auto(function(run, bot)
+    local config, policy, instructions = require("teia.config"), require("teia.policy"), require("teia.instructions")
+    local bots, Turn = require("teia.bots"), require("teia.turn")
+    local dir = config.dir()
+    local file, start = dir .. "/AGENTS.md", "Instructions of the project, from "
+    local function prompt(opts)
+      local s, _, system = run(opts)
+      return system, s
+    end
+    eq(prompt({}):find(start, 1, true), nil)
+    util.write_file(file, " \n\n")
+    eq(prompt({}):find(start, 1, true), nil)
+
+    util.write_file(file, "RULE ONE: 100% tabs\n")
+    local system, s = prompt({})
+    assert(system:find(start .. "AGENTS.md. ", 1, true) and system:find("RULE ONE: 100% tabs\n[end of AGENTS.md]", 1, true), system)
+    -- Read on every turn: an edit is seen by the next one. It is not kept in the history.
+    util.write_file(file, "RULE TWO\n")
+    system = prompt({ resume = s.chat_id })
+    assert(system:find("RULE TWO", 1, true) and not system:find("RULE ONE", 1, true), system)
+    for _, row in ipairs(store.messages(s.chat_id)) do eq(row.json:find("RULE", 1, true), nil) end
+
+    -- A long file is cut at a line and takes no tool away.
+    local lines = {}
+    for i = 1, 2000 do lines[i] = ("rule %04d: é"):format(i) end
+    util.write_file(file, table.concat(lines, "\n"))
+    for window, max in pairs({ [4096] = 2000, [8192] = 2457, [32768] = 9830, [1000000] = 16000 }) do
+      system, s = prompt({ window = window })
+      local text = system:match("the user says wins:\n(.-)\n%[AGENTS%.md cut here")
+      assert(text and #text <= max and #text > max - 40, tostring(text and #text))
+      assert(text:find("rule %d%d%d%d: é$"), text:sub(-40))
+      assert(system:find("read the rest with read_file", 1, true), system)
+      eq(used(s), ({ [4096] = "basic", [8192] = "search,code,user" })[window] or "all")
+    end
+    eq(prompt({ groups = { "dispatch" } }):find("read the rest", 1, true), nil)
+
+    -- Never what reading the project would not give by itself.
+    util.write_file(file, "RULE\n")
+    local function project(ctx) return instructions.project(ctx, 16000, true) end
+    assert(project({ cwd = dir }))
+    for _, decision in ipairs({ "ask", "deny" }) do
+      eq(project({ cwd = dir, policy = policy.merge(policy.preset("edits"), { read_project = decision }) }), nil)
+    end
+    os.remove(file)
+    core.mkdir(file)
+    eq(project({ cwd = dir }), nil)
+    core.rmdir(file)
+    if not util.is_windows then
+      local outside = dir .. "-outside.md"
+      util.write_file(outside, "OUTSIDE\n")
+      util.write_file(dir .. "/.env", "SECRET=1\n")
+      util.write_file(dir .. "/RULES.md", "INSIDE\n")
+      for target, found in pairs({ [outside] = false, [dir .. "/.env"] = false, [dir .. "/RULES.md"] = true }) do
+        os.execute(("ln -s %q %q"):format(target, file))
+        eq(project({ cwd = dir }) ~= nil, found)
+        os.remove(file)
+      end
+      os.remove(outside)
+    end
+
+    -- A bot gets the file of each project, all within one limit, but not those of the worktrees.
+    local roots = {}
+    for _, name in ipairs({ "one", "two", "one@wt" }) do
+      core.mkdir(dir .. "/" .. name)
+      util.write_file(dir .. "/" .. name .. "/AGENTS.md", name == "two" and ("long line\n"):rep(2000) or "RULES OF " .. name)
+      roots[#roots + 1] = { name = name, path = dir .. "/" .. name, worktree = name == "one@wt" or nil }
+    end
+    local text = project({ bot = bot, roots = function() return roots end })
+    assert(text:find("from one/AGENTS.md", 1, true) and text:find("RULES OF one\n", 1, true), text)
+    assert(text:find("from two/AGENTS.md", 1, true) and not text:find("one@wt", 1, true), text)
+    assert(#text > 15800 and #text < 16500, #text)
+    eq(project({ bot = bot, roots = function() return {} end }), nil)
+  end)
+end)
+
+test("agent: a conversation is told its role by the tools chosen for it", function()
+  require("teia.web.bot_assets")
+  require("teia.web.blocks")
+  with_auto(function(run, bot, agent)
+    local prefs, policy, instructions = require("teia.prefs"), require("teia.policy"), require("teia.instructions")
+    local function role(opts)
+      local _, _, system = run(opts)
+      return system:match("Your role in this conversation is ([%a ]+):")
+    end
+    -- The presets of the page (TOOL_PRESETS in chat.js).
+    for _, who in ipairs({ false, bot }) do
+      eq(role({ bot = who or nil, groups = { "orchestration", "search", "bot" } }), "orchestrator")
+      eq(role({ bot = who or nil, groups = { "dispatch" } }), "orchestrator")
+      eq(role({ bot = who or nil, groups = { "search", "code", "bot" } }), "coder")
+      eq(role({ bot = who or nil, groups = { "basic" } }), "coder")
+      eq(role({ bot = who or nil, groups = { "search" } }), "reader")
+      eq(role({ bot = who or nil, groups = { "all" } }), nil)
+      eq(role({ bot = who or nil }), nil)
+      eq(role({ bot = who or nil, window = 4096 }), nil) -- fewer tools, chosen by Auto
+    end
+    eq(role({ bot = bot, groups = { "widgets", "sketches", "blocks", "search", "bot" } }), "interface builder")
+    eq(role({ bot = bot, groups = { "widgets", "code" } }), nil)
+    eq(role({ groups = { "search", "lua" } }), nil)
+
+    prefs.save({ agent = { tool_groups = { "orchestration", "search" } } })
+    eq(role({}), "orchestrator")
+    eq(role({ groups = { "basic" } }), "coder")
+    prefs.save({ agent = { tool_groups = "auto" } })
+
+    -- A policy that only orchestrates says it even with Auto, before the soul, which wins.
+    require("teia.bots").write(bot, "soul", "I AM THE SOUL")
+    local s = agent.new({ provider = { name = "fake", ref = "fake/m", model = "m" }, cwd = bot and require("teia.bots").dir(bot), bot = bot })
+    local turn, system = require("teia.turn").new(), nil
+    turn.policy = policy.merge(policy.BOT_ORCHESTRATOR)
+    local llm = require("teia.llm")
+    local saved = llm.complete
+    llm.complete = function(_, messages) system = messages[1].content; return { role = "assistant", content = "done" }, {} end
+    s:run("hi", turn, { text = function() end, notify = function() end })
+    llm.complete = saved
+    local at = system:find("Your role in this conversation is orchestrator", 1, true)
+    assert(at and at < system:find("I AM THE SOUL", 1, true), system)
+    eq(instructions.role({}, function(name) return name == "delegate" end, false), nil)
   end)
 end)
 

@@ -415,7 +415,8 @@ the canvas.
   tool groups and shows about what each costs in context: presets on top (bot chats also have
   **Interface**, for widgets, sketches and blocks) and single groups in the sections **Code**,
   **Orchestration**, **Interface** and **Extras** below. **Auto** follows the default set in Settings
-  (Aranha tab), which by default offers fewer tools when the context is small. New project or bot chats can also run directly against an ACP-capable
+  (Aranha tab), which by default offers fewer tools when the context is small. The choice also tells the model
+  [its role](CONFIGURATION.md#what-aranha-is-told). New project or bot chats can also run directly against an ACP-capable
   agent (`agy`, `opencode`, `hermes`) or direct CLI agent (`claude`, `codex`, `pi`) via its
   own model and persistent session with live tool calls. ACP agents, `claude`, `codex`, and `pi`
   show their permission questions on the page. For `claude`, **Auto-edit** accepts edits in the

@@ -85,6 +85,7 @@ the real CLI and say so in your report.
 | `runtime/teia/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search |
 | `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |
+| `runtime/teia/instructions.lua` | What goes in every request unasked: the `AGENTS.md` of the project, within a limit, and the role the chosen tools give a conversation |
 | `runtime/teia/effort.lua` | Reasoning effort: what is saved for each agent and model, and the levels a model has (`efforts` of the profile) |
 | `runtime/teia/config.lua` | Built-in plus user providers and agents |
 | `runtime/teia/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
@@ -109,6 +110,8 @@ Changes that touch these need a test that tries to break them.
 - A bot also reads its own directory (`ctx.home`, `@me/`) and writes there only through the tools in
   `bots.lua`, never through links; agents cannot be started in it. What reaches later prompts (memory,
   skills) always asks and shows the exact text. Do not put names or contents of `docs/` and `history/` in the prompt.
+- The `AGENTS.md` of a project is the only file of it that enters a prompt by itself: a regular file really inside the
+  project, and only when the policy allows `read_project`. It is a file of the project like any other, so the approval level decides who may edit it.
 - Self-made tools are data to the core: it parses `tool.json` and never loads `run.lua` or `test.lua`
   outside the sandbox. Installing one needs a passing test and an explicit approval that shows
   everything the model will see later.

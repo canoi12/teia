@@ -61,6 +61,21 @@ gets everything, except with an Ollama model that is not loaded yet. The default
 Settings (`agent.tool_groups` in `prefs.json`: `"auto"`, `"all"` or a list of groups), and each
 conversation on the page can choose its own under **Tools**.
 
+### What Aranha Is Told
+
+Every request of teia's own agent carries, besides its general instructions and tools:
+
+- **The `AGENTS.md` of the project**, from the project directory: up to a tenth of the window, between 2,000
+  and 16,000 bytes (about 5,000 tokens). A longer one is cut at a line, and the model is told to read the rest when it needs it. A bot
+  gets that of each project connected to it, all within the same limit. It is read again on every message.
+  It is not sent when a policy does not allow `read_project`, or when it is a link that leaves the project.
+- **Its role**, from the tools chosen for the conversation (or the default of Settings): **orchestrator** when it
+  delegates but cannot edit, **coder** when it edits but does not delegate, **interface builder** with
+  the widget, sketch and block tools, **reader** when it only reads. **Auto**, **All tools** and other mixes say nothing,
+  except that a policy that only orchestrates always says so. The soul of a bot wins over the role.
+
+Both also apply to `teia chat`, `teia ask` and `aranha` workers. The other agents read the files of the project their own way.
+
 `cline` uses the Cline Pass subscription, with the key in `CLINEPASS_API_KEY`. Pick a model from
 `teia models cline`, such as `cline/cline-pass/<model>`: names without `cline-pass/` are charged to
 the prepaid balance and fail with HTTP 402 if it is empty.
