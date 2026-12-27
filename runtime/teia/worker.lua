@@ -66,7 +66,7 @@ end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
-  efforts = true, parse_efforts = true,
+  efforts = true, parse_efforts = true, effort_in_model = true, model_hint = true,
   usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
   discover_subagents = true }
@@ -477,6 +477,12 @@ local function launch_acp(w)
       if not ok_m then return nil, merr or "failed to set the ACP model" end
       model_applied = true
     end
+    if opts.effort then
+      if w.turn.cancelled then return nil, "cancelled" end
+      local level, eerr = client:set_effort(sid, opts.effort)
+      store.event(w.id, "stderr", level and "teia: effort: " .. level
+        or util.utf8(util.oneline(("teia: effort %s not applied: %s"):format(tostring(opts.effort), tostring(eerr)), 500)))
+    end
     if not model_applied and session_model and session_model ~= w.seen_model then
       w.seen_model = session_model
       result.model = session_model
@@ -633,7 +639,10 @@ function M.validate(agent, opts)
   local o = {}
   for k, v in pairs(profile.defaults or {}) do o[k] = v end
   for k, v in pairs(opts or {}) do o[k] = v end
-  if not (opts and opts.effort) then o.effort = effort.resolve(agent, profile, o.model) end
+  if not (opts and opts.effort) then
+    -- Over ACP the session tells the levels of its model.
+    o.effort = (o.acp == true and effort.wanted or effort.resolve)(agent, profile, o.model)
+  end
   o.mode = o.mode or "read"
   if not MODES[o.mode] then error('mode must be "read" or "edit"', 0) end
   if type(o.prompt) ~= "string" or o.prompt == "" then error("prompt is required", 0) end

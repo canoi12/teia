@@ -188,9 +188,11 @@ local function reap(h)
   end
 end
 
+function M.path() return env("TEIA_DB") or env("MICO_DB") or default_path() end
+
 local function conn()
   if db then return db end
-  local path = env("TEIA_DB") or env("MICO_DB") or default_path()
+  local path = M.path()
   local h = assert(core.db(path))
   -- Fails at once, without waiting, if another teia is opening a database that is not in WAL yet.
   -- The mode stays in the file, so whoever comes next can set it.

@@ -1029,7 +1029,7 @@ local function resolve_send_target(id, place, req)
   if req_cwd ~= nil and type(req_cwd) ~= "string" then refuse(400, "cwd must be a string") end
   if req_cwd ~= nil and (id or b) then refuse(400, "cwd can only be set for a new project conversation") end
   local engine = c and c.engine or req.engine
-  if (req.effort or "") ~= "" and not (engine and effort.known(worker.profile(engine))) then
+  if (req.effort or "") ~= "" and engine and not effort.known(worker.profile(engine)) then
     refuse(400, "effort cannot be chosen for this agent")
   end
   if engine and req.tool_groups ~= nil then
@@ -1126,6 +1126,8 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
   local c, b = target.chat, target.bot
   local da, dm = resolve_delegation(c, req.opts)
   local provider = model(req.ref or c and c.model or b and b.model)
+  local chat_effort = req.effort or c and c.effort or ""
+  provider.effort = chat_effort ~= "" and chat_effort or nil
   ensure_run()
   local session = agent.new({
     provider = provider,
@@ -1141,6 +1143,7 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
   })
   if target.joins then store.set_chat_workspace(id, target.workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
+  if req.effort then store.set_chat_effort(session.chat_id, provider.effort) end
   if da ~= (c and c.delegate_agent) or dm ~= (c and c.delegate_model) then session:set_delegate(da, dm) end
   if c and req.tool_groups_set then
     local prev = c.tool_groups or ""
@@ -1163,6 +1166,10 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
     policy = pol,
   }
   turns[id] = t
+  local level, unavailable = effort.resolve("aranha", worker.profile("aranha"), provider.ref, provider.effort)
+  if unavailable and provider.effort then
+    make_ui(t).notify(("! %s has no effort %s: %s"):format(provider.ref, unavailable, level and "using " .. level or "it has no levels"))
+  end
   future.go(session.run, session, text, t.turn, make_ui(t), sent_at):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
     if not ok then answer, err = nil, answer end
@@ -1187,7 +1194,7 @@ function M.send(id, place, text, ref, opts, sent_at)
   if target.engine then
     if acp.supported(target.engine) then
       res = acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
     elseif webchat_codex.supported(target.engine) then
       res = codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
         target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at, req.effort)
@@ -1273,6 +1280,7 @@ function M.compact(id, focus)
   local b = c.bot and (store.bot(c.bot) or refuse(409, "the bot of this conversation was removed")) or nil
   if #store.messages(id) < 2 then refuse(400, "nothing to compact yet") end
   local provider = model(c.model or b and b.model)
+  provider.effort = c.effort
   local session = agent.new({ provider = provider, cwd = c.cwd, resume = id, workspace = c.workspace, bot = b })
   local t = { turn = Turn.new(), session = session, cwd = c.cwd, busy = true,
     text = {}, log = { "compacting conversation..." }, at = #session.messages }
@@ -1422,7 +1430,12 @@ function M.models(refresh)
     for _, p in ipairs(config.providers()) do
       if p.ready then
         pending = pending + 1
-        future.go(function() return llm.models(config.provider(p.name)) end):on_done(function(f)
+        future.go(function()
+          local provider = config.provider(p.name)
+          local ids = llm.models(provider)
+          context.refresh(provider) -- also tells the efforts
+          return ids
+        end):on_done(function(f)
           pending = pending - 1
           for _, id in ipairs(f.value[1] and f.value[2] or {}) do models[#models + 1] = p.name .. "/" .. id end
           if pending == 0 then table.sort(models) end
@@ -1431,7 +1444,8 @@ function M.models(refresh)
     end
   end
   local ov = models_mod.overview()
-  return { models = models, loading = pending > 0, providers = core.json_array(ov.providers), agents = core.json_array(ov.agents) }
+  return { models = models, loading = pending > 0, providers = core.json_array(ov.providers), agents = core.json_array(ov.agents),
+    efforts = effort.known(worker.profile("aranha")) }
 end
 
 local agent_pending = {}

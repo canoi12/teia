@@ -332,9 +332,13 @@ export function effortOf(efforts, model) {
   if (!efforts) return null;
   const base = (model || "").replace(/\[.*\]$/, "");
   const e = efforts[model] || efforts[base];
-  const { levels, default: usual } = e || efforts["*"] || {};
-  return { id: e && e.id || base, levels: levels || [], usual: usual || "" };
+  const provider = providerKey(base);
+  const { levels, default: usual } = e || efforts[provider] || efforts["*"] || {};
+  return { id: e && e.id || base, provider, levels: levels || [], usual: usual || "" };
 }
+
+// "openrouter/some/model" -> "openrouter/*", what is saved for all the models of a provider.
+export const providerKey = model => /^[^/]+\/./.test(model) ? model.slice(0, model.indexOf("/")) + "/*" : "";
 
 // value "" follows the default. saved: { default, models } from Settings for this agent.
 export function EffortPicker({ agent, value, efforts, model, saved, onSelect }) {
@@ -344,7 +348,7 @@ export function EffortPicker({ agent, value, efforts, model, saved, onSelect }) 
   const down = usePopoverPos(open, popRef);
   const info = effortOf(efforts, model);
   if (!info || !info.levels.length) return null;
-  const fixed = saved && (saved.models && saved.models[info.id] || saved.default);
+  const fixed = saved && ((saved.models && (saved.models[info.id] || saved.models[info.provider])) || saved.default);
   const usual = fixed || info.usual;
   const choose = level => { onSelect(level); setOpen(false); };
   return html`<div class="picker" ref=${rootRef}>

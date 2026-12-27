@@ -1,55 +1,135 @@
 -- Reasoning effort: what the user saved for each agent and model, and what each model takes.
+local core = require("teia.core")
+local util = require("teia.util")
+
 local M = {}
 
 -- From less to more. An agent may name others, which are then used as they are.
 local ORDER = { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" }
-local RANK = {}
+local RANK = { off = 1 }
 for i, level in ipairs(ORDER) do RANK[level] = i end
+local USUAL = { "low", "medium", "high" }
+local MAX_CATALOG = 4 * 1024 * 1024
 
 function M.valid(level) return type(level) == "string" and #level <= 32 and level:match("^[%w_-]+$") ~= nil end
 
+-- The valid ones of a list, from less to more.
+function M.levels(list)
+  local out, at = core.json_array(), {}
+  for i, l in ipairs(type(list) == "table" and list or {}) do
+    if M.valid(l) and not at[l] then out[#out + 1], at[l] = l, i end
+  end
+  table.sort(out, function(a, b)
+    local ra, rb = RANK[a] or 99, RANK[b] or 99
+    if ra ~= rb then return ra < rb end
+    return at[a] < at[b]
+  end)
+  return out
+end
+
+-- Some catalogs are only told by a command or a request: the last answer is kept in a file beside the
+-- database, for whoever needs a level before asking again. source: the agent, or "provider-<name>".
+local memory = {}
+
+local function catalog_file(source)
+  local db = require("teia.store").path()
+  local dir = db ~= ":memory:" and db:match("^(.*)[/\\]") or nil
+  return dir and source:match("^[%w_-]+$") and ("%s/efforts-%s.json"):format(dir, source) or nil
+end
+
+function M.remember(source, models)
+  memory[source] = models
+  local file = catalog_file(source)
+  local text = file and core.json_encode(models)
+  if text and #text <= MAX_CATALOG then pcall(util.write_file, file, text) end -- only a cache
+end
+
+function M.remembered(source)
+  if memory[source] then return memory[source] end
+  local file, out = catalog_file(source), {}
+  local ok, text = pcall(util.read_file, file or "", MAX_CATALOG)
+  for model, e in pairs(ok and text and core.json_decode(text) or {}) do
+    if type(model) == "string" and type(e) == "table" and type(e.levels) == "table" then
+      out[model] = { levels = M.levels(e.levels), default = M.valid(e.default) and e.default or nil }
+    end
+  end
+  memory[source] = out
+  return out
+end
+
+function M.forget() memory = {} end
+
 -- profile.efforts() gives, for each model, { levels = {...}, default = level?, id = the model an alias
--- stands for }, and in "*" the levels for a model it does not know. nil: the agent has no such choice.
+-- stands for }, in "provider/*" the levels for the other models of a provider, and in "*" those for a
+-- model it does not know. nil: the agent has no such choice.
 function M.known(profile)
   local known = profile and type(profile.efforts) == "function" and profile.efforts() or nil
   return type(known) == "table" and known or nil
 end
 
+-- The models of teia's own agent: what the providers publish, or what their files say.
+function M.of_providers()
+  local out = { ["*"] = { levels = USUAL } }
+  for _, p in ipairs(require("teia.config").providers()) do
+    out[p.name .. "/*"] = { levels = p.efforts and M.levels(p.efforts) or USUAL }
+    for model, e in pairs(M.remembered("provider-" .. p.name)) do out[p.name .. "/" .. model] = e end
+  end
+  return out
+end
+
+local function provider_key(model)
+  local name = model and model:match("^([^/]+)/.")
+  return name and name .. "/*" or nil
+end
+
 -- "[1m]" and the like choose a variant of the same model.
 local function entry(known, model)
   if not model then return known["*"] end
-  local e = known[model] or known[(model:gsub("%[.-%]$", ""))]
-  return e or known["*"], e and (e.id or (known[model] and model or (model:gsub("%[.-%]$", "")))) or model
+  local base = model:gsub("%[.-%]$", "")
+  local e = known[model] or known[base]
+  return e or known[provider_key(model)] or known["*"], e and (e.id or (known[model] and model or base)) or model
 end
 
--- The closest level the model takes, never above the one asked for unless all are.
-local function fit(e, level)
-  if not e or not e.levels then return level end
-  local best, lowest
-  for _, l in ipairs(e.levels) do
+-- The closest level of the list, never above the one asked for unless all are. nil if it is empty.
+-- Less effort is not none: reasoning is only turned off when that was asked for, or is all there is.
+function M.fit(levels, level)
+  local best, lowest, off
+  for _, l in ipairs(levels) do
     if l == level then return level end
     local r = RANK[l]
+    if r == 1 then r, off = nil, l end
     if r and (not lowest or r < RANK[lowest]) then lowest = l end
     if r and RANK[level] and r < RANK[level] and (not best or r > RANK[best]) then best = l end
   end
-  return best or lowest
+  if RANK[level] == 1 and off then return off end
+  return best or lowest or off
 end
 
--- The effort for this agent and model: the one chosen now, or what is saved for the model or for the
--- agent, or the one in its configuration. nil sends nothing, which leaves it to the agent. The second
--- result is the level asked for, when the model does not have it.
-function M.resolve(agent, profile, model, chosen)
+-- The effort asked for with this agent and model: the one chosen now, or what is saved for the model,
+-- for its provider or for the agent, or the one in the configuration of the agent. nil: none.
+-- profile.effort_in_model(model) is true for a name that already sets it.
+function M.wanted(agent, profile, model, chosen)
   local fallback = profile and profile.defaults and profile.defaults.effort or nil
   local known = M.known(profile)
-  if not known then return chosen or fallback end
-  local e, id = entry(known, model)
-  local want = chosen
-  if not want then
-    local saved = require("teia.prefs").get("efforts")[agent] or {}
-    want = saved.models and id and saved.models[id] or saved.default or fallback
+  if chosen or not known then return chosen or fallback end
+  if model and profile.effort_in_model and profile.effort_in_model(model) then return nil end
+  local _, id = entry(known, model)
+  local saved = require("teia.prefs").get("efforts")[agent] or {}
+  local models = saved.models or {}
+  return id and (models[id] or models[provider_key(id)]) or saved.default or fallback
+end
+
+-- The level to send for it. nil sends nothing, which leaves it to the agent. The second result is the
+-- level asked for, when the model does not have it.
+function M.resolve(agent, profile, model, chosen)
+  local want = M.wanted(agent, profile, model, chosen)
+  local known = M.known(profile)
+  if not want or not known then return want end
+  local got
+  if not (model and profile.effort_in_model and profile.effort_in_model(model)) then
+    local e = entry(known, model)
+    if e and e.levels then got = M.fit(e.levels, want) else got = want end
   end
-  if not want then return nil end
-  local got = fit(e, want)
   return got, got ~= want and want or nil
 end
 

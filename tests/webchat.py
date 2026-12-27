@@ -40,8 +40,23 @@ next_srv_id = 0
 kind = sys.argv[1] if len(sys.argv) > 1 else ""
 calls = []
 
+# "late" and "reset" have a reasoning effort whose levels depend on the model. Like agy, the first keeps
+# the level when the model changes and tells the new levels only after answering; like opencode, the
+# second goes back to "default".
+LEVELS = {"big": ["low", "medium", "high"], "wide": ["low", "high", "xhigh"], "tiny": []}
+def effort_options(sid):
+    s = sessions[sid]
+    levels = LEVELS.get(s["model"], ["low", "high"])
+    s.setdefault("effort", "default" if kind == "reset" else "high")
+    if not levels: return [{"id": "model", "currentValue": s["model"]}]
+    return [{"id": "think", "category": "thought_level", "currentValue": s["effort"],
+             "options": [{"value": v} for v in levels + (["default"] if kind == "reset" else [])]}]
+
 def opened(sid):
     res = {"sessionId": sid}
+    if kind in ("late", "reset"):
+        res["configOptions"] = effort_options(sid)
+        return res
     if kind == "option":  # like opencode: only the config option, and no session/set_mode
         res["configOptions"] = [{"id": "mode", "currentValue": "build",
                                  "options": [{"value": "build"}, {"value": "plan"}]}]
@@ -102,6 +117,10 @@ while True:
         sessions.setdefault(sid, {"model": None})["model"] = params.get("modelId")
         calls.append("model")
         send({"jsonrpc": "2.0", "id": rid, "result": {}})
+        if kind == "reset": sessions[sid]["effort"] = "default"
+        if kind in ("late", "reset"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid,
+                "update": {"sessionUpdate": "config_option_update", "configOptions": effort_options(sid)}}})
     elif method == "session/set_mode" and kind and kind != "option":
         sessions[params["sessionId"]]["mode"] = params.get("modeId")
         calls.append("set_mode")
@@ -110,6 +129,14 @@ while True:
         sessions[params["sessionId"]][params.get("configId")] = params.get("value")
         calls.append("config:" + params.get("configId"))
         send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
+    elif method == "session/set_config_option" and kind in ("late", "reset"):
+        sid, value = params["sessionId"], params.get("value")
+        offered = [o["value"] for o in effort_options(sid)[0].get("options", [])]
+        if params.get("configId") != "think" or value not in offered:
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "not offered: %s" % value}})
+        else:
+            sessions[sid]["effort"] = value
+            send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": effort_options(sid)}})
     elif method == "session/prompt":
         sid = params.get("sessionId")
         prompt = params.get("prompt") or []
@@ -276,6 +303,7 @@ while True:
                 "sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 31000, "size": 200000}}})
         if kind:
             reply = "mode=%s calls=%s" % (sessions[sid].get("mode"), ",".join(calls))
+            if kind in ("late", "reset"): reply = "effort=%s" % sessions[sid]["effort"]
             calls.clear()
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": sid,
@@ -891,6 +919,8 @@ for name, limits in (("watch", "quiet = 0.4, idle_timeout = 0.8"), ("watch-noend
 for name, base, offer in (("modes-option", "opencode", "option"), ("modes-list", "agy", "list"),
                           ("modes-narrow", "agy", "narrow")):
     put(conf + "/agents/%s.lua" % name, 'return { base = "%s", acp = { "%s", "acp", "%s" } }' % (base, base, offer))
+for name, base, how in (("effort-late", "agy", "late"), ("effort-reset", "opencode", "reset")):
+    put(conf + "/agents/%s.lua" % name, 'return { base = "%s", modes = false, acp = { "%s", "acp", "%s" } }' % (base, base, how))
 put(conf + "/agents/claude-mute.lua",'return { base = "claude", approvals = false }')
 put(conf + "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }')
 put(conf + "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }')
@@ -1768,6 +1798,36 @@ try:
         check(text == "mode=accept-edits calls=set_mode,model", text)
 
     @test
+    def acp_effort():
+        def turn(engine, want, id=None, note=None, **kw):
+            id = send("who", id, engine=engine, **kw)
+            v = finish(id)
+            check(v["items"][-1]["text"] == "effort=" + want, (engine, kw, v["items"][-1]["text"], v.get("log")))
+            told = [l for l in v.get("log", []) if "effort" in l]
+            check(bool(told) == bool(note) and (not note or note in told[0]), (engine, kw, told))
+            return id
+        # The level goes with the model it was chosen for, also when the agent tells the levels late.
+        id = turn("effort-late", "low", model="big", effort="low")
+        turn("effort-late", "xhigh", id, model="wide", effort="xhigh")
+        turn("effort-late", "high", id, model="big", note="using high")
+        turn("effort-late", "high", id, effort="")  # what a new session had
+        turn("effort-late", "high", id, model="tiny", effort="low", note="no reasoning effort")
+        # The name of the model says it.
+        turn("effort-late", "high", model="big-low", effort="medium", note="the name of the model")
+        id = turn("effort-reset", "low", model="big", effort="low")
+        turn("effort-reset", "low", id, model="wide")
+        turn("effort-reset", "default", id, effort="")
+        turn("effort-reset", "default", id)
+        check(req("/api/settings", {"efforts": {"effort-late": {"default": "low"}}})[0] == 200, "save")
+        try:
+            id = turn("effort-late", "low", model="big")
+            turn("effort-late", "medium", id, effort="medium")
+            turn("effort-late", "low", id, effort="")
+        finally:
+            req("/api/settings", {"efforts": {"effort-late": None}})
+        turn("effort-late", "high", id)  # no longer saved
+
+    @test
     def acp_mode_the_agent_does_not_offer():
         id, text, log = turn_mode("modes-narrow", approval_mode="edits")
         check(text == "mode=None calls=", text)
@@ -2165,7 +2225,7 @@ try:
         try:
             agents = {a["name"]: a for a in req("/api/settings")[1]["agents"]}
             check(agents["claude"]["efforts"]["big"] == {"id": "claude-big", "levels": ["low", "medium", "high"], "default": "medium"}, agents["claude"])
-            check(agents["claude"]["efforts"]["claude-tiny"] == {"levels": []} and "efforts" not in agents["opencode"], agents)
+            check(agents["claude"]["efforts"]["claude-tiny"] == {"levels": []} and agents["opencode"]["efforts"] == {"*": {"levels": []}}, agents)
 
             id = send("one", engine="claude", model="big")
             check(finish(id).get("effort") is None and claude_effort() is None, "nothing chosen, nothing sent")
@@ -2192,11 +2252,21 @@ try:
 
             check(req("/api/chats/%d" % id, {"text": "x", "effort": 'a" b'})[0] == 400, "invalid effort")
             check(req("/api/chats/%d" % id, {"text": "x", "effort": 3})[0] == 400, "effort type")
-            native = send("ACTIVE"); finish(native)
-            check(req("/api/chats/%d" % native, {"text": "x", "effort": "low"})[0] == 400, "not for this agent")
+
+            # Teia's own agent: the request says it, and only with something chosen.
+            id = send("hello"); check(finish(id).get("effort") is None and "reasoning_effort" not in requests[-1], requests[-1])
+            send("again", id=id, effort="low")
+            check(finish(id)["effort"] == "low" and requests[-1]["reasoning_effort"] == "low", requests[-1])
+            check(save({"aranha": {"default": "high", "models": {"fake/*": "medium"}}})[0] == 200, "save")
+            send("kept", id=id); finish(id); check(requests[-1]["reasoning_effort"] == "low", "the conversation wins")
+            send("back", id=id, effort=""); finish(id); check(requests[-1]["reasoning_effort"] == "medium", "saved for the provider")
+            save({"aranha": None})
+            send("off", id=id); finish(id); check("reasoning_effort" not in requests[-1], "nothing saved")
+            send("most", id=id, effort="max")
+            v = finish(id); check(requests[-1]["reasoning_effort"] == "high" and any("no effort max: using high" in l for l in v["log"]), v["log"])
             check(save({"claude": {"default": "a b"}})[0] == 400 and save([1])[0] == 400 and save("x")[0] == 400, "invalid settings")
         finally:
-            save({"claude": None})
+            save({"claude": None, "aranha": None, "effort-late": None})
             os.remove(catalog); os.remove(cache)
 
     @test

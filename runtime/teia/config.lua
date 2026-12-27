@@ -170,7 +170,7 @@ function M.providers()
   local out, ps = {}, all("providers")
   for _, name in ipairs(sorted_names(ps)) do
     local p = ps[name]
-    out[#out + 1] = { name = name, base_url = p.base_url, model = p.model, description = p.description,
+    out[#out + 1] = { name = name, base_url = p.base_url, model = p.model, description = p.description, efforts = p.efforts,
       key_env = p.api_key_env, ready = not p.api_key_env or secret(p.api_key_env) ~= nil }
   end
   return out

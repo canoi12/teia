@@ -3,6 +3,7 @@ local agent = require("teia.agent")
 local config = require("teia.config")
 local context = require("teia.context")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local store = require("teia.store")
 local Turn = require("teia.turn")
@@ -114,20 +115,28 @@ local function interrupts()
   end)
 end
 
+local function checked_effort(level)
+  if not level then error("--effort needs a level", 0) end
+  if not effort.valid(level) then error("invalid effort: " .. util.oneline(level, 40), 0) end
+  return level
+end
+
 local HELP = [[
 /clear                    start a new conversation
 /compact [focus]          summarize the conversation to free context
 /model [provider/model]   show or change the model
+/effort [level]           show or change the reasoning effort ("default" undoes it)
 /usage                    show token and cache usage
 /quit                     exit (or Ctrl-D)
 Ctrl-C interrupts the turn; outside a turn, it exits.]]
 
 function M.chat(args)
-  local resume, ref
+  local resume, ref, level
   local i = 2
   while args[i] do
     if args[i] == "-c" or args[i] == "--continue" then resume = true
     elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
+    elseif args[i] == "--effort" then i = i + 1; level = checked_effort(args[i])
     else error("unknown option: " .. args[i], 0) end
     i = i + 1
   end
@@ -144,6 +153,7 @@ function M.chat(args)
     if ok then provider = p else ui.info("! " .. tostring(p) .. "; using the default model") end
   end
   provider = provider or config.model(ref)
+  provider.effort = level
   if resume and not chat then ui.info("no previous conversation in this directory; starting a new one") end
   tools_user.load_all(function(s) ui.info("! " .. s) end)
   local session = agent.new({ provider = provider, cwd = cwd, resume = chat })
@@ -206,9 +216,17 @@ function M.chat(args)
     elseif cmd == "model" then
       if rest ~= "" then
         local ok, p = pcall(config.model, rest)
-        if ok then provider = p; session:set_provider(p) else ui.info("error: " .. tostring(p)) end
+        if ok then p.effort = provider.effort; provider = p; session:set_provider(p) else ui.info("error: " .. tostring(p)) end
       end
       ui.info("model: " .. provider.ref)
+    elseif cmd == "effort" then
+      if rest ~= "" then
+        if rest == "default" then provider.effort = nil
+        elseif effort.valid(rest) then provider.effort = rest
+        else ui.info("error: invalid effort") end
+      end
+      local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
+      ui.info("effort: " .. (now or "default of the model"))
     else ui.info(HELP) end
   end
   if tty then io.stdout:write("\n") end
@@ -242,6 +260,7 @@ end
 -- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit.
 function M.ask(args)
   local words, approve_edits, ref, use_stdin, json_mode, resume_id = {}, false, nil, false, false, nil
+  local level
   local i = 2
   while args[i] do
     if args[i] == "--edit" then approve_edits = true
@@ -255,16 +274,18 @@ function M.ask(args)
         error("invalid --session id: " .. tostring(raw), 0)
       end
     elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
+    elseif args[i] == "--effort" then i = i + 1; level = checked_effort(args[i])
     else words[#words + 1] = args[i] end
     i = i + 1
   end
   local prompt = use_stdin and (io.stdin:read("*a") or ""):match("^%s*(.-)%s*$") or table.concat(words, " ")
-  if prompt == "" then error("usage: teia ask [-m provider/model] [--edit] [--stdin] [--session <id>] [--json] \"question\"", 0) end
+  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit] [--stdin] [--session <id>] [--json] \"question\"", 0) end
   local ui = json_mode
     and make_json_ui({ approve_edits = approve_edits })
     or make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
   tools_user.load_all(function(s) ui.info("! " .. s) end)
   local provider = config.model(ref)
+  provider.effort = level
   local session = agent.new({ provider = provider, cwd = core.cwd(), resume = resume_id })
   interrupts()
   if json_mode then

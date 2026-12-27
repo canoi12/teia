@@ -1035,7 +1035,7 @@ function App() {
   const loadModels = (refresh = false) => {
     clearTimeout(modelsTimer.current);
     api(refresh ? "/api/models?refresh=1" : "/api/models").then(r => {
-      setCatalog({ models: r.models || [], providers: r.providers || [], agents: r.agents || [], loading: !!r.loading });
+      setCatalog({ models: r.models || [], providers: r.providers || [], agents: r.agents || [], efforts: r.efforts || null, loading: !!r.loading });
       if (r.loading) modelsTimer.current = setTimeout(() => loadModels(false), 700);
     }, () => {});
   };

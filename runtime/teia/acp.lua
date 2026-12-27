@@ -1,5 +1,6 @@
 -- Generic ACP (Agent Client Protocol) JSON-RPC 2.0 client over stdio.
 local core = require("teia.core")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local util = require("teia.util")
 local worker = require("teia.worker")
@@ -9,6 +10,7 @@ local STDERR_TAIL = 4096
 local IDLE_MS = 600000
 local CANCEL_GRACE = 5 -- seconds
 local GRACE_STEP_MS = 100
+local LEVELS_WAIT, LEVELS_STEP = 1, 0.02 -- seconds, for the effort levels of a new model
 
 local M = {}
 local Client = {}
@@ -114,6 +116,25 @@ local function handle_request(client, msg)
   end)
 end
 
+-- The option for the reasoning effort in a full list of them: agents name it as they like, but it has a
+-- category. Its levels depend on the model, so what comes last counts.
+local function keep_effort(client, session_id, res)
+  if type(res) ~= "table" or type(res.configOptions) ~= "table" or type(session_id) ~= "string" then return end
+  local found
+  for _, o in ipairs(res.configOptions) do
+    if type(o) == "table" and o.category == "thought_level" and type(o.id) == "string" then
+      local levels, usual = {}, nil
+      for _, v in ipairs(type(o.options) == "table" and o.options or {}) do
+        local value = type(v) == "table" and v.value
+        if value == "default" then usual = value elseif effort.valid(value) then levels[#levels + 1] = value end
+      end
+      found = { id = o.id, value = o.currentValue, levels = levels, usual = usual }
+      break
+    end
+  end
+  client.session_effort[session_id] = found
+end
+
 local function handle_line(client, line)
   if line == "" then return end
   local msg = core.json_decode(line)
@@ -141,6 +162,7 @@ local function handle_line(client, line)
         local ok, err = pcall(hook or function() end, seen)
         if not ok then io.stderr:write("teia: acp on_context: ", tostring(err), "\n") end
       end
+      if u.sessionUpdate == "config_option_update" then keep_effort(client, msg.params.sessionId, u) end
       local h = find_handler(client, msg.params.sessionId)
       if h and h.on_update then
         local ok, err = pcall(h.on_update, msg.params)
@@ -205,6 +227,9 @@ function M.connect(argv, opts)
     pending = {},
     handlers = {},
     session_context = {}, on_context = {}, -- session id -> { used, size } as last told, and who wants to know
+    session_effort = {}, -- session id -> { id, value, levels, usual }, as last told
+    model_set = {}, -- session id -> { effort = what session_effort had } once the model changed, until set_effort
+    effort_set = {}, -- session id -> true while it runs at a level that teia chose
     session_modes = {}, -- session id -> { ids, current }, as reported when it was opened
     dead = false,
     initialized = false,
@@ -348,6 +373,9 @@ function Client:new_session(cwd, mcp_servers)
     return nil, "ACP session/new returned no sessionId"
   end
   keep_modes(self, res.sessionId, res)
+  keep_effort(self, res.sessionId, res)
+  local known = self.session_effort[res.sessionId]
+  self.fresh_effort = known and known.value or self.fresh_effort
   return res.sessionId, res
 end
 
@@ -357,7 +385,7 @@ function Client:load_session(session_id, cwd, mcp_servers)
     cwd = cwd or self.cwd or core.cwd(),
     mcpServers = type(mcp_servers) == "table" and core.json_array(mcp_servers) or core.json_array(),
   })
-  if res then keep_modes(self, session_id, res) end
+  if res then keep_modes(self, session_id, res); keep_effort(self, session_id, res) end
   return res, err
 end
 
@@ -375,11 +403,45 @@ function M.config_model(x)
 end
 
 function Client:set_config_option(session_id, config_id, value)
-  return self:request("session/set_config_option", {
+  local res, err = self:request("session/set_config_option", {
     sessionId = session_id,
     configId = config_id,
     value = value,
   })
+  keep_effort(self, session_id, res)
+  return res, err
+end
+
+-- Puts the session at the closest level its model has, or, with want = nil, back at what a new session
+-- has. Returns the level, or nil, err.
+function Client:set_effort(session_id, want)
+  local changed, err = self.model_set[session_id], nil
+  self.model_set[session_id] = nil
+  -- An agent may tell the levels of the new model only after it said that the model was set.
+  local deadline = core.hrtime() + LEVELS_WAIT * 1000
+  while changed and self.session_effort[session_id] == changed.effort and core.hrtime() < deadline and not self.dead do
+    future.sleep(LEVELS_STEP)
+  end
+  for _ = 1, 2 do
+    local known = self.session_effort[session_id]
+    if not known then return nil, "the model has no reasoning effort to choose" end
+    local level
+    if want then level = effort.fit(known.levels, want)
+    else level = known.usual or self.fresh_effort and effort.fit(known.levels, self.fresh_effort) end
+    if not level then return nil, want and "the model has no levels" or "the agent does not tell its default" end
+    if level == known.value then
+      self.effort_set[session_id] = want and true or nil
+      return level
+    end
+    local res
+    res, err = self:set_config_option(session_id, known.id, level)
+    if res then
+      self.effort_set[session_id] = want and true or nil
+      return level
+    end
+    if self.session_effort[session_id] == known then break end -- the same levels would fail again
+  end
+  return nil, err
 end
 
 -- Agents may offer a setting only as a config option and not through its own method.
@@ -392,7 +454,10 @@ local function set_or_config(client, method, params, config_id, value)
 end
 
 function Client:set_model(session_id, model_id)
-  return set_or_config(self, "session/set_model", { sessionId = session_id, modelId = model_id }, "model", model_id)
+  local before = { effort = self.session_effort[session_id] }
+  local res, err = set_or_config(self, "session/set_model", { sessionId = session_id, modelId = model_id }, "model", model_id)
+  if res then self.model_set[session_id] = before end
+  return res, err
 end
 
 function Client:set_mode(session_id, mode_id)

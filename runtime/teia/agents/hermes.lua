@@ -1,5 +1,6 @@
 -- Hermes Agent: hermes chat --query-file - --oneshot --format stream-json --yolo
 local core = require("teia.core")
+local effort = require("teia.effort")
 
 local EDIT_TOOLS = {
   write_file = true,
@@ -15,8 +16,11 @@ local CMD_TOOLS = {
   exec = true,
 }
 
+local LEVELS = { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" }
+
 return {
   bin = "hermes",
+  efforts = function() return { ["*"] = { levels = LEVELS } } end, -- the same for all the models
   acp = { "hermes", "acp" },
   modes = { ask = "default", edits = "accept_edits", commands = "dont_ask", full = "dont_ask" }, -- its own ACP mode ids
   -- In "default" it asks before edits and not before terminal commands, and teia can only refuse
@@ -32,6 +36,10 @@ return {
     local argv = { "hermes", "chat", "--query-file", "-", "--oneshot", "--format", "stream-json", "--yolo" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
     if o.model then add("-m", o.model) end
+    if o.effort then
+      if not effort.valid(o.effort) then error("invalid effort", 0) end
+      add("--reasoning", o.effort)
+    end
     if o.session then add("--resume", o.session, "--no-restore-cwd") end
     return { argv = argv, stdin = o.prompt }
   end,

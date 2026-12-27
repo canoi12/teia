@@ -1,5 +1,6 @@
 -- Pi: pi --mode json (headless) and pi --mode rpc (interactive approvals in `teia ui`)
 local core = require("teia.core")
+local effort = require("teia.effort")
 local exec = require("teia.exec")
 local files = require("teia.files")
 local util = require("teia.util")
@@ -193,7 +194,78 @@ local function parse_models(text)
   return out
 end
 
-local function models(opts)
+local LEVELS = { "off", "minimal", "low", "medium", "high" }
+local EXTRA = { "xhigh", "max" }
+local ALL = { "off", "minimal", "low", "medium", "high", "xhigh", "max" }
+
+-- The levels as pi offers them: the map hides one with null, and the highest need a value in it.
+local function parse_efforts(text)
+  local out = {}
+  for line in ((text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local d = line:find('"get_available_models"', 1, true) and core.json_decode(line)
+    for _, m in ipairs(type(d) == "table" and type(d.data) == "table" and type(d.data.models) == "table" and d.data.models or {}) do
+      if type(m) == "table" and type(m.provider) == "string" and type(m.id) == "string" then
+        local map, levels = type(m.thinkingLevelMap) == "table" and m.thinkingLevelMap or {}, {}
+        if m.reasoning == true then
+          for _, l in ipairs(LEVELS) do if map[l] ~= core.null then levels[#levels + 1] = l end end
+          for _, l in ipairs(EXTRA) do if type(map[l]) == "string" then levels[#levels + 1] = l end end
+        end
+        out[m.provider .. "/" .. m.id] = { levels = effort.levels(levels) }
+      end
+    end
+  end
+  return next(out) and out or nil
+end
+
+local function learn_efforts(turn)
+  local r = exec({ "pi", "--offline", "--mode", "rpc", "--no-session" },
+    { timeout = 20, turn = turn, stdin = core.json_encode({ id = "teia-models", type = "get_available_models" }) .. "\n" })
+  local known = parse_efforts(r.stdout)
+  if known then effort.remember("pi", known) end
+end
+
+-- What pi uses when nothing is asked for.
+local function default_effort()
+  local dir = os.getenv("PI_CODING_AGENT_DIR")
+  if not dir or dir == "" then dir = (util.home() or "") .. "/.pi/agent" end
+  local d = core.json_decode(util.read_file(dir .. "/settings.json", 1024 * 1024) or "")
+  local level = type(d) == "table" and d.defaultThinkingLevel
+  return effort.valid(level) and level or "medium"
+end
+
+-- pi goes up to the next level when the model does not have the one of its settings.
+local function next_level(levels, level)
+  local has, reached = {}, false
+  for _, l in ipairs(levels) do has[l] = true end
+  for _, l in ipairs(ALL) do
+    reached = reached or l == level
+    if reached and has[l] then return l end
+  end
+  return effort.fit(levels, level)
+end
+
+local function efforts()
+  local usual = default_effort()
+  local out = { ["*"] = { levels = ALL, default = usual } }
+  for model, e in pairs(effort.remembered("pi")) do
+    out[model] = { levels = e.levels, default = next_level(e.levels, usual) }
+  end
+  return out
+end
+
+local THINKING = { xhigh = true, max = true }
+for _, l in ipairs(LEVELS) do THINKING[l] = true end
+local function effort_in_model(model) return THINKING[model:match(":(%l+)$") or ""] == true end -- "provider/model:high"
+
+local function add_effort(argv, o)
+  if o.effort and not effort.valid(o.effort) then error("invalid effort", 0) end
+  local level = o.effort
+  -- A session goes on with the level it had, also when that is no longer wanted.
+  if not level and o.session and not (o.model and effort_in_model(o.model)) then level = default_effort() end
+  if level then argv[#argv + 1] = "--thinking"; argv[#argv + 1] = level end
+end
+
+local function list_models(opts)
   local turn = opts and opts.turn
   if not (opts and opts.refresh) then
     local r = exec({ "pi", "--offline", "--list-models" }, { timeout = 20, turn = turn })
@@ -209,6 +281,12 @@ local function models(opts)
     return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or ("exited with code " .. tostring(r.code)), 200)
   end
   return parse_models(r.stdout)
+end
+
+local function models(opts)
+  local ids, err = list_models(opts)
+  if ids then learn_efforts(opts and opts.turn) end
+  return ids, err
 end
 
 local function extract_result(res)
@@ -231,6 +309,9 @@ return {
   description = "Pi; good at implementation, investigation and general coding tasks",
   parse_models = parse_models,
   models = models,
+  parse_efforts = parse_efforts,
+  efforts = efforts,
+  effort_in_model = effort_in_model,
   approvals = approvals,
   command = function(o)
     if o.max_cost_usd then error("pi has no cost limit (max_cost_usd)", 0) end
@@ -261,6 +342,7 @@ return {
         add(argv, "--tools", "+read,+bash,+edit,+write")
       end
       if o.model then add(argv, "--model", o.model) end
+      add_effort(argv, o)
       if o.session then add(argv, "--session", o.session) end
       local stdin = core.json_encode({ id = "teia-state", type = "get_state" }) .. "\n"
         .. core.json_encode({ id = "teia-prompt", type = "prompt", message = util.utf8(o.prompt) }) .. "\n"
@@ -275,6 +357,7 @@ return {
       add(argv, "--tools", "+read,+bash,+edit,+write")
     end
     if o.model then add(argv, "--model", o.model) end
+    add_effort(argv, o)
     if o.session then add(argv, "--session", o.session) end
     return { argv = argv, stdin = o.prompt }
   end,

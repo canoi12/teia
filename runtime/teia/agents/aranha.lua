@@ -1,5 +1,6 @@
 -- Aranha: teia's native agent via `teia ask --json --stdin`.
 local core = require("teia.core")
+local effort = require("teia.effort")
 local util = require("teia.util")
 
 -- Refused here, before a worker starts: "provider/model", or a provider that has a default model.
@@ -37,6 +38,7 @@ end
 return {
   description = "teia's own general-purpose agent (Aranha), always available: reads, edits and runs commands with any configured provider's model",
   models = models,
+  efforts = effort.of_providers,
   -- `teia ask --json --edit` auto-approves kind="edit" only, leaving run_command refused.
   separates_shell = true,
   command = function(opts)
@@ -51,6 +53,11 @@ return {
       check_model(opts.model)
       argv[#argv + 1] = "-m"
       argv[#argv + 1] = opts.model
+    end
+    if opts.effort then
+      if not effort.valid(opts.effort) then error("invalid effort", 0) end
+      argv[#argv + 1] = "--effort"
+      argv[#argv + 1] = opts.effort
     end
     if opts.session and opts.session ~= "" then
       argv[#argv + 1] = "--session"

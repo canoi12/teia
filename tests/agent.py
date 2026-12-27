@@ -38,6 +38,8 @@ def reasoning_script(body):
         return 400, {"error": {"message": "The reasoning_content in the thinking mode must be passed back to the API"}}, None
     if model == "picky" and any(held(m) for m in earlier):
         return 400, {"error": {"message": "property 'reasoning_content' is unsupported"}}, None
+    if model == "effortless" and "reasoning_effort" in body:
+        return 400, {"error": {"message": "Unsupported parameter: 'reasoning_effort'"}}, None
     if model == "hopeless": return 400, {"error": {"message": "reasoning content is required"}}, None
     if model == "rr":
         def detail(**kw): return {"reasoning_details": [dict(kw, index=0, type="reasoning.text")]}
@@ -107,7 +109,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append((dict(self.headers), body))
-        remote = body["model"] in ("rc", "rr", "both", "quiet", "needs", "picky", "hopeless")
+        remote = body["model"] in ("rc", "rr", "both", "quiet", "needs", "picky", "hopeless", "effortless")
         status, out, finish = (reasoning_script if remote else script)(body)
         self.send_response(status)
         self.end_headers()
@@ -154,10 +156,10 @@ def provider_errors():
     rc, out, err = ask("retry"); check(rc == 0 and "echo: retry" in out and hits["retry"] == 3, err)
     rc, out, err = ask("drop"); check(rc == 1 and "dropped mid-response" in err and hits["drop"] == 1, err)
 reasoning_env = dict(env, TEIA_CONFIG_DIR=T.name + "/reasoning", no_proxy="0.0.0.0,127.0.0.1", NO_PROXY="0.0.0.0,127.0.0.1")
-def talk(model, prompt, session=None):
+def talk(model, prompt, session=None, *more):
     """One turn kept as a conversation: (session, the requests it made, stdout)."""
     n = len(requests)
-    args = ["--json", "-m", model, *(["--session", session] if session else []), prompt]
+    args = ["--json", "-m", model, *more, *(["--session", session] if session else []), prompt]
     out = subprocess.run([TEIA, "ask", *args], cwd=P, env=reasoning_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20).stdout
     result = json.loads(out.splitlines()[-1])
     return result.get("session_id"), [b for _, b in requests[n:]], out
@@ -202,6 +204,15 @@ def refused_reasoning_is_repaired():
     # Once, and no more.
     _, sent, out = talk("far/hopeless", "think")
     check(len(sent) == 2 and "reasoning content is required" in out, (len(sent), out))
+
+@test
+def effort_of_the_terminal():
+    def sent(model, *more): return [b.get("reasoning_effort") for b in talk(model, "hi", None, *more)[1]]
+    check(sent("far/rc") == [None], "nothing chosen")
+    check(sent("far/rc", "--effort", "low") == ["low"], "chosen")
+    check(sent("far/effortless", "--effort", "low") == ["low", None], "refused by the provider")
+    out = subprocess.run([TEIA, "ask", "--effort", 'a" b', "hi"], cwd=P, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+    check(out.returncode != 0 and "invalid effort" in out.stderr, out.stderr)
 
 @test
 def escapes_do_not_reach_the_terminal():

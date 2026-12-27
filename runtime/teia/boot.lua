@@ -8,8 +8,10 @@ local config = require("teia.config")
 local util = require("teia.util")
 
 local USAGE = [[
-usage: teia chat [-c] [-m provider/model]          conversation (-c resumes the last one here)
-       teia ask [-m provider/model] [--edit] "..."  one question; --edit approves edits
+usage: teia chat [-c] [-m provider/model] [--effort level]
+                                   conversation (-c resumes the last one here)
+       teia ask [-m provider/model] [--effort level] [--edit] "..."
+                                   one question; --edit approves edits
        teia providers              configured providers
        teia models <provider>      models the provider offers
        teia models --agent <agent> [provider]  models an agent offers

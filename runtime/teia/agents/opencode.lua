@@ -1,6 +1,8 @@
 -- OpenCode: opencode run --format json
 local core = require("teia.core")
+local effort = require("teia.effort")
 local exec = require("teia.exec")
+local future = require("teia.future")
 local util = require("teia.util")
 
 local function parse_models(text)
@@ -17,13 +19,39 @@ local function parse_models(text)
   return out
 end
 
+-- The levels are the variants of each model, which only the API of its server tells.
+local function parse_efforts(text)
+  local d = core.json_decode(text or "")
+  local out = {}
+  for _, m in ipairs(type(d) == "table" and type(d.data) == "table" and d.data or {}) do
+    if type(m) == "table" and type(m.providerID) == "string" and type(m.id) == "string" then
+      local levels = {}
+      for _, v in ipairs(type(m.variants) == "table" and m.variants or {}) do levels[#levels + 1] = type(v) == "table" and v.id or v end
+      out[m.providerID .. "/" .. m.id] = { levels = effort.levels(levels) }
+    end
+  end
+  return next(out) and out or nil
+end
+
+local function learn_efforts(turn)
+  for try = 1, 3 do
+    local r = exec({ "opencode", "api", "get", "/api/model" }, { timeout = 10, turn = turn })
+    if not r.ok then return end -- older versions have no such command
+    local known = parse_efforts(r.stdout)
+    if known then return effort.remember("opencode", known) end
+    if try < 3 then future.sleep(0.5) end -- empty while the server is still opening the directory
+  end
+end
+
 local function models(opts)
   local r = exec({ "opencode", "models" }, { timeout = 20, turn = opts and opts.turn })
   if r.reason == "cancelled" then return nil, "cancelled" end
   if not r.ok then
     return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or ("exited with code " .. tostring(r.code)), 200)
   end
-  return parse_models(r.stdout)
+  local ids, err = parse_models(r.stdout)
+  if ids then learn_efforts(opts and opts.turn) end
+  return ids, err
 end
 
 local function parse_usage(text)
@@ -177,6 +205,13 @@ return {
   description = "OpenCode; good at implementation and general coding tasks",
   parse_models = parse_models,
   models = models,
+  parse_efforts = parse_efforts,
+  efforts = function()
+    local out = { ["*"] = { levels = core.json_array() } }
+    for model, e in pairs(effort.remembered("opencode")) do out[model] = e end
+    return out
+  end,
+  effort_in_model = function(model) return model:find("#", 1, true) ~= nil end, -- "provider/model#high"
   parse_usage = parse_usage,
   usage = usage,
   parse_subagent_call = parse_subagent_call,
@@ -187,7 +222,8 @@ return {
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
     -- "plan" is opencode's read-only agent; --auto approves whatever is not denied.
     if o.mode == "read" then add("--agent", "plan") else add("--auto") end
-    if o.model then add("--model", o.model) end
+    if o.effort and not effort.valid(o.effort) then error("invalid effort", 0) end
+    if o.model then add("--model", o.effort and not o.model:find("#", 1, true) and o.model .. "#" .. o.effort or o.model) end
     if o.session then add("--session", o.session) end
     add("--", o.prompt)
     return { argv = argv }

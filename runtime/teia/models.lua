@@ -241,6 +241,8 @@ function M.format_tool(args, ctx)
     if info.provider_ignored then
       lines[#lines + 1] = ("note: agent %s does not group models by provider"):format(agent)
     end
+    local hint = (worker.profile(agent) or {}).model_hint
+    if hint then lines[#lines + 1] = "note: " .. hint end
     if #filtered == 0 then
       lines[#lines + 1] = query and ('No models matching query "%s".'):format(query) or "No models found."
       return table.concat(lines, "\n")

@@ -3,6 +3,7 @@ local acp = require("teia.acp")
 local bots = require("teia.bots")
 local core = require("teia.core")
 local files = require("teia.files")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local policy = require("teia.policy")
 local store = require("teia.store")
@@ -186,7 +187,7 @@ return function(deps)
     return w
   end
 
-  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at)
+  local function send_acp(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort)
     if not acp.supported(engine) then
       refuse(400, "agent " .. engine .. " does not support direct ACP chat")
     end
@@ -199,6 +200,12 @@ return function(deps)
     end
     local prof = worker.profile(engine)
     local chosen_model = ref or (c and c.model) or (prof and prof.defaults and prof.defaults.model) or nil
+    -- What the conversation has, unless this message changes it.
+    local chat_effort = req_effort or (c and c.effort) or ""
+    if chat_effort == "" then chat_effort = nil end
+    local effort_fixed = chosen_model and prof and prof.effort_in_model and prof.effort_in_model(chosen_model)
+    local level = not effort_fixed and effort.wanted(engine, prof, chosen_model, chat_effort) or nil
+    local back = not effort_fixed and req_effort == "" and c and c.effort -- the choice was undone
     ensure_run()
     if not id then
       id = store.create_chat(cwd, chosen_model, workspace_id, b and b.id or nil, engine, project_cwd)
@@ -206,6 +213,7 @@ return function(deps)
       if joins then store.set_chat_workspace(id, workspace_id) end
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
     end
+    if req_effort then store.set_chat_effort(id, chat_effort) end
     local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }), sent_at)
     local turn = Turn.new()
     turn.policy = pol
@@ -277,6 +285,17 @@ return function(deps)
         else
           ui.notify("! model: " .. tostring(merr))
         end
+      end
+      if level or back or client.effort_set[sid] and not effort_fixed then
+        local got, eerr = client:set_effort(sid, level)
+        if not got and (chat_effort or back) then
+          ui.notify("! effort: " .. util.oneline(tostring(eerr), 300))
+        elseif chat_effort and got ~= chat_effort then
+          ui.notify(("! %s has no effort %s: using %s"):format(chosen_model or engine, chat_effort, got))
+        end
+      elseif effort_fixed then
+        client.effort_set[sid] = nil
+        if chat_effort then ui.notify(("! effort %s not used: the name of the model sets it"):format(chat_effort)) end
       end
       local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
       local defaults = prof and prof.defaults or {}

@@ -84,18 +84,27 @@ return { model = "provider/model", timeout = 900 }
 return { base = "claude", model = "opus", description = "careful code review" }
 ```
 
-`claude` and `codex` take a reasoning effort. The levels and the default belong to the model, and teia reads
-both from the lists these CLIs keep. The first of these that is set counts:
+All the built-in agents take a reasoning effort. The levels belong to the model, and teia reads them from what
+each agent or provider tells. The first of these that is set counts:
 
-1. the choice of the conversation, beside its model on the page, or `effort` of a script;
+1. the choice of the conversation, beside its model on the page, `--effort` or `effort` of a script;
 2. the one saved in Settings (Agents tab) for the model;
-3. the one saved there for the agent;
-4. `effort = "high"` in the profile.
+3. the one saved there for all the models of its provider (`openrouter/*`), where models are `provider/model`;
+4. the one saved there for the agent;
+5. `effort = "high"` in the profile (not for conversations with Aranha).
 
 With none, teia sends nothing, and the agent uses its own configuration or the default of the model. When
-the model does not have the level, teia uses the closest one below, except for the `effort` of a script, which
-is passed as it is. Workers follow the same order, without a conversation of their own. Settings keeps its
-choices in `prefs.json`: `{"efforts": {"claude": {"default": "high", "models": {"claude-opus-5-6": "xhigh"}}}}`.
+the model does not have the level, teia uses the closest one below, but never turns reasoning off for that
+(the `effort` of a script goes to a command line as it is).
+Workers follow the same order, without a conversation of their own. Settings keeps its choices in
+`prefs.json`: `{"efforts": {"claude": {"default": "high", "models": {"claude-opus-5-6": "xhigh"}}}}`.
+
+A name that already says the level wins: `gemini-4-neon-high` (agy), `provider/model#high` (opencode),
+`provider/model:high` (pi).
+
+Aranha sends `reasoning_effort` to its providers. OpenRouter publishes the levels of each model; for the others
+teia offers `efforts = { "low", "medium", "high" }`, which a provider file may change. A model that refuses the
+effort gets the request again without it, with a notice.
 
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.

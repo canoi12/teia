@@ -670,7 +670,9 @@ function Session:run(input, turn, ui, sent_at)
   while true do
     step = step + 1
     local specs = tools.specs(ctx)
-    local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry }
+    local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry, on_effort_refused = function(level, why)
+      ui.notify(("%s does not take the effort %s, going on without it: %s"):format(self.provider.ref, level, util.oneline(tostring(why), 200)))
+    end }
     local msg, info, partial
     local messages = fit(self, system, specs, turn, ui)
     if messages then msg, info, partial = llm.complete(self.provider, messages, specs, opts) end

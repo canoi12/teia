@@ -1,5 +1,6 @@
 -- Antigravity: agy --output-format stream-json
 local core = require("teia.core")
+local effort = require("teia.effort")
 local exec = require("teia.exec")
 local util = require("teia.util")
 
@@ -22,18 +23,35 @@ local GROUP_PREFIX = {
   ["Claude and GPT models"] = "Claude/GPT",
 }
 
+local SUFFIX = {}
+for _, l in ipairs({ "none", "minimal", "low", "medium", "high", "xhigh", "max" }) do SUFFIX[l] = true end
+
+-- "gemini-4-neon-high" is gemini-4-neon at the level high.
+local function split(id)
+  local base, level = id:match("^(.+)%-(%l+)$")
+  if base and SUFFIX[level] then return base, level end
+  return id, nil
+end
+
+-- Each model once, and its levels.
 local function parse_models(text)
   local clean = (text or ""):gsub("\27%[[%d;]*m", ""):gsub("\r", "")
-  local seen, out = {}, {}
+  local seen, out, levels = {}, {}, {}
   for line in (clean .. "\n"):gmatch("([^\n]*)\n") do
     local id = line:match("^([%w._:-]+)\t")
-    if id and not seen[id] then
-      seen[id] = true
-      out[#out + 1] = id
+    if id then
+      local base, level = split(id)
+      if not seen[base] then
+        seen[base] = true
+        out[#out + 1] = base
+        levels[base] = {}
+      end
+      table.insert(levels[base], level)
     end
   end
   if #out == 0 then return nil, "agy listed no models" end
-  return out
+  for base, list in pairs(levels) do levels[base] = { levels = effort.levels(list) } end
+  return out, levels
 end
 
 local function models(opts)
@@ -42,7 +60,10 @@ local function models(opts)
   if not r.ok then
     return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or ("exited with code " .. tostring(r.code)), 200)
   end
-  return parse_models(r.stdout)
+  local ids, levels = parse_models(r.stdout)
+  if not ids then return nil, levels end
+  effort.remember("agy", levels)
+  return ids
 end
 
 local function parse_usage(body)
@@ -340,6 +361,13 @@ return {
   description = "Antigravity; good at complex coding, planning, review and research",
   parse_models = parse_models,
   models = models,
+  efforts = function()
+    local out = { ["*"] = { levels = { "low", "medium", "high" } } }
+    for model, e in pairs(effort.remembered("agy")) do out[model] = e end
+    return out
+  end,
+  effort_in_model = function(model) return select(2, split(model)) ~= nil end,
+  model_hint = "add -low, -medium or -high to a model to set its reasoning effort",
   parse_usage = parse_usage,
   usage = usage,
   parse_subagent_call = parse_subagent_call,
@@ -354,6 +382,10 @@ return {
     }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
     if o.model then add("--model", o.model) end
+    if o.effort then
+      if not effort.valid(o.effort) then error("invalid effort", 0) end
+      if not (o.model and select(2, split(o.model))) then add("--effort", o.effort) end
+    end
     if o.session then add("--resume", o.session) end
     -- Attach prompt to -p= because agy's -p consumes the next flag if separated.
     add("-p=" .. o.prompt)

@@ -1,6 +1,7 @@
 -- Chat Completions (OpenAI format) with streaming.
 local context = require("teia.context")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local util = require("teia.util")
 
@@ -224,17 +225,45 @@ local function heal(err, r, mode, tools, sent)
   return sent and "bare" or nil
 end
 
--- opts = { turn, on_text, on_retry }
+local refused = {} -- by provider and model: the effort it does not take, not sent again
+
+-- The level for this request: provider.effort is the one chosen now, before what is saved.
+local function effort_of(provider)
+  local ref = provider.ref or tostring(provider.name) .. "/" .. tostring(provider.model)
+  local level = effort.resolve("aranha", require("teia.agents.aranha"), ref, provider.effort)
+  return refused[key_of(provider) .. "\n" .. tostring(provider.model)] ~= level and level or nil
+end
+
+local function set_effort(req, level)
+  if type(req.reasoning) == "table" then -- from `extra`, the format of OpenRouter: never both
+    local r = {}
+    for k, v in pairs(req.reasoning) do r[k] = v end
+    r.effort, r.max_tokens = level, nil
+    req.reasoning = r
+  else
+    req.reasoning_effort = level
+  end
+end
+
+local function refuses_effort(err, r)
+  if r.status ~= 400 and r.status ~= 422 or r.started then return false end
+  local s = err:lower()
+  return not s:find("passed back", 1, true) and not s:find("pass back", 1, true) and not s:find("reasoning_content", 1, true)
+    and (s:find("effort", 1, true) or s:find("reasoning", 1, true) or s:find("thinking", 1, true)) ~= nil
+end
+
+-- opts = { turn, on_text, on_retry, on_effort_refused(level, err) }
 -- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
   tools = tools and #tools > 0 and tools or nil
-  local mode, again = healed[key_of(provider)], false
+  local mode, again, level = healed[key_of(provider)], false, effort_of(provider)
   local c, err, r
   while true do
     local history, sent = prepare(provider, messages, tools, mode)
     local req = { model = provider.model, messages = history, tools = tools, stream = true,
       stream_options = { include_usage = true } }
     for k, v in pairs(provider.extra or {}) do req[k] = v end
+    if level then set_effort(req, level) end
     local body, e = core.json_encode(req)
     if not body then return nil, "message has no JSON representation: " .. e, "" end
 
@@ -251,10 +280,16 @@ function M.complete(provider, messages, tools, opts)
       off()
       if not pause.value then return nil, "cancelled", "" end
     end
-    if not err or again or opts.turn.cancelled then break end
-    local other = heal(err, r, mode, tools, sent)
-    if not other then break end
-    mode, again = other, true
+    if not err or opts.turn.cancelled then break end
+    if level and refuses_effort(err, r) then
+      refused[key_of(provider) .. "\n" .. tostring(provider.model)] = level
+      if opts.on_effort_refused then opts.on_effort_refused(level, err) end
+      level = nil
+    else
+      local other = not again and heal(err, r, mode, tools, sent)
+      if not other then break end
+      mode, again = other, true
+    end
   end
   if again and not err then healed[key_of(provider)] = mode end
   local text = table.concat(c.text)

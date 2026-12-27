@@ -683,9 +683,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         : `/api/bots/${ctx.botId}/sketches/${ctx.slug}/ask`;
       body = { instruction: draft };
       if (approvalMode) body.approval_mode = approvalMode;
+      if (effort) body.effort = effort;
       if (directEngine) {
         body.engine = directEngine;
-        if (effort) body.effort = effort;
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
@@ -701,9 +701,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       if (mode === "queue" || mode === "steer") body.mode = mode;
       if (!id && cwd) body.cwd = cwd;
       if (approvalMode) body.approval_mode = approvalMode;
+      if (id ? effortDirty.current : effort) body.effort = effort;
       if (directEngine) {
         if (!id) body.engine = directEngine;
-        if (id ? effortDirty.current : effort) body.effort = effort;
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
@@ -970,6 +970,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
           ${directEngine && html`<${EffortPicker} key=${"effort " + directEngine} agent=${directEngine} value=${effort} model=${delegateModel || chat.model || (agentModels.entry && agentModels.entry.default)}
             efforts=${agentModels.entry && agentModels.entry.efforts} saved=${(defaults.efforts || {})[directEngine]}
+            onSelect=${level => { effortDirty.current = true; setEffort(level); }} />`}
+          ${!pickerAgent && html`<${EffortPicker} key="effort" agent="Aranha" value=${effort} model=${effectiveModel || defaults.model}
+            efforts=${catalog && catalog.efforts} saved=${(defaults.efforts || {}).aranha}
             onSelect=${level => { effortDirty.current = true; setEffort(level); }} />`}
           <${ComposerMenu}
             approvalMode=${approvalMode}

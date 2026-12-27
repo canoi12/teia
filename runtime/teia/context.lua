@@ -2,6 +2,7 @@
 -- From the provider file, asked from a server on this machine or network, or read from the catalog the
 -- provider file names in context_url.
 local core = require("teia.core")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local util = require("teia.util")
 
@@ -146,6 +147,24 @@ local function parse_catalog(body)
   return next(out) and out or nil
 end
 
+-- The reasoning effort of each model, in the lists that tell it (the format of OpenRouter).
+local function parse_efforts(body)
+  local out = {}
+  for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
+    m = tbl(m)
+    if type(m.id) == "string" and type(m.supported_parameters) == "table" then
+      local r, takes = tbl(m.reasoning), false
+      for _, name in ipairs(m.supported_parameters) do takes = takes or name == "reasoning" or name == "reasoning_effort" end
+      local levels = effort.levels(r.supported_efforts)
+      -- Without a list, any effort becomes a budget of tokens.
+      if takes and #levels == 0 then levels = effort.levels({ "low", "medium", "high" }) end
+      out[m.id] = { levels = takes and levels or core.json_array(),
+        default = takes and effort.valid(r.default_effort) and r.default_effort or nil }
+    end
+  end
+  return next(out) and out or nil
+end
+
 -- One request serves all the models. A failure keeps what was known.
 local function from_catalog(provider, turn)
   local url = provider.context_url
@@ -154,7 +173,10 @@ local function from_catalog(provider, turn)
     -- The key and headers never go to another host.
     local headers = M.origin(url) == M.origin(provider.base_url) and headers_of(provider) or {}
     local ok, list = pcall(function()
-      return parse_catalog(get(url, headers, core.hrtime() + M.catalog_timeout_ms, turn))
+      local body = get(url, headers, core.hrtime() + M.catalog_timeout_ms, turn)
+      local efforts = parse_efforts(body)
+      if efforts and provider.name then effort.remember("provider-" .. provider.name, efforts) end
+      return parse_catalog(body)
     end)
     list = ok and list or nil
     if not (turn and turn.cancelled and not list) then
@@ -163,6 +185,11 @@ local function from_catalog(provider, turn)
     end
   end
   return entry and entry.models[provider.model] or nil
+end
+
+-- Reads the catalog, if the provider has one and it is old.
+function M.refresh(provider, turn)
+  if provider.context_url then from_catalog(provider, turn) end
 end
 
 local function probe(provider, root, turn)

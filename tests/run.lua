@@ -851,7 +851,7 @@ test("command and parser: agy", function()
   eq(r_err2.error, "CANCELLED")
 
   local am, ae = agy.parse_models("Fetching available models...\r\n\27[1mgemini-4-neon-high\tGemini Neon (High)\27[0m\r\ngemini-4-carbon-low\tGemini Carbon (Low)\r\ngemini-4-neon-high\tDuplicate\r\n")
-  eq(#am, 2); eq(am[1], "gemini-4-neon-high"); eq(am[2], "gemini-4-carbon-low"); eq(ae, nil)
+  eq(#am, 2); eq(am[1], "gemini-4-neon"); eq(am[2], "gemini-4-carbon"); eq(#ae["gemini-4-neon"].levels, 1)
   local bad_am, bad_ae = agy.parse_models("Fetching available models...\n")
   eq(bad_am, nil); eq(bad_ae, "agy listed no models")
 
@@ -8076,6 +8076,99 @@ test("context: the catalog of a provider, asked once for all its models", functi
     eq(context.window(p("v/a")), nil); eq(context.window(p("v/b")), nil); eq(#asked, 1)
   end)
   context.forget()
+end)
+
+test("effort: levels of the other agents and of the providers", function()
+  local effort, prefs, store = require("teia.effort"), require("teia.prefs"), require("teia.store")
+  local agy, oc, pi, hermes, aranha = require("teia.agents.agy"), require("teia.agents.opencode"), require("teia.agents.pi"),
+    require("teia.agents.hermes"), require("teia.agents.aranha")
+  local enc = core.json_encode
+  local function levels(e) return e and table.concat(e.levels, " ") end
+  local function argv(a, o) o.prompt, o.mode = "p", "edit"; return table.concat(a.command(o).argv, " ") end
+  local function has(s, part) assert(s:find(part, 1, true), s) end
+  local function hasnt(s, part) assert(not s:find(part, 1, true), s) end
+
+  local ids, known = agy.parse_models("g-high\tG\ng-low\tG\ng-xhigh\tG\norchestrator\tO\n")
+  eq(table.concat(ids, " "), "g orchestrator"); eq(levels(known.g), "low high xhigh"); eq(levels(known.orchestrator), "")
+  eq(agy.effort_in_model("g-high"), true); eq(agy.effort_in_model("g"), false); eq(agy.effort_in_model("gemini-pro"), false)
+  has(argv(agy, { model = "g", effort = "low" }), "--model g --effort low"); hasnt(argv(agy, { model = "g-high", effort = "low" }), "--effort")
+
+  known = oc.parse_efforts(enc({ data = { { providerID = "a", id = "x/y", variants = { { id = "high" }, { id = "low" }, { id = "b d" } } }, { providerID = "a", id = "z" }, 3 } }))
+  eq(levels(known["a/x/y"]), "low high"); eq(levels(known["a/z"]), ""); eq(oc.parse_efforts("<html>"), nil); eq(oc.parse_efforts('{"data":[]}'), nil)
+  has(argv(oc, { model = "a/x", effort = "high" }), "--model a/x#high"); has(argv(oc, { model = "a/x#low", effort = "high" }), "--model a/x#low ")
+  hasnt(argv(oc, { effort = "high" }), "high")
+
+  known = pi.parse_efforts('noise\n' .. enc({ command = "get_available_models", data = { models = {
+    { provider = "p", id = "a", reasoning = true }, { provider = "p", id = "b", reasoning = false },
+    { provider = "p", id = "c", reasoning = true, thinkingLevelMap = { off = core.null, minimal = core.null, xhigh = "x", max = core.null } } } } }) .. "\n")
+  eq(levels(known["p/a"]), "off minimal low medium high"); eq(levels(known["p/b"]), ""); eq(levels(known["p/c"]), "low medium high xhigh")
+  has(argv(pi, { model = "p/a", effort = "high" }), "--thinking high"); hasnt(argv(pi, { model = "p/a" }), "--thinking")
+  has(argv(pi, { model = "p/a", session = "s" }), "--thinking "); hasnt(argv(pi, { model = "p/a:low", session = "s" }), "--thinking")
+  has(argv(hermes, { effort = "ultra" }), "--reasoning ultra"); has(argv(aranha, { effort = "low" }), "--effort low")
+  for _, a in ipairs({ agy, oc, pi, hermes, aranha }) do throws("invalid effort", a.command, { prompt = "p", mode = "edit", model = "openai/m", effort = 'a" b' }) end
+
+  -- What a command told is kept for the next process.
+  local config, path = require("teia.config"), store.path
+  local dir, conf = config.dir, tmp_root .. "/teia-test-efforts-" .. require("teia.util").random_hex()
+  assert(core.mkdir(conf))
+  store.path = function() return conf .. "/teia.db" end
+  config.dir = function() return conf end
+  effort.forget()
+  local ok, err = xpcall(function()
+    effort.remember("pi", known); effort.forget()
+    eq(levels(pi.efforts()["p/c"]), "low medium high xhigh"); eq(pi.efforts()["*"].default ~= nil, true)
+    require("teia.util").write_file(conf .. "/efforts-agy.json", '{"g":{"levels":["high","low","x y"],"default":3},"h":7}')
+    eq(levels(agy.efforts().g), "low high"); eq(agy.efforts().g.default, nil); eq(agy.efforts().h, nil)
+    require("teia.util").write_file(conf .. "/efforts-opencode.json", "broken")
+    eq(next(effort.remembered("opencode")), nil)
+
+    local context = require("teia.context")
+    context.forget()
+    with_http({ ["/v1/models"] = { data = {
+      { id = "v/a", context_length = 9000, supported_parameters = { "reasoning" }, reasoning = { supported_efforts = { "high", "low" }, default_effort = "high" } },
+      { id = "v/b", context_length = 9000, supported_parameters = { "tools" } },
+      { id = "v/c", context_length = 9000, supported_parameters = { "reasoning" } }, { id = "v/d", context_length = 9000 } } } }, function()
+      context.refresh({ name = "openrouter", model = "v/a", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+    end)
+    known = aranha.efforts()
+    eq(levels(known["openrouter/v/a"]), "low high"); eq(known["openrouter/v/a"].default, "high"); eq(levels(known["openrouter/v/b"]), "")
+    eq(levels(known["openrouter/v/c"]), "low medium high"); eq(known["openrouter/v/d"], nil); eq(levels(known["deepseek/*"]), "none low high max")
+
+    local function got(model, chosen) return effort.resolve("aranha", aranha, model, chosen) end
+    eq(got("openrouter/v/a"), nil)
+    prefs.save({ efforts = { aranha = { default = "low", models = { ["openrouter/*"] = "medium", ["openrouter/v/c"] = "high" } } } })
+    eq(got("openrouter/v/c"), "high"); eq(got("openrouter/v/a"), "low"); eq(got("openrouter/other"), "medium"); eq(got("groq/m"), "low")
+    eq(got("openrouter/v/b"), nil); eq(got("deepseek/m", "medium"), "low"); eq(effort.fit({ "none", "high" }, "low"), "high"); eq(effort.fit({ "off", "high" }, "none"), "off"); eq(got("openrouter/v/a", "max"), "high")
+    prefs.save({ efforts = { agy = { default = "high" } } })
+    eq(effort.resolve("agy", agy, "g-low"), nil); eq(effort.resolve("agy", agy, "g"), "high")
+
+    -- The request, with and without a format of its own in the provider file.
+    local llm, Turn, orig, body = require("teia.llm"), require("teia.turn"), core.http, nil
+    core.http = function(o)
+      body = core.json_decode(o.body)
+      o.on_data("data: " .. enc({ choices = { { delta = { content = "x" }, finish_reason = "stop" } } }) .. "\n\ndata: [DONE]\n\n", 200)
+      o.on_done(200)
+      return { cancel = function() end }
+    end
+    local function ask(extra, level)
+      llm.complete({ name = "deepseek", base_url = "https://api.example.com/v1", model = "m", extra = extra, effort = level },
+        { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end })
+      return body
+    end
+    local ok2, err2 = pcall(function()
+      eq(ask(nil).reasoning_effort, "low"); eq(ask(nil, "max").reasoning_effort, "max")
+      eq(ask({ reasoning_effort = "high" }, "max").reasoning_effort, "max")
+      local r = ask({ reasoning = { max_tokens = 5, exclude = true } }, "max")
+      eq(r.reasoning_effort, nil); eq(r.reasoning.effort, "max"); eq(r.reasoning.max_tokens, nil); eq(r.reasoning.exclude, true)
+    end)
+    core.http = orig
+    if not ok2 then error(err2, 0) end
+  end, debug.traceback)
+  config.dir, store.path = dir, path
+  effort.forget(); require("teia.context").forget()
+  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
+  require("teia.util").rmdir(conf)
+  if not ok then error(err, 0) end
 end)
 
 test("llm: the cached part is in the input, also when the server counts it apart", function()

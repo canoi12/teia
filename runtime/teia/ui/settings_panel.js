@@ -3,7 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, themeOf, useTheme } from "./theme.js";
 import { api } from "./api.js";
-import { AgentIcon, effortOf } from "./picker.js";
+import { AgentIcon, effortOf, providerKey, useAgentModels } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
 export const SettingsIcon = () => html`<${Svg} name="settings" size=${16} />`;
@@ -72,9 +72,14 @@ function WorkersPane({ saved: prefs, onError, onSaved }) {
   </div></div>`;
 }
 
+const MANY = 30; // more models than this are searched, not listed
+
 // The effort saved for an agent and for some of its models. Each choice is stored at once.
-function EffortFields({ agent, efforts, saved, onError, onSaved }) {
+function EffortFields({ agent, installed, efforts: told, saved, onError, onSaved }) {
   const [busy, setBusy] = useState(false);
+  // Some agents only tell the levels of their models when these are listed.
+  const { entry } = useAgentModels(installed && Object.keys(told).length === 1 ? agent : "");
+  const efforts = entry && entry.efforts || told;
   const own = saved || {}, models = own.models || {};
   const save = async next => {
     setBusy(true); onError("");
@@ -82,9 +87,21 @@ function EffortFields({ agent, efforts, saved, onError, onSaved }) {
   };
   const setModel = (id, level) => save({ ...own, models: { ...models, [id]: level || null } });
   const all = [...new Set([...effortOf(efforts, "").levels, ...Object.values(efforts).flatMap(e => e.levels || [])])];
-  const known = Object.keys(efforts).filter(id => id !== "*" && !efforts[id].id && (efforts[id].levels || []).length);
+  const known = Object.keys(efforts).filter(id => !id.endsWith("*") && !efforts[id].id && (efforts[id].levels || []).length);
+  // A provider stands for all its models.
+  const levelsOf = id => !id.endsWith("/*") || efforts[id] ? effortOf(efforts, id).levels
+    : [...new Set(known.filter(m => providerKey(m) === id).flatMap(m => efforts[m].levels))];
+  const nameOf = id => id.endsWith("/*") ? id.slice(0, -2) + " (all models)" : id;
   const options = (levels, value) => [...levels, ...(value && !levels.includes(value) ? [value] : [])].map(l => html`<option key=${l} value=${l}>${l}</option>`);
-  const free = known.filter(id => !models[id]).sort();
+  const providers = [...new Set([...Object.keys(efforts).filter(id => id.endsWith("/*")), ...known.map(providerKey).filter(Boolean)])];
+  const free = [...providers.sort(), ...known.sort()].filter(id => !models[id]);
+  const add = id => {
+    if (!free.includes(id)) return false;
+    const levels = levelsOf(id), usual = effortOf(efforts, id).usual;
+    setModel(id, own.default && levels.includes(own.default) ? own.default : usual || levels[0]);
+    return true;
+  };
+  const label = id => id.endsWith("/*") ? nameOf(id) : id + (efforts[id].default ? ` (default: ${efforts[id].default})` : "");
   return html`<div class="effort-fields">
     <label><span>Effort</span>
       <select value=${own.default || ""} disabled=${busy} onChange=${e => save({ ...own, default: e.currentTarget.value || null })}>
@@ -92,16 +109,19 @@ function EffortFields({ agent, efforts, saved, onError, onSaved }) {
         ${options(all, own.default)}
       </select>
     </label>
-    ${Object.keys(models).sort().map(id => html`<label key=${id}><span title=${id}>${id}</span>
+    ${Object.keys(models).sort().map(id => html`<label key=${id}><span title=${id}>${nameOf(id)}</span>
       <select value=${models[id]} disabled=${busy} onChange=${e => setModel(id, e.currentTarget.value)}>
         <option value="">Same as the agent</option>
-        ${options(effortOf(efforts, id).levels, models[id])}
+        ${options(levelsOf(id), models[id])}
       </select>
     </label>`)}
-    ${free.length > 0 && html`<select class="effort-add" aria-label=${"Set the effort of one model of " + agent} value="" disabled=${busy}
-      onChange=${e => { const id = e.currentTarget.value, info = effortOf(efforts, id); e.currentTarget.value = ""; if (id) setModel(id, own.default && info.levels.includes(own.default) ? own.default : info.usual || info.levels[0]); }}>
+    ${free.length > MANY ? html`<input class="effort-add" list=${"effort-models-" + agent} placeholder="Set for one model or provider..." disabled=${busy}
+        aria-label=${"Set the effort of one model of " + agent} onChange=${e => { if (add(e.currentTarget.value.trim())) e.currentTarget.value = ""; }} />
+      <datalist id=${"effort-models-" + agent}>${free.map(id => html`<option key=${id} value=${id}>${label(id)}</option>`)}</datalist>`
+    : free.length > 0 && html`<select class="effort-add" aria-label=${"Set the effort of one model of " + agent} value="" disabled=${busy}
+      onChange=${e => { const id = e.currentTarget.value; e.currentTarget.value = ""; add(id); }}>
       <option value="">Set for one model...</option>
-      ${free.map(id => html`<option key=${id} value=${id}>${id}${efforts[id].default ? ` (default: ${efforts[id].default})` : ""}</option>`)}
+      ${free.map(id => html`<option key=${id} value=${id}>${label(id)}</option>`)}
     </select>`}
   </div>`;
 }
@@ -599,7 +619,7 @@ export function SettingsPanel({ onClose, onSaved }) {
                 ${a.default_model && html`<code class="settings-item-model" title=${a.default_model}>${a.default_model}</code>`}
               </div>
               ${a.description && html`<div class="settings-item-desc">${a.description}</div>`}
-              ${a.efforts && html`<${EffortFields} agent=${a.name} efforts=${a.efforts} saved=${(settings.efforts || {})[a.name]} onError=${setErr}
+              ${a.efforts && html`<${EffortFields} agent=${a.name} installed=${a.installed} efforts=${a.efforts} saved=${(settings.efforts || {})[a.name]} onError=${setErr}
                 onSaved=${res => { setData(res); if (onSaved) onSaved(); }} />`}
             </div>`)}
           </div>`}
