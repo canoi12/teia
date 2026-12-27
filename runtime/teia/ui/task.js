@@ -2,12 +2,27 @@
 import { WorkersForm } from "./extensions.js";
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { callsText, effortText, silent, shortModel, timeText } from "./canvas.js";
+import { callsText, costText, effortText, formatTokens, silent, shortModel, timeText } from "./canvas.js";
 import { FileTree } from "./filetree.js";
 import { highlightLine, langFromPath } from "./highlight.js";
 
-const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
+
+const estimated = t => "estimated by teia from published API prices" + (t.tokens_cached === undefined ? "; at most, as the cached part is not known" : "");
+
+// What a worker took of the model: how full its context is, its tokens and its cost. What is not known is said.
+function WorkerUse({ task: t }) {
+  const share = t.context_used !== undefined && t.context_size ? Math.min(100, t.context_used * 100 / t.context_size) : null;
+  const nothing = active(t) ? "not told yet" : "no data";
+  return html`<dl class="task-use">
+    <div><dt>Context</dt><dd title="What it holds after the last call to the model">${t.context_used === undefined ? nothing : html`
+      ${share != null && html`<span class="ctx-mini" aria-hidden="true"><i style=${{ width: share + "%" }} /></span>`}
+      ${formatTokens(t.context_used)}${share == null ? " · size not known" : ` of ${formatTokens(t.context_size)} (${share > 0 && share < 1 ? "<1" : Math.round(share)}%)`}`}</dd></div>
+    <div><dt>Tokens</dt><dd>${t.tokens_in === undefined ? nothing : html`${formatTokens(t.tokens_in)} in${
+      t.tokens_cached > 0 ? ` (${formatTokens(t.tokens_cached)} from cache)` : ""} · ${t.tokens_out === undefined ? "out not told" + (active(t) ? " yet" : "") : formatTokens(t.tokens_out) + " out"}`}</dd></div>
+    <div><dt>Cost</dt><dd>${costText(t) || nothing}${costText(t) && html` <small>${t.cost_usd !== undefined ? "told by " + t.agent : estimated(t)}</small>`}</dd></div>
+  </dl>`;
+}
 
 // The answers to a question of a conversation: those the agent gave, or Allow and Deny. partial: the question is
 // not all on screen, so it can only be denied or opened. form: the question of an extension, answered with what the
@@ -242,8 +257,9 @@ export function TaskPanel({ task, now, what, act, onChat, onClose, inline = fals
   const untold = active(t) ? "not told yet" : "not told by " + t.agent;
   const status = [t.status, "time: " + timeText(t, now), t.mode && "mode: " + t.mode, t.model && "model: " + t.model,
     "effort: " + effortText(t), "model calls: " + (t.requests === undefined ? untold : t.requests),
-    "cost: " + (t.cost_usd === undefined ? untold : money(t.cost_usd)),
-    "tokens: " + (t.tokens_in === undefined ? untold : `${t.tokens_in} / ${t.tokens_out}`), t.cwd].filter(Boolean).join("\n");
+    "cost: " + (t.cost_usd !== undefined ? `${costText(t)}, told by ${t.agent}` : t.cost_estimated !== undefined ? `${costText(t)}, ${estimated(t)}` : untold),
+    "tokens in: " + (t.tokens_in ?? untold), "tokens in, from cache: " + (t.tokens_cached ?? untold), "tokens out: " + (t.tokens_out ?? untold),
+    "context: " + (t.context_used ?? untold), "context size: " + (t.context_size ?? untold), t.cwd].filter(Boolean).join("\n");
 
   const body = html`
     ${!inline && html`<h2>
@@ -256,6 +272,7 @@ export function TaskPanel({ task, now, what, act, onChat, onClose, inline = fals
       <button class="icon" aria-label="Close the details" onClick=${onClose}>×</button>
     </h2>`}
     <p class="task-measures">${[effortText(t), t.started_at && timeText(t, now), callsText(t) || !active(t) && "model calls not told"].filter(Boolean).join(" · ")}</p>
+    <${WorkerUse} task=${t} />
     ${task.ask && html`<${WorkerQuestion} task=${task} act=${act} />`}
     ${task.quiet && html`<p class="quiet">${silent(task)}. It may be stuck, or thinking for long.</p>`}
     <div class="row">

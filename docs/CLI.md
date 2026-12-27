@@ -126,7 +126,8 @@ teia events 12            # the agent's raw output
   ends the prompt itself; `false` disables that, and then a worker whose agent ignores the cancel
   waits until the agent answers or exits, since its `timeout` only sends the same cancel).
 - **Result:** `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,
-  `cancelled`), `text`, `error`, `session_id`, `cost_usd`, `usage`, `duration`,
+  `cancelled`), `text`, `error`, `session_id`, `cost_usd`, `cost_estimated` (by teia, when the agent
+  does not tell its cost and the price is published), `usage`, `duration`,
   `effort` (nil when teia chose none), `requests` (calls to the model that were answered; nil when the agent does not
   tell) and `waited` (seconds of `duration` spent waiting for the user, if it asked). In edit mode inside
   a git repository, also `changes` (a summary such as `2 files, +10 -3`) and `diff`.

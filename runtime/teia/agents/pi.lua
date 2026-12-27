@@ -143,7 +143,8 @@ end
 
 local function add_usage(r, u)
   if type(u) ~= "table" then return end
-  r.usage = r.usage or { input = 0, output = 0 }
+  r.usage = r.usage or { input = 0, output = 0, cache_hit = 0 }
+  r.usage.cache_hit = r.usage.cache_hit + (tonumber(u.cacheRead) or 0)
   r.usage.input = r.usage.input + (tonumber(u.input) or 0) + (tonumber(u.cacheRead) or 0) + (tonumber(u.cacheWrite) or 0)
   r.usage.output = r.usage.output + (tonumber(u.output) or 0) -- reasoning is already included in output
   local cost = type(u.cost) == "table" and tonumber(u.cost.total) or nil

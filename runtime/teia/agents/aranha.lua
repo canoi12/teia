@@ -55,8 +55,15 @@ end
 
 function approvals.auto_approve(q, level) return policy.auto_approves(level, q.kind) end
 
+-- The totals so far. What some call did not tell is not known for the whole.
+local function set_usage(r, u)
+  r.requests = tonumber(u.requests) or r.requests
+  r.usage = not u.untold and { input = tonumber(u.input), output = tonumber(u.output), cache_hit = not u.cache_untold and tonumber(u.cache_hit) or nil } or nil
+end
+
 return {
   approvals = approvals,
+  price_ref = function(model) return model end,
   description = "teia's own general-purpose agent (Aranha), always available: reads, edits and runs commands with any configured provider's model",
   models = models,
   efforts = effort.of_providers,
@@ -119,12 +126,13 @@ return {
         status = "error",
       })
     elseif d.type == "usage" and type(d.usage) == "table" then -- after each call, so that one that is stopped has it too
-      r.usage, r.requests = d.usage, tonumber(d.usage.requests)
+      set_usage(r, d.usage)
+      if type(d.context) == "table" then r.context = d.context end
     elseif d.type == "result" then
       if type(d.text) == "string" then r.text = d.text end
       if type(d.session_id) == "string" and d.session_id ~= "" then r.session_id = d.session_id end
       if type(d.model) == "string" and d.model ~= "" then r.model = d.model end
-      if type(d.usage) == "table" then r.usage, r.requests = d.usage, tonumber(d.usage.requests) or r.requests end
+      if type(d.usage) == "table" then set_usage(r, d.usage) end
       if d.error ~= nil and d.error ~= core.null and d.error ~= "" then
         r.error = tostring(d.error)
       end

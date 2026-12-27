@@ -1,6 +1,6 @@
 -- Reasoning effort: what the user saved for each agent and model, and what each model takes.
+local catalog = require("teia.catalog")
 local core = require("teia.core")
-local util = require("teia.util")
 
 local M = {}
 
@@ -9,9 +9,11 @@ local ORDER = { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ult
 local RANK = { off = 1 }
 for i, level in ipairs(ORDER) do RANK[level] = i end
 local USUAL = { "low", "medium", "high" }
-local MAX_CATALOG = 4 * 1024 * 1024
 
 function M.valid(level) return type(level) == "string" and #level <= 32 and level:match("^[%w_-]+$") ~= nil end
+
+-- Its place from less to more; what is not a level comes first and one with another name last.
+function M.rank(level) return M.valid(level) and (RANK[level] or 99) or 0 end
 
 -- The valid ones of a list, from less to more.
 function M.levels(list)
@@ -27,37 +29,16 @@ function M.levels(list)
   return out
 end
 
--- Some catalogs are only told by a command or a request: the last answer is kept in a file beside the
--- database, for whoever needs a level before asking again. source: the agent, or "provider-<name>".
-local memory = {}
+-- Some catalogs are only told by a command or a request. source: the agent, or "provider-<name>".
+function M.remember(source, models) catalog.remember("efforts", source, models) end
 
-local function catalog_file(source)
-  local db = require("teia.store").path()
-  local dir = db ~= ":memory:" and db:match("^(.*)[/\\]") or nil
-  return dir and source:match("^[%w_-]+$") and ("%s/efforts-%s.json"):format(dir, source) or nil
+local function read(e)
+  return type(e.levels) == "table" and { levels = M.levels(e.levels), default = M.valid(e.default) and e.default or nil } or nil
 end
 
-function M.remember(source, models)
-  memory[source] = models
-  local file = catalog_file(source)
-  local text = file and core.json_encode(models)
-  if text and #text <= MAX_CATALOG then pcall(util.write_file, file, text) end -- only a cache
-end
+function M.remembered(source) return catalog.remembered("efforts", source, read) end
 
-function M.remembered(source)
-  if memory[source] then return memory[source] end
-  local file, out = catalog_file(source), {}
-  local ok, text = pcall(util.read_file, file or "", MAX_CATALOG)
-  for model, e in pairs(ok and text and core.json_decode(text) or {}) do
-    if type(model) == "string" and type(e) == "table" and type(e.levels) == "table" then
-      out[model] = { levels = M.levels(e.levels), default = M.valid(e.default) and e.default or nil }
-    end
-  end
-  memory[source] = out
-  return out
-end
-
-function M.forget() memory = {} end
+function M.forget() catalog.forget("efforts") end
 
 -- profile.efforts() gives, for each model, { levels = {...}, default = level?, id = the model an alias
 -- stands for }, in "provider/*" the levels for the other models of a provider, and in "*" those for a

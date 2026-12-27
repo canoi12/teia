@@ -216,7 +216,7 @@ function M.start(o, ctx)
     off()
     local r = w.result
     ctx.notify(("<- #%d %s: %s in %.0fs%s%s"):format(r.id, r.agent, r.status, r.duration,
-      r.cost_usd and (", $%.4f"):format(r.cost_usd) or "", r.error and " - " .. util.oneline(r.error, 120) or ""))
+      (r.cost_usd or r.cost_estimated) and ", " .. util.fmt_cost(r.cost_usd, r.cost_estimated) or "", r.error and " - " .. util.oneline(r.error, 120) or ""))
   end)
   return w
 end

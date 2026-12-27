@@ -8,7 +8,7 @@ local worker = require("teia.worker")
 
 local MAX_TASKS, MAX_EVENTS = 100, 40
 local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
-local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, tokens_in, tokens_out, effort, requests, waited_ms, created_at, started_at, ended_at, chat_id, changes, closed"
+local COLUMNS = "id, agent, cwd, model, mode, status, session_id, cost_usd, cost_estimated, tokens_in, tokens_out, tokens_cached, context_used, context_size, effort, requests, waited_ms, created_at, started_at, ended_at, chat_id, changes, closed"
 local MAX_OPEN, MAX_CLOSED = 50, 200
 
 local M = {}

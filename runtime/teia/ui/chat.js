@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { formatTokens } from "./canvas.js";
 import { CopyButton } from "./copy.js";
 import { draftOf, keepDraft } from "./drafts.js";
 import { AttachButton, ImagePicks, Pictures, useImages } from "./images.js";
@@ -518,8 +519,6 @@ function ComposerMenu({
   </div>`;
 }
 
-const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
-  : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
 // What the context holds, by part. An agent that only tells the total gets one part.
 function contextParts(u) {
   if (u.output == null && u.cache_hit == null) return [{ id: "input", label: "In use", tokens: u.input }];

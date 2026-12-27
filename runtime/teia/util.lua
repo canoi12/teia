@@ -388,6 +388,12 @@ function M.fmt_tokens(n)
   return ("%d"):format(math.floor(n + 0.5))
 end
 
+-- What the agent told, or "~" and what teia worked out, or "-".
+function M.fmt_cost(told, estimated)
+  local v = told or estimated
+  return v and ("%s$%.4f"):format(told and "" or "~", v) or "-"
+end
+
 -- Performs an HTTP GET inside a teia task; supports opts.turn cancellation.
 function M.http_get(url, headers, opts)
   if opts and opts.turn and opts.turn.cancelled then return nil, nil, "cancelled" end

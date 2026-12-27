@@ -6,12 +6,17 @@ import { Svg } from "./theme.js";
 const STATES = ["succeeded", "running", "queued", "failed"];
 export const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
-// What tells one worker from another when comparing: its effort, its time and its calls to the model. What
+export const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
+  : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(n));
+// What tells one worker from another when comparing: its effort, its time, its calls to the model and its cost. What
 // is not known is said, never guessed: effort is "" for the one of the agent itself, and missing in old workers.
 export const effortText = t => t.effort || (t.effort === "" ? "default effort" : "effort unknown");
 export const callsText = t => t.requests === undefined ? null : `${t.requests} model call${t.requests === 1 ? "" : "s"}`;
 export const timeText = (t, now) => seconds(t, now) + (t.waited_ms ? ` (${(t.waited_ms / 1000).toFixed(1)} s waiting for you)` : "");
-export const measures = (t, now) => [effortText(t), t.started_at && seconds(t, now), callsText(t)].filter(Boolean).join(" · ");
+// The cost: as the agent told it, or with "~" when teia worked it out from the published prices.
+export const costText = t => t.cost_usd !== undefined ? "$" + t.cost_usd.toFixed(4)
+  : t.cost_estimated !== undefined ? "~$" + t.cost_estimated.toFixed(4) : null;
+export const measures = (t, now) => [effortText(t), t.started_at && seconds(t, now), callsText(t), costText(t)].filter(Boolean).join(" · ");
 // How a worker is doing, when that is not just its status: it waits for the user, or has gone quiet.
 export const notice = t => t.ask ? "needs your answer" : t.quiet ? silent(t) : null;
 export const taskColor = t => notice(t) ? "var(--other)" : color(t.status);

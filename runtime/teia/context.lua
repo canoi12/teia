@@ -4,6 +4,7 @@
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local prices = require("teia.prices")
 local tuning = require("teia.tuning")
 local util = require("teia.util")
 
@@ -177,6 +178,8 @@ local function from_catalog(provider, turn)
       local body = get(url, headers, core.hrtime() + M.catalog_timeout_ms, turn)
       local efforts = parse_efforts(body)
       if efforts and provider.name then effort.remember("provider-" .. provider.name, efforts) end
+      local priced = provider.name and prices.parse(tbl(tbl(body and core.json_decode(body)).data))
+      if priced then prices.remember(provider.name, priced) end
       return parse_catalog(body)
     end)
     list = ok and list or nil

@@ -158,8 +158,11 @@ tools.register({
       local silent = task_silence(t.id)
       if silent then lines[#lines + 1] = ("quiet: silent for %.0fs"):format(silent) end
       if t.cost_usd then lines[#lines + 1] = ("cost_usd: $%.4f"):format(t.cost_usd) end
+      if t.cost_estimated then lines[#lines + 1] = ("cost_estimated_by_teia: $%.4f"):format(t.cost_estimated) end
       if t.tokens_in then lines[#lines + 1] = "tokens_in: " .. tostring(t.tokens_in) end
       if t.tokens_out then lines[#lines + 1] = "tokens_out: " .. tostring(t.tokens_out) end
+      if t.tokens_cached then lines[#lines + 1] = "tokens_cached: " .. t.tokens_cached end
+      if t.context_used then lines[#lines + 1] = ("context: %d%s"):format(t.context_used, t.context_size and " of " .. t.context_size or "") end
       if t.requests then lines[#lines + 1] = "requests: " .. t.requests end
       if t.waited_ms then lines[#lines + 1] = ("waited_for_user: %.1fs"):format(t.waited_ms / 1000) end
       if t.changes then lines[#lines + 1] = "changes: " .. t.changes end

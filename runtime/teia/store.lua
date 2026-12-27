@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 23
+local VERSION = 24
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   agent TEXT NOT NULL, model TEXT, mode TEXT, cwd TEXT, prompt TEXT, status TEXT NOT NULL,
   text TEXT, error TEXT, session_id TEXT, exit_code INTEGER, cost_usd REAL,
   tokens_in INTEGER, tokens_out INTEGER,
+  tokens_cached INTEGER, -- part of tokens_in read from the cache; NULL when the agent does not tell
+  cost_estimated REAL, -- by teia (prices.lua), only when the agent does not tell cost_usd
+  context_used INTEGER, context_size INTEGER, -- after its last call to the model
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
   chat_id INTEGER REFERENCES chats(id), by_user INTEGER, changes TEXT, diff TEXT,
   effort TEXT, -- '' when teia chose none, NULL when it is not known
@@ -183,10 +186,11 @@ local function upgrade(h)
       end
       if not has_policy then h:exec("ALTER TABLE chats ADD COLUMN policy TEXT") end
     end
-    if version > 0 and version < 23 then
+    if version > 0 and version < 24 then
       local has = {}
       for _, col in ipairs(h:query("PRAGMA table_info(tasks)")) do has[col.name] = true end
-      for _, col in ipairs({ "effort TEXT", "requests INTEGER", "waited_ms INTEGER" }) do
+      for _, col in ipairs({ "effort TEXT", "requests INTEGER", "waited_ms INTEGER", "tokens_cached INTEGER",
+        "cost_estimated REAL", "context_used INTEGER", "context_size INTEGER" }) do
         if not has[col:match("^%S+")] then h:exec("ALTER TABLE tasks ADD COLUMN " .. col) end
       end
     end
@@ -280,16 +284,20 @@ function M.set_task_effort(id, effort)
   conn():query("UPDATE tasks SET effort = ? WHERE id = ?", effort, id)
 end
 
-function M.set_task_requests(id, n)
-  conn():query("UPDATE tasks SET requests = ? WHERE id = ?", n, id)
+-- What r, the result of a worker so far, tells of its use of the model.
+function M.set_task_use(id, r)
+  local usage, context = r.usage or {}, r.context or {}
+  conn():query([[UPDATE tasks SET requests = ?, tokens_in = ?, tokens_out = ?, tokens_cached = ?, cost_usd = ?, cost_estimated = ?,
+    context_used = ?, context_size = ? WHERE id = ?]], r.requests, usage.input, usage.output, usage.cache_hit, r.cost_usd, r.cost_estimated,
+    context.input and context.input + (context.output or 0), context.size or r.context_size, id)
 end
 
 function M.end_task(id, r)
-  local usage = r.usage or {}
+  M.set_task_use(id, r)
   local model = type(r.model) == "string" and r.model ~= "" and r.model or nil
   db:query([[UPDATE tasks SET status = ?, model = coalesce(?, model), text = ?, error = ?, session_id = ?, exit_code = ?,
-    cost_usd = ?, tokens_in = ?, tokens_out = ?, requests = ?, waited_ms = ?, ended_at = ? WHERE id = ?]],
-    r.status, model, r.text, r.error, r.session_id, r.exit_code, r.cost_usd, usage.input, usage.output, r.requests,
+    waited_ms = ?, ended_at = ? WHERE id = ?]],
+    r.status, model, r.text, r.error, r.session_id, r.exit_code,
     r.waited and math.floor(r.waited * 1000 + 0.5) or nil, core.now(), id)
 end
 

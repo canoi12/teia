@@ -103,7 +103,7 @@ the prepaid balance and fail with HTTP 402 if it is empty.
 are built in. Without a model, `aranha` uses the default one, or the conversation's when there is
 none; an `aranha` worker cannot start another. `delegate` uses it when no agent is named or preferred. Fields that are not part of
 the profile (`bin`, `description`, `command`, `on_line`, `models`, `parse_models`, `usage`,
-`parse_usage`, `acp`, `approvals`, `modes`, `no_read_only`) become defaults for `teia.spawn`.
+`parse_usage`, `acp`, `approvals`, `modes`, `no_read_only`, `price_ref`) become defaults for `teia.spawn`.
 
 ```lua
 -- agents/opencode.lua: changes the built-in's defaults

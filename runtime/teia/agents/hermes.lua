@@ -89,6 +89,7 @@ return {
         r.usage = {
           input = (tonumber(t.input) or 0) + (tonumber(t.cache_read) or 0) + (tonumber(t.cache_write) or 0),
           output = tonumber(t.output) or 0,
+          cache_hit = tonumber(t.cache_read),
         }
       end
       local code = tonumber(ev.exit_code)

@@ -321,12 +321,14 @@ return {
       end
     elseif ev.type == "step_finish" then
       r.requests = (r.requests or 0) + 1 -- a step is one call to the model
-      r.cost_usd = (r.cost_usd or 0) + (tonumber(part.cost) or 0)
+      if tonumber(part.cost) then r.cost_usd = (r.cost_usd or 0) + tonumber(part.cost) end
       local t = type(part.tokens) == "table" and part.tokens or {}
       local cache = type(t.cache) == "table" and t.cache or {}
-      r.usage = r.usage or { input = 0, output = 0 }
-      r.usage.input = r.usage.input + (t.input or 0) + (cache.read or 0) + (cache.write or 0)
-      r.usage.output = r.usage.output + (t.output or 0) + (t.reasoning or 0)
+      local input, output = (t.input or 0) + (cache.read or 0) + (cache.write or 0), (t.output or 0) + (t.reasoning or 0)
+      r.usage = r.usage or { input = 0, output = 0, cache_hit = 0 }
+      r.usage.input, r.usage.output = r.usage.input + input, r.usage.output + output
+      r.usage.cache_hit = r.usage.cache_hit + (cache.read or 0)
+      if input > 0 then r.context = { input = input, output = output, cache_hit = cache.read } end
     elseif ev.type == "error" then
       local e = type(ev.error) == "table" and ev.error or {}
       local data = type(e.data) == "table" and e.data or {}

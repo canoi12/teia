@@ -447,6 +447,62 @@ test("parser: calls to the model of claude and aranha", function()
   eq(r.requests, 2); eq(r.usage.input, 20)
   eq(parse("aranha", { '{"type":"init","session_id":"1","model":"a/b","effort":"high"}' }).effort, "high")
 end)
+test("parser: cached tokens and context of the agents", function()
+  local r = parse("claude", { '{"type":"assistant","message":{"id":"a","model":"m","usage":{"input_tokens":5,"cache_read_input_tokens":20},"content":[]}}',
+    '{"type":"assistant","message":{"id":"b","model":"m","usage":{"input_tokens":1,"cache_read_input_tokens":30},"content":[]}}' })
+  eq(r.usage.input, 56); eq(r.usage.cache_hit, 50); eq(r.usage.output, nil); eq(r.context.input, 31)
+  r = parse("codex", { '{"type":"turn.completed","usage":{"input_tokens":9,"cached_input_tokens":4,"output_tokens":2}}' })
+  eq(r.usage.cache_hit, 4)
+  r = parse("opencode", { '{"type":"step_finish","part":{"tokens":{"input":3,"output":1,"cache":{"read":7,"write":2}}}}' })
+  eq(r.cost_usd, nil); eq(r.usage.input, 12); eq(r.usage.cache_hit, 7); eq(r.context.input, 12); eq(r.context.output, 1)
+  local function aranha(extra) return parse("aranha", { '{"type":"usage","usage":{"input":20,"output":5,"cache_hit":0,"requests":2' .. extra .. '},"context":{"input":9,"output":1,"size":100}}' }) end
+  r = aranha(""); eq(r.usage.cache_hit, 0); eq(r.context.size, 100)
+  eq(aranha(',"cache_untold":true').usage.cache_hit, nil)
+  r = aranha(',"untold":true'); eq(r.usage, nil); eq(r.requests, 2)
+end)
+test("prices: published ones, the cached part, and none made up", function()
+  local prices, catalog, store = require("teia.prices"), require("teia.catalog"), require("teia.store")
+  local worker, usage = require("teia.worker"), require("teia.usage")
+  local function near(a, b) assert(a and math.abs(a - b) < 1e-9, tostring(a) .. " is not " .. b) end
+  local list = prices.parse({
+    { id = "openai/m", pricing = { prompt = "0.000002", completion = "0.00001", input_cache_read = "0.0000002", input_cache_write = "0.000003" } },
+    { id = "openai/plain", pricing = { prompt = "0.000002", completion = "0.00001" } },
+    { id = "auto", pricing = { prompt = "-1", completion = "-1" } }, { id = "none" }, { id = "unit", pricing = { prompt = "2.5", completion = "10" } } })
+  eq(list.auto, nil); eq(list.unit, nil); eq(list.none, nil)
+  prices.remember("openrouter", list)
+  near(prices.estimate("openrouter/openai/m", { input = 1000, output = 100, cache_hit = 600, cache_write = 100 }), 300 * 2e-6 + 600 * 2e-7 + 100 * 3e-6 + 100 * 1e-5)
+  near(prices.estimate("openai/plain", { input = 1000, output = 100, cache_hit = 600 }), 0.003)
+  eq(prices.estimate("openai/other", { input = 1, output = 1 }), nil); eq(prices.estimate("groq/openai/m", { input = 1, output = 1 }), nil)
+  eq(prices.estimate("openai/m", { input = 1 }), nil); eq(prices.estimate("nobody/m", { input = 1, output = 1 }), nil)
+
+  worker.configure("priced", { command = function(o) return { argv = { "printf", o.prompt } } end, resumed_total = true,
+    price_ref = function(m) return "openai/" .. m end, on_line = function(line, r)
+      r.usage, r.cost_usd, r.text = { input = 1000, output = 100, cache_hit = 0 }, tonumber(line), "ok"
+      r.context, r.requests = { input = 40, output = 2, size = 200 }, 1
+    end })
+  local function run(o)
+    o.mode = "read"
+    local r = assert(worker.spawn("priced", o):wait(5))
+    return r, store.query("SELECT * FROM tasks WHERE id = ?", r.id)[1]
+  end
+  local r, t = run({ prompt = "x", model = "m", effort = "high" })
+  near(r.cost_estimated, 0.003); near(t.cost_estimated, 0.003); eq(t.cost_usd, nil)
+  eq(t.tokens_cached, 0); eq(t.context_used, 42); eq(t.context_size, 200)
+  r, t = run({ prompt = "0.5", model = "m", effort = "high" }) -- the agent told it
+  eq(t.cost_usd, 0.5); eq(t.cost_estimated, nil)
+  r, t = run({ prompt = "x", model = "other" }); eq(t.cost_estimated, nil); eq(t.cost_usd, nil)
+  r, t = run({ prompt = "x", model = "m", session = "s", effort = "low" }); eq(t.cost_estimated, nil) -- counts the earlier turns again
+
+  local stats, groups = usage.local_stats("5h"), {}
+  for _, g in ipairs(stats.groups) do if g.agent == "priced" then groups[g.model .. " " .. g.effort] = g end end
+  local g = groups["m high"]
+  eq(g.ended, 2); eq(g.succeeded, 2); eq(g.cost_usd, 0.5); eq(g.cost_told, 1); near(g.cost_estimated, 0.003); eq(g.cost_guessed, 1); eq(g.tokens_in, 1000)
+  eq(groups["other "].cost_usd, nil); eq(groups["other "].cost_estimated, nil)
+  for _, a in ipairs(stats.agents) do
+    if a.agent == "priced" then eq(a.tasks, 4); eq(a.cost_usd, 0.5); near(a.cost_estimated, 0.003); eq(a.cost_untold, 2) end
+  end
+  catalog.forget("prices")
+end)
 test("workers: the effort, the calls to the model and the wait are written down", function()
   local worker = require("teia.worker")
   local function agent(name, extra)
@@ -8565,10 +8621,12 @@ test("effort: levels of the other agents and of the providers", function()
     context.forget()
     with_http({ ["/v1/models"] = { data = {
       { id = "v/a", context_length = 9000, supported_parameters = { "reasoning" }, reasoning = { supported_efforts = { "high", "low" }, default_effort = "high" } },
-      { id = "v/b", context_length = 9000, supported_parameters = { "tools" } },
+      { id = "v/b", context_length = 9000, supported_parameters = { "tools" }, pricing = { prompt = "0.000001", completion = "0.000002" } },
       { id = "v/c", context_length = 9000, supported_parameters = { "reasoning" } }, { id = "v/d", context_length = 9000 } } } }, function()
       context.refresh({ name = "openrouter", model = "v/a", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
     end)
+    require("teia.catalog").forget("prices") -- read back from the file
+    eq(require("teia.prices").of("openrouter/v/b").output, 0.000002); eq(require("teia.prices").of("openrouter/v/a"), nil)
     known = aranha.efforts()
     eq(levels(known["openrouter/v/a"]), "low high"); eq(known["openrouter/v/a"].default, "high"); eq(levels(known["openrouter/v/b"]), "")
     eq(levels(known["openrouter/v/c"]), "low medium high"); eq(known["openrouter/v/d"], nil); eq(levels(known["deepseek/*"]), "none low high max")
@@ -8604,8 +8662,8 @@ test("effort: levels of the other agents and of the providers", function()
     if not ok2 then error(err2, 0) end
   end, debug.traceback)
   config.dir, store.path = dir, path
-  effort.forget(); require("teia.context").forget()
-  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
+  effort.forget(); require("teia.context").forget(); require("teia.catalog").forget("prices")
+  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json", "prices-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
   require("teia.util").rmdir(conf)
   if not ok then error(err, 0) end
 end)

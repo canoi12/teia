@@ -422,13 +422,16 @@ local function compaction_request(self, limit, prune, focus)
 end
 
 -- After each answer of the model, whether it tells its usage or not.
-local function count_call(self, usage, ui)
+-- context: what the conversation holds after it, for an answer that belongs to it.
+local function count_call(self, usage, ui, context)
   usage = usage or {}
+  if not (usage.input and usage.output) then self.totals.untold = true end
+  if not usage.cache_hit then self.totals.cache_untold = true end
   self.totals.requests = self.totals.requests + 1
   self.totals.input = self.totals.input + (usage.input or 0)
   self.totals.output = self.totals.output + (usage.output or 0)
   self.totals.cache_hit = self.totals.cache_hit + (usage.cache_hit or 0)
-  if ui.used then ui.used(self.totals) end
+  if ui.used then ui.used(self.totals, context) end
 end
 
 local function summarize(self, messages, turn, ui, on_text)
@@ -747,7 +750,8 @@ function Session:run(input, turn, ui, sent_at, image_ids)
       return nil, info
     end
     fresh = false
-    count_call(self, info.usage, ui)
+    count_call(self, info.usage, ui, info.usage and info.usage.input and { input = info.usage.input, output = info.usage.output,
+      cache_hit = info.usage.cache_hit, size = self.window or nil })
     if info.usage then
       self.usage = info.usage
       store.set_chat_usage(self.chat_id, info.usage.input, info.usage.output, info.usage.cache_hit)

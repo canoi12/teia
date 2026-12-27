@@ -42,7 +42,8 @@ return {
   base_url = "https://openrouter.ai/api/v1",
   api_key_env = "OPENROUTER_API_KEY",
   description = "OpenRouter",
-  context_url = "https://openrouter.ai/api/v1/models",
+  models_url = "https://openrouter.ai/api/v1/models", -- public: listed without a key too
+  context_url = "https://openrouter.ai/api/v1/models", -- also the prices (prices.lua)
   parse_usage = parse_usage,
   usage = usage,
 }

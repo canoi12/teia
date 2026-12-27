@@ -22,6 +22,7 @@ local store = require("teia.store")
 local tools = require("teia.tools")
 local tuning = require("teia.tuning")
 local Turn = require("teia.turn")
+local prices = require("teia.prices")
 local usage_mod = require("teia.usage")
 local util = require("teia.util")
 local webchat_acp = require("teia.service.webchat_acp")
@@ -1529,10 +1530,19 @@ function M.remove_chat(id, workers)
   return { ok = true }
 end
 
+-- The prices for the workers whose agent does not tell its cost, asked for when the page needs them.
+local pricing
+local function refresh_prices()
+  if pricing then return end
+  pricing = true
+  future.go(prices.refresh):on_done(function() pricing = false end)
+end
+
 -- Models of every provider that is ready. Fetched in the background and kept for a while; the page asks again.
 local MODELS_MS = 600000
 local models, pending, fetched
 function M.models(refresh)
+  refresh_prices()
   if refresh and pending == 0 then models = nil end
   if not models or pending == 0 and core.hrtime() - fetched > MODELS_MS then
     models, pending, fetched = core.json_array(), 0, core.hrtime()
@@ -1596,6 +1606,7 @@ end
 function M.usage(window, refresh)
   window = window or "24h"
   if not usage_mod.WINDOWS[window] then refuse(400, "invalid usage window") end
+  refresh_prices()
   return {
     window = window,
     tracked = usage_mod.local_stats(window),

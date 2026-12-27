@@ -5,6 +5,7 @@ local effort = require("teia.effort")
 local files = require("teia.files")
 local future = require("teia.future")
 local policy = require("teia.policy")
+local prices = require("teia.prices")
 local store = require("teia.store")
 local util = require("teia.util")
 
@@ -72,7 +73,7 @@ end
 local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
   efforts = true, parse_efforts = true, effort_in_model = true, model_hint = true,
   commands = true, parse_commands = true, parse_skills = true, images_in_commands = true,
-  usage = true, parse_usage = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,
+  usage = true, parse_usage = true, price_ref = true, resumed_total = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
   discover_subagents = true }
 local META = { name = true, enabled = true }
@@ -147,6 +148,28 @@ local function waited(w)
   return w.waited + (w.asked_at and core.hrtime() - w.asked_at or 0)
 end
 
+-- The cost that teia works out, when the agent has not told one. profile.price_ref(model) gives the model as
+-- "provider/model". Over ACP, or when a resumed session counts its earlier turns again (resumed_total), the
+-- tokens are not surely those of this worker.
+local function estimate(w, r)
+  local ref = w.profile.price_ref
+  if r.cost_usd or not ref or w.opts.acp or w.opts.session and w.profile.resumed_total then return nil end
+  local model = r.model or w.seen_model or w.opts.model
+  local ok, cost = pcall(function() return model and prices.estimate(ref(model), r.usage) end)
+  return ok and cost or nil
+end
+
+-- Writes down what r tells of the use of the model, if it changed: the page follows it while the worker runs.
+local function note_use(w, r)
+  local usage, context = r.usage or {}, r.context or {}
+  local now = table.concat({ tostring(r.model), tostring(r.requests), tostring(usage.input), tostring(usage.output), tostring(usage.cache_hit),
+    tostring(r.cost_usd), tostring(context.input), tostring(context.output), tostring(context.size or r.context_size) }, " ")
+  if now == w.noted then return end
+  w.noted = now
+  r.cost_estimated = estimate(w, r)
+  store.set_task_use(w.id, r)
+end
+
 -- The answer is stored first: comparing files may take a while, and teia may stop meanwhile.
 local function finish(w, result)
   if w.result then return end
@@ -155,6 +178,7 @@ local function finish(w, result)
   result.ok = result.status == "succeeded"
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
   result.effort = w.effort ~= "" and w.effort or nil
+  result.cost_estimated = estimate(w, result)
   if w.asked then result.waited = waited(w) / 1000 end
   w.questions = {}
   if w.cleanup then pcall(w.cleanup); w.cleanup = nil end
@@ -348,10 +372,7 @@ local function launch(w)
         w.effort = result.effort
         store.set_task_effort(w.id, w.effort)
       end
-      if result.requests ~= w.seen_requests then
-        w.seen_requests = result.requests
-        store.set_task_requests(w.id, result.requests)
-      end
+      note_use(w, result)
     end
     if opts.on_line then
       local ok, err = pcall(opts.on_line, line)
@@ -540,6 +561,11 @@ local function launch_acp(w)
       sid, session_res = new_sid, new_res
     end
     result.session_id = sid
+    client.on_context[sid] = function(seen)
+      result.context = { input = seen.used ~= 0 and seen.used or nil, size = seen.size } -- 0: no calls yet
+      note_use(w, result)
+    end
+    function w.cleanup() client.on_context[sid] = nil end
 
     -- Applied on every run, since a resumed session keeps the mode it was left in; before the
     -- model, so that an explicit model wins over one the mode brings. An agent that refuses still
@@ -624,7 +650,7 @@ local function launch_acp(w)
         local tin = tonumber(u.inputTokens or u.input_tokens or u.prompt_tokens or u.input)
         local tout = tonumber(u.outputTokens or u.output_tokens or u.completion_tokens or u.output)
         if tin or tout then
-          result.usage = { input = tin or 0, output = tout or 0 }
+          result.usage = { input = tin, output = tout }
         end
       end
     elseif #chunks > 0 then

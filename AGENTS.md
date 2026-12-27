@@ -100,6 +100,7 @@ the real CLI and say so in your report.
 | `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |
 | `runtime/teia/instructions.lua` | What goes in every request unasked: the `AGENTS.md` of the project, within a limit, and the role the chosen tools give a conversation |
+| `runtime/teia/prices.lua`, `catalog.lua` | Cost estimated from the prices that providers publish; what was last told about the models, kept in files |
 | `runtime/teia/effort.lua` | Reasoning effort: what is saved for each agent and model, and the levels a model has (`efforts` of the profile) |
 | `runtime/teia/config.lua` | Built-in plus user providers and agents |
 | `runtime/teia/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |

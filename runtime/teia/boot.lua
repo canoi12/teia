@@ -39,12 +39,12 @@ local commands = {}
 
 function commands.tasks(args)
   local rows = store.query("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", tonumber(args[2]) or 20)
-  print(("%5s  %-12s %-10s %-24s %8s %9s  %s"):format("id", "status", "agent", "model", "time", "cost", "prompt"))
+  print(("%5s  %-12s %-10s %-24s %8s %10s  %s"):format("id", "status", "agent", "model", "time", "cost", "prompt"))
   for _, t in ipairs(rows) do
     local time = t.started_at and ("%.1fs"):format(((t.ended_at or core.now()) - t.started_at) / 1000) or "-"
     local model = t.model and t.model ~= "" and util.oneline(t.model, 21) or "-"
-    print(("%5d  %-12s %-10s %-24s %8s %9s  %s"):format(t.id, t.status, t.agent, model, time,
-      t.cost_usd and ("$%.4f"):format(t.cost_usd) or "-", util.oneline(t.prompt, 60)))
+    print(("%5d  %-12s %-10s %-24s %8s %10s  %s"):format(t.id, t.status, t.agent, model, time,
+      util.fmt_cost(t.cost_usd, t.cost_estimated), util.oneline(t.prompt, 60)))
   end
 end
 
@@ -58,8 +58,9 @@ end
 function commands.show(args)
   local t = task_arg(args)
   for _, k in ipairs({ "id", "run_id", "agent", "model", "effort", "mode", "status", "cwd", "session_id",
-    "exit_code", "cost_usd", "tokens_in", "tokens_out", "requests", "waited_ms", "error" }) do
-    if t[k] ~= nil and t[k] ~= "" then print(("%-11s %s"):format(k, tostring(t[k]))) end
+    "exit_code", "cost_usd", "cost_estimated", "tokens_in", "tokens_out", "tokens_cached",
+    "context_used", "context_size", "requests", "waited_ms", "error" }) do
+    if t[k] ~= nil and t[k] ~= "" then print(("%-14s %s"):format(k, tostring(t[k]))) end
   end
   print("\n--- prompt\n" .. t.prompt)
   if t.text then print("\n--- answer\n" .. t.text) end

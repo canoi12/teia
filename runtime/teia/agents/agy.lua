@@ -438,6 +438,7 @@ return {
         r.usage = {
           input = (tonumber(u.input_tokens) or 0) + (tonumber(u.cache_read_tokens) or 0),
           output = tonumber(u.output_tokens) or 0,
+          cache_hit = tonumber(u.cache_read_tokens),
         }
       end
       if res.status ~= "SUCCESS" then

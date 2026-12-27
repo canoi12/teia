@@ -175,6 +175,8 @@ return {
   efforts = efforts,
   parse_usage = parse_usage,
   usage = usage,
+  price_ref = function(model) return "openrouter/openai/" .. model end,
+  resumed_total = true,
   approvals = { protocol = "app-server" },
   command = function(o)
     if o.max_cost_usd then error("codex has no cost limit (max_cost_usd)", 0) end
@@ -234,7 +236,9 @@ return {
     elseif ev.type == "turn.completed" then
       r.error = nil -- earlier errors were recovered from
       if type(ev.usage) == "table" then
-        r.usage = { input = ev.usage.input_tokens, output = ev.usage.output_tokens }
+        local u = ev.usage
+        r.usage = { input = u.input_tokens, output = u.output_tokens, cache_hit = tonumber(u.cached_input_tokens),
+          cache_write = tonumber(u.cache_write_input_tokens) }
       end
     elseif ev.type == "error" or ev.type == "turn.failed" then
       local e = type(ev.error) == "table" and ev.error or ev

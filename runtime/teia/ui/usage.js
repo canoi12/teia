@@ -1,6 +1,7 @@
 // Usage & Quota Tracker side panel: live provider/agent quotas and local teia usage stats.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { costText, effortText, formatTokens, shortModel } from "./canvas.js";
 
 const WINDOWS = [
   { id: "5h", label: "5h" },
@@ -12,17 +13,28 @@ const WINDOWS = [
 const POLL_LOADING_MS = 300;
 const AUTO_REFRESH_MS = 180000;
 
-function fmtTokens(n) {
-  const v = Number(n) || 0;
-  if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
-  if (v >= 1e4) return Math.round(v / 1e3) + "k";
-  if (v >= 1e3) return (v / 1e3).toFixed(1) + "k";
-  return String(Math.round(v));
-}
+const NONE = "no data";
+const fmtTokens = n => n === undefined ? NONE : formatTokens(n);
 
-function fmtCost(n) {
-  const v = Number(n) || 0;
-  return v > 0 ? "$" + v.toFixed(4) : "-";
+// Told by the agents and estimated by teia are never added up.
+const costSum = r => [r.cost_usd !== undefined && costText({ cost_usd: r.cost_usd }),
+  r.cost_estimated !== undefined && costText({ cost_estimated: r.cost_estimated })].filter(Boolean).join(" + ") || NONE;
+
+// One agent with one model and effort, by what one of its workers takes on average.
+function Compared({ g }) {
+  const partial = n => n > 0 && n < g.succeeded && html`<small>${n} of ${g.succeeded}</small>`;
+  return html`<tr>
+    <td title=${`${g.agent}, ${g.model || "default model"}, ${effortText(g)}`}>${g.model ? shortModel(g.model) : "default model"}
+      <small>${effortText(g)}</small><small>${g.agent}</small></td>
+    <td>${g.succeeded}<small>${g.ended > g.succeeded ? "of " + g.ended : ""}</small></td>
+    <td>${g.duration_ms === undefined ? NONE : (g.duration_ms / 1000).toFixed(1) + " s"}
+      <small>${g.requests === undefined ? "calls: ?" : `${+g.requests.toFixed(1)} call${g.requests === 1 ? "" : "s"}`}</small></td>
+    <td>${g.tokens_in === undefined ? NONE : html`${fmtTokens(g.tokens_in)} in
+      ${g.tokens_cached !== undefined && html`<small>${fmtTokens(g.tokens_cached)} cached</small>`}<small>${g.tokens_out === undefined ? "out not told" : fmtTokens(g.tokens_out) + " out"}</small>`}</td>
+    <td>${g.cost_usd === undefined && g.cost_estimated === undefined && NONE}
+      ${g.cost_usd !== undefined && html`<div>${costText({ cost_usd: g.cost_usd })}${partial(g.cost_told)}</div>`}
+      ${g.cost_estimated !== undefined && html`<div>${costText({ cost_estimated: g.cost_estimated })}${partial(g.cost_guessed)}</div>`}</td>
+  </tr>`;
 }
 
 function fmtUpdated(ms) {
@@ -125,7 +137,7 @@ export function UsagePanel({ onClose }) {
 
   const quotas = (data && data.quotas) || { items: [], loading: false };
   const tracked = (data && data.tracked) || { agents: [], chats: [], totals: {} };
-  const totals = tracked.totals || {};
+  const totals = tracked.totals || {}, groups = tracked.groups || [];
 
   return html`<aside class="usage-panel">
     <h2>Usage<button class="icon" aria-label="Close" onClick=${onClose}>×</button></h2>
@@ -149,7 +161,7 @@ export function UsagePanel({ onClose }) {
         onClick=${() => setWin(w.id)}>${w.label}</button>`)}
     </div>
     <p class="usage-totals">
-      ${totals.tasks || 0} tasks · ${fmtTokens(totals.tokens_in)} in · ${fmtTokens(totals.tokens_out)} out · ${fmtCost(totals.cost_usd)}
+      ${totals.tasks || 0} tasks · ${fmtTokens(totals.tokens_in)} in · ${fmtTokens(totals.tokens_out)} out · ${costSum(totals)}
     </p>
     ${tracked.agents.length > 0 && html`<table class="usage-table">
       <thead><tr><th>Agent</th><th>Tasks</th><th>Tokens</th><th>Cost</th></tr></thead>
@@ -158,10 +170,18 @@ export function UsagePanel({ onClose }) {
           <td>${a.agent}</td>
           <td>${a.tasks}${a.failed > 0 ? ` (${a.failed} err)` : ""}</td>
           <td>${fmtTokens(a.tokens_in)} / ${fmtTokens(a.tokens_out)}</td>
-          <td>${fmtCost(a.cost_usd)}</td>
+          <td title=${a.cost_untold > 0 ? `${a.cost_untold} of ${a.tasks} without a known cost` : ""}>${costSum(a)}</td>
         </tr>`)}
       </tbody>
     </table>`}
+    ${groups.length > 0 && html`<h3>Compare workers</h3>
+    <p class="hint">What one worker takes on average, among those that ended well.</p>
+    <table class="usage-table usage-compare">
+      <thead><tr><th>Model</th><th>Ok</th><th>Time</th><th>Tokens</th><th>Cost</th></tr></thead>
+      <tbody>${groups.map(g => html`<${Compared} key=${JSON.stringify([g.agent, g.model, g.effort])} g=${g} />`)}</tbody>
+    </table>`}
+    ${tracked.agents.length > 0 && html`<p class="hint">A cost with ~ is estimated by teia from published API prices, because the agent does not tell it.
+      The others are told by the agent. A subscription may charge neither.</p>`}
     ${tracked.chats.length > 0 && html`<h3>Chat models</h3>
     <table class="usage-table">
       <thead><tr><th>Model</th><th>Chats</th><th>In</th><th>Cached</th></tr></thead>

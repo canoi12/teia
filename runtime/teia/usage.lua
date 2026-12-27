@@ -1,6 +1,7 @@
 -- Usage and quota tracking: local database stats and modular per-agent / per-provider quota probes.
 local config = require("teia.config")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local future = require("teia.future")
 local store = require("teia.store")
 local util = require("teia.util")
@@ -9,6 +10,7 @@ local worker = require("teia.worker")
 local M = {}
 
 local TTL_MS = 180000 -- 3 minutes
+local MAX_GROUPS = 60
 M.WINDOWS = {
   ["5h"] = 5 * 3600 * 1000,
   ["24h"] = 24 * 3600 * 1000,
@@ -103,41 +105,54 @@ function M.local_stats(window)
     error(("invalid usage window: %s (expected 5h, 24h, 7d, or all)"):format(tostring(window)), 0)
   end
   local since = span > 0 and (core.now() - span) or 0
-  local agent_rows = store.query([[SELECT agent,
+  -- A sum is NULL, and so missing, when no worker told its part.
+  local agents = core.json_array(store.query([[SELECT agent,
     count(*) AS tasks,
-    sum(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded,
-    sum(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
-    sum(ifnull(tokens_in, 0)) AS tokens_in,
-    sum(ifnull(tokens_out, 0)) AS tokens_out,
-    sum(ifnull(cost_usd, 0)) AS cost_usd,
+    sum(status = 'succeeded') AS succeeded,
+    sum(status = 'failed') AS failed,
+    sum(tokens_in) AS tokens_in,
+    sum(tokens_out) AS tokens_out,
+    sum(cost_usd) AS cost_usd,
+    sum(cost_estimated) AS cost_estimated,
+    sum(cost_usd IS NULL AND cost_estimated IS NULL) AS cost_untold,
     sum(CASE WHEN started_at IS NOT NULL AND ended_at IS NOT NULL THEN ended_at - started_at ELSE 0 END) AS duration_ms
-    FROM tasks WHERE created_at >= ? GROUP BY agent ORDER BY tasks DESC, agent ASC]], since)
-  local agents = core.json_array()
-  local totals = {
-    tasks = 0, succeeded = 0, failed = 0,
-    tokens_in = 0, tokens_out = 0, cost_usd = 0, duration_ms = 0,
-    chats = 0, chat_tokens_in = 0, chat_tokens_out = 0, chat_tokens_cached = 0,
-  }
-  for _, r in ipairs(agent_rows) do
-    local row = {
-      agent = util.utf8(tostring(r.agent)),
-      tasks = r.tasks or 0,
-      succeeded = r.succeeded or 0,
-      failed = r.failed or 0,
-      tokens_in = r.tokens_in or 0,
-      tokens_out = r.tokens_out or 0,
-      cost_usd = r.cost_usd or 0,
-      duration_ms = r.duration_ms or 0,
-    }
-    agents[#agents + 1] = row
-    totals.tasks = totals.tasks + row.tasks
-    totals.succeeded = totals.succeeded + row.succeeded
-    totals.failed = totals.failed + row.failed
-    totals.tokens_in = totals.tokens_in + row.tokens_in
-    totals.tokens_out = totals.tokens_out + row.tokens_out
-    totals.cost_usd = totals.cost_usd + row.cost_usd
-    totals.duration_ms = totals.duration_ms + row.duration_ms
+    FROM tasks WHERE created_at >= ? GROUP BY agent ORDER BY tasks DESC, agent ASC]], since))
+  local totals = { tasks = 0, succeeded = 0, failed = 0, duration_ms = 0,
+    chats = 0, chat_tokens_in = 0, chat_tokens_out = 0, chat_tokens_cached = 0 }
+  for _, row in ipairs(agents) do
+    row.agent = util.utf8(tostring(row.agent))
+    for k, v in pairs(row) do
+      if k ~= "agent" then totals[k] = (totals[k] or 0) + v end
+    end
   end
+
+  -- To compare: what one worker takes on average with each agent, model and effort. Only of those that ended
+  -- well, as one that was stopped says little; each average is over the workers that tell that number.
+  local groups = core.json_array(store.query([[SELECT agent, model, effort,
+    count(*) AS ended,
+    count(*) FILTER (WHERE ok) AS succeeded,
+    avg(ended_at - started_at - ifnull(waited_ms, 0)) FILTER (WHERE ok) AS duration_ms,
+    avg(requests) FILTER (WHERE ok) AS requests,
+    avg(tokens_in) FILTER (WHERE ok) AS tokens_in,
+    avg(tokens_cached) FILTER (WHERE ok) AS tokens_cached,
+    avg(tokens_out) FILTER (WHERE ok) AS tokens_out,
+    avg(context_used) FILTER (WHERE ok) AS context_used,
+    avg(cost_usd) FILTER (WHERE ok) AS cost_usd,
+    count(cost_usd) FILTER (WHERE ok) AS cost_told,
+    avg(cost_estimated) FILTER (WHERE ok) AS cost_estimated,
+    count(cost_estimated) FILTER (WHERE ok) AS cost_guessed
+    FROM (SELECT *, status = 'succeeded' AS ok FROM tasks WHERE created_at >= ? AND started_at IS NOT NULL AND ended_at IS NOT NULL)
+    GROUP BY agent, model, effort ORDER BY ended DESC LIMIT ?]], since, MAX_GROUPS))
+  for _, row in ipairs(groups) do
+    for _, k in ipairs({ "agent", "model", "effort" }) do row[k] = row[k] and util.utf8(row[k]) end
+  end
+  table.sort(groups, function(a, b) -- the efforts of a model together, from less to more
+    if a.agent ~= b.agent then return a.agent < b.agent end
+    if a.model ~= b.model then return (a.model or "") < (b.model or "") end
+    local ra, rb = effort.rank(a.effort), effort.rank(b.effort)
+    if ra ~= rb then return ra < rb end
+    return (a.effort or "") < (b.effort or "")
+  end)
 
   local chat_rows = store.query([[SELECT ifnull(model, '(default)') AS model,
     count(*) AS chats,
@@ -161,7 +176,7 @@ function M.local_stats(window)
     totals.chat_tokens_cached = totals.chat_tokens_cached + row.tokens_cached
   end
 
-  return { window = window, agents = agents, chats = chats, totals = totals }
+  return { window = window, agents = agents, groups = groups, chats = chats, totals = totals }
 end
 
 local cached_items, pending, fetched_hr, updated_at = core.json_array(), 0, nil, nil
@@ -255,6 +270,15 @@ local function bar(pct, width)
   return ("█"):rep(filled) .. ("░"):rep(width - filled)
 end
 
+local function tokens(n) return n and util.fmt_tokens(n) or "-" end
+
+local function cost_sum(t)
+  local out = {}
+  if t.cost_usd then out[1] = util.fmt_cost(t.cost_usd) end
+  if t.cost_estimated then out[#out + 1] = util.fmt_cost(nil, t.cost_estimated) end
+  return #out > 0 and table.concat(out, " + ") or "-"
+end
+
 function M.print_report(quotas, loc)
   local now_ms = core.now()
   if #quotas.items > 0 then
@@ -291,15 +315,25 @@ function M.print_report(quotas, loc)
     for _, a in ipairs(loc.agents) do
       print(("  %-12s %6d %10s %10s %10s"):format(
         util.printable(a.agent), a.tasks,
-        util.fmt_tokens(a.tokens_in), util.fmt_tokens(a.tokens_out),
-        a.cost_usd > 0 and ("$%.4f"):format(a.cost_usd) or "-"))
+        tokens(a.tokens_in), tokens(a.tokens_out), cost_sum(a)))
     end
     if #loc.agents > 1 then
       local t = loc.totals
       print(("  %-12s %6d %10s %10s %10s"):format(
         "total", t.tasks,
-        util.fmt_tokens(t.tokens_in), util.fmt_tokens(t.tokens_out),
-        t.cost_usd > 0 and ("$%.4f"):format(t.cost_usd) or "-"))
+        tokens(t.tokens_in), tokens(t.tokens_out), cost_sum(t)))
+    end
+    print("  ~ is worked out by teia from published prices, for agents that do not tell their cost")
+  end
+  if #loc.groups > 0 then
+    print(("\nOne worker, on average (%s):"):format(loc.window))
+    print(("  %-10s %-26s %-8s %6s %8s %6s %10s %10s %10s"):format("agent", "model", "effort", "ok", "time", "calls", "tokens_in", "tokens_out", "cost"))
+    for _, g in ipairs(loc.groups) do
+      print(("  %-10s %-26s %-8s %6s %8s %6s %10s %10s %10s"):format(
+        util.oneline(g.agent, 10), util.oneline(g.model or "-", 26), g.effort == "" and "default" or g.effort or "-",
+        g.succeeded .. "/" .. g.ended, g.duration_ms and ("%.1fs"):format(g.duration_ms / 1000) or "-",
+        g.requests and ("%.1f"):format(g.requests) or "-", tokens(g.tokens_in), tokens(g.tokens_out),
+        util.fmt_cost(g.cost_usd, g.cost_estimated)))
     end
   end
   if #loc.chats > 0 then
