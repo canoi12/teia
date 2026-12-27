@@ -66,6 +66,8 @@ export function usePopoverPos(open, popRef, down = false, fit = false) {
           const pr = p.getBoundingClientRect();
           minTop = Math.max(minTop, pr.top + 6);
           maxBottom = Math.min(maxBottom, pr.bottom - 6);
+        } else if (cs.overflowY === "auto" || cs.overflowY === "scroll") {
+          minTop = Math.max(minTop, p.getBoundingClientRect().top + 6); // what goes below can be scrolled to
         }
         p = p.parentElement;
       }
@@ -341,11 +343,11 @@ export function effortOf(efforts, model) {
 export const providerKey = model => /^[^/]+\/./.test(model) ? model.slice(0, model.indexOf("/")) + "/*" : "";
 
 // value "" follows the default. saved: { default, models } from Settings for this agent.
-export function EffortPicker({ agent, value, efforts, model, saved, onSelect }) {
+export function EffortPicker({ agent, value, efforts, model, saved, onSelect, down }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(), popRef = useRef();
   usePopoverClose(open, setOpen, rootRef);
-  const down = usePopoverPos(open, popRef);
+  const effectiveDown = usePopoverPos(open, popRef, !!down, !!down); // inside a block there is little room
   const info = effortOf(efforts, model);
   if (!info || !info.levels.length) return null;
   const fixed = saved && ((saved.models && (saved.models[info.id] || saved.models[info.provider])) || saved.default);
@@ -358,7 +360,7 @@ export function EffortPicker({ agent, value, efforts, model, saved, onSelect }) 
       <span class="pill-text">${value || usual || "default"}</span>
       <${ChevronIcon} />
     </button>
-    ${open && html`<div ref=${popRef} class=${"popover popover-effort" + (down ? " down" : "")} role="dialog" aria-label="Choose reasoning effort">
+    ${open && html`<div ref=${popRef} class=${"popover popover-effort" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Choose reasoning effort">
       <div class="popover-list">
         <button type="button" class=${"popover-item agent-item" + (value ? "" : " active")} onClick=${() => choose("")}>
           <b>Default${usual ? ` (${usual})` : ""}</b>

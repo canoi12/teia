@@ -27,9 +27,11 @@ local function task_silence(id)
   if s and w.opts.quiet and s >= w.opts.quiet then return s end
 end
 
-local function describe(r, max)
+-- note: what to know about its effort.
+local function describe(r, max, note)
   local head = ("task #%d (%s): %s in %.0fs"):format(r.id, r.agent, r.status, r.duration or 0)
   if r.error then head = head .. "\nerror: " .. r.error end
+  if note then head = head .. "\nnote: " .. note end
   if r.changes then head = head .. "\nchanges in the repository meanwhile: " .. r.changes end
   if r.stderr and not r.ok then head = head .. "\nstderr: " .. util.cut(r.stderr, 1500) end
   local text, was_cut = util.cut(r.text or "", max)
@@ -77,6 +79,7 @@ tools.register({
           mode = { type = "string", enum = { "read", "edit" }, description = "read only investigates; edit changes files, with the approval the user chose. Default: read, or edit if you cannot edit the project yourself" },
           cwd = { type = "string", description = "Working directory (default: the project's)" },
           model = { type = "string", description = "Only if the user asks for a specific model; use list_models to check exact IDs" },
+          effort = { type = "string", description = "Reasoning effort, only if the user asks: low, medium, high..." },
           continue_task = { type = "integer", description = "Continues the session of an earlier task, by id" },
           acp = { type = "boolean", description = "Use ACP, in agents that support it" },
         },
@@ -107,7 +110,7 @@ tools.register({
       total = total + math.min(#(results[i].text or ""), MAX_TEXT)
     end
     local share = total <= max and MAX_TEXT or math.min(MAX_TEXT, math.max(300, math.floor(max / #workers) - 300))
-    for i, r in ipairs(results) do out[i] = describe(r, share) end
+    for i, r in ipairs(results) do out[i] = describe(r, share, plans[i].effort_note) end
     return table.concat(out, "\n\n---\n\n")
   end,
 })

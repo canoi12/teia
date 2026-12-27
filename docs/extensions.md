@@ -30,34 +30,38 @@ today only the model filter, through `read_extension` / `save_extension`. Workfl
 
 ## Model filter
 
-Before a worker starts, the user says who does it, agent and model, per *kind of task*. The model that delegates only
+Before a worker starts, the user says who does it, agent, model and effort, per *kind of task*. The model that delegates only
 says the kind; it cannot choose the agent. When no filter reached by the conversation has options, nothing changes.
 
 ### Settings
 
 `settings.types` is a list of kinds. Each kind has a `name`, a `when` (the model decides the kind by this text), a list
-of `options` of `{ agent, model }`, and an optional `always` = the number of the option to use without asking.
+of `options` of `{ agent, model, effort }`, and an optional `always` = the number of the option to use without asking.
 
 ```json
 {
   "types": [
     { "name": "Planning", "when": "delivers a plan or a decision and changes no files",
-      "options": [ { "agent": "aranha", "model": "" }, { "agent": "claude", "model": "" } ] },
+      "options": [ { "agent": "aranha", "model": "" }, { "agent": "claude", "model": "opus", "effort": "high" } ] },
     { "name": "Implementation", "when": "changes files, few of them, as already described",
       "options": [ { "agent": "aranha", "model": "" } ], "always": 1 }
   ]
 }
 ```
 
-`model: ""` means the agent's default model. Limits, checked before anything is asked: up to 8 kinds, any number of options per
+`model: ""` means the agent's default model. `effort` is the reasoning effort and may be left out: then the worker follows
+Settings, or goes on with the effort of the session it continues. The same agent and model with two efforts are two
+options. Saving refuses an effort that the agent and model do not take, and says which they do; an agent with no such
+choice, or a model whose name already sets it (`pi` `provider/model:high`), takes none. If the levels of a model change
+later, the closest level below is used and the conversation says so. Limits, checked before anything is asked: up to 8 kinds, any number of options per
 kind, `name` 40 bytes, `when` 200 bytes; the same option twice in a kind is refused. `always` must point to an option
 in its own list. A kind with no options is not offered. A conversation's own filter is used before its bot's, and that
-before the workspace's; when a conversation and its bot both have one, only the options in both are offered.
+before the workspace's; when a conversation and its bot both have one, only the options in both are offered; an option of the bot without an effort allows any.
 
 ### Creating one on the canvas
 
 Right-click a bot, a conversation or the canvas and choose **Model filter**. In the block: **Works on** (Nothing (off),
-The whole workspace, a bot, a conversation), one fieldset per kind (name, when), one row per option (agent and model),
+The whole workspace, a bot, a conversation), one fieldset per kind (name, when), one row per option (agent, model and effort, with the levels of that model),
 and **Start** (Ask me every time, or Always one option). Save writes it. An empty filter does nothing until a kind has
 an option.
 

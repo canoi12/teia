@@ -445,6 +445,7 @@ test("parser: calls to the model of claude and aranha", function()
   eq(parse("claude", { msg("a"), msg("a"), msg("s", true), msg("a"), msg("b"), msg("x", false, 0) }).requests, 2)
   local r = parse("aranha", { '{"type":"usage","usage":{"input":7,"output":2,"requests":1}}', '{"type":"usage","usage":{"input":20,"output":5,"requests":2}}' })
   eq(r.requests, 2); eq(r.usage.input, 20)
+  eq(parse("aranha", { '{"type":"init","session_id":"1","model":"a/b","effort":"high"}' }).effort, "high")
 end)
 test("workers: the effort, the calls to the model and the wait are written down", function()
   local worker = require("teia.worker")
@@ -10031,6 +10032,87 @@ test("model filter: a kind accepts more than three options and always points to 
   if not ok then error(err, 0) end
 end)
 
+test("workers: the effort of a request and of an option of the model filter", function()
+  require("teia.service.model_filter")
+  local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
+  local extensions, worker = require("teia.service.extensions"), require("teia.worker")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  local function agent(name, efforts)
+    worker.register(name, { efforts = efforts, effort_in_model = function(m) return m:match(":(%l+)$") end,
+      on_line = function(line, r) r.text, r.session_id = line, "s1" end,
+      command = function(o) return { argv = { "sh", "-c", "echo got ${0}", o.effort or "none" } } end })
+  end
+  agent("ef-agent", function()
+    return { big = { levels = { "low", "high" } }, none = { levels = {} }, ["*"] = { levels = { "low", "medium", "high" } } }
+  end)
+  agent("ef-late", function() return { ["*"] = { levels = {} } } end) -- its levels were not told yet
+  agent("ef-plain")
+  local ok, err = xpcall(function()
+    local notes, asked = {}, {}
+    local ctx = { cwd = core.cwd(), turn = Turn.new(), notify = function(s) notes[#notes + 1] = s end,
+      approve = function(q) asked[#asked + 1] = q; return true end }
+    local function plan(t) t.prompt = "x"; t.agent = t.agent or "ef-agent"; return delegation.plan(t, ctx) end
+    eq(plan({ model = "big", effort = "high" }).effort, "high")
+    local o = plan({ model = "big", effort = "medium", mode = "edit" }) -- the closest below
+    eq(o.effort, "low"); eq(o.effort_note, "big has no effort medium: using low")
+    delegation.authorize(o, ctx); assert(asked[1]:find("Allow ef-agent (effort low) to edit", 1, true), asked[1])
+    local w = delegation.start(o, ctx); w:wait()
+    eq(w.result.text, "got low"); eq(w.result.effort, "low"); assert(notes[1]:find("using low", 1, true), notes[1])
+    o = plan({ model = "none", effort = "high" }); eq(o.effort, nil); assert(o.effort_note:find("it has no levels", 1, true))
+    o = plan({ model = "m:low", effort = "high" }); eq(o.effort, nil); assert(o.effort_note:find("the name of the model sets it", 1, true))
+    throws("ef%-plain has no reasoning effort", plan, { agent = "ef-plain", effort = "high" })
+    throws("invalid effort", plan, { effort = "very high" })
+    eq(plan({ continue_task = w.id }).effort, "low") -- a session goes on with its own
+    eq(plan({ continue_task = w.id, effort = "high" }).effort, "high")
+    eq(plan({ continue_task = w.id, model = "other" }).effort, nil)
+
+    local ws = store.create_workspace("ef-ws")
+    local chat, bot = store.create_chat(core.cwd(), "m", ws), store.create_bot(ws, "Ef", "ef-bot")
+    local function opt(effort, model, name) return { agent = name or "ef-agent", model = model or "big", effort = effort } end
+    local function rule(...) return { types = { { name = "A", options = { ... } } } } end
+    local f = extensions.create(ws, { type = "model-filter", parent_key = "chat:" .. chat, settings = rule(opt("low"), opt("high"), opt(), opt("max", "", "ef-late")) })
+    local got = extensions.get(f.id, "model-filter").settings.types[1].options
+    eq(#got, 4); eq(got[1].effort, "low"); eq(got[3].effort, nil); eq(got[4].effort, "max")
+    for want, bad in pairs({ ["big has no effort medium; it takes low, high"] = opt("medium"), ["none has no levels"] = opt("low", "none"),
+      ["already sets its effort"] = opt("low", "m:high"), ["no reasoning effort to choose"] = opt("low", "", "ef-plain") }) do
+      local done, e = pcall(extensions.update, f.id, { settings = rule(bad) })
+      eq(done, false); assert(e.message:find(want, 1, true), e.message)
+    end
+    eq(pcall(extensions.update, f.id, { settings = rule(opt("low"), opt("low")) }), false)
+
+    ctx.chat = chat
+    local pick
+    ctx.approve = function(_, q) return q.form.read({ pick }) end
+    local function choose() return delegation.requests({ { prompt = "x", kind = "A", effort = "medium" } }, ctx)[1] end
+    pick = { kind = "A", agent = "ef-agent", model = "big", effort = "high", always = true }
+    eq(choose().effort, "high")
+    eq(extensions.get(f.id, "model-filter").settings.types[1].always, 2) -- that one, and not the first of the same model
+    ctx.approve = function() error("not asked") end
+    local t = choose(); eq(t.effort, "high")
+    o = delegation.plan(t, ctx); eq(delegation.authorize(o, ctx), true)
+    extensions.update(f.id, { settings = rule(opt("low")) })
+    throws("does not list ef%-agent with big at effort high", delegation.authorize, o, ctx)
+    ctx.approve = function(_, q) return q.form.read({ pick }) end
+    pick = { kind = "A", agent = "ef-agent", model = "big", effort = "high" }
+    eq(pcall(choose), false) -- not in the list
+    -- An option without an effort, as the old ones, follows Settings whatever the model asked for.
+    extensions.update(f.id, { settings = rule(opt()) })
+    pick = { kind = "A", agent = "ef-agent", model = "big" }; eq(choose().effort, nil)
+
+    -- With a filter of the bot too: one of its options without an effort allows any, one with an effort only that.
+    ctx.bot = store.bot(bot)
+    local own = extensions.create(ws, { type = "model-filter", parent_key = "bot:" .. bot, settings = rule(opt()) })
+    extensions.update(f.id, { settings = rule(opt("low"), opt("high"), opt()) })
+    eq(#delegation.kinds(ctx)[1].options, 3)
+    extensions.update(own.id, { settings = rule(opt("high")) })
+    eq(#delegation.kinds(ctx)[1].options, 1); eq(delegation.kinds(ctx)[1].options[1].effort, "high")
+    store.delete_chat(chat)
+  end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
 test("agent: the prompt says that providers are not agents", function()
   local worker, config = require("teia.worker"), require("teia.config")
   local saved = {}
@@ -10103,7 +10185,7 @@ test("tools: feedback says what to do", function()
       eq(done, false); assert(out:find("must be of type", 1, true) and out:find("; valid arguments: list (array), map (object)", 1, true), out)
     end
     r = call("delegate", {})
-    assert(r:find("valid arguments: tasks (array of {prompt (required), acp, agent, continue_task, cwd, mode, model}, required)", 1, true), r)
+    assert(r:find("valid arguments: tasks (array of {prompt (required), acp, agent, continue_task, cwd, effort, mode, model}, required)", 1, true), r)
   end, debug.traceback)
   tools.unregister("t_shape")
   for _, name in ipairs({ "a.json", "new.json", "tsconfig.base.json", ".vscode/settings.json", "new.lua", "notes.txt", "b.lua", "plain" }) do

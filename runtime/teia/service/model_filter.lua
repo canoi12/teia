@@ -1,7 +1,8 @@
--- The model filter, an extension: before a worker starts, the user picks its agent and model among those listed
+-- The model filter, an extension: before a worker starts, the user picks its agent, model and effort among those listed
 -- for that kind of task. The model that delegates only says the kind. With no filter connected nothing changes.
--- settings = { types = { { name, when, options = { { agent, model }, ... }, always = index of an option? }, ... } }
+-- settings = { types = { { name, when, options = { { agent, model, effort? }, ... }, always = index of an option? }, ... } }
 local core = require("teia.core")
+local effort = require("teia.effort")
 local delegation = require("teia.delegation")
 local extensions = require("teia.service.extensions")
 local store = require("teia.store")
@@ -20,6 +21,10 @@ local function text(v, what, max)
   if #v > max then refuse(400, ("%s can have up to %d bytes"):format(what, max)) end
   return v
 end
+
+-- An option without an effort, as all once were, leaves it to Settings.
+local function level_of(o) return type(o.effort) == "string" and o.effort ~= "" and o.effort or nil end
+local function same_option(a, b) return a.agent == b.agent and a.model == b.model and level_of(a) == level_of(b) end
 
 -- "Simple change", "simple_change" and "SIMPLE-CHANGE" are the same: small models do not copy it to the letter.
 local function same(name) return name:lower():gsub("[%s_-]+", " "):match("^%s*(.-)%s*$") end
@@ -42,10 +47,16 @@ local function check(s)
       local agent, model = text(o.agent, "the agent", 80), text(o.model, "the model", 200)
       local ok, err = pcall(worker.validate, agent, { prompt = "x", mode = "edit", model = model ~= "" and model or nil })
       if not ok then refuse(400, ("%s: %s"):format(name, type(err) == "table" and err.message or tostring(err))) end
-      local key = agent .. "\n" .. model
+      local level = text(o.effort, "the effort", 32)
+      level = level ~= "" and level or nil
+      if level then
+        local takes, why = effort.accepts(agent, worker.profile(agent), model, level)
+        if not takes then refuse(400, ("%s: %s"):format(name, why)) end
+      end
+      local key = agent .. "\n" .. model .. "\n" .. (level or "")
       if has[key] then refuse(400, ("%s: the same option twice"):format(name)) end
       has[key] = true
-      options[j] = { agent = agent, model = model }
+      options[j] = { agent = agent, model = model, effort = level }
     end
     local always = t.always ~= core.null and t.always or nil
     if always ~= nil and not options[always] then refuse(400, name .. ": the option always used is not in its list") end
@@ -57,7 +68,8 @@ end
 local function option_label(o)
   local agent = type(o) == "table" and type(o.agent) == "string" and o.agent ~= "" and o.agent or "?"
   local model = type(o) == "table" and type(o.model) == "string" and o.model ~= "" and o.model or "default model"
-  return agent .. " · " .. model
+  local level = type(o) == "table" and level_of(o)
+  return agent .. " · " .. model .. (level and " · " .. level or "")
 end
 
 local function describe(s)
@@ -137,10 +149,11 @@ local function filled(ext)
   end
 end
 
-local function lists(ext, agent, model)
+-- One of the bot without an effort allows any.
+local function lists(ext, option)
   for _, t in ipairs(ext.settings.types) do
     for _, o in ipairs(t.options) do
-      if o.agent == agent and o.model == model then return true end
+      if same_option(o, option) or not level_of(o) and o.agent == option.agent and o.model == option.model then return true end
     end
   end
   return false
@@ -162,8 +175,8 @@ local function active(ctx)
   for i, t in ipairs(own.settings.types) do
     local options = core.json_array()
     for j, o in ipairs(t.options) do
-      if own == bot or not bot or lists(bot, o.agent, o.model) then
-        options[#options + 1] = { agent = o.agent, model = o.model, always = t.always == j or nil }
+      if own == bot or not bot or lists(bot, o) then
+        options[#options + 1] = { agent = o.agent, model = o.model, effort = level_of(o), always = t.always == j or nil }
       end
     end
     if #options > 0 then types[#types + 1] = { name = t.name, when = t.when, options = options, place = i } end
@@ -179,16 +192,16 @@ local function find_kind(types, name)
   end
 end
 
-local function find_option(kind, agent, model)
+local function find_option(kind, picked)
   for _, o in ipairs(kind.options) do
-    if o.agent == agent and o.model == model then return o end
+    if same_option(o, picked) then return o end
   end
 end
 
 local function with(t, o)
   local out = {}
   for k, v in pairs(t) do out[k] = v end
-  out.agent, out.model = o.agent, o.model ~= "" and o.model or nil
+  out.agent, out.model, out.effort = o.agent, o.model ~= "" and o.model or nil, o.effort
   return out
 end
 
@@ -207,7 +220,7 @@ local function remember(id, kind, o)
   local t = meta and meta.settings.types[kind.place]
   if not t or t.name ~= kind.name then return end -- edited meanwhile
   for j, x in ipairs(t.options) do
-    if x.agent == o.agent and x.model == o.model then t.always = j end
+    if same_option(x, o) then t.always = j end
   end
   extensions.update(id, { settings = meta.settings })
 end
@@ -258,7 +271,8 @@ function delegation.choose(tasks, ctx)
       local prompt, cut = util.cut(util.utf8(t.prompt), MAX_PROMPT)
       view[#view + 1] = { prompt = prompt, cut = cut or nil, kind = kind.name, only = only,
         mode = t.mode == "edit" and "edit" or nil,
-        agent = type(t.agent) == "string" and util.utf8(t.agent) or nil, model = type(t.model) == "string" and util.utf8(t.model) or nil }
+        agent = type(t.agent) == "string" and util.utf8(t.agent) or nil, model = type(t.model) == "string" and util.utf8(t.model) or nil,
+        effort = type(t.effort) == "string" and util.utf8(t.effort) or nil }
     end
   end
   if #asked == 0 then return out end
@@ -268,7 +282,7 @@ function delegation.choose(tasks, ctx)
     local picks = {}
     for n, a in ipairs(answer) do
       local kind = type(a) == "table" and type(a.kind) == "string" and find_kind(f.types, a.kind)
-      local o = kind and find_option(kind, a.agent, a.model)
+      local o = kind and find_option(kind, a)
       if not o or asked[n].only and o.agent ~= asked[n].only then refuse(400, "choose one of the options") end
       picks[n] = { kind = kind, option = o, always = a.always == true }
     end
@@ -294,13 +308,13 @@ function delegation.gate(o, ctx)
   if not f then return end
   for _, k in ipairs(f.types) do
     for _, x in ipairs(k.options) do
-      if x.agent == o.agent and (x.model == "" or x.model == o.model) then
+      if x.agent == o.agent and (x.model == "" or x.model == o.model) and (not x.effort or x.effort == o.asked_effort) then
         o.alone = true -- its own workers would be out of reach
         return
       end
     end
   end
-  error(("the model filter does not list %s%s"):format(o.agent, o.model and " with " .. o.model or ""), 0)
+  error(("the model filter does not list %s%s"):format(o.agent, (o.model and " with " .. o.model or "") .. (o.asked_effort and " at effort " .. o.asked_effort or "")), 0)
 end
 
 return M

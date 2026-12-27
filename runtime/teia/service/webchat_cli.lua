@@ -187,7 +187,7 @@ function M.new(deps)
       turns[id] = t
       local ui = make_ui(t)
       if unavailable and chat_effort then
-        ui.notify(("! %s has no effort %s: %s"):format(chosen_model or engine, unavailable, level and "using " .. level or "it has no levels"))
+        ui.notify("! " .. effort.unavailable(chosen_model or engine, unavailable, level))
       end
       if #cant > 0 then
         ui.notify(("! policy warning: %s cannot enforce %s"):format(engine, table.concat(cant, ", ")))

@@ -154,7 +154,7 @@ local function finish(w, result)
   result.model = (type(result.model) == "string" and result.model ~= "" and result.model) or w.seen_model or w.opts.model
   result.ok = result.status == "succeeded"
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
-  if w.effort ~= "" then result.effort = w.effort end
+  result.effort = w.effort ~= "" and w.effort or nil
   if w.asked then result.waited = waited(w) / 1000 end
   w.questions = {}
   if w.cleanup then pcall(w.cleanup); w.cleanup = nil end
@@ -343,6 +343,10 @@ local function launch(w)
       elseif type(result.model) == "string" and result.model ~= "" and result.model ~= w.seen_model then
         w.seen_model = result.model
         store.set_task_model(w.id, result.model)
+      end
+      if type(result.effort) == "string" and result.effort ~= w.effort then
+        w.effort = result.effort
+        store.set_task_effort(w.id, w.effort)
       end
       if result.requests ~= w.seen_requests then
         w.seen_requests = result.requests
@@ -744,7 +748,7 @@ function M.validate(agent, opts, starting)
   for k, v in pairs(opts or {}) do o[k] = v end
   if not (opts and opts.effort) then
     -- Over ACP the session tells the levels of its model.
-    o.effort = (o.acp == true and effort.wanted or effort.resolve)(agent, profile, o.model)
+    o.effort = (o.acp == true and effort.wanted or effort.resolve)(agent, profile, effort.model_of(agent, profile, o.model))
   end
   o.mode = o.mode or "read"
   if not MODES[o.mode] then error('mode must be "read" or "edit"', 0) end

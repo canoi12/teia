@@ -338,7 +338,8 @@ function M.ask(args)
   local session = agent.new({ provider = provider, cwd = core.cwd(), resume = resume_id, max_steps = max_steps })
   interrupts()
   if json_mode then
-    ui.emit({ type = "init", session_id = tostring(session.chat_id), model = provider.ref })
+    ui.emit({ type = "init", session_id = tostring(session.chat_id), model = provider.ref,
+      effort = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort) or "" })
     current = Turn.new()
     local turn = current
     local call_ok, text, err = pcall(session.run, session, prompt, turn, ui)

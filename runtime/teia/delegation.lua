@@ -1,6 +1,7 @@
 -- Delegation rules, shared by the delegate tool and run_lua.
 local config = require("teia.config")
 local core = require("teia.core")
+local effort = require("teia.effort")
 local files = require("teia.files")
 local future = require("teia.future")
 local policy = require("teia.policy")
@@ -55,7 +56,7 @@ local function unenforced_capabilities(prof, pol, mode, is_acp, asks)
   return cant
 end
 
-local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string",
+local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string", effort = "string",
   continue_task = "number", timeout = "number", idle_timeout = "number", acp = "boolean" }
 
 -- An earlier task, by id. A bot only knows its own.
@@ -79,9 +80,13 @@ function M.plan(t, ctx)
     end
   end
   o.mode = o.mode or ctx and policy.orchestrates(policy.for_ctx(ctx)) and "edit" or "read"
+  local kept -- a session goes on with its effort
   if o.continue_task then
     local old = M.task(o.continue_task, ctx)
     if not old.session_id then error(("task %d has no session to continue"):format(o.continue_task), 0) end
+    if not o.effort and old.effort ~= "" and (not o.model or o.model == old.model) and effort.known(worker.profile(old.agent)) then
+      kept = old.effort
+    end
     o.agent, o.session, o.cwd, o.model = old.agent, old.session_id, old.cwd, o.model or old.model
     o.continue_task = nil
   else
@@ -94,6 +99,12 @@ function M.plan(t, ctx)
     o.model = ctx.model
   end
   o.cwd = files.absolute(o.cwd, ctx)
+  local profile = worker.profile(o.agent)
+  if profile and (o.effort or kept) then
+    o.asked_effort = o.effort
+    o.effort, o.effort_note = effort.for_worker(o.agent, profile, o.model, o.effort or kept, o.acp)
+    if kept then o.effort_note = nil end
+  end
   worker.validate(o.agent, o)
   return o
 end
@@ -110,6 +121,9 @@ M.kinds, M.choose, M.gate = nil, nil, nil
 function M.requests(tasks, ctx)
   return M.choose and M.choose(tasks, ctx) or tasks
 end
+
+-- Who is about to work, for the user: with the effort, when it was asked for.
+local function who(o) return o.agent .. (o.asked_effort and o.effort and (" (effort %s)"):format(o.effort) or "") end
 
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
@@ -141,9 +155,9 @@ function M.authorize(o, ctx)
     if decision == "ask" or ask_cmd then
       local q = is_edit
         and (ask_cmd
-          and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
-          or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt))
-        or ("Allow %s to read in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
+          and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(who(o), o.cwd, o.prompt)
+          or ("Allow %s to edit files in %s?\n%s"):format(who(o), o.cwd, o.prompt))
+        or ("Allow %s to read in %s?\n%s"):format(who(o), o.cwd, o.prompt)
       local kind = shell and "cmd" or (is_edit and "edit" or "read")
       if not ctx.approve(q, kind) then return false end
     end
@@ -157,8 +171,8 @@ function M.authorize(o, ctx)
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
   if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
   local q = non_sep
-    and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
-    or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
+    and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(who(o), o.cwd, o.prompt)
+    or ("Allow %s to edit files in %s?\n%s"):format(who(o), o.cwd, o.prompt)
   if not is_edit or own and policy.auto_approves(level, non_sep and "cmd" or "edit") then return true end
   -- With a level of their own, that of the conversation does not answer for them.
   return ctx.approve(q, own and "worker" or non_sep and "cmd" or "edit")
@@ -182,7 +196,8 @@ function M.start(o, ctx)
       o.agent, o.acp and "acp" or o.mode, table.concat(cant, ", ")))
   end
   local off = ctx.turn:on_cancel(function() w:cancel() end)
-  ctx.notify(("-> #%d %s (%s): %s"):format(w.id, o.agent, o.mode, util.oneline(o.prompt, 90)))
+  if o.effort_note then ctx.notify(("! #%d %s"):format(w.id, o.effort_note)) end
+  ctx.notify(("-> #%d %s (%s): %s"):format(w.id, who(o), o.mode, util.oneline(o.prompt, 90)))
   local limit = w.opts.quiet
   if limit then
     future.go(function()

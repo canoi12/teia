@@ -3982,6 +3982,17 @@ try:
                 check(edit(f["id"], settings=bad)[0] == 400, bad)
             check(edit(f["id"], settings=kinds(("A", [opt("opencode", str(i)) for i in range(4)])))[0] == 200, "more than 3 options")
             check(new(parent_key="bot:%d" % bid)[0] == 409, "one for each bot")
+
+            # The effort of an option goes to the worker; the form gets it, and one that the agent does not have is refused.
+            bad = edit(f["id"], settings=kinds(("A", [{**opt("claude"), "effort": "banana"}])))
+            check(bad[0] == 400 and "it takes low" in bad[1]["error"], bad)
+            check(edit(f["id"], settings=kinds(("A", [{**opt("claude"), "effort": "low"}, {**opt("claude"), "effort": "max"}])))[0] == 200, "two efforts")
+            check("effort" in schema()["properties"], "delegate takes an effort")
+            id = ask(kind="A"); q = question(id)
+            check([o.get("effort") for o in q["form"]["kinds"][0]["options"]] == ["low", "max"], q)
+            check(answer(id, q, pick("A", "claude"))[0] == 400 and answer(id, q, pick("A", "claude", effort="max"))[0] == 200, "pick")
+            check("succeeded" in result(id) and newest()["effort"] == "max", newest())
+            check(req("/api/tasks/%d/repeat" % newest()["id"], {})[0] == 200 and newest()["effort"] == "max", "repeats with it")
             check(new(parent_key="bot:99999")[0] == 400 and new(parent_key="project:1")[0] == 400, "only bots and conversations")
             check(req("/api/workspaces/1/extensions", {"type": "nope"})[0] == 400, "unknown type")
             check(req("/api/workspaces/1/extensions", {"type": "model-filter"}, {"X-Teia-Token": None})[0] == 403, "token")

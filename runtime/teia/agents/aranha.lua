@@ -96,6 +96,7 @@ return {
     if d.type == "init" then
       if type(d.session_id) == "string" and d.session_id ~= "" then r.session_id = d.session_id end
       if type(d.model) == "string" and d.model ~= "" then r.model = d.model end
+      if type(d.effort) == "string" then r.effort = d.effort end -- the one it uses; "" for that of the model
     elseif d.type == "tool" and emit then
       local name = type(d.name) == "string" and d.name ~= "" and d.name or "tool"
       emit({

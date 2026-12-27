@@ -1,11 +1,11 @@
 // Extensions on the canvas: the form of the model filter, and the question it asks before workers start.
 import { html, useState } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
-import { AgentIcon, AgentSelect, ModelPicker, shortModel, useAgentModels } from "./picker.js";
+import { AgentIcon, AgentSelect, EffortPicker, ModelPicker, effortOf, shortModel, useAgentModels } from "./picker.js";
 
 const MAX_TYPES = 8; // as in service/model_filter.lua
 const agentLabel = agent => agent === "aranha" ? "Aranha" : agent;
-const optionLabel = o => `${agentLabel(o.agent)} · ${o.model ? shortModel(o.model) : "its default model"}`;
+const optionLabel = o => `${agentLabel(o.agent)} · ${o.model ? shortModel(o.model) : "its default model"}${o.effort ? ` · ${o.effort}` : ""}`;
 const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 const typesOf = block => (block.meta && block.meta.settings && Array.isArray(block.meta.settings.types)) ? block.meta.settings.types : [];
@@ -24,15 +24,23 @@ export function extensionSummary(block) {
 function OptionRow({ option, catalog, refreshModels, onChange, onRemove }) {
   const aranha = option.agent === "aranha";
   const own = useAgentModels(aranha ? "" : option.agent), entry = own.entry || {};
+  const efforts = aranha ? catalog && catalog.efforts : entry.efforts, usual = (aranha ? catalog && catalog.default : entry.default) || "";
+  const levels = model => (effortOf(efforts, model || usual) || { levels: [] }).levels;
+  // The effort stays only if the other model has it too.
+  const toModel = model => onChange({ agent: option.agent, model, ...(option.effort && levels(model).includes(option.effort) ? { effort: option.effort } : {}) });
+  const toEffort = effort => onChange({ agent: option.agent, model: option.model, ...(effort ? { effort } : {}) });
   return html`<div class="ext-option">
     <${AgentSelect} down value=${aranha ? "" : option.agent} agents=${catalog && catalog.agents}
       onSelect=${a => onChange({ agent: a || "aranha", model: "" })} />
     ${aranha
       ? html`<${ModelPicker} key="aranha" down value=${option.model} models=${catalog && catalog.models} loading=${catalog && catalog.loading}
-          onRefresh=${refreshModels} label="Model" defaultLabel="Its default model" onSelect=${model => onChange({ ...option, model })} />`
+          onRefresh=${refreshModels} label="Model" defaultLabel="Its default model" onSelect=${toModel} />`
       : html`<${ModelPicker} key=${option.agent} down value=${option.model} models=${entry.models} providers=${entry.providers}
           loading=${own.loading} error=${own.error} listable=${own.entry ? entry.listable : true} onRefresh=${own.refresh}
-          label="Model" defaultLabel="Its default model" onSelect=${model => onChange({ ...option, model })} />`}
+          label="Model" defaultLabel="Its default model" onSelect=${toModel} />`}
+    ${levels(option.model).length > 0
+      ? html`<${EffortPicker} down agent=${agentLabel(option.agent)} value=${option.effort || ""} efforts=${efforts} model=${option.model || usual} onSelect=${toEffort} />`
+      : option.effort && html`<small class="muted">${option.effort}</small>`}
     <button type="button" class="icon" aria-label="Remove this option" title="Remove this option" onClick=${onRemove}><${Svg} name="close" size=${12} /></button>
   </div>`;
 }
@@ -75,7 +83,7 @@ export function ModelFilterForm({ block, bots, chats = {}, catalog, refreshModel
       ${t.options.map((o, j) => html`<${OptionRow} key=${j} option=${o} catalog=${catalog} refreshModels=${refreshModels}
         onChange=${next => patch(i, { options: t.options.map((x, n) => n === j ? next : x), always: t.always === j + 1 ? null : t.always })}
         onRemove=${() => patch(i, { options: t.options.filter((_, n) => n !== j), always: !t.always || t.always === j + 1 ? null : t.always > j + 1 ? t.always - 1 : t.always })} />`)}
-      ${html`<button type="button" class="link" onClick=${() => patch(i, { options: [...t.options, { agent: "aranha", model: "" }] })}>+ Agent and model</button>`}
+      ${html`<button type="button" class="link" onClick=${() => patch(i, { options: [...t.options, { agent: "aranha", model: "" }] })}>+ Agent, model and effort</button>`}
       ${t.options.length > 0 && html`<label class="ext-field"><span>Start</span>
         <select value=${String(t.always || "")} onChange=${e => patch(i, { always: +e.currentTarget.value || null })}>
           <option value="">Ask me every time</option>
@@ -100,7 +108,7 @@ export function WorkersForm({ form, busy, onAnswer }) {
     const found = form.kinds.find(k => k.name === kind);
     return found ? found.options.filter(o => !only || o.agent === only) : [];
   };
-  const isAsked = (task, o) => o.agent === (task.agent || "") && o.model === (task.model || "");
+  const isAsked = (task, o) => o.agent === (task.agent || "") && o.model === (task.model || "") && (!task.effort || o.effort === task.effort);
   // One choice for all the tasks of a kind. Those that go on with a session keep its agent, so they are apart.
   const groups = [];
   form.tasks.forEach((task, i) => {
@@ -116,12 +124,12 @@ export function WorkersForm({ form, busy, onAnswer }) {
   const choose = (g, change) => setChosen(all => ({ ...all, [g.key]: { option: g.option, always: g.always, ...change } }));
   const start = () => onAnswer(true, form.tasks.map((_, i) => {
     const g = groups.find(g => g.tasks.some(t => t.i === i)), o = g.options[g.option];
-    return { kind: g.kind, agent: o.agent, model: o.model, always: g.always };
+    return { kind: g.kind, agent: o.agent, model: o.model, ...(o.effort ? { effort: o.effort } : {}), always: g.always };
   }));
   return html`<div class="ext-ask">
     ${groups.map(g => html`<div key=${g.key} class="ext-ask-task" role="group" aria-label=${g.kind}>
       <div class="ext-ask-kind"><b>${g.kind}</b><small class="muted">${plural(g.tasks.length, "task")}${g.only ? `, goes on with ${agentLabel(g.only)}` : ""}</small></div>
-      <div class="ext-ask-options" role="radiogroup" aria-label=${"Agent and model for " + g.kind}>
+      <div class="ext-ask-options" role="radiogroup" aria-label=${"Agent, model and effort for " + g.kind}>
         ${g.options.map((o, j) => html`<button type="button" key=${g.key + j} role="radio" aria-checked=${j === g.option} disabled=${busy}
           class=${"pill" + (j === g.option ? " active" : "")} title=${o.model || "Its default model"} onClick=${() => choose(g, { option: j })}>
           <${AgentIcon} agent=${o.agent} /><span class="pill-text">${optionLabel(o)}</span>${g.tasks.some(({ task }) => isAsked(task, o)) && html`<small>suggested</small>`}

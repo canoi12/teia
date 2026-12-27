@@ -1228,7 +1228,7 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
   turns[id] = t
   local level, unavailable = effort.resolve("aranha", worker.profile("aranha"), provider.ref, provider.effort)
   if unavailable and provider.effort then
-    make_ui(t).notify(("! %s has no effort %s: %s"):format(provider.ref, unavailable, level and "using " .. level or "it has no levels"))
+    make_ui(t).notify("! " .. effort.unavailable(provider.ref, unavailable, level))
   end
   future.go(session.run, session, text, t.turn, make_ui(t), sent_at, req.image_ids):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
@@ -1469,6 +1469,7 @@ function M.repeat_task(id)
   -- One that continued a session makes no sense without it.
   local continued = t.session_id and store.query("SELECT 1 FROM tasks WHERE session_id = ? AND id < ? LIMIT 1", t.session_id, id)[1]
   return start_task(t, { agent = t.agent, model = t.model, mode = t.mode, cwd = t.cwd, prompt = t.prompt,
+    effort = effort.known(worker.profile(t.agent)) and t.effort or nil,
     continue_task = continued and id or nil })
 end
 
@@ -1553,7 +1554,7 @@ function M.models(refresh)
   end
   local ov = models_mod.overview()
   return { models = models, loading = pending > 0, providers = core.json_array(ov.providers), agents = core.json_array(ov.agents),
-    efforts = effort.known(worker.profile("aranha")) }
+    default = effort.model_of("aranha"), efforts = effort.known(worker.profile("aranha")) }
 end
 
 local agent_pending = {}

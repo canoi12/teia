@@ -1485,6 +1485,7 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .ext-type { display:flex; flex-direction:column; gap:6px; min-width:0; margin:0; padding:9px; border:1px solid var(--edge); border-radius:10px; }
 .ext-type-head, .ext-option { display:flex; align-items:center; gap:6px; min-width:0; }
 .ext-type-head input { flex:1; min-width:0; font-weight:600; }
+.ext-option { flex-wrap:wrap; }
 .ext-option .icon { margin-left:auto; }
 .ext-ask-task { display:flex; flex-direction:column; gap:7px; padding-top:8px; border-top:1px solid var(--edge); }
 .ext-ask-task pre { max-height:120px; overflow:auto; margin:0; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; }

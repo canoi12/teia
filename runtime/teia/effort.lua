@@ -134,6 +134,52 @@ function M.resolve(agent, profile, model, chosen)
   return got, got ~= want and want or nil
 end
 
+-- The model that runs when none is named, as far as teia knows.
+function M.model_of(agent, profile, model)
+  if model and model ~= "" then return model end
+  model = profile and profile.defaults and profile.defaults.model or nil
+  if model or agent ~= "aranha" then return model end
+  local ok, p = pcall(require("teia.config").model)
+  return ok and p.ref or nil
+end
+
+-- For the user, when a model does not have the level asked for.
+function M.unavailable(who, asked, level)
+  return ("%s has no effort %s: %s"):format(who, asked, level and "using " .. level or "it has no levels")
+end
+
+-- Whether a level can be offered for this agent and model: true, or nil and why not. One whose levels nobody
+-- told yet takes any.
+function M.accepts(agent, profile, model, level)
+  local known = M.known(profile)
+  if not known then return nil, agent .. " has no reasoning effort to choose" end
+  model = M.model_of(agent, profile, model)
+  if model and profile.effort_in_model and profile.effort_in_model(model) then return nil, "the name of the model " .. model .. " already sets its effort" end
+  if not M.valid(level) then return nil, "invalid effort" end
+  local e = entry(known, model)
+  local levels = e and e.levels or {}
+  if #levels == 0 then
+    if e and e ~= known["*"] then return nil, model .. " has no levels of effort" end
+    return true
+  end
+  for _, l in ipairs(levels) do if l == level then return true end end
+  return nil, ("%s has no effort %s; it takes %s"):format(model or agent, level, table.concat(levels, ", "))
+end
+
+-- The level for a worker asked to use one: the closest that its model has, and what to tell when that is another.
+-- Over ACP the session knows the levels, and fits it.
+function M.for_worker(agent, profile, model, asked, acp)
+  if not M.valid(asked) then error("invalid effort", 0) end
+  if not M.known(profile) then error(agent .. " has no reasoning effort to choose", 0) end
+  model = M.model_of(agent, profile, model)
+  if model and profile.effort_in_model and profile.effort_in_model(model) then
+    return nil, ("effort %s not used: the name of the model sets it"):format(asked)
+  end
+  if acp then return asked end
+  local level, missing = M.resolve(agent, profile, model, asked)
+  return level, missing and M.unavailable(model or agent, missing, level) or nil
+end
+
 -- What to write down for a worker started with this level: the one in the name of its model comes first.
 -- "" when none was chosen, so the agent uses its own; nil when the name sets one and its profile does not say which.
 function M.record(profile, model, level)
