@@ -259,7 +259,22 @@ try:
     two = "GET /api/state HTTP/1.1\r\nHost: %s\r\nHost: evil\r\n\r\n" % host
     check(raw(two.encode()).startswith(b"HTTP/1.1 400"), "repeated header")
     check(raw(b"nonsense\r\n\r\n").startswith(b"HTTP/1.1 400"), "bad request line")
-    check(raw(b"GET / HTTP/1.1\r\nX: " + b"a" * 100000)[:12] in (b"", b"HTTP/1.1 400"), "oversized request")
+    check(raw(b"GET / HTTP/1.1\r\nX: " + b"a" * 100000)[:12] == b"HTTP/1.1 400", "oversized request")
+
+    # A request refused before it arrives whole: the answer gets there, and what is left is read only up to a limit.
+    def too_long(size):
+        s = socket.create_connection(("127.0.0.1", port), timeout=15)
+        sent, answer = 0, b""
+        try:
+            s.sendall(b"POST /api/widget-frames HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Teia-Token: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (port, token.encode(), size))
+            while sent < size:
+                s.sendall(b"x" * 65536); sent += 65536
+            answer = s.recv(100)
+        except ConnectionError: pass
+        s.close()
+        return sent, answer[:12]
+    check(too_long(5 * 1024 * 1024)[1] == b"HTTP/1.1 413", "the answer to a long request")
+    check(too_long(1024 * 1024 * 1024)[0] < 64 * 1024 * 1024, "reads without end")
 
     # A widget is a document the page composes and we serve for a minute, because a blob: iframe
     # would inherit the policy above and could not run its own inline script or style.

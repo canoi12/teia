@@ -358,10 +358,15 @@ local function route(routes, path, body)
   return fail(404)
 end
 
+local unread -- handle answered before the whole request arrived: serve.c then reads the rest before it closes
 -- request is what arrived so far; nil asks for more. lan_host: its address, when it came by the local network.
 local function handle(request, hosts, token, codes, lan_host)
+  unread = false
   local head, start = request:sub(1, MAX_HEAD):match("^(.-\r\n)\r\n()")
-  if not head then return #request >= MAX_HEAD and fail(400) or nil end
+  if not head then
+    unread = true
+    return #request >= MAX_HEAD and fail(400) or nil
+  end
   local method, path = head:match("^(%u+) (/[^ \r\n]*) HTTP/1%.[01]\r\n")
   if not method then return fail(400) end
   local headers = {}
@@ -370,10 +375,10 @@ local function handle(request, hosts, token, codes, lan_host)
     if headers[name] then return fail(400) end
     headers[name] = value
   end
-  -- Refusing before the body arrives closes the socket with unread bytes: Windows resets it and the answer is lost.
   if method == "POST" then
     local size = (headers["content-length"] or ""):match("^%d+$")
-    if size and start - 1 + tonumber(size) < core.max_request and #request - start + 1 < tonumber(size) then return nil end
+    unread = not size or #request - start + 1 < tonumber(size)
+    if size and start - 1 + tonumber(size) < core.max_request and unread then return nil end
   end
   -- A foreign name resolving to 127.0.0.1 (DNS rebinding) or a foreign page is refused.
   -- One that came through a proxy is only welcome at the address of Tailscale, never as a local one.
@@ -481,9 +486,9 @@ function M.start(arg, lasting)
   end
   local function answer(request, lan_host)
     local ok, res = pcall(handle, request, hosts, token, codes, lan_host)
-    if ok then return res end
+    if ok then return res, unread end
     io.stderr:write("teia: ui: ", util.printable(res), "\n")
-    return fail(500)
+    return fail(500), unread
   end
   local bound, err = core.serve(port, function(request) return answer(request) end)
   if not bound then

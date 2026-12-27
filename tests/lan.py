@@ -97,7 +97,7 @@ try:
     big = "x" * 200000 # more than one TLS record each way
     check(phone("/api/widget-frames", mine, "POST", {"html": big[:150000]})[0] == 200, "a long request")
     check(len(phone("/app.css")[1]) == len(open(os.path.join(os.path.dirname(TEIA), "runtime/teia/ui/app.css"), "rb").read()), "a long answer")
-    check(phone("/api/projects", mine, "POST", {"path": big * 2})[0] == 413, "too long")
+    check(phone("/api/projects", mine, "POST", {"path": big * 25})[0] == 413, "too long") # the answer arrives while the client still sends
 
     # Noise from the network neither stops teia nor takes the place of this computer.
     for noise in (b"GET / HTTP/1.1\r\nHost: %s\r\n\r\n" % host.encode(), b"\x16\x03\x01\xff\xff" + b"\0" * 300, os.urandom(5000), b""):

@@ -19,8 +19,10 @@ struct conn {
   uv_timer_t timer; /* whole exchange: a slow client cannot hold a slot */
   tls_conn *tls;
   conn *prev, *next;
-  size_t len;
+  size_t len, discarded;
   int nhandles, closing;
+  int discarding, written, ended; /* answered before the request arrived whole: see on_discard */
+  uv_shutdown_t shutdown;
   char in[TEIA_MAX_REQUEST];
 };
 typedef struct {
@@ -55,9 +57,18 @@ static void drop(conn *c) {
   uv_close((uv_handle_t *)&c->timer, on_close);
 }
 static void on_timeout(uv_timer_t *t) { drop(t->data); }
+static void on_shutdown(uv_shutdown_t *r, int status) {
+  if (status < 0) drop(r->data); /* nothing to do when it is closing already */
+}
 static void on_written(uv_write_t *w, int status) {
   out_write *o = w->data;
-  if (o->last || status < 0) drop(o->c);
+  conn *c = o->c;
+  if (status < 0 || (o->last && (!c->discarding || c->ended))) drop(c);
+  else if (o->last) {
+    c->written = 1;
+    c->shutdown.data = c;
+    if (uv_shutdown(&c->shutdown, (uv_stream_t *)&c->tcp, on_shutdown)) drop(c);
+  }
   free(o->data);
   free(o);
 }
@@ -87,14 +98,30 @@ static void flush_tls(conn *c, int last) {
 static void alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
   static char wire[65536]; /* encrypted bytes are used at once, in on_read */
   conn *c = h->data;
-  *b = c->tls ? uv_buf_init(wire, sizeof wire) : uv_buf_init(c->in + c->len, (unsigned)(sizeof c->in - c->len));
+  *b = c->tls || c->discarding ? uv_buf_init(wire, sizeof wire) : uv_buf_init(c->in + c->len, (unsigned)(sizeof c->in - c->len));
 }
 
-/* handler(bytes so far) returns the response, or nil while the request is incomplete. */
+/* Closing with bytes still to read makes the system reset the connection, and the client loses the answer. So
+   what is left of a refused request is thrown away until the client closes, within TEIA_MAX_DISCARD and the
+   time of the whole exchange. */
+static void on_discard(conn *c, ssize_t n) {
+  if (n > 0) {
+    c->discarded += (size_t)n;
+    if (c->discarded > TEIA_MAX_DISCARD) drop(c);
+  } else if (c->written || n != UV_EOF) drop(c);
+  else {
+    c->ended = 1; /* it only stopped sending: the answer is on its way */
+    uv_read_stop((uv_stream_t *)&c->tcp);
+  }
+}
+
+/* handler(bytes so far) returns the response, or nil while the request is incomplete; and true after a
+   response given before the request arrived whole. */
 static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
   conn *c = s->data;
   lua_State *L = teia.L;
   if (n == 0 || c->closing) return;
+  if (c->discarding && !teia.stopping) { on_discard(c, n); return; }
   if (n < 0 || teia.stopping) { drop(c); return; }
   if (c->tls) {
     long got = tls_receive(c->tls, b->base, (size_t)n, c->in + c->len, sizeof c->in - c->len);
@@ -106,7 +133,7 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
   c->len += (size_t)n;
   lua_rawgeti(L, LUA_REGISTRYINDEX, c->on->handler_ref);
   lua_pushlstring(L, c->in, c->len);
-  if (lua_pcall(L, 1, 1, 0)) {
+  if (lua_pcall(L, 1, 2, 0)) {
     fprintf(stderr, "teia: internal error: %s\n", lua_tostring(L, -1));
     lua_pop(L, 1);
     drop(c);
@@ -114,9 +141,10 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
     return;
   }
   size_t len;
-  const char *res = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &len) : NULL;
+  const char *res = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &len) : NULL;
   if (res && !c->closing) {
-    uv_read_stop(s);
+    if (lua_toboolean(L, -1)) c->discarding = 1;
+    else uv_read_stop(s);
     if (c->tls) {
       if (tls_send(c->tls, res, len)) drop(c);
       else flush_tls(c, 1);
@@ -130,7 +158,7 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
   } else if (c->len == sizeof c->in) {
     drop(c);
   }
-  lua_pop(L, 1);
+  lua_pop(L, 2);
 }
 
 /* 10/8, 172.16/12 and 192.168/16: a port opened on the router does not bring the internet in. */
