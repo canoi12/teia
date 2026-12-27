@@ -24,6 +24,7 @@ typedef struct {
   int depth;         /* how many teias are above this one */
   int stopping;      /* accepts no new processes; exits once all have finished */
   int exit_code;
+  int restarting;    /* once stopped, starts again in the same process */
 } teia_t;
 
 extern teia_t teia;

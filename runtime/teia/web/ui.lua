@@ -6,6 +6,7 @@ local lan = require("teia.web.lan")
 local phones = require("teia.web.phones")
 local policy = require("teia.policy")
 local prefs = require("teia.prefs")
+local reload = require("teia.web.reload")
 local settings = require("teia.service.settings")
 local skills = require("teia.skills")
 local store = require("teia.store")
@@ -72,6 +73,7 @@ local function new_frame(html)
   return { url = "/frame/" .. id }
 end
 
+local lasting_token = false -- it is the daemon: a reload gives the page back the same way in
 local run = util.random_hex() -- a page that sees another one was loaded before teia started again
 
 local function url_decode(s)
@@ -340,6 +342,10 @@ local POST = {
     if patch.voice then voice.sync() end
     return settings.view()
   end },
+  { "^/api/reload$", function(b)
+    if not lasting_token then util.raise(409, "only the daemon reloads: `teia ui` would come back with another token") end
+    return reload.request(b)
+  end },
   { "^/api/voice/start$", function(b) return voice.start(b) end },
   { "^/api/voice/chunk$", function(b) return voice.chunk(b.id, b.data) end },
   { "^/api/voice/finish$", function(b) return voice.finish(b.id) end },
@@ -429,7 +435,8 @@ local function handle(request, hosts, token, codes, lan_host)
     end
     if not phones.known(remote, headers["x-teia-token"]) then return fail(403) end
     -- A phone does not give access to others, here or there: what it has ends when it is removed.
-    if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key") then
+    if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key")
+      or path == "/api/reload" then
       return response(403, "json", core.json_encode({ error = "only on the computer" }))
     end
   elseif method == "POST" and path == "/api/token" then
@@ -469,6 +476,8 @@ local function handle(request, hosts, token, codes, lan_host)
   return route(GET, path)
 end
 
+M.check = ui_files.check
+
 -- lasting: the daemon, whose token survives restarts and which `teia open` finds.
 function M.start(arg, lasting)
   local port = arg == nil and DEFAULT_PORT or tonumber(arg)
@@ -500,7 +509,8 @@ function M.start(arg, lasting)
   lan.start(bound % 65535 + 1, answer)
   hosts["127.0.0.1:" .. bound], hosts["localhost:" .. bound] = true, true
   if lasting then
-    store.set_setting("daemon", core.json_encode({ pid = core.pid(), port = bound, token = token }))
+    lasting_token = true
+    store.set_setting("daemon", core.json_encode({ pid = core.pid(), port = bound, token = token, run = run }))
     io.stdout:write(("teia daemon on port %d; `teia open` opens it\n"):format(bound)) -- no token: this goes to the log
     io.stdout:flush()
     return

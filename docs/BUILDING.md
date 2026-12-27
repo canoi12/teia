@@ -29,7 +29,7 @@ cmake --install build --prefix ~/.local
 This puts `bin/teia` and `share/teia/runtime` there. Run it again after a build to update: files that are gone
 from teia are removed from that `runtime` directory, so keep nothing of yours in it. An installed teia is not touched
 by builds, so prefer it for the background service: run `~/.local/bin/teia daemon install` once, and
-`systemctl --user restart teia` after each update. Without `--prefix` it goes to `/usr/local`, which needs root.
+`teia reload` after each update. Without `--prefix` it goes to `/usr/local`, which needs root.
 
 Both use the same database unless `TEIA_DB` says otherwise. A build whose database version is newer upgrades it, and
 then the installed teia refuses to open it until it is updated too.
@@ -76,7 +76,7 @@ ctest --test-dir build --output-on-failure -j2
 - **`TEIA_RUNTIME`:** Run `TEIA_RUNTIME=$PWD/runtime build/teia ...` to load Lua files and
   `runtime/teia/ui/` assets directly from disk without rebuilding. Rebuild before running `ctest`
   or finishing, as tests use the copy in `build/runtime`. A change to the page shows without restarting
-  `teia ui`; one to a Lua file needs a restart. Restart after every build or install: Lua files are read when
+  `teia ui`; one to a Lua file needs a restart. Restart (or `teia reload`) after every build or install: Lua files are read when
   first needed, so a teia left running could mix two versions.
 - **`TEIA_DB`:** Set `TEIA_DB` to a scratch file (or `:memory:`) when testing by hand so you do not
   touch `~/.local/state/teia/teia.db`.

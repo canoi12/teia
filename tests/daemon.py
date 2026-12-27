@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`teia daemon`, `teia open` and database upgrades. Never touches the real systemd. Usage: daemon.py <teia>"""
-import http.client, json, os, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time
+import http.client, http.server, json, os, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
 
 TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -334,6 +334,125 @@ try:
                 ask("/api/workflows/runs/%d/answer" % r, {"question": v["asks"][0]["id"], "option": option})
                 v = wait("done", "failed", "cancelled"); check(v["status"] == status, v)
             check(stop(daemon) == 143, "exit code")
+
+        @test
+        def reloads_in_place():
+            global daemon
+            # An installed copy, whose files may change as in an update.
+            inst = D + "/inst"; os.mkdir(inst); shutil.copy(TEIA, inst + "/teia")
+            shutil.copytree(os.path.dirname(TEIA) + "/runtime", inst + "/runtime"); os.chmod(inst + "/runtime", 0o755)
+            exe, bare = inst + "/teia", {k: v for k, v in env.items() if k not in ("TEIA_RUNTIME", "MICO_RUNTIME")}
+            os.makedirs(D + "/conf/agents", exist_ok=True)
+            put(D + "/conf/agents/slow.lua", 'return { command = function() return { argv = { "sleep", "30" } } end, on_line = function() end }')
+            # A model that asks to write a file, then says so.
+            class Model(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *a): pass
+                def do_GET(self): self.send_error(404)
+                def do_POST(self):
+                    said = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"][-1]["role"] == "tool"
+                    delta = {"content": "It is written."} if said else {"tool_calls": [{"index": 0, "id": "c1", "function":
+                        {"name": "write_file", "arguments": json.dumps({"path": "kept.txt", "content": "kept"})}}]}
+                    out = "".join("data: %s\n\n" % json.dumps({"choices": [c]}) for c in ({"index": 0, "delta": delta},
+                        {"index": 0, "delta": {}, "finish_reason": "stop" if said else "tool_calls"})) + "data: [DONE]\n\n"
+                    self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers(); self.wfile.write(out.encode())
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model); threading.Thread(target=srv.serve_forever, daemon=True).start()
+            os.makedirs(D + "/conf/providers", exist_ok=True)
+            put(D + "/conf/providers/fake.lua", 'return { base_url = "http://127.0.0.1:%d/v1" }' % srv.server_port)
+            daemon = subprocess.Popen([exe, "daemon", str(port)], cwd=D + "/home", env=bare, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            daemon.stdout.readline()
+            def sql(q, *a):
+                db = sqlite3.connect(env["TEIA_DB"]); r = db.execute(q, a).fetchall(); db.commit(); db.close(); return r
+            def saved(): return json.loads(sql("SELECT value FROM settings WHERE key = 'daemon'")[0][0])
+            first = saved()
+            def ask(path, body=None):
+                s, b = req("POST" if body is not None else "GET", path, {"X-Teia-Token": first["token"], "Content-Type": "application/json"}, None if body is None else json.dumps(body))
+                check(s == 200, (path, s, b)); return json.loads(b)
+            def cli(*args): return subprocess.Popen([exe, "reload", *args], cwd=D + "/proj", env=bare, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            def end(p):
+                out, err = p.communicate(timeout=30); return p.returncode, out, err
+            def came_back(before):
+                now = saved()
+                check(now["run"] != before["run"] and {**now, "run": 0} == {**before, "run": 0}, ("same process, port and token", before, now))
+                check(ask("/api/state")["run"] == now["run"] and daemon.poll() is None, "answers")
+                return now
+            def edit(name, old, new):
+                path = inst + "/runtime/teia/" + name; s = open(path).read(); check(old in s, name)
+                put(path, s.replace(old, new, 1)); return lambda: put(path, s)
+            def fds(): return len(os.listdir("/proc/%d/fd" % daemon.pid))
+
+            # Nobody works: at once, with the new code, also twice.
+            open_before = fds()
+            edit("web/ui.lua", "state.run = run", 'state.run, state.new = run, "code"')
+            check("new" not in ask("/api/state"), "Lua files are not read again by themselves")
+            now = first
+            for _ in range(2):
+                rc, out, err = end(cli()); check((rc, out) == (0, "teia reloaded\n"), (rc, out, err)); now = came_back(now)
+            check(ask("/api/state")["new"] == "code" and fds() <= open_before + 1, ("open files", open_before, fds()))
+
+            # What does not load leaves the daemon as it was, and says why: a module, the binary, the database.
+            def refused(why):
+                rc, out, err = end(cli()); check(rc == 1 and "does not start" in err and why in err, (rc, out, err))
+                rc, out, err = end(cli("--now")); check(rc == 1 and why in err, (rc, out, err))
+                check(saved() == now and ask("/api/state")["run"] == now["run"], "the old one goes on")
+            for name in ("service/tasks.lua", "chat.lua"): # the second is not used by the daemon
+                undo = edit(name, "local ", "local = "); refused(name); undo()
+            undo = edit("service/tasks.lua", "local ", 'error("broken at load")\nlocal '); refused("broken at load"); undo()
+            os.rename(exe, exe + ".ok"); put(exe, "not a program", 0o755)
+            s, b = req("POST", "/api/reload", {"X-Teia-Token": first["token"], "Content-Type": "application/json"}, '{"start":true}')
+            for _ in range(100):
+                r = ask("/api/reload", {})
+                if r["state"] == "failed": break
+                time.sleep(0.05)
+            check(r["state"] == "failed" and r["error"] and saved() == now, r)
+            os.unlink(exe); os.rename(exe + ".ok", exe)
+            sql("PRAGMA user_version = 99"); refused("newer version"); sql("PRAGMA user_version = 23")
+            sql("CREATE TABLE keep (x)"); undo = edit("store.lua", 'h:exec("PRAGMA user_version = " .. VERSION)', 'error("bad upgrade")'); refused("bad upgrade"); undo()
+            check(sql("PRAGMA user_version") == [(23,)] and not [f for f in os.listdir(D) if ".check-" in f], "tried on a copy")
+            rc, out, err = end(cli()); check(rc == 0 and sql("PRAGMA user_version") == [(24,)], (out, err)); now = came_back(now); sql("DROP TABLE keep")
+
+            # Who works is waited for; a question of a workflow is not, and goes on after.
+            bot = ask("/api/workspaces/1/bots", {"name": "Reloads"})["id"]
+            def flow(code):
+                w = ask("/api/workspaces/1/extensions", {"type": "workflow", "title": "Long one", "parent_key": "bot:%d" % bot, "body": code})["id"]
+                return w, ask("/api/workflows/%d/run" % w, {})["id"]
+            def status(w): return ask("/api/workflows/%d" % w)["run"]
+            def until(fn):
+                for _ in range(200):
+                    v = fn()
+                    if v: return v
+                    time.sleep(0.05)
+                raise AssertionError("never happened")
+            w1, r1 = flow('return flow.ask("go", "Go on?")'); until(lambda: status(w1)["status"] == "waiting")
+            w2, _ = flow('teia.sleep(2) return "whole"'); until(lambda: status(w2)["status"] == "running")
+            rc, out, err = end(cli()); check(rc == 0 and 'workflow "Long one"' in out and out.endswith("teia reloaded\n"), (rc, out, err)); now = came_back(now)
+            check(status(w2)["status"] == "done" and status(w2)["value"] == "whole", status(w2))
+            v = status(w1); check(v["status"] == "waiting", v)
+            ask("/api/workflows/runs/%d/answer" % r1, {"question": v["asks"][0]["id"], "option": "1"}); until(lambda: status(w1)["status"] == "done")
+
+            # An open approval keeps its conversation: the answer still counts, and only then it reloads.
+            project = ask("/api/projects", {"path": D + "/proj"})["id"]
+            c = ask("/api/workspaces/1/projects/%d/chats" % project, {"text": "write it", "model": "fake/m"})["id"]
+            a = until(lambda: ask("/api/chats/%d" % c).get("approval"))
+            p = cli(); check("waiting for" in p.stdout.readline() and "waits for your answer" in p.stdout.readline(), "says that it waits for an answer")
+            time.sleep(1); check(saved() == now and ask("/api/chats/%d" % c)["approval"]["id"] == a["id"], "the question is still open")
+            ask("/api/chats/%d/approve" % c, {"approval": a["id"], "allow": True})
+            rc, out, err = end(p); check(rc == 0, (out, err)); now = came_back(now)
+            check(open(D + "/proj/kept.txt").read() == "kept" and "It is written." in json.dumps(ask("/api/chats/%d" % c)), "the turn ended whole")
+
+            # A worker: giving up leaves it alone, --now stops it, and it does not stay as running.
+            sql("INSERT INTO tasks (run_id, agent, mode, cwd, prompt, status, created_at) VALUES (1, 'slow', 'read', ?, 'x', 'failed', 1)", D + "/proj")
+            old = sql("SELECT max(id) FROM tasks")[0][0]
+            t = ask("/api/tasks/%d/repeat" % old, {})["id"]; until(lambda: ask("/api/tasks/%d" % t)["status"] == "running")
+            p = cli(); check("waiting for" in p.stdout.readline() and "worker #%d (slow)" % t in p.stdout.readline(), "says who works")
+            p.send_signal(signal.SIGINT); p.communicate(timeout=10); time.sleep(11)
+            ask("/api/tasks/%d/cancel" % t, {}); time.sleep(1); check(saved() == now, "given up")
+            t = ask("/api/tasks/%d/repeat" % old, {})["id"]; until(lambda: ask("/api/tasks/%d" % t)["status"] == "running")
+            rc, out, err = end(cli("--now")); check(rc == 0 and "it stopped what was working: 1" in out, (rc, out, err)); now = came_back(now)
+            check(ask("/api/tasks/%d" % t)["status"] in ("cancelled", "interrupted"), "the worker ended")
+            check(sql("SELECT count(*) FROM runs WHERE status = 'running' AND pid = ?", daemon.pid)[0][0] <= 1, "the runs before a reload ended")
+            check(stop(daemon) == 143, "stops as before")
+            rc, out, err = end(cli()); check(rc == 1 and "not running" in err, err)
 
         @test
         def service_file():

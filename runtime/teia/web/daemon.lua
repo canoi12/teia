@@ -97,9 +97,9 @@ function M.uninstall()
   print("the service was removed; conversations and tasks are kept")
 end
 
--- Where the running daemon answers, or nil.
-function M.running()
-  local d = core.json_decode(store.setting("daemon") or "")
+-- Where the running daemon answers, or nil. peek: without upgrading its database.
+function M.running(peek)
+  local d = core.json_decode((peek and store.peek_setting or store.setting)("daemon") or "")
   return type(d) == "table" and core.alive(d.pid) and d or nil
 end
 
@@ -139,6 +139,41 @@ function M.open(dir, options)
     or util.is_windows and { "rundll32.exe", "url.dll,FileProtocolHandler", url }
     or { "xdg-open", url }
   teia.exec(open_cmd, { timeout = 10 })
+end
+
+-- `teia reload [--now]`: follows the daemon until it is back with the new code.
+function M.reload(now)
+  local d = M.running(true)
+  if not d then error("the daemon is not running", 0) end
+  if not d.run then error("the daemon that is running cannot reload yet; this once, use `systemctl --user restart teia`, which stops who is working", 0) end
+  local shown, stopped = nil, 0
+  local r = post(d, "/api/reload", { start = true, now = now })
+  while true do
+    if r.state == "failed" then error("the new version does not start, so the daemon goes on with the one it had:\n\n" .. util.printable(r.error or ""), 0) end
+    if now then stopped = #r.working
+    elseif r.state == "waiting" then
+      local list = "  " .. util.printable(table.concat(r.working, "\n  "))
+      if list ~= shown then
+        shown = list
+        print(("waiting for:\n%s\n(Ctrl-C gives up; `teia reload --now` stops them)"):format(list))
+        io.stdout:flush()
+      end
+    end
+    teia.sleep(0.3)
+    local ok, res = pcall(post, d, "/api/reload", {})
+    if not ok then break end -- it left between two questions
+    r = res
+  end
+  local limit = core.hrtime() + 20000
+  while core.hrtime() < limit do
+    local at = M.running(true)
+    if at and at.run ~= d.run then
+      print("teia reloaded" .. (stopped > 0 and ("; it stopped what was working: %d"):format(stopped) or ""))
+      return
+    end
+    teia.sleep(0.2)
+  end
+  error("the daemon stopped to reload and did not come back; see `journalctl --user -u teia`", 0)
 end
 
 -- `teia phone`: the QR code and the code that connect one phone, on the terminal. way: "lan", or Tailscale.

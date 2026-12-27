@@ -222,7 +222,8 @@ end
 -- A dead teia (kill -9, power loss) leaves "running" tasks behind.
 local function reap(h)
   for _, run in ipairs(h:query("SELECT id, pid FROM runs WHERE status = 'running'")) do
-    if not core.alive(run.pid) then
+    -- A reload keeps the process id: one of ours that is not the current run is from before it.
+    if not core.alive(run.pid) or run.pid == core.pid() and run.id ~= run_id then
       h:query("UPDATE tasks SET status = 'interrupted', ended_at = ? WHERE run_id = ? AND status IN ('queued','running')",
         core.now(), run.id)
       h:query("UPDATE runs SET status = 'interrupted', ended_at = ? WHERE id = ?", core.now(), run.id)
@@ -246,6 +247,33 @@ local function conn()
   db = h
   reap(db)
   return db
+end
+
+-- Whether this version can use the database, without changing it: an upgrade is tried on a copy.
+function M.check()
+  local path = M.path()
+  if path == ":memory:" or not core.stat(path) then return end
+  local h = assert(core.db(path))
+  local version = h:query("PRAGMA user_version")[1].user_version
+  if version > VERSION then error("database created by a newer version of teia: " .. path, 0) end
+  if version == VERSION then return end
+  local dir = path .. ".check-" .. util.random_hex()
+  assert(core.mkdir(dir)) -- only for the user, as the copy has all that the database has
+  local ok, err = pcall(function()
+    h:query("VACUUM INTO ?", dir .. "/db")
+    local copy = assert(core.db(dir .. "/db"))
+    upgrade(copy)
+  end)
+  for _, e in ipairs(core.scandir(dir) or {}) do os.remove(dir .. "/" .. e.name) end
+  core.rmdir(dir)
+  if not ok then error("cannot upgrade the database: " .. tostring(err), 0) end
+end
+
+-- A setting, read without upgrading the database: a teia of another version may be using it.
+function M.peek_setting(key)
+  if not core.stat(M.path()) then return nil end
+  local ok, rows = pcall(function() return assert(core.db(M.path())):query("SELECT value FROM settings WHERE key = ?", key) end)
+  return ok and rows[1] and rows[1].value or nil
 end
 
 function M.query(sql, ...) return conn():query(sql, ...) end

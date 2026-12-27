@@ -330,7 +330,7 @@ function M.start(opts)
     raw_path = tmp_dir .. "/input" .. pick_ext(opts),
     wav_path = tmp_dir .. "/audio.wav",
     bytes = 0,
-    status = "uploading",
+    status = "uploading", at = core.hrtime(),
     lang = lang,
     bin = st.bin,
     model = st.model,
@@ -356,6 +356,14 @@ function M.start(opts)
   return { id = id, live = job.live ~= nil }
 end
 
+-- Somebody speaks or waits for the text. A recording whose page went away does not count.
+function M.busy()
+  for _, job in pairs(jobs) do
+    if job.status == "transcribing" or job.status == "uploading" and core.hrtime() - job.at < 30000 then return true end
+  end
+  return false
+end
+
 function M.chunk(id, b64_data)
   local job = type(id) == "string" and jobs[id] or nil
   if not job then refuse(404, "voice job not found") end
@@ -369,7 +377,7 @@ function M.chunk(id, b64_data)
   local wok, werr = f:write(raw)
   f:close()
   if not wok then refuse(500, "cannot write audio chunk: " .. tostring(werr)) end
-  job.bytes = job.bytes + #raw
+  job.bytes, job.at = job.bytes + #raw, core.hrtime()
   if job.live then job.live:feed(raw) end
   return { ok = true, bytes = job.bytes }
 end

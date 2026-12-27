@@ -28,6 +28,8 @@ usage: teia chat [-c] [-m provider/model] [--effort level]
        teia open [--safe] [--link] [dir]
                                    open the page of the daemon in this project; --safe ignores your
                                    changes to the interface, --link only prints the address
+       teia reload [--now]         the daemon starts again with what is installed now, once nobody is
+                                   working; --now stops who is
        teia phone [lan]            connect a phone to the daemon, through Tailscale or the local network
        teia tasks [n]              list the latest tasks
        teia show <id>              show a task and its answer
@@ -175,7 +177,24 @@ return function(args)
   if first == "tools" then
     return run_script(function() return require("teia.tools_user").command(args) end, first, args)
   end
-  if first == "open" or first == "phone" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
+  if first == "--check" then -- what a reload asks of the new version: everything loads, nothing is changed
+    local ok, err = pcall(function()
+      local function compile(dir)
+        for _, e in ipairs(assert(core.scandir(dir))) do
+          if e.type == "dir" then compile(dir .. "/" .. e.name)
+          elseif e.name:match("%.lua$") then assert(loadfile(dir .. "/" .. e.name)) end
+        end
+      end
+      compile(core.runtime .. "/teia")
+      setup()
+      load_tools()
+      require("teia.web.ui").check()
+      store.check()
+    end)
+    if not ok then io.stderr:write(tostring(err), "\n") end
+    return core.stop(ok and 0 or 1)
+  end
+  if first == "open" or first == "phone" or first == "reload" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
     future.go(function()
       local daemon = require("teia.web.daemon")
       if first == "open" then
@@ -186,6 +205,10 @@ return function(args)
           else dir = args[i] end
         end
         return daemon.open(dir, options)
+      end
+      if first == "reload" then
+        if args[3] or args[2] and args[2] ~= "--now" then error("usage: teia reload [--now]", 0) end
+        return daemon.reload(args[2] == "--now")
       end
       if first == "phone" then return daemon.phone(args[2]) end
       return daemon.command({ args[2], args[3] })

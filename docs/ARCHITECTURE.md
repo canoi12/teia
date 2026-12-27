@@ -30,7 +30,7 @@ provider until teia exits. The page does not show it.
 
 **Dependency rule:** the agent never requires `teia.service.*` or `teia.web.*`, and the service never
 requires `teia.web.*`; `tests/layers.py` checks it. The exception is `boot.lua`, the command line, which
-loads them only for `teia ui`, `teia daemon`, `teia open` and `teia phone`. Running `teia chat`,
+loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `teia phone`. Running `teia chat`,
 `teia ask`, `teia script.lua` or `teia mcp` loads none of them.
 
 **What the agent offers to who runs it**, without knowing who that is:
@@ -69,7 +69,8 @@ loads them only for `teia ui`, `teia daemon`, `teia open` and `teia phone`. Runn
 
 - `ui.lua` — loopback HTTP server, token and origin checks, routes
 - `ui_files.lua` — the files and themes of the page: the user's first, then the shipped ones
-- `daemon.lua` — systemd user service, `teia open` and `teia phone`
+- `daemon.lua` — systemd user service, `teia open`, `teia reload` and `teia phone`
+- `reload.lua` — the daemon side of `teia reload`: checks the new version, waits for who works, starts again
 - `phones.lua`, `lan.lua`, `qr.lua` — phones: who is let in, codes and keys, certificates, QR codes
 
 ### 4. Page (`runtime/teia/ui/`)

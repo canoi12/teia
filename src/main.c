@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -17,6 +18,14 @@
 #endif
 
 teia_t teia;
+
+/* Found once, at startup: after a rebuild the system would give "... (deleted)". */
+static char exe_path[4096];
+static int exe_error;
+static void find_exe(void) {
+  size_t n = sizeof exe_path;
+  exe_error = uv_exepath(exe_path, &n);
+}
 
 static int traceback(lua_State *L) {
   if (lua_type(L, 1) != LUA_TSTRING) return 1;
@@ -37,6 +46,7 @@ void teia_call(lua_State *L, int nargs) {
 }
 
 void teia_stop(int code) {
+  if (code) teia.restarting = 0; /* something went wrong on the way */
   if (!teia.stopping) {
     teia.stopping = 1;
     teia.exit_code = code;
@@ -65,6 +75,8 @@ static int interrupt_handled(void) {
 
 static void on_signal(uv_signal_t *h, int sig) {
   if (sig == SIGINT && !teia.stopping && interrupt_handled()) return;
+  if (teia.restarting) teia.exit_code = 128 + sig; /* asked to stop during a reload: it does not come back */
+  teia.restarting = 0;
   if (teia.stopping) teia_kill_all(SIGKILL, "cancelled");
   else teia_stop(128 + sig);
 }
@@ -92,6 +104,24 @@ static int l_timer(lua_State *L) { /* core.timer(ms, fn) */
 }
 
 static int l_stop(lua_State *L) { teia_stop((int)luaL_checkinteger(L, 1)); return 0; }
+#ifndef _WIN32
+/* core.restart(): stops as core.stop(0) and runs the binary at the same path, with the same arguments and process id. */
+static int l_restart(lua_State *L) {
+  if (teia.stopping) return 0;
+  teia.restarting = 1;
+  teia_stop(0);
+  return 0;
+}
+static int start_again(char **argv) {
+  /* The libraries mark theirs already; one that does not must not keep the port or the database open. */
+  long maxfd = sysconf(_SC_OPEN_MAX);
+  if (maxfd <= 0 || maxfd > 65536) maxfd = 65536;
+  for (int fd = 3; fd < (int)maxfd; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
+  execv(exe_path, argv);
+  fprintf(stderr, "teia: cannot start again: %s: %s\n", exe_path, strerror(errno));
+  return 1;
+}
+#endif
 static int l_stopping(lua_State *L) { lua_pushboolean(L, teia.stopping); return 1; }
 static int l_now(lua_State *L) {
   uv_timeval64_t t;
@@ -110,13 +140,6 @@ static int l_cwd(lua_State *L) {
   if (uv_cwd(buf, &n)) return luaL_error(L, "cannot read the current directory");
   lua_pushlstring(L, buf, n);
   return 1;
-}
-/* Found once, at startup: after a rebuild the system would give "... (deleted)". */
-static char exe_path[4096];
-static int exe_error;
-static void find_exe(void) {
-  size_t n = sizeof exe_path;
-  exe_error = uv_exepath(exe_path, &n);
 }
 static int l_exepath(lua_State *L) {
   if (exe_error) {
@@ -213,7 +236,11 @@ void teia_push_runtime(lua_State *L) {
 }
 
 static const luaL_Reg core[] = {
-  {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
+  {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping},
+#ifndef _WIN32
+  {"restart", l_restart},
+#endif
+  {"now", l_now},
   {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd}, {"exepath", l_exepath},
   {"random", l_random}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
@@ -393,5 +420,8 @@ int main(int argc, char **argv) {
   teia_http_close();
   teia_serve_close();
   lua_close(L);
+#ifndef _WIN32
+  if (teia.restarting) return fflush(NULL), start_again(argv);
+#endif
   return teia.exit_code;
 }

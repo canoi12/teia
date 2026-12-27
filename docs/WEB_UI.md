@@ -21,14 +21,23 @@ Put API keys in `~/.config/teia/secrets.env`, one `NAME=value` per line, and `ch
 reads this file automatically for `ui`, `chat`, `ask`, `providers`, `models`, and `daemon` as a
 fallback when the variable is not already set in the environment, without passing those keys to
 delegated agents. The daemon does not inherit your terminal's environment variables and keeps the
-`PATH` from when it was installed to locate agents. Restart it after changing keys, configuration,
-or the `teia` binary (active agents are stopped):
+`PATH` from when it was installed to locate agents. Restart it after changing keys,
+with the first command. For a new configuration or version, the second is enough:
 
 ```sh
-systemctl --user restart teia
+systemctl --user restart teia # at once: active agents are stopped
+teia reload                   # when nobody is working; --now does not wait
 journalctl --user -u teia     # log
 teia daemon uninstall         # conversations and tasks are kept
 ```
+
+`teia reload` starts the daemon again in the same process, with the binary and the Lua files that are on disk now, so its
+address, port and token stay and the open pages go on by themselves (`teia daemon 0` gets a new port). First it runs the new
+version apart to see that it loads, its database upgrade included, tried on a copy. If something is wrong it says what, and the
+daemon goes on as it was. Then it waits for the conversations, workers and running workflows, also those that wait for
+your answer, and says which they are; Ctrl-C gives up. With `--now` it stops them, as a restart does. A workflow that only
+waits for an answer (`flow.ask`) goes on after. One-time codes of `teia open` and `teia phone` that were not used yet stop working.
+The variables of the daemon stay as they were: for a changed `secrets.env`, restart it. Not on Windows.
 
 It starts with your session; `loginctl enable-linger` makes it start with the machine and outlive
 the session. `teia chat`, `teia ask`, and scripts never need the daemon.

@@ -216,7 +216,7 @@ try:
     check(status == 200 and len(mine_) == 32 and mine_ not in (token, key) and get("/api/state", with_key)[0] == 200, "a phone gets its key")
     check(pair(code)[0] == 403, "a code works once")
     check(get("/api/state", {"X-Teia-Token": mine_})[0] == 403, "the key of a phone does not work on the computer")
-    for path, method in (("/api/phones", "GET"), ("/api/phones/code", "POST"), ("/api/phones/invite", "POST"), ("/api/phones/1/remove", "POST"), ("/api/codes", "POST"), ("/api/app-key", "POST"), ("/api/app-key/remove", "POST")):
+    for path, method in (("/api/phones", "GET"), ("/api/phones/code", "POST"), ("/api/phones/invite", "POST"), ("/api/phones/1/remove", "POST"), ("/api/codes", "POST"), ("/api/reload", "POST"), ("/api/app-key", "POST"), ("/api/app-key/remove", "POST")):
         check(get(path, {**with_key, **js}, method, body=b"{}" if method == "POST" else None)[0] == 403, "a phone gives no access: " + path)
     listed = get("/api/phones")[2]
     check(mine_.encode() not in listed and [p["id"] for p in json.loads(listed)["phones"]] == [1] and "\x1b" not in json.loads(listed)["phones"][0]["name"], "list of phones")
