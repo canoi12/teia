@@ -56,7 +56,8 @@ local function with_kinds(params, ctx)
   tasks.items = copy(tasks.items)
   tasks.items.properties = copy(tasks.items.properties)
   tasks.items.properties.kind = { type = "string", enum = names,
-    description = "Kind of the task: decide it yourself, do not ask. The user then picks the agent and the model among those of the kind; yours are only suggestions.\n" .. table.concat(lines, "\n") }
+    description = "Kind of this task: decide it yourself, do not ask. Judge by what this worker itself will do and deliver, not by the whole request; "
+      .. "tasks of the same call often differ. The user then picks the agent and the model among those of the kind; yours are only suggestions.\n" .. table.concat(lines, "\n") }
   tasks.items.required = { "prompt", "kind" }
   return { tasks = tasks }
 end

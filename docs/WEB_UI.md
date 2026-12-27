@@ -421,6 +421,7 @@ three options of agent and model for each. From then on, before Aranha starts a 
   task in the wrong kind can be moved;
 - **Always use it** stops the question for that kind, and can be undone in the block.
 
+Write each "when" by what the worker delivers ("changes few files", "delivers a plan"), so that no two fit the same task.
 The kinds are yours: "Planning", "Implementation" and "QA" in a workspace of code, "Cataloguing" in one for a library.
 Connected to **The whole workspace** it applies to every conversation there that has no filter of its own nor of its bot.
 Connected to a bot it applies to all its conversations, old ones too; connected to a conversation, only there. With

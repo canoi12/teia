@@ -57,9 +57,10 @@ end
 extensions.register({ name = NAME, title = "Model filter", check = check, workspace = true,
   defaults = function()
     return { types = {
-      { name = "Planning", when = "think, compare options or design before changing anything" },
-      { name = "Simple change", when = "small, well described and in few files" },
-      { name = "Complex change", when = "many files, or needs judgement" },
+      { name = "Planning", when = "delivers a plan or a decision about what to do; changes no files" },
+      { name = "Research", when = "reads or looks for something and reports what it found; changes no files" },
+      { name = "Simple change", when = "changes files, few of them, as already described" },
+      { name = "Complex change", when = "changes many files, or has to decide how along the way" },
     } }
   end })
 
