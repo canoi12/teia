@@ -7,6 +7,9 @@ const CENTER_GRAVITY = 0.004;
 const REPULSION_PAD = 44;
 const ROOT_MIN_SEP = 320;
 const REPULSION_K = 0.14;
+const BOX_GAP = 22;    // room between two cards
+const BOX_PUSH = 14;   // the most a card is pushed per step, so they part smoothly
+const BOX_ROUNDS = 16;
 const GOLDEN_ANGLE = 2.399963229728653;
 const SPREAD_MIN = 0.7;
 const SPREAD_MAX = 2.0;
@@ -24,7 +27,7 @@ function hashKey(key) {
 }
 
 export function createSim(initialSpread = 1) {
-  const nodes = new Map(); // key -> { key, kind, x, y, vx, vy, r, mass, anchor, pinned }
+  const nodes = new Map(); // key -> { key, kind, x, y, vx, vy, r, hw, hh, mass, anchor, pinned }
   let edges = [];          // [{ a, b, baseRest, rest, strength }]
   let spread = clampSpread(initialSpread);
   let dragKey = null;
@@ -62,7 +65,9 @@ export function createSim(initialSpread = 1) {
       if (existing) {
         const nextR = g.r ?? existing.r;
         const nextMass = g.mass ?? existing.mass;
-        if (nextR !== existing.r || nextMass !== existing.mass) {
+        if (nextR !== existing.r || nextMass !== existing.mass || g.hw !== existing.hw || g.hh !== existing.hh) {
+          existing.hw = g.hw;
+          existing.hh = g.hh;
           existing.r = nextR;
           existing.mass = nextMass;
           gravityAlpha = Math.max(gravityAlpha, 0.22);
@@ -104,6 +109,7 @@ export function createSim(initialSpread = 1) {
         x, y,
         vx: 0, vy: 0,
         r: g.r ?? 40,
+        hw: g.hw, hh: g.hh, // half of its width and height, when it must not be covered
         mass: g.mass ?? 1,
         anchor: !!g.anchor,
         pinned: hasSaved,
@@ -141,6 +147,32 @@ export function createSim(initialSpread = 1) {
 
   function endDrag() {
     dragKey = null;
+  }
+
+  // The forces only bring elements near their place. This parts the ones that still cover each other, along
+  // the shorter way out. The one being dragged stays under the pointer.
+  function part(list) {
+    let clear = true;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (!a.hw) continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (!b.hw) continue;
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const ox = a.hw + b.hw + BOX_GAP - Math.abs(dx), oy = a.hh + b.hh + BOX_GAP - Math.abs(dy);
+        if (ox <= 0.01 || oy <= 0.01) continue;
+        clear = false;
+        const ax = ox < oy ? "x" : "y", v = ax === "x" ? "vx" : "vy", d = ax === "x" ? dx : dy;
+        const side = d > 0 || (d === 0 && a.key < b.key) ? 1 : -1, push = Math.min(BOX_PUSH, ax === "x" ? ox : oy);
+        const wa = a.key === dragKey ? 0 : 1 / a.mass, wb = b.key === dragKey ? 0 : 1 / b.mass;
+        a[ax] -= side * push * wa / (wa + wb);
+        b[ax] += side * push * wb / (wa + wb);
+        if (a[v] * side > 0) a[v] = 0;
+        if (b[v] * side < 0) b[v] = 0;
+      }
+    }
+    return clear;
   }
 
   function step(dt = 1) {
@@ -198,7 +230,7 @@ export function createSim(initialSpread = 1) {
     const damp = Math.pow(DAMPING, h);
     const gScale = gravityAlpha > 0.02 ? CENTER_GRAVITY * gravityAlpha : 0;
     gravityAlpha = gravityAlpha > 0.02 ? gravityAlpha * Math.pow(0.985, h) : 0;
-    let maxSpeed = 0;
+    const from = list.map(n => [n.x, n.y]);
     for (let i = 0; i < count; i++) {
       const n = list[i];
       if (n.key === dragKey) {
@@ -222,10 +254,10 @@ export function createSim(initialSpread = 1) {
       n.vy = spd < 0.001 ? 0 : vy;
       n.x += n.vx * h;
       n.y += n.vy * h;
-      const finalSpd = Math.hypot(n.vx, n.vy);
-      if (finalSpd > maxSpeed) maxSpeed = finalSpd;
     }
-    return maxSpeed;
+    for (let round = 0; round < BOX_ROUNDS && !part(list); round++);
+    // What counts as moving is the way actually made: cards that hold each other are at rest.
+    return Math.max(...list.map((n, i) => Math.hypot(n.x - from[i][0], n.y - from[i][1]) / h));
   }
 
   function bounds() {

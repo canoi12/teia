@@ -343,9 +343,13 @@ export function buildGraph({
   }
   // A theme may give an element another size, which the physics follows.
   for (const n of nodes) {
+    const { radius, width, height } = nodeSize(n);
+    // A closed bot also needs room for its web or legs, which are drawn around it.
+    const around = n.kind === "bot" && !n.expanded ? 22 : 0;
+    n.hw = (radius || width / 2) + around;
+    n.hh = (radius || height / 2) + around;
     const def = n.kind !== "bot" && !n.expanded && part(nodePart(n.kind));
     if (!def || !(def.radius || def.width || def.height)) continue;
-    const { radius, width, height } = nodeSize(n);
     n.r = radius || Math.max(30, (width + height) / 5);
   }
   return { nodes, edges };
