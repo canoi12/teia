@@ -390,6 +390,9 @@ the canvas.
   and one brought back stays until you close it. Closing a conversation asks what to do with workers
   that are still running; deleting it asks whether to delete its workers or keep them, closed, in the
   project.
+- **Inbox:** the button in the top bar counts what waits for you in every workspace: agents that
+  stopped to ask, the longest wait first, and workers that failed or were interrupted. Click one to go
+  to it. A failure leaves the list when you close the worker, here or on the canvas.
 - **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
   global skills (`~/.config/teia/skills/`) and inspect or delete self-made tools. Projects,
   worktrees, and bot directories share a reusable file explorer (tree or icon grid with a

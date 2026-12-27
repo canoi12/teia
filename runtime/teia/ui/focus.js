@@ -177,6 +177,10 @@ export function FocusView({
   useEffect(() => {
     if (!request) return;
     onDone();
+    if (request.task) {
+      selectPanel("task:" + request.task);
+      return;
+    }
     if (request.details) {
       selectPanel(request.board);
       return;

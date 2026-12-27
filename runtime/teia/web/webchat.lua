@@ -282,7 +282,9 @@ function M.home()
     if a then
       local c = chat(id)
       local t_title, t_art = first_info(store.first_message(id))
-      active[#active + 1] = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, title = t_title, activity = a, artifact = t_art }
+      local item = { chat = id, workspace = c.workspace, project = chat_project(c), bot = c.bot, cwd = util.utf8(c.cwd), title = t_title, activity = a, artifact = t_art }
+      if t.approval then item.question, item.since = util.oneline(t.approval.question, 200), t.approval.at end
+      active[#active + 1] = item
     end
   end
   for i, p in ipairs(store.projects()) do
@@ -787,7 +789,7 @@ local function make_ui(t)
       local f = future.new()
       if ask then ask.future = f end
       local opts = type(kind_or_options) == "table" and #kind_or_options > 0 and kind_or_options or nil
-      t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, future = f }
+      t.approval = { id = approvals, question = util.utf8(util.printable(question)), options = opts, future = f, at = core.now() }
       local off = t.turn:on_cancel(function() f:resolve(false) end)
       f:wait_done()
       off()

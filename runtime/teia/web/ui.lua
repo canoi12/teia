@@ -95,6 +95,8 @@ local function state(list)
   local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
       WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
       ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd) AS owner_cwd,
+      (SELECT c.workspace_id FROM chats c WHERE c.id = tasks.chat_id) AS workspace, (SELECT c.bot_id FROM chats c WHERE c.id = tasks.chat_id) AS bot,
+      substr(error, 1, 200) AS error,
       CASE status WHEN 'running' THEN ifnull((SELECT at FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), started_at) END AS heard_at
     FROM tasks WHERE id IN (SELECT id FROM tasks WHERE closed IS NULL UNION SELECT id FROM tasks WHERE closed = 0
       UNION SELECT value FROM json_each(?))

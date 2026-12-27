@@ -1109,11 +1109,12 @@ try:
         check("outside the project" in q["question"], q)
         w = req("/api/home")[1]["active"]
         check(len(w) == 1 and w[0]["chat"] == id and w[0]["project"] == a and w[0]["activity"] == "waiting", w)
+        check("outside the project" in w[0]["question"] and abs(w[0]["since"] - time.time() * 1000) < 60000 and normp(w[0]["cwd"]) == normp(P + "/other"), w)
         req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": False}); finish(id)
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "x"}]), project=a)
         finish(id)
         t = req("/api/state")[1]["tasks"][-1]
-        check(t["chat_id"] == id and t["project"] == a, t)
+        check(t["chat_id"] == id and t["project"] == a and t["workspace"] == 1 and "bot" not in t, t)
         check(normp(req("/api/tasks/%d" % t["id"])[1]["cwd"]) == normp(P + "/other"), "cwd of the agent")
         shutil.move(P + "/other", P + "/moved")
         check("gone" in req("/api/chats/%d" % id, {"text": "x"})[1]["error"], "directory removed")

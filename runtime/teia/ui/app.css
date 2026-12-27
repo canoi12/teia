@@ -453,7 +453,6 @@ button:disabled { opacity:.5; cursor:default; }
 @media (prefers-reduced-motion: reduce) { .pulse, .dot { animation:none; } }
 .approval { border:1px solid var(--other); border-radius:10px; padding:10px; }
 .approval-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
-button.waiting { border-color:var(--other); color:var(--other); }
 .allow { border-color:var(--succeeded); color:var(--succeeded); }
 button.danger-outline { border-color:var(--err-36); color:var(--failed); }
 button.danger-outline:hover { background:var(--err-7); border-color:var(--failed); }
@@ -650,6 +649,31 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
 .cmd-btn:hover { color:var(--fg); background:var(--steel-16); border-color:var(--dim-56); }
 .cmd-btn:active { transform:scale(0.96); }
 .cmd-btn kbd { font-family:var(--mono); font-size:12px; padding:1px 5px; border-radius:4px; background:var(--bg); border:1px solid transparent; color:var(--muted); }
+.inbox { position:relative; flex:none; }
+.inbox-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:28px; height:28px; padding:0 6px; color:var(--muted); font-size:12.5px; font-variant-numeric:tabular-nums; }
+.inbox-btn svg { display:block; flex:none; }
+.inbox-btn span { color:inherit; }
+.inbox-btn:hover, .inbox-btn.open { color:var(--fg); background:var(--steel-16); border-color:var(--dim-56); }
+.inbox-btn.waiting { padding:0 9px; border-color:var(--other); color:var(--other); }
+.inbox-btn.failed { color:var(--failed); }
+.inbox-menu { position:absolute; right:0; top:calc(100% + 6px); width:380px; max-height:min(560px, 75vh); overflow-y:auto; overscroll-behavior:contain; z-index:40; padding:6px;
+  background:var(--glass); backdrop-filter:blur(14px) saturate(1.2); -webkit-backdrop-filter:blur(14px) saturate(1.2);
+  border:1px solid var(--edge); border-radius:12px; box-shadow:0 16px 40px color-mix(in srgb, var(--shade) 60%, transparent); animation:pop-in .16s var(--ease-pop) both; }
+.inbox-menu h3 { display:flex; justify-content:space-between; align-items:baseline; margin:0; padding:6px 9px 4px; font-size:12px; color:var(--muted); text-transform:uppercase; }
+.inbox-menu h3 .link { font-size:12px; font-weight:400; }
+.inbox-menu ul { list-style:none; margin:0; padding:0; }
+.inbox-menu > .hint { margin:0; padding:8px 9px; }
+.inbox-row { display:flex; align-items:center; gap:2px; border-radius:8px; }
+.inbox-row:hover { background:color-mix(in srgb, var(--contrast) 7%, transparent); }
+.inbox-row > .icon { flex:none; }
+.inbox-open { flex:1; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); align-items:center; gap:2px 8px; padding:7px 9px; border:0; background:transparent; color:var(--fg); text-align:left; }
+.inbox-open > :not(.focus-task-dot) { grid-column:2; }
+.inbox-what, .inbox-place { color:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; }
+.inbox-detail { color:var(--state); font-size:12px; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.inbox-meta { display:flex; justify-content:space-between; gap:8px; font-size:12px; }
+.inbox-place { font-size:12px; }
+.inbox-time { flex:none; }
+@media (max-width: 660px) { .inbox-menu { position:fixed; left:12px; right:12px; top:auto; margin-top:6px; width:auto; } }
 .focus { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--bg); }
 .focus-head { flex:none; display:flex; align-items:center; gap:9px; padding:10px 16px; border-bottom:1px solid var(--edge); background:var(--accent-3); min-width:0; }
 .focus-owner { flex:none; font-size:13px; font-weight:600; color:var(--muted); white-space:nowrap; }

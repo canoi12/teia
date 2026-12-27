@@ -21,6 +21,7 @@ import { invalidateVoiceStatus } from "./voice.js";
 import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
+import { Inbox } from "./inbox.js";
 
 const ChatModeIcon = () => html`<${Svg} name="mode-chat" size=${14} />`;
 
@@ -169,7 +170,7 @@ function storedSpread() {
 
 let windows = 0;
 
-// The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, focusKey?, action? }.
+// The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, task?, focusKey?, action? }.
 function AsideResizeHandle({ onResize, onReset }) {
   const onPointerDown = e => {
     if (e.button !== 0) return;
@@ -779,6 +780,13 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     if (!request || !saved) return;
     if (request.action === "fit") { onDone(); fitGraph(1); return; }
     if (request.action === "tidy") { onDone(); tidy(); return; }
+    if (request.task) {
+      onDone();
+      setModal(null);
+      selectPanel("task:" + request.task);
+      showNode("task:" + request.task);
+      return;
+    }
     const hasBoard = workspace.bots.some(b => "bot:" + b.id === request.board) || projects.some(p => "project:" + p.id === request.board);
     if (!hasBoard) return;
     onDone();
@@ -1100,6 +1108,15 @@ function App() {
         return false;
       }
     },
+    closeTasks: async ids => {
+      try {
+        for (const task of ids) await api(`/api/tasks/${task}/close`, {});
+        setProblem("");
+      } catch (e) {
+        setProblem(e.message);
+      }
+      await act.reload();
+    },
     removeChat: async chatId => {
       if (!chatId) return false;
       const gone = closed.find(c => c.chat_id === chatId);
@@ -1127,7 +1144,7 @@ function App() {
         }
         if (what.chat) {
           setFocusChat(id, { key: "chat:" + what.chat, id: what.chat, board: what.board, title: what.title || "", cwd: what.cwd });
-          setRequest(what.details ? { ...what, workspace: id } : null);
+          setRequest(what.details || what.task ? { ...what, workspace: id } : null);
           return;
         }
         if (what.create) {
@@ -1147,10 +1164,6 @@ function App() {
     const found = holds(workspace) ? workspace : home.workspaces.find(holds);
     if (found) act.go(found.id, { board: "project:" + project });
   }, [!!workspace]);
-  const label = a => {
-    const w = home.workspaces.find(w => w.id === a.workspace), b = w && w.bots.find(b => b.id === a.bot), p = home.projects.find(p => p.id === a.project);
-    return [home.workspaces.length > 1 && w && w.name, b ? b.name : p && nameOf(p.path)].filter(Boolean).join(" / ");
-  };
 
   return html`
     <header>
@@ -1172,14 +1185,13 @@ function App() {
           <${CanvasModeIcon} /><span>Canvas</span>
         </button>
       </div>
-      ${home.active.filter(a => a.activity === "waiting").map(a => html`<button key=${a.chat} class="waiting" title=${a.title}
-        onClick=${() => act.go(a.workspace, { board: a.bot ? "bot:" + a.bot : "project:" + a.project, chat: a.chat, title: a.title })}>${label(a)} needs your answer</button>`)}
       ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
       <button type="button" class="cmd-btn" aria-label="Command palette" title="Command palette (Ctrl+K)"
         onClick=${() => setPaletteOpen(true)}>
         <${SearchIcon} />
         <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
+      <${Inbox} home=${home} tasks=${tasks} now=${now} current=${workspace} onGo=${act.go} onClose=${act.closeTasks} />
       <button type="button" class=${sidePanel === "skills" ? "usage-btn active" : "usage-btn"}
         aria-label="Skills & Tools" title="Skills & Tools"
         onClick=${() => setSidePanel(v => v === "skills" ? null : "skills")}><${SkillsIcon} /></button>
