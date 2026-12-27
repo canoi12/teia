@@ -494,6 +494,7 @@ local POST = {
     end
     if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts or appearance settings must be provided") end
     call_api(prefs.save, patch)
+    if patch.voice then voice.sync() end
     return settings_payload()
   end },
   { "^/api/voice/start$", function(b) return voice.start(b) end },
@@ -606,6 +607,7 @@ function M.start(arg, lasting)
   if not bound then
     error(("cannot listen on port %d: %s (is the daemon running? use `teia open`; or try another port)"):format(port, err), 0)
   end
+  voice.sync()
   hosts["127.0.0.1:" .. bound], hosts["localhost:" .. bound] = true, true
   if lasting then
     store.set_setting("daemon", core.json_encode({ pid = core.pid(), port = bound, token = token }))

@@ -74,7 +74,8 @@ const StopRecIcon = () => html`<${Svg} name="stop-recording" size=${12} />`;
 
 const BusyIcon = () => html`<${Svg} name="busy" size=${15} />`;
 
-export function VoiceButton({ onTranscript, onError, disabled }) {
+// onLive gets { settled, partial } while the person speaks, if the model is kept loaded, and null at the end.
+export function VoiceButton({ chat, onTranscript, onLive, onError, disabled }) {
   const [status, setStatus] = useState(statusCache);
   const [phase, setPhase] = useState("idle");
   const [elapsed, setElapsed] = useState(0);
@@ -85,6 +86,9 @@ export function VoiceButton({ onTranscript, onError, disabled }) {
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
   const mediaOk = hasMedia();
+  const live = useRef(onLive);
+  live.current = onLive;
+  const showLive = text => { if (mounted.current && live.current) live.current(text); };
 
   const stopTracks = () => {
     const stream = streamRef.current;
@@ -114,14 +118,42 @@ export function VoiceButton({ onTranscript, onError, disabled }) {
     };
   }, []);
 
-  const transcribeBlob = async (blob, mime) => {
+  const upload = async (id, blob) => {
     const buf = new Uint8Array(await blob.arrayBuffer());
-    if (buf.length === 0) return;
-    const { id } = await api("/api/voice/start", { mime: blob.type || mime || "" });
     for (let off = 0; off < buf.length; off += RAW_CHUNK_BYTES) {
       if (cancelled.current) return;
-      const slice = buf.subarray(off, off + RAW_CHUNK_BYTES);
-      await api("/api/voice/chunk", { id, data: bytesToBase64(slice) });
+      await api("/api/voice/chunk", { id, data: bytesToBase64(buf.subarray(off, off + RAW_CHUNK_BYTES)) });
+    }
+  };
+
+  // Sends the recording while it is made. `sent` ends with the id of the job, or null if it broke.
+  const startStream = mime => {
+    const stream = { over: false };
+    stream.sent = api("/api/voice/start", { mime, chat }).then(r => {
+      if (r.live) follow(r.id, stream);
+      return r.id;
+    }).catch(() => null);
+    stream.push = blob => {
+      stream.sent = stream.sent.then(id => id && upload(id, blob).then(() => id)).catch(() => null);
+    };
+    return stream;
+  };
+  const follow = async (id, stream) => {
+    while (!stream.over && !cancelled.current) {
+      try {
+        const job = await api(`/api/voice/jobs/${id}`);
+        if (!stream.over) showLive({ settled: job.settled || "", partial: job.partial || "" });
+      } catch { return; }
+      await sleep(POLL_MS);
+    }
+  };
+
+  const transcribe = async (stream, blob, mime) => {
+    let id = await stream.sent;
+    if (cancelled.current) return;
+    if (!id) {
+      id = (await api("/api/voice/start", { mime: blob.type || mime || "", chat })).id;
+      await upload(id, blob);
     }
     if (cancelled.current) return;
     await api("/api/voice/finish", { id });
@@ -167,11 +199,18 @@ export function VoiceButton({ onTranscript, onError, disabled }) {
     streamRef.current = stream;
     recorderRef.current = rec;
     cancelled.current = false;
-    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunksRef.current.push(e.data); };
+    const sending = startStream(rec.mimeType || mime || "audio/webm");
+    rec.ondataavailable = e => {
+      if (!e.data || !e.data.size) return;
+      chunksRef.current.push(e.data);
+      sending.push(e.data);
+    };
     rec.onerror = e => {
       clearInterval(timerRef.current);
       stopTracks();
       recorderRef.current = null;
+      sending.over = true;
+      showLive(null);
       if (mounted.current) {
         setPhase("idle");
         if (onError) onError((e.error && e.error.message) || "Recording failed");
@@ -185,15 +224,19 @@ export function VoiceButton({ onTranscript, onError, disabled }) {
       const blob = new Blob(chunksRef.current, { type: rec.mimeType || mime || "audio/webm" });
       chunksRef.current = [];
       if (!blob.size) {
+        sending.over = true;
+        showLive(null);
         setPhase("idle");
         return;
       }
       setPhase("transcribing");
       try {
-        await transcribeBlob(blob, rec.mimeType || mime);
+        await transcribe(sending, blob, rec.mimeType || mime);
       } catch (err) {
         if (mounted.current && onError) onError((err && err.message) || "Voice transcription failed");
       } finally {
+        sending.over = true;
+        showLive(null);
         if (mounted.current) setPhase("idle");
       }
     };

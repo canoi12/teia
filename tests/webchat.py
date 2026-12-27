@@ -940,6 +940,27 @@ if b"FAIL" in data:
     sys.exit(2)
 sys.stdout.write("  Hello from fake whisper!  \\n\\n[BLANK_AUDIO]\\n")
 """)
+# Answers with the seconds of audio it got, so that the test sees pieces and the whole.
+put_bin("fake-whisper-server", "py", """#!/usr/bin/env python3
+import http.server, os, sys, time
+args = sys.argv[1:]
+opt = lambda k: args[args.index(k) + 1]
+assert opt("--host") == "127.0.0.1" and len(opt("--request-path")) == 33, args
+if "nogpu" not in opt("-m"): print("whisper_backend_init_gpu: using Fake0 backend", file=sys.stderr, flush=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, text):
+        self.send_response(code); self.send_header("Content-Length", str(len(text))); self.end_headers(); self.wfile.write(text.encode())
+    def do_GET(self): self.reply(200 if self.path == opt("--request-path") + "/health" else 404, "{}")
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        assert self.path == opt("--request-path") + "/inference", self.path
+        if b"DieNow" in body: os._exit(1)
+        form = dict((p.split(b'name="', 1)[1].split(b'"', 1)[0].decode(), p.split(b"\\r\\n\\r\\n", 1)[1][:-2]) for p in body.split(b"--" + self.headers["Content-Type"].split("boundary=")[1].encode())[1:-1])
+        assert form["file"][:4] == b"RIFF" and b"Teia" in form["prompt"] and form["language"] == b"pt", form.keys()
+        self.reply(200, " heard %d ctx %s\\n" % (round((len(form["file"]) - 44) / 32000), form["audio_ctx"].decode()))
+http.server.ThreadingHTTPServer(("127.0.0.1", int(opt("--port"))), H).serve_forever()
+""")
 bin_dir = os.path.join(P, "bin")
 path_env = (bin_dir + os.pathsep + os.environ.get("PATH", "")) if os.name == "nt" else (bin_dir + ":/usr/bin:/bin")
 vtmp = os.path.join(T.name, "vtmp")
@@ -3156,6 +3177,79 @@ try:
             time.sleep(0.03)
         check(err_job and err_job["status"] == "error" and "whisper-cli failed" in err_job["error"], err_job)
         check([n for n in os.listdir(T.name + "/vtmp") if n.startswith("teia-voice-")] == [], "voice temp dirs cleaned")
+
+    @test
+    def voice_live():
+        if os.name == "nt" or not shutil.which("ffmpeg", path=path_env): return
+        lconf, lmodels = T.name + "/lconf", T.name + "/lmodels"
+        os.makedirs(lconf); os.makedirs(lmodels)
+        for m in ("ggml-small.bin", "ggml-large-v3.bin", "ggml-nogpu.bin"): put(lmodels + "/" + m, "model")
+        lenv = dict(env, TEIA_CONFIG_DIR=lconf, TEIA_DB=T.name + "/l.db", TEIA_WHISPER_SERVER=P + "/bin/fake-whisper-server")
+        del lenv["TEIA_WHISPER_MODEL"]
+        lui = subprocess.Popen([TEIA, "ui", "0"], cwd=P, env=lenv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            url = lui.stdout.readline().split()[-1]
+            at = (int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0])
+            def settled_server(voice):
+                st, r = req("/api/settings", {"voice": voice}, at=at)
+                check(st == 200, r)
+                for _ in range(200):
+                    v = req("/api/voice/status", at=at)[1]
+                    if v["server"]["state"] != "loading": return v
+                    time.sleep(0.05)
+            tone = b"".join(b"\0\x10" * 20 + b"\0\xf0" * 20 for _ in range(400)) # one second
+            def wav(pcm): return b"RIFF" + (36 + len(pcm)).to_bytes(4, "little") + b"WAVEfmt \x10\0\0\0\1\0\1\0" + (16000).to_bytes(4, "little") + (32000).to_bytes(4, "little") + b"\2\0\x10\0data" + len(pcm).to_bytes(4, "little") + pcm
+            def record(pcm, watch=None):
+                st, r = req("/api/voice/start", {"mime": "audio/wav"}, at=at)
+                data = wav(pcm)
+                for i in range(0, len(data), 96000):
+                    check(req("/api/voice/chunk", {"id": r["id"], "data": base64.b64encode(data[i:i + 96000]).decode()}, at=at)[0] == 200, "chunk")
+                for _ in range(200 if watch else 0):
+                    v = req("/api/voice/jobs/" + r["id"], at=at)[1]
+                    if watch(v): break
+                    time.sleep(0.03)
+                else: check(not watch, v if watch else "")
+                req("/api/voice/finish", {"id": r["id"]}, at=at)
+                for _ in range(200):
+                    v = req("/api/voice/jobs/" + r["id"], at=at)[1]
+                    if v["status"] in ("done", "error"): return r, v
+                    time.sleep(0.03)
+                raise AssertionError(v)
+
+            check(req("/api/voice/status", at=at)[1]["server"]["state"] == "off", "off unless asked")
+            base = {"models_dir": lmodels, "model": lmodels + "/ggml-large-v3.bin", "lang": "pt", "warm": True}
+            v = settled_server(base)
+            check(v["server"] == {"state": "ready", "gpu": "Fake0"}, v)
+            # The text comes before the end, and the end reads everything again with the whole context.
+            r, v = record(tone * 4 + bytes(32000) + tone * 2, lambda v: v["settled"].startswith("heard ") and v["partial"].startswith("heard "))
+            check(r["live"] is True and v["text"] == "heard 7 ctx 1500" and v["model_name"] == "ggml-large-v3.bin", (r, v))
+            # More than Whisper takes at once goes in two readings.
+            r, v = record((tone * 5 + bytes(32000)) * 6)
+            check(v["text"].count("ctx 1500") == 2, ("long", v))
+            # Nobody spoke: nothing is made up.
+            r, v = record(bytes(32000 * 4))
+            check(v["status"] == "done" and v["text"] == "", v)
+            # The server dies in the middle: the recording is transcribed by whisper-cli, with the default model.
+            settled_server(dict(base, terms="DieNow"))
+            r, v = record(tone * 3)
+            check(v["text"] == "Hello from fake whisper!" and v["model_name"] == "ggml-small.bin", v)
+            # Without a GPU the server does not stay, and a recording works as before.
+            v = settled_server(dict(base, model=lmodels + "/ggml-nogpu.bin", terms=""))
+            check(v["server"]["state"] == "failed" and "GPU" in v["server"]["error"], v)
+            r, v = record(tone * 3)
+            check(r["live"] is False and v["text"] == "Hello from fake whisper!", v)
+            v = settled_server(dict(base, terms=""))
+            check(v["server"]["state"] == "ready", v)
+            pid = subprocess.run(["pgrep", "-f", lmodels + "/ggml-large"], capture_output=True, text=True).stdout.split()
+            check(len(pid) == 1, pid)
+            check(settled_server(dict(base, warm=False))["server"]["state"] == "off", "unloaded")
+            for _ in range(100):
+                if not alive(int(pid[0])): break
+                time.sleep(0.03)
+            check(not alive(int(pid[0])), "whisper-server stopped")
+        finally:
+            lui.terminate(); lui.wait(timeout=5)
+        check([n for n in os.listdir(vtmp) if n.startswith("teia-voice-")] == [], "voice temp dirs cleaned")
 
     @test
     def settings_api():

@@ -1,15 +1,22 @@
--- Local voice-to-text transcription using whisper-cli and ffmpeg.
+-- Local voice-to-text transcription: whisper-cli and ffmpeg for each recording, or a whisper-server
+-- that keeps the model loaded and gives the text while the person speaks (`voice.warm`).
 local bit = require("bit")
 local config = require("teia.config")
 local core = require("teia.core")
 local exec = require("teia.exec")
 local future = require("teia.future")
 local prefs = require("teia.prefs")
+local store = require("teia.store")
 local util = require("teia.util")
+local voice_live = require("teia.web.voice_live")
+local whisper_server = require("teia.web.whisper_server")
+local worker = require("teia.worker")
 
 local MAX_AUDIO_BYTES = 10 * 1024 * 1024
 local MAX_FINISHED_JOBS = 16
 local MAX_TOTAL_JOBS = 48
+local MAX_TERMS = 500 -- bytes: Whisper reads about 220 tokens of prompt
+local TERM_MESSAGES = 12
 
 local M = {}
 local jobs, order = {}, {}
@@ -240,6 +247,47 @@ local function resolve_vad(cfg, model)
   return silero, vad_available, silero ~= nil
 end
 
+-- Starts, replaces or stops the server that keeps the model loaded, as the settings say.
+function M.sync()
+  local cfg = voice_config()
+  local want
+  if cfg.warm == true then
+    local st, bin = M.status(), whisper_server.find_bin(cfg.server)
+    if bin and st.model and st.ffmpeg then
+      want = { bin = bin, model = st.model, lang = st.lang, threads = st.threads, vad = resolve_vad(cfg, st.model) }
+    end
+  end
+  whisper_server.sync(want)
+end
+
+-- Names Whisper would not guess: those of the user, of the workspace and of the conversation.
+function M.terms(chat)
+  local list, seen, size = {}, {}, 0
+  local function add(term)
+    term = util.oneline(util.utf8(term), 60)
+    local key = term:lower()
+    if term == "" or seen[key] or size + #term + 2 > MAX_TERMS then return end
+    seen[key] = true
+    list[#list + 1], size = term, size + #term + 2
+  end
+  local own = voice_config().terms
+  for term in (type(own) == "string" and own or ""):gmatch("[^,\n]+") do add((term:match("^%s*(.-)%s*$"))) end
+  for _, term in ipairs({ "Teia", "worktree", "workers", "pull request", "commit", "branch" }) do add(term) end
+  for _, p in ipairs(store.projects()) do add(basename(p.path)) end
+  for _, b in ipairs(store.bots()) do add(b.name) end
+  local rows = type(chat) == "number" and store.messages(chat) or {}
+  for i = #rows, math.max(1, #rows - TERM_MESSAGES + 1), -1 do
+    local m = core.json_decode(rows[i].json)
+    if type(m) == "table" and (m.role == "user" or m.role == "assistant") and type(m.content) == "string" then
+      for word in m.content:sub(1, 20000):gmatch("%f[%w]%a[%w_]+%f[^%w_]") do -- LuaJIT, OpenCode, API, run_lua
+        if #word <= 24 and not word:find("%d%a*%d") and (word:find("%l%u") or word:find("%a_%a") or word:find("^%u%u+$")) then add(word) end
+      end
+    end
+  end
+  for _, name in ipairs(worker.names()) do add(name) end
+  return table.concat(list, ", ") .. "."
+end
+
 function M.status()
   local cfg = voice_config()
   local bin = find_bin(cfg.bin)
@@ -273,6 +321,9 @@ function M.status()
     vad_enabled = vad_enabled,
     ffmpeg = ffmpeg ~= nil,
     reason = reason,
+    warm = cfg.warm == true,
+    server_found = whisper_server.find_bin(cfg.server) ~= nil,
+    server = whisper_server.status(),
   }
 end
 
@@ -327,12 +378,25 @@ function M.start(opts)
     bin = st.bin,
     model = st.model,
     model_name = st.model_name,
+    live_model = st.model_name,
     threads = st.threads,
     vad = vad,
+    terms = M.terms(opts.chat),
   }
+  if cfg.warm == true then
+    M.sync() -- it may have stopped since
+    if whisper_server.ready() then
+      job.live = voice_live.new({ ffmpeg = util.which("ffmpeg"), terms = job.terms, transcribe = function(pcm, prompt, careful)
+        return whisper_server.transcribe(pcm, prompt, lang, careful)
+      end })
+    end
+    -- The model chosen for the GPU may be too slow without it.
+    local model = M.pick_model()
+    if model then job.model, job.model_name, job.vad = model, basename(model), resolve_vad(cfg, model) end
+  end
   jobs[id] = job
   order[#order + 1] = id
-  return { id = id }
+  return { id = id, live = job.live ~= nil }
 end
 
 function M.chunk(id, b64_data)
@@ -349,6 +413,7 @@ function M.chunk(id, b64_data)
   f:close()
   if not wok then refuse(500, "cannot write audio chunk: " .. tostring(werr)) end
   job.bytes = job.bytes + #raw
+  if job.live then job.live:feed(raw) end
   return { ok = true, bytes = job.bytes }
 end
 
@@ -371,6 +436,13 @@ local function clean_text(s)
 end
 
 local function run_job(job)
+  if job.live then
+    local text = job.live:finish(job.raw_path)
+    if text then
+      job.text, job.status, job.model_name = text, "done", job.live_model
+      return
+    end
+  end
   local audio_path = job.raw_path
   if not audio_path:match("%.wav$") then
     if has_wav_header(job.raw_path) then
@@ -389,7 +461,7 @@ local function run_job(job)
       audio_path = job.wav_path
     end
   end
-  local argv = { job.bin, "-m", job.model, "-f", audio_path, "-l", job.lang, "-nt", "-np" }
+  local argv = { job.bin, "-m", job.model, "-f", audio_path, "-l", job.lang, "-nt", "-np", "--prompt", job.terms }
   if type(job.threads) == "number" and job.threads >= 1 then
     argv[#argv + 1] = "-t"
     argv[#argv + 1] = tostring(math.floor(job.threads))
@@ -446,6 +518,8 @@ function M.job(id)
     text = job.text,
     error = job.error,
     model_name = job.model_name,
+    settled = job.live and job.live.settled or nil,
+    partial = job.live and job.live.partial or nil,
   }
 end
 

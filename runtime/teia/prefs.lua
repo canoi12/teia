@@ -8,7 +8,8 @@ local util = require("teia.util")
 
 local M = {}
 local MAX_BYTES = 64 * 1024
-local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = true, vad = true, bin = true }
+local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = true, vad = true, bin = true,
+  warm = true, terms = true, server = true }
 local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
 local AGENT_KEYS = { tool_groups = true }
 local APPEARANCE_KEYS = { theme = true }
@@ -36,7 +37,7 @@ end
 
 local function validate_voice_field(k, v)
   if not VOICE_KEYS[k] then error(("unknown voice preference: %s"):format(tostring(k)), 0) end
-  if k == "model" or k == "models_dir" or k == "bin" then
+  if k == "model" or k == "models_dir" or k == "bin" or k == "server" then
     return check_path_str(k, v)
   elseif k == "lang" then
     if is_unset(v) or v == "" then return nil end
@@ -50,9 +51,13 @@ local function validate_voice_field(k, v)
       error("invalid voice.threads: expected integer between 1 and 64", 0)
     end
     return v
-  elseif k == "vad" then
+  elseif k == "vad" or k == "warm" then
     if is_unset(v) then return nil end
-    if type(v) ~= "boolean" then error("invalid voice.vad: expected boolean", 0) end
+    if type(v) ~= "boolean" then error(("invalid voice.%s: expected boolean"):format(k), 0) end
+    return v
+  elseif k == "terms" then
+    if is_unset(v) or v == "" then return nil end
+    if type(v) ~= "string" or #v > 400 or v:find("%c") then error("invalid voice.terms: expected up to 400 bytes of text", 0) end
     return v
   end
 end

@@ -558,6 +558,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [maxSteps, setMaxSteps] = useState(() => stepLimits.get(modeKey) ?? "");
   const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
+  const [heard, setHeard] = useState(null); // text of a recording still being made
   const [round, setRound] = useState(0); // restarts polling right after an action
   const [sending, setSending] = useState(false);
   const [activeTurn, setActiveTurn] = useState(0);
@@ -936,6 +937,12 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       </div>`)}
     </div>`}
     <form class="composer" onSubmit=${e => { e.preventDefault(); send(); }}>
+      ${heard && html`<div class="voice-live" role="status" aria-label="Live transcription"
+        ref=${el => { if (el) el.scrollTop = el.scrollHeight; }}>
+        ${heard.settled || heard.partial
+          ? html`${heard.settled} <span class="voice-live-partial">${heard.partial}</span>`
+          : html`<span class="voice-live-partial">Listening...</span>`}
+      </div>`}
       <textarea ref=${input} aria-label="Message" rows="2"
         placeholder=${chat.busy
           ? "Queue a follow-up (Enter) or interrupt & send now (Ctrl+Enter)..."
@@ -994,7 +1001,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         <div class="composer-right">
           ${chat.usage && chat.usage.input > 0 && html`<${ContextMeter} usage=${chat.usage} size=${chat.context} compactAt=${chat.compact_at}
             engine=${chat.engine} canCompact=${canCompact} sending=${sending} onCompact=${compact} />`}
-          <${VoiceButton} disabled=${chat.busy || sending} onTranscript=${appendTranscript} onError=${setProblem} />
+          <${VoiceButton} chat=${id || undefined} disabled=${chat.busy || sending} onLive=${setHeard} onTranscript=${appendTranscript} onError=${setProblem} />
           ${chat.busy
             ? html`${draft.trim() && html`<button type="button" class="queue-btn" aria-label="Queue message"
                   title="Queue message (Enter)" disabled=${sending}

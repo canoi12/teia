@@ -603,6 +603,8 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
 .voice-btn:disabled { opacity:.35; cursor:default; }
 .voice-btn.recording { padding:0 9px; gap:6px; background:var(--err-7); border-color:var(--failed); color:var(--failed); animation:voice-ring 1.4s ease-out infinite; }
 .voice-btn.busy { background:var(--accent-14); border-color:var(--running); color:var(--running); animation:pulse 0.8s ease-in-out infinite alternate; }
+.voice-live { max-height:120px; overflow-y:auto; font-size:14px; line-height:1.45; color:var(--fg); overflow-wrap:anywhere; }
+.voice-live-partial { color:var(--dim); }
 .voice-timer { font-size:12px; line-height:1; font-variant-numeric:tabular-nums; font-weight:500; }
 @keyframes voice-ring { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--err-87) 45%, transparent); } 70% { box-shadow:0 0 0 6px transparent; } 100% { box-shadow:0 0 0 0 transparent; } }
 .row { display:flex; gap:8px; }

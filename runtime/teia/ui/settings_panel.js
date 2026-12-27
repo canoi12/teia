@@ -251,6 +251,14 @@ function formatMB(bytes) {
   return Math.max(1, Math.round(bytes / 1024)) + " KB";
 }
 
+function serverText(status) {
+  const server = status.server || {};
+  if (!status.server_found) return "whisper-server not found";
+  if (server.state === "ready") return "ready on " + server.gpu;
+  if (server.state === "failed") return "off (" + server.error + ")";
+  return server.state === "loading" ? "loading..." : "off";
+}
+
 function baseName(path) {
   if (!path) return "";
   const i = path.lastIndexOf("/");
@@ -272,6 +280,8 @@ export function SettingsPanel({ onClose, onSaved }) {
   const [lang, setLang] = useState("auto");
   const [threads, setThreads] = useState("8");
   const [vad, setVad] = useState(true);
+  const [warm, setWarm] = useState(false);
+  const [terms, setTerms] = useState("");
   const [toolFilter, setToolFilter] = useState("all");
   const [toolDefault, setToolDefault] = useState("auto");
   const [copied, setCopied] = useState(false);
@@ -292,6 +302,8 @@ export function SettingsPanel({ onClose, onSaved }) {
     setLang(prefs.lang || status.lang || "auto");
     setThreads(prefs.threads != null ? String(prefs.threads) : String(status.threads || 8));
     setVad(prefs.vad !== undefined && prefs.vad !== null ? Boolean(prefs.vad) : true);
+    setWarm(Boolean(prefs.warm));
+    setTerms(prefs.terms || "");
     setToolDefault(defaultChoice(res && res.agent && res.agent.tool_groups));
   };
 
@@ -355,6 +367,8 @@ export function SettingsPanel({ onClose, onSaved }) {
           lang: lang || "auto",
           threads: threadsVal,
           vad: Boolean(vad),
+          warm: Boolean(warm),
+          terms: terms.trim(),
         },
       });
       setData(res);
@@ -552,10 +566,27 @@ export function SettingsPanel({ onClose, onSaved }) {
             <span>Skip silence (Silero VAD)</span>
           </label>
 
+          <label class="settings-check">
+            <input type="checkbox" checked=${warm} disabled=${loading && !data}
+              onChange=${e => { clearSaved(); setWarm(e.currentTarget.checked); }} />
+            <span>Keep the model loaded and show the text while I speak</span>
+          </label>
+          <small class="settings-hint">Needs whisper-server built for the GPU, and holds the size of the model in memory while teia runs.
+            Without them each recording is transcribed at the end.</small>
+
+          <label class="settings-field">
+            <span>Names and terms</span>
+            <input type="text" value=${terms} maxlength="400" placeholder="worktree, Aranha, LuaJIT"
+              disabled=${loading && !data}
+              onInput=${e => { clearSaved(); setTerms(e.currentTarget.value); }} />
+            <small class="settings-hint">Separated by commas. Projects, bots and names from the conversation are added on their own.</small>
+          </label>
+
           ${data && html`<div class="settings-meta">
             <span>Binary: ${status.bin || "not found"}</span>
             <span> · </span>
             <span>VAD: ${status.vad_available ? (status.vad_enabled ? "active" : "disabled") : (status.vad_enabled ? "enabled (no silero model)" : "no silero model")}</span>
+            ${status.warm && html`<span> · Loaded model: ${serverText(status)}</span>`}
             ${!status.ffmpeg && html`<span> · ffmpeg missing (WebM/Ogg decode)</span>`}
           </div>`}
         </div>

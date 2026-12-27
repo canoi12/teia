@@ -4949,6 +4949,50 @@ test("voice: base64_decode and pick_model priority", function()
   if not ok then error(err, 0) end
 end)
 
+test("voice: terms come from the settings and the conversation, within a limit", function()
+  local prefs, store, voice = require("teia.prefs"), require("teia.store"), require("teia.web.voice")
+  local get, messages = prefs.get, store.messages
+  prefs.get = function(s) return s == "voice" and { terms = "Aranha,  seccomp ,aranha" } or get(s) end
+  store.messages = function()
+    return { { json = core.json_encode({ role = "user", content = "Use LuaJIT and run_lua with sk_a1b2c3d4, please" }) },
+      { json = core.json_encode({ role = "tool", content = "FromATool" }) }, { json = "broken" } }
+  end
+  local good, err = pcall(function()
+    local t = voice.terms(1)
+    eq(t:sub(1, 21), "Aranha, seccomp, Teia")
+    assert(t:find("LuaJIT", 1, true) and t:find("run_lua", 1, true), t)
+    assert(not t:find("sk_", 1, true) and not t:find("FromATool", 1, true) and not t:find("please", 1, true), t)
+    assert(not voice.terms("1"):find("LuaJIT", 1, true), "only a number names a conversation")
+    prefs.get = function() return { terms = ("abcdefghi,"):rep(40):gsub("abc", function() return tostring(math.random(1e9)) end) } end
+    assert(#voice.terms(1) <= 501, "limit")
+  end)
+  prefs.get, store.messages = get, messages
+  assert(good, err)
+end)
+
+test("voice: pieces of a live recording end at pauses", function()
+  local live = require("teia.web.voice_live")
+  -- 16 kHz, 16 bits: a square wave stands for speech, zeros for silence.
+  local function speech(s) return (("\0\16"):rep(20) .. ("\0\240"):rep(20)):rep(math.floor(s * 400)) end
+  local function pause(s) return ("\0\0"):rep(math.floor(s * 16000)) end
+  local function cut(pcm)
+    local at, silent = live.cut(pcm)
+    return at and at / 32000 or (silent and "silent" or "wait")
+  end
+  eq(cut(""), "silent")
+  eq(cut(pause(20)), "silent")
+  eq(cut(pause(1) .. speech(0.05) .. pause(3)), "silent", "a click")
+  eq(cut(speech(4)), "wait")
+  eq(cut(speech(1) .. pause(0.6)), "wait", "short piece waits")
+  local at = cut(speech(4) .. pause(0.6) .. speech(1))
+  assert(at > 4 and at < 4.6, tostring(at))
+  at = cut(speech(0.4) .. pause(8))
+  assert(at > 0.4 and at < 8.4, "a word before a long silence is not lost")
+  at = cut(speech(14))
+  assert(at >= 6 and at <= 12, "no pause: " .. tostring(at))
+  assert(at * 32000 % 2 == 0, "whole samples")
+end)
+
 test("prefs: load, save, validation, expansion and voice.list_models", function()
   local config = require("teia.config")
   local prefs = require("teia.prefs")
@@ -4986,6 +5030,9 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
     throws("invalid voice.lang", prefs.save, { voice = { lang = string.rep("a", 17) } })
     throws("invalid voice.vad", prefs.save, { voice = { vad = "true" } })
     throws("invalid voice.model", prefs.save, { voice = { model = "bad\0path" } })
+    throws("invalid voice.warm", prefs.save, { voice = { warm = 1 } })
+    throws("invalid voice.terms", prefs.save, { voice = { terms = "a\nb" } })
+    throws("invalid voice.terms", prefs.save, { voice = { terms = string.rep("a", 401) } })
     throws("unknown voice preference", prefs.save, { voice = { api_key = "secret" } })
     throws("invalid workers.close_minutes", prefs.save, { workers = { close_minutes = 1441 } })
     throws("invalid workers.max_finished", prefs.save, { workers = { max_finished = 0 / 0 } })

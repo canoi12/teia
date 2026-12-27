@@ -398,3 +398,25 @@ the canvas.
   (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local usage
   tracked in `teia.db` across `5h`, `24h`, `7d`, and `All` windows (3-minute cache with manual
   refresh).
+
+## Dictation
+
+The microphone of a conversation uses a local [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and
+`ffmpeg`; the audio stays on the computer. By default `whisper-cli` transcribes each recording at its end.
+
+With **Settings > Voice > Keep the model loaded**, teia keeps one `whisper-server` running and shows the text
+while you speak: gray text may still change, and at the end everything is read again more carefully. It needs a
+`whisper-server` built for the GPU, for example with Vulkan, beside an existing build:
+
+```sh
+cmake -S . -B build-vulkan -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vulkan --target whisper-server -j
+```
+
+teia looks for it in `$TEIA_WHISPER_SERVER`, `voice.server` of `prefs.json`, `PATH`, `~/.local/bin` and
+`~/Sources/whisper.cpp`. The model stays in memory (about 1 GB for `large-v3-turbo-q5_0`) until the option is
+turned off or teia stops. Without a GPU, or if the server fails, recordings go through `whisper-cli` and the
+model it would pick by default.
+
+**Names and terms** helps with words Whisper would not guess. Names of projects and bots, and names in the last
+messages of the conversation, are added on their own.

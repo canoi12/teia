@@ -41,7 +41,8 @@ Loaded lazily by `boot.lua` only for `teia ui`, `teia daemon`, and `teia open`:
 - `bot_assets.lua` — UI-only bot asset storage (avatar, sketches, widgets) and the sketch and widget tools
 - `blocks.lua` — generic workspace/project/bot/widget canvas block store
 - `files_api.lua` — scoped file tree/read/write endpoints for the UI explorer and widgets
-- `voice.lua` — local Whisper speech-to-text endpoint
+- `voice.lua` — local Whisper speech-to-text endpoint; falls back to `whisper-cli` for each recording
+- `voice_live.lua`, `whisper_server.lua` — text while the person speaks, with the model kept loaded
 
 ### 3. Web Frontend (`runtime/teia/ui/`)
 
