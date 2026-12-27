@@ -8149,7 +8149,7 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       -- Note: hermes itself already refuses mode="read" in worker.validate/hermes.command during plan().
       worker.configure("noread-cli", {
         no_read_only = true,
-        command = function(o) return { argv = { "/bin/sh", "-c", "printf 'ok\\n'" } } end,
+        command = function(o) return { argv = { "sh", "-c", "printf 'ok\\n'" } } end,
         on_line = function(line, r) r.text = (r.text or "") .. line end,
       })
       local o_nr_deny = delegation.plan({ agent = "noread-cli", prompt = "inspect", mode = "read" }, orch_ctx)
@@ -10186,8 +10186,14 @@ test("workflows: schedule and pages", function()
       settings = { sites = { "example.com" }, schedule = { at = "09:00", days = "weekdays" } } })
     local function runs() workflows.tick(); return #workflows.view(b.id).runs end
     eq(runs(), 0) -- the time that passed before it was saved does not count
-    clock = at(6, 9, 1); eq(runs(), 1); eq(last(b.id).value, "page \239\191\189"); eq(workflows.view(b.id).run.started_by, "schedule")
-    eq(asked[1], "https://www.example.com/a")
+    clock = at(6, 9, 1); eq(runs(), 1); local first = last(b.id); eq(first.started_by, "schedule")
+    -- Scripts only run where there is isolation: elsewhere the schedule is the same and every run is refused.
+    local isolated = not util.is_windows and not util.is_macos
+    if isolated then
+      eq(first.value, "page \239\191\189"); eq(asked[1], "https://www.example.com/a")
+    else
+      eq(first.status, "failed"); assert(first.error:find("isolation unavailable", 1, true), first.error); eq(#asked, 0)
+    end
     eq(runs(), 1)
     clock = at(8, 12, 0); eq(runs(), 1) -- not on Sunday
     clock = at(11, 12, 0); eq(runs(), 2); last(b.id); eq(runs(), 2) -- the days teia was closed count as one
@@ -10199,26 +10205,28 @@ test("workflows: schedule and pages", function()
     throws("turn the workflow on first", workflows.start, b.id)
     eq(extensions.get(b.id, "workflow").parent_key, "bot:" .. bot)
     extensions.update(b.id, { off = false }); eq(runs(), 2) -- what passed while it was off does not count
-    for path, why in pairs({ big = "larger than 1 MB", moved = "final address" }) do
-      extensions.update(b.id, { body = ('flow.step("s", function() return flow.fetch("https://example.com/%s") end)'):format(path) })
-      workflows.start(b.id)
-      local r = last(b.id)
-      eq(r.status, "failed"); assert(r.error:find(why, 1, true), r.error)
-    end
-    -- By itself, every worker is asked; by a click, only what always is.
-    extensions.update(b.id, { body = 'return flow.step("s", function() return teia.spawn("sh", { prompt = "echo hi" }):wait().text end)' })
-    workflows.start(b.id); local r = last(b.id); assert(r.value == "hi", r.error)
-    for i, allow in ipairs({ true, false }) do
-      clock = at(15 + i, 12, 0); workflows.tick()
-      local run
-      for _ = 1, 200 do
-        run = workflows.active()[1]
-        if run.asks[1] then break end
-        teia.sleep(0.02)
+    if isolated then
+      for path, why in pairs({ big = "larger than 1 MB", moved = "final address" }) do
+        extensions.update(b.id, { body = ('flow.step("s", function() return flow.fetch("https://example.com/%s") end)'):format(path) })
+        workflows.start(b.id)
+        local r = last(b.id)
+        eq(r.status, "failed"); assert(r.error:find(why, 1, true), r.error)
       end
-      assert(run.asks[1].question:find("began by itself", 1, true), run.asks[1].question)
-      workflows.answer(run.id, { question = run.asks[1].id, allow = allow })
-      eq(last(b.id).status, allow and "done" or "failed")
+      -- By itself, every worker is asked; by a click, only what always is.
+      extensions.update(b.id, { body = 'return flow.step("s", function() return teia.spawn("sh", { prompt = "echo hi" }):wait().text end)' })
+      workflows.start(b.id); local r = last(b.id); assert(r.value == "hi", r.error)
+      for i, allow in ipairs({ true, false }) do
+        clock = at(15 + i, 12, 0); workflows.tick()
+        local run
+        for _ = 1, 200 do
+          run = workflows.active()[1]
+          if run.asks[1] then break end
+          teia.sleep(0.02)
+        end
+        assert(run.asks[1].question:find("began by itself", 1, true), run.asks[1].question)
+        workflows.answer(run.id, { question = run.asks[1].id, allow = allow })
+        eq(last(b.id).status, allow and "done" or "failed")
+      end
     end
     require("teia.service.blocks").remove(b.id)
     eq(#store.query("SELECT 1 FROM workflow_runs WHERE block_id = ?", b.id), 0)
