@@ -220,7 +220,7 @@ function M.new(deps)
   local MAX_ARGS = deps.MAX_ARGS
   local MAX_RESULT = deps.MAX_RESULT
 
-  local function send_codex(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol_rules)
+  local function send_codex(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol_rules, sent_at)
     if not M.supported(engine) then
       refuse(400, "agent " .. tostring(engine) .. " does not support Codex app-server")
     end
@@ -248,7 +248,7 @@ function M.new(deps)
       if joins then store.set_chat_workspace(id, workspace_id) end
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
     end
-    local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }))
+    local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text) }), sent_at)
     local turn = Turn.new()
     turn.policy = pol_rules
     local t = {

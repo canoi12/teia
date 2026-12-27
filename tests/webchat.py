@@ -945,12 +945,15 @@ def test(fn): fn(); print("ok ", fn.__name__); return fn
 try:
     @test
     def conversation():
+        began = int(time.time() * 1000) - 1000
         id = send("hi \u00e7 <img>")
         v = finish(id)
         check([(i["role"], i["text"]) for i in v["items"]] == [("user", "hi \u00e7 <img>"), ("assistant", "echo: hi \u00e7 <img>")], v)
+        check(all(began <= i["at"] <= time.time() * 1000 + 1000 for i in v["items"]) and v["items"][0]["at"] <= v["items"][1]["at"], v)
         check("items" not in req("/api/chats/%d?rev=%s" % (id, v["rev"]))[1], "unchanged messages are not sent again")
         send("again", id); v = finish(id)
         check(len(v["items"]) == 4 and [m["role"] for m in requests[-1]["messages"]] == ["system", "user", "assistant", "user"], "history")
+        check(all("at" not in m for m in requests[-1]["messages"]) and str(v["items"][0]["at"]) not in json.dumps(requests[-1]), "the model does not see the times")
         l = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
         check(l[0]["id"] == id and l[0]["title"].startswith("hi"), l)
         h = req("/api/home")[1]
@@ -3416,10 +3419,14 @@ try:
             v = req("/api/chats/%d" % id)[1]
             check([x["text"] for x in v.get("queue", [])] == ["queued-2"], v)
 
+            time.sleep(0.3)
+            released = int(time.time() * 1000)
             stall.set()
             v = until(id, lambda v: not v["busy"] and not v.get("queue")
                       and any(i["text"] == "echo: queued-2" for i in v.get("items", [])), "queued-2 did not run")
             check(all(i["text"] != "queued-1" for i in v["items"]), v)
+            at = {i["text"]: i["at"] for i in v["items"]}
+            check(at["queued-2"] < released - 200 and at["echo: queued-2"] >= released, "a queued message keeps the time it was sent")
 
             # Cancel clears the queue
             stall.clear()
@@ -3442,6 +3449,22 @@ try:
             check(any("interrupted" in i["text"] for i in v["items"]), v)
         finally:
             stall.set()
+
+    @test
+    def queued_messages_keep_their_time_with_external_agents():
+        held = "ASKCODEX " + json.dumps({"partial": "partial ", "asks": [{"kind": "cmd", "command": "sleep 10"}]})
+        for engine, slow in (("opencode", "SLOW"), ("claude", "SLOW"), ("codex", held)):
+            id = send(slow, engine=engine)
+            until(id, lambda v: v.get("live"), "slow turn of " + engine)
+            q = req("/api/chats/%d" % id, {"text": "later", "mode": "queue"})[1]
+            check(q.get("queued") is True, (engine, q))
+            time.sleep(0.3)
+            released = int(time.time() * 1000)
+            check(req("/api/chats/%d/queue/steer" % id, {"queue_id": q["queue_id"]})[0] == 200, engine)
+            v = until(id, lambda v: not v["busy"] and not v.get("queue") and v["items"][-1]["role"] == "assistant"
+                      and any(i.get("text") == "later" for i in v["items"]), "queued message of " + engine)
+            sent = next(i["at"] for i in v["items"] if i.get("text") == "later")
+            check(sent < released - 200 and v["items"][-1]["at"] >= released, (engine, sent, released, v["items"]))
 
     @test
     def failed_queued_messages_come_back():

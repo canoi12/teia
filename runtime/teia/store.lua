@@ -433,7 +433,7 @@ function M.chat_rev(id)
 end
 
 function M.last_messages(id, limit)
-  return conn():query([[SELECT json FROM (SELECT id, json FROM messages WHERE chat_id = ?
+  return conn():query([[SELECT at, json FROM (SELECT id, at, json FROM messages WHERE chat_id = ?
     ORDER BY id DESC LIMIT ?) ORDER BY id]], id, limit)
 end
 
@@ -461,8 +461,9 @@ function M.replace_messages(chat, list)
   end)
 end
 
-function M.add_message(chat, json)
-  conn():query("INSERT INTO messages (chat_id, at, json) VALUES (?, ?, ?)", chat, core.now(), json)
+-- at: when it was sent, if that was not now. Kept out of the JSON, which goes to the model.
+function M.add_message(chat, json, at)
+  conn():query("INSERT INTO messages (chat_id, at, json) VALUES (?, ?, ?)", chat, at or core.now(), json)
   return db:last_id()
 end
 function M.update_message(id, json) conn():query("UPDATE messages SET json = ? WHERE id = ?", json, id) end

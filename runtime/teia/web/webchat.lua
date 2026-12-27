@@ -656,7 +656,8 @@ local function items(id)
       end
     else
       if type(m.content) == "string" and m.content ~= "" then
-        out[#out + 1] = { role = (m.teia_compacted or m.mico_compacted) and "summary" or m.role, text = (util.cut(m.content, MAX_TEXT)) }
+        out[#out + 1] = { role = (m.teia_compacted or m.mico_compacted) and "summary" or m.role,
+          text = (util.cut(m.content, MAX_TEXT)), at = row.at }
       end
       for _, c in ipairs(m.tool_calls or {}) do
         local f = c["function"]
@@ -794,7 +795,7 @@ end
 -- Sends a queued message. The page no longer has its text, so a failure must give it back.
 local function send_queued(id, item)
   local prev = turns[id]
-  local ok, err = pcall(M.send, id, item.place or {}, item.text, item.ref, item.opts)
+  local ok, err = pcall(M.send, id, item.place or {}, item.text, item.ref, item.opts, item.at)
   local t = turns[id]
   if ok then
     -- The new turn must not hide what an earlier queued message lost: the page may not have seen it.
@@ -1069,12 +1070,12 @@ local function enqueue_send(id, place, text, req)
   if req.mode == "queue" then
     if #q.items >= MAX_QUEUE then refuse(409, "queue is full") end
     queue_seq = queue_seq + 1
-    q.items[#q.items + 1] = { id = queue_seq, place = place, text = text, ref = req.ref, opts = clean_opts }
+    q.items[#q.items + 1] = { id = queue_seq, place = place, text = text, ref = req.ref, opts = clean_opts, at = core.now() }
     return { id = id, queued = true, queue_id = queue_seq }
   end
   -- req.mode == "steer"
   queue_seq = queue_seq + 1
-  local item = { id = queue_seq, place = place, text = text, ref = req.ref, opts = clean_opts }
+  local item = { id = queue_seq, place = place, text = text, ref = req.ref, opts = clean_opts, at = core.now() }
   if q.steer then table.insert(q.items, 1, q.steer) end
   q.steer = item
   turns[id].steering = true
@@ -1105,7 +1106,7 @@ local function resolve_delegation(c, opts)
   return da, dm
 end
 
-local function start_native_turn(id, target, text, req, pol)
+local function start_native_turn(id, target, text, req, pol, sent_at)
   local c, b = target.chat, target.bot
   local da, dm = resolve_delegation(c, req.opts)
   local provider = model(req.ref or c and c.model or b and b.model)
@@ -1146,7 +1147,7 @@ local function start_native_turn(id, target, text, req, pol)
     policy = pol,
   }
   turns[id] = t
-  future.go(session.run, session, text, t.turn, make_ui(t)):on_done(function(f)
+  future.go(session.run, session, text, t.turn, make_ui(t), sent_at):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
     if not ok then answer, err = nil, answer end
     -- A question that got nowhere left the history; give it back so it can be sent again.
@@ -1158,8 +1159,8 @@ end
 
 -- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
 -- A conversation without a workspace joins the one it is used from.
--- place = { workspace, project } or { bot }
-function M.send(id, place, text, ref, opts)
+-- place = { workspace, project } or { bot }. sent_at: when a message from the queue was sent.
+function M.send(id, place, text, ref, opts, sent_at)
   local req = parse_send(text, ref, opts)
   local target = resolve_send_target(id, place, req)
   if id and turns[id] and turns[id].busy then
@@ -1170,18 +1171,18 @@ function M.send(id, place, text, ref, opts)
   if target.engine then
     if acp.supported(target.engine) then
       res = acp_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
     elseif webchat_codex.supported(target.engine) then
       res = codex_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
     elseif webchat_cli.supported(target.engine) then
       res = cli_chat.send(id, target.chat, target.bot, target.engine, target.cwd, target.workspace_id,
-        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol)
+        target.joins, text, req.ref, target.project_cwd, req.approval_mode, pol, sent_at)
     else
       refuse(400, "agent " .. target.engine .. " is not available for direct chat")
     end
   else
-    res = start_native_turn(id, target, text, req, pol)
+    res = start_native_turn(id, target, text, req, pol, sent_at)
   end
   if req.policy_set and res and res.id then
     chat_policies[res.id] = req.policy

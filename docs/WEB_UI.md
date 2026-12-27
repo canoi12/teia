@@ -320,7 +320,8 @@ the canvas.
 ## Chat, Tasks, Explorer & Usage
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
-  **Allow**/**Deny** approvals. Native conversations have a step limit per turn (Settings, or per
+  **Allow**/**Deny** approvals. Each message and answer shows when it was sent, which the model does
+  not see. Native conversations have a step limit per turn (Settings, or per
   conversation in the approval menu); teia asks before going on past it. Their **Tools** menu chooses the
   tool groups and shows about what each costs in context: presets on top (bot chats also have
   **Interface**, for widgets, sketches and blocks) and single groups in the sections **Code**,

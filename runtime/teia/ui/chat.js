@@ -152,9 +152,22 @@ function SubagentCard({ subagent }) {
   </details>`;
 }
 
-function Item({ item, busy, turnIndex }) {
-  if (item.role === "user") return html`<div class="user" data-turn=${turnIndex}>${item.text}</div>`;
-  if (item.role === "assistant") return html`<${Markdown} text=${item.text} />`;
+// When a message was sent, in the local time and format of the browser. The day only when it is not today.
+function MessageTime({ at, mine }) {
+  const date = new Date(at || NaN), now = new Date();
+  if (isNaN(date)) return null;
+  const today = date.toDateString() === now.toDateString();
+  const label = date.toLocaleString([], {
+    ...(today ? {} : { day: "numeric", month: "short" }),
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+    hour: "2-digit", minute: "2-digit" });
+  return html`<time class=${"msg-time" + (mine ? " mine" : "")} datetime=${date.toISOString()}
+    title=${date.toLocaleString([], { dateStyle: "full", timeStyle: "medium" })}>${label}</time>`;
+}
+
+function Item({ item, busy, turnIndex, timed }) {
+  if (item.role === "user") return html`<div class="user" data-turn=${turnIndex}>${item.text}</div><${MessageTime} at=${item.at} mine />`;
+  if (item.role === "assistant") return html`<${Markdown} text=${item.text} />${timed && html`<${MessageTime} at=${item.at} />`}`;
   if (item.role === "summary") {
     return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
   }
@@ -702,7 +715,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     }
   }
   const renderedSubagents = new Set();
-  const renderItem = (item, key, busy, turnIndex) => {
+  const renderItem = (item, key, busy, turnIndex, timed) => {
     let sa = null;
     if (subagentsList.length > 0 && item.role !== "user" && item.role !== "assistant" && item.role !== "summary") {
       if (item.id && subagentsById.has(item.id)) {
@@ -723,7 +736,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         }
       }
     }
-    if (!sa) return html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} />`;
+    if (!sa) return html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} timed=${timed} />`;
     renderedSubagents.add(sa.id);
     return [
       html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} />`,
@@ -731,7 +744,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     ];
   };
   const cut = chat.items.findLastIndex(i => i.role !== "assistant") + 1;
-  const show = (item, i) => renderItem(item, i, chat.busy, turnOf[i]);
+  // One time per answer: the last text of each turn, once the turn is over.
+  const timed = new Set();
+  for (let i = chat.items.length - 1, open = !chat.busy; i >= 0; i--) {
+    if (chat.items[i].role === "user") open = true;
+    else if (open && chat.items[i].role === "assistant") { timed.add(i); open = false; }
+  }
+  const show = (item, i) => renderItem(item, i, chat.busy, turnOf[i], timed.has(i));
   const showRail = focus && turns.length >= 2;
 
   return html`<section class="chat">

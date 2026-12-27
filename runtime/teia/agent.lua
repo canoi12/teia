@@ -125,10 +125,10 @@ local function system_prompt(self, allowed)
   return table.concat(lines, "\n")
 end
 
-local function append(self, msg)
+local function append(self, msg, at)
   self.messages[#self.messages + 1] = msg
   msg = assert(core.json_encode(msg))
-  self.last_row = store.add_message(self.chat_id, msg)
+  self.last_row = store.add_message(self.chat_id, msg, at)
   if self.added then self.added[#self.added + 1] = self.last_row end
 end
 
@@ -641,11 +641,12 @@ local function fingerprint(calls, args, results)
 end
 
 -- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind) -> bool }
+-- sent_at (optional): when the user sent the input, if it waited in a queue.
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
-function Session:run(input, turn, ui)
+function Session:run(input, turn, ui, sent_at)
   local before = #self.messages
   self.added = {}
-  append(self, { role = "user", content = util.utf8(input) })
+  append(self, { role = "user", content = util.utf8(input) }, sent_at)
   local fresh = true
   local bot = self.bot
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
