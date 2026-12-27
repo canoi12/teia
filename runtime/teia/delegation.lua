@@ -87,14 +87,14 @@ end
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
   local pol = policy.for_ctx(ctx)
+  local is_edit = o.mode == "edit"
+  local non_sep = is_edit and (o.acp or not separates_shell(worker.profile(o.agent)))
   if pol ~= nil then
-    local is_edit = o.mode == "edit"
     local cap = is_edit and "delegate_edit" or "delegate_read"
     local decision = policy.decide(pol, cap)
     if decision == "deny" then
       error(("policy denies %s: cannot delegate to %s in %s mode"):format(cap, o.agent, o.mode), 0)
     end
-    local non_sep = is_edit and (o.acp or not separates_shell(worker.profile(o.agent)))
     local cmd_decision = non_sep and policy.decide(pol, "delegate_command") or nil
     if cmd_decision == "deny" then
       error(("policy denies delegate_command: cannot delegate an edit to %s, which cannot separate edits from shell execution"):format(o.agent), 0)
@@ -108,7 +108,7 @@ function M.authorize(o, ctx)
           and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
           or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt))
         or ("Allow %s to read in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
-      local kind = is_edit and "edit" or "read"
+      local kind = non_sep and "cmd" or (is_edit and "edit" or "read")
       if not ctx.approve(q, kind) then return false end
     end
     o.policy = effective_policy(pol, o.mode, non_sep)
@@ -116,8 +116,10 @@ function M.authorize(o, ctx)
   end
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
   if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
-  return o.mode ~= "edit"
-    or ctx.approve(("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt), "edit")
+  local q = non_sep
+    and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
+    or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
+  return not is_edit or ctx.approve(q, non_sep and "cmd" or "edit")
 end
 
 -- Starts it, reports on screen and cancels it along with the turn.

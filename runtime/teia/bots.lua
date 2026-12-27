@@ -106,7 +106,7 @@ local function save(bot, path, text)
   assert(core.mkdir(dir))
   local parent = home .. "/" .. dir_rel
   local full = home .. "/" .. path
-  if util.is_link(parent, leaf) or util.is_link(parent, leaf .. ".tmp") then
+  if util.is_link(parent, leaf) then
     util.raise(403, path .. " is a link; the bot does not write through links")
   end
   local real_full = core.realpath(full)

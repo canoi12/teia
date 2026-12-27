@@ -3,6 +3,7 @@ local config = require("teia.config")
 local core = require("teia.core")
 local delegation = require("teia.delegation")
 local models = require("teia.models")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local tools = require("teia.tools")
 local util = require("teia.util")
@@ -69,7 +70,7 @@ tools.register({
     end
     for i, o in ipairs(plans) do
       if not delegation.authorize(o, ctx) then
-        error(("the user did not authorize task %d (edit); none were started"):format(i), 0)
+        error(("the user did not authorize task %d (%s); none were started"):format(i, o.mode), 0)
       end
     end
     local workers, out = {}, {}
@@ -345,6 +346,11 @@ tools.register({
   },
   required = { "action" },
   run = function(a, ctx)
+    if a.action ~= "list" then
+      if policy.decide_for(ctx, "write_prompt_state", "allow") == "deny" then
+        error("policy denies write_prompt_state: cannot modify agents", 0)
+      end
+    end
     if a.action == "list" then
       local agents = config.agents()
       local builtins = config.builtin_agents()

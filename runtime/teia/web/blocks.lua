@@ -1,5 +1,6 @@
 -- Dynamic canvas blocks persisted per workspace and parent entity.
 local core = require("teia.core")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local tools = require("teia.tools")
 local util = require("teia.util")
@@ -151,7 +152,7 @@ tools.register({
 })
 
 tools.register({
-  name = "save_block", access = "write", bot = true, web = true,
+  name = "save_block", access = "write", capability = "write_home", bot = true, web = true,
   description = "Creates or updates a dynamic block (card, note, link, media, or checklist) on the workspace canvas.",
   parameters = {
     id = { type = "integer", description = "Existing block ID to update; omit to create a new block" },
@@ -164,11 +165,21 @@ tools.register({
   required = { "title" },
   run = function(a, ctx)
     if not ctx.bot then error("save_block is only available to bots", 0) end
+    local decision = policy.decide_for(ctx, "write_home", "allow")
+    if decision == "deny" then
+      error("policy denies write_home: cannot save block", 0)
+    end
     if a.id ~= nil then
       if math.floor(a.id) ~= a.id then error("id must be an integer", 0) end
       local existing = store.block(a.id)
       if not existing or existing.workspace_id ~= ctx.bot.workspace then
         error("block not found in workspace", 0)
+      end
+      if decision == "ask" then
+        if not ctx.approve(("Update block on %s (%s)?"):format(existing.parent_key, tostring(a.title or "")), "write") then
+          error("the user did not authorize saving block; nothing was saved", 0)
+        end
+        if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
       end
       local blk = call_or_error(M.update, a.id, {
         kind = a.kind,
@@ -179,6 +190,12 @@ tools.register({
       return ("updated block #%d (%s, %s): %s"):format(blk.id, blk.kind, blk.parent_key, blk.title)
     end
     local parent_key = (a.parent_key and a.parent_key ~= "") and a.parent_key or ("bot:" .. ctx.bot.id)
+    if decision == "ask" then
+      if not ctx.approve(("Create block on %s (%s)?"):format(parent_key, tostring(a.title or "")), "write") then
+        error("the user did not authorize saving block; nothing was saved", 0)
+      end
+      if ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+    end
     local blk = call_or_error(M.create, ctx.bot.workspace, {
       parent_key = parent_key,
       kind = a.kind,
