@@ -511,8 +511,8 @@ end
 
 tools.register({
   name = "update_memory", access = "write", bot = true, capability = "write_prompt_state",
-  description = "Adds a note to your memory, which you will see in every future conversation, removes one, "
-    .. "or moves old ones to @me/history/, where they are kept but no longer seen in every conversation. Only when the user asks. The user approves each change.",
+  description = "Adds a note to your memory, seen in every future conversation, removes one, "
+    .. "or moves old ones to @me/history/, kept but no longer always seen. Only when the user asks. The user approves each change.",
   parameters = {
     add = { type = "string", description = "The note, complete enough to make sense later" },
     remove = { type = "string", description = "Part of the text of the one line to remove for good" },
@@ -629,7 +629,7 @@ tools.register({
 
 tools.register({
   name = "list_plans", access = "read", bot = true,
-  description = "Lists your existing Markdown plans in @me/docs/plans/ (slug, title, path).",
+  description = "Lists your plans (slug, title, path).",
   parameters = {},
   run = function(_, ctx)
     if not ctx.bot then error("list_plans is only available to bots", 0) end
@@ -645,9 +645,9 @@ tools.register({
 
 tools.register({
   name = "read_plan", access = "read", bot = true,
-  description = "Reads the Markdown content of a plan in @me/docs/plans/<slug>.md.",
+  description = "Reads one of your plans.",
   parameters = {
-    slug = { type = "string", description = "Plan slug, e.g. \"oauth-login\"" },
+    slug = { type = "string" },
   },
   required = { "slug" },
   run = function(a, ctx)
@@ -660,10 +660,10 @@ tools.register({
 
 tools.register({
   name = "save_plan", access = "write", bot = true, capability = "write_home",
-  description = "REQUIRED to create or update a Markdown plan in @me/docs/plans/<slug>.md. Call this tool directly instead of only pasting the plan in chat.",
+  description = "REQUIRED to create or update a Markdown plan (@me/docs/plans/<slug>.md), instead of only pasting it in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"oauth-login\"" },
-    content = { type = "string", description = "Full Markdown content of the plan" },
+    content = { type = "string", description = "The whole Markdown" },
   },
   required = { "slug", "content" },
   run = function(a, ctx)

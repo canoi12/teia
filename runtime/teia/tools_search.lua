@@ -20,16 +20,16 @@ end
 
 tools.register({
   name = "search_knowledge", access = "read",
-  description = "BM25 full-text search (SQLite FTS5) across project code/docs and, for bots, @me/ memory, docs, plans, history, and skills. Use this for conceptual or multi-word queries to find relevant file sections and line ranges before reading files.",
+  description = "Ranked full-text search in project code and docs and, for bots, their own @me/ files. Use it for concepts or several words, to find the sections and lines to read.",
   parameters = {
-    query = { type = "string", description = "Natural-language keywords or identifiers to search for" },
+    query = { type = "string", description = "Keywords or identifiers" },
     scope = {
       type = "string",
       enum = { "all", "code", "bot" },
-      description = "Search scope: 'all' (default), 'code' (projects/worktrees only), or 'bot' (bot's own @me/ docs/history/memory/skills only)",
+      description = "all (default), code (projects) or bot (only @me/)",
     },
-    limit = { type = "integer", description = "Max results (default 8, max 20)" },
-    refresh = { type = "boolean", description = "Force re-index of files" },
+    limit = { type = "integer", description = "Default 8, max 20" },
+    refresh = { type = "boolean", description = "Index the files again" },
   },
   required = { "query" },
   run = function(a, ctx)

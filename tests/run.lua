@@ -18,17 +18,17 @@ os.getenv = function(k)
   if k == "MICO_CONFIG_DIR" then return nil end
   return suite_getenv(k)
 end
-local count = 0
+local count, failed = 0, {}
 local function test(name, fn)
   local t0 = core.hrtime()
   local ok, err = xpcall(fn, function(e)
     if type(e) ~= "string" then e = (core.json_encode(e) or tostring(e)) end
     return debug.traceback(e)
   end)
-  if not ok then
-    rm_tree(suite_cfg)
-    local msg = type(err) == "string" and err or (core.json_encode(err) or tostring(err))
-    error("FAILED: " .. name .. "\n" .. msg, 0)
+  if not ok then -- the others still run; the suite fails at the end
+    failed[#failed + 1] = name
+    print("FAILED: " .. name .. "\n" .. (type(err) == "string" and err or (core.json_encode(err) or tostring(err))))
+    return
   end
   count = count + 1
   print(("ok  %-52s %5.0f ms"):format(name, core.hrtime() - t0))
@@ -10121,7 +10121,10 @@ end)
 test("workflows: schedule and pages", function()
   local extensions, workflows = require("teia.service.extensions"), require("teia.service.workflows")
   local bot = store.create_bot(1, "Flow", "flow-" .. util.random_hex())
-  store.link_bot(bot, store.add_project(core.cwd()), true)
+  -- Of its own: from a directory inside a checkout, such as build/, the checkout would be a second place to work in.
+  local dir = tmp_root .. "/teia-flow-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  store.link_bot(bot, store.add_project(dir), true)
   local http, now, asked = core.http, core.now, {}
   core.http = function(o)
     asked[#asked + 1] = o.url
@@ -10186,6 +10189,7 @@ test("workflows: schedule and pages", function()
   end)
   core.http, core.now = http, now
   store.remove_bot(bot)
+  rm_tree(dir)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
@@ -10516,3 +10520,4 @@ end)
 
 rm_tree(suite_cfg)
 print(count .. " tests ok")
+if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end

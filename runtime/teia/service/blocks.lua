@@ -136,9 +136,9 @@ end
 
 tools.register({
   name = "list_blocks", access = "read", bot = true, web = true,
-  description = "Lists dynamic canvas blocks (cards, notes, links, media, checklists) in the bot's workspace, optionally filtered by parent_key.",
+  description = "Lists the canvas blocks of the workspace.",
   parameters = {
-    parent_key = { type = "string", description = "Optional parent_key filter, e.g. \"bot:1\" or \"project:2\"" },
+    parent_key = { type = "string", description = "Only those of one, e.g. \"bot:1\" or \"project:2\"" },
   },
   run = function(a, ctx)
     if not ctx.bot then error("list_blocks is only available to bots", 0) end
@@ -162,14 +162,14 @@ tools.register({
 
 tools.register({
   name = "save_block", access = "write", capability = "write_home", bot = true, web = true,
-  description = "Creates or updates a dynamic block (card, note, link, media, or checklist) on the workspace canvas.",
+  description = "Creates or updates a block on the canvas.",
   parameters = {
-    id = { type = "integer", description = "Existing block ID to update; omit to create a new block" },
-    parent_key = { type = "string", description = "Parent entity key, defaults to \"bot:<id>\"" },
-    kind = { type = "string", description = "Block kind: card, note, link, media, or checklist (default: card)" },
-    title = { type = "string", description = "Block title" },
-    body = { type = "string", description = "Optional block body text or Markdown" },
-    meta = { type = "object", description = "Optional metadata object (e.g. { url, tag })" },
+    id = { type = "integer", description = "Omit to create" },
+    parent_key = { type = "string", description = "Default: you, \"bot:<id>\"" },
+    kind = { type = "string", description = "card (default), note, link, media or checklist" },
+    title = { type = "string" },
+    body = { type = "string", description = "Text or Markdown" },
+    meta = { type = "object", description = "e.g. { url, tag }" },
   },
   required = { "title" },
   run = function(a, ctx)

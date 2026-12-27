@@ -114,9 +114,9 @@ tools.register({
 
 tools.register({
   name = "outline_file", access = "read",
-  description = "Lists functions, classes, types, or headings in a file with 1-based line numbers. Use this before read_file on large files to jump directly to the lines you need.",
+  description = "Lists the functions, classes, types or headings of a file with their lines. Use it before read_file on large files.",
   parameters = {
-    path = { type = "string", description = "File path" },
+    path = { type = "string" },
   },
   required = { "path" },
   run = function(a, ctx)

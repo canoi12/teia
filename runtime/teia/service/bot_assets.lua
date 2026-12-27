@@ -272,7 +272,7 @@ end)
 
 tools.register({
   name = "list_sketches", access = "read", bot = true, web = true,
-  description = "Lists your existing wireframe/diagram sketches in @me/docs/sketches/ (slug, title, path).",
+  description = "Lists your sketches (slug, title, path).",
   parameters = {},
   run = function(_, ctx)
     if not ctx.bot then error("list_sketches is only available to bots", 0) end
@@ -288,9 +288,9 @@ tools.register({
 
 tools.register({
   name = "read_sketch", access = "read", bot = true, web = true,
-  description = "Reads the JSON content of a sketch in @me/docs/sketches/<slug>.sketch.json.",
+  description = "Reads the JSON of a sketch.",
   parameters = {
-    slug = { type = "string", description = "Sketch slug, e.g. \"auth-flow\"" },
+    slug = { type = "string" },
   },
   required = { "slug" },
   run = function(a, ctx)
@@ -303,14 +303,14 @@ tools.register({
 
 tools.register({
   name = "save_sketch", access = "write", bot = true, web = true,
-  description = "REQUIRED to create or update a JSON wireframe/diagram sketch on the canvas (@me/docs/sketches/<slug>.sketch.json). Always call this tool instead of pasting JSON in chat.",
+  description = "REQUIRED to create or update a wireframe or diagram on the canvas (@me/docs/sketches/<slug>.sketch.json), instead of pasting JSON in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"auth-flow\"" },
-    title = { type = "string", description = "Human-readable sketch title" },
+    title = { type = "string" },
     elements = {
       type = "array",
       items = { type = "object" },
-      description = "Array of elements: { id, type: 'box'|'text'|'arrow', x, y, w, h, label, color, from, to }",
+      description = "Each one: { id, type: 'box'|'text'|'arrow', x, y, w, h, label, color, from, to }",
     },
   },
   required = { "slug", "elements" },
@@ -331,7 +331,7 @@ tools.register({
 
 tools.register({
   name = "list_widgets", access = "read", bot = true, web = true,
-  description = "Lists your existing HTML/CSS/JS widgets in @me/docs/widgets/ (slug, title, path).",
+  description = "Lists your widgets (slug, title, path).",
   parameters = {},
   run = function(_, ctx)
     if not ctx.bot then error("list_widgets is only available to bots", 0) end
@@ -347,9 +347,9 @@ tools.register({
 
 tools.register({
   name = "read_widget", access = "read", bot = true, web = true,
-  description = "Reads the HTML of a widget in @me/docs/widgets/<slug>.html as numbered lines.",
+  description = "Reads the HTML of a widget as numbered lines.",
   parameters = {
-    slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },
+    slug = { type = "string" },
     offset = { type = "integer", description = "First line (default 1)" },
     limit = { type = "integer", description = "Number of lines (default: what fits)" },
   },
@@ -366,10 +366,10 @@ tools.register({
 
 tools.register({
   name = "save_widget", access = "write", bot = true, web = true,
-  description = "REQUIRED to create or update an interactive HTML/CSS/JS widget on the canvas (@me/docs/widgets/<slug>.html). Always call this tool with the complete standalone HTML instead of pasting HTML in chat.",
+  description = "REQUIRED to create or rewrite an interactive widget on the canvas (@me/docs/widgets/<slug>.html), instead of pasting HTML in chat.",
   parameters = {
     slug = { type = "string", description = "Short kebab-case name, e.g. \"metrics-dashboard\"" },
-    html = { type = "string", description = "Full standalone HTML/CSS/JS content of the widget" },
+    html = { type = "string", description = "The whole standalone HTML, with its CSS and JS" },
   },
   required = { "slug", "html" },
   run = function(a, ctx)
@@ -409,9 +409,9 @@ end
 tools.register({
   name = "edit_widget", access = "write", bot = true, web = true,
   advice = "read the widget again (read_widget) and copy old_text exactly, with fewer lines, or rewrite it with save_widget",
-  description = "Replaces exact literal text in an existing widget (@me/docs/widgets/<slug>.html), so the whole HTML need not be sent again.",
+  description = "Replaces exact literal text in a widget, without sending the whole HTML again.",
   parameters = {
-    slug = { type = "string", description = "Widget slug, e.g. \"metrics-dashboard\"" },
+    slug = { type = "string" },
     old_text = { type = "string", description = "Exact literal text to find and replace" },
     new_text = { type = "string", description = "Replacement text" },
     replace_all = { type = "boolean", description = "Replace every occurrence instead of requiring a unique match" },

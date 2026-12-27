@@ -78,7 +78,7 @@ tools.register({
           cwd = { type = "string", description = "Working directory (default: the project's)" },
           model = { type = "string", description = "Only if the user asks for a specific model; use list_models to check exact IDs" },
           continue_task = { type = "integer", description = "Continues the session of an earlier task, by id" },
-          acp = { type = "boolean", description = "Run the task over ACP instead of CLI JSONL (for agents that support ACP)" },
+          acp = { type = "boolean", description = "Use ACP, in agents that support it" },
         },
       },
     },
@@ -114,11 +114,11 @@ tools.register({
 
 tools.register({
   name = "read_task", access = "read",
-  description = "Reads the answer, diff, raw output events, or status of a delegated task.",
+  description = "Reads a delegated task.",
   parameters = {
     id = { type = "integer", description = "Task id" },
     offset = { type = "integer", description = "First byte (default 0)" },
-    section = { type = "string", enum = { "answer", "diff", "events", "status" }, description = "What to read: answer (default), diff, events, or status" },
+    section = { type = "string", enum = { "answer", "diff", "events", "status" }, description = "Default: answer; events is the raw output" },
   },
   required = { "id" },
   run = function(a, ctx)
@@ -169,11 +169,10 @@ tools.register({
 
 tools.register({
   name = "list_tasks", access = "read",
-  description = "Lists recent and active delegated tasks (workers), with status, duration, changes summary and prompt preview.",
+  description = "Lists the delegated tasks, active and recent: status, duration, changes and start of the prompt.",
   parameters = {
-    limit = { type = "integer", description = "Maximum number of tasks to list (default 20, 1..50)" },
-    status = { type = "string", enum = { "queued", "running", "succeeded", "failed", "timeout", "idle_timeout", "output_limit", "cancelled", "interrupted" },
-      description = "Filter by task status" },
+    limit = { type = "integer", description = "Default 20, max 50" },
+    status = { type = "string", enum = { "queued", "running", "succeeded", "failed", "timeout", "idle_timeout", "output_limit", "cancelled", "interrupted" } },
     chat_only = { type = "boolean", description = "Only tasks of the current conversation" },
   },
   run = function(a, ctx)
@@ -246,13 +245,13 @@ tools.register({
 
 tools.register({
   name = "delete_task", access = "write",
-  description = "Permanently deletes one or more finished delegated tasks (workers) and their recorded events. Always asks the user for approval once per call.",
+  description = "Deletes finished tasks and their events for good. The user approves each call.",
   parameters = {
-    id = { type = "integer", description = "Single task id (backwards-compatible shorthand)" },
+    id = { type = "integer", description = "One task" },
     ids = {
       type = "array",
       items = { type = "integer" },
-      description = "Array of 1 to 50 task ids to delete in one batch",
+      description = "1 to 50 tasks at once",
     },
   },
   run = function(a, ctx)
@@ -357,17 +356,17 @@ end
 
 tools.register({
   name = "manage_agents", access = "write",
-  description = "Lists configured agents/workers, or creates, updates, or removes declarative agent profiles in <config>/agents/<name>.lua (always requires user approval for save/remove).",
+  description = "Lists the agents, or saves or removes the profile of one in <config>/agents/<name>.lua. The user approves saving and removing.",
   parameters = {
-    action = { type = "string", enum = { "list", "save", "remove" }, description = "Action: list, save, or remove" },
-    name = { type = "string", description = "Agent name (required for save/remove; lowercase letters, digits, _ or -, max 40 chars)" },
-    base = { type = "string", description = "Base agent to inherit from (e.g. aranha, pi, codex, claude); required when creating a custom agent" },
-    model = { type = "string", description = "Default model for this agent" },
-    description = { type = "string", description = "Short description (up to 500 bytes)" },
-    mode = { type = "string", enum = { "read", "edit" }, description = "Default delegation mode" },
-    timeout = { type = "number", description = "Default timeout in seconds (positive)" },
-    idle_timeout = { type = "number", description = "Default idle timeout in seconds (positive)" },
-    quiet = { type = "number", description = "Seconds before silence warning (positive)" },
+    action = { type = "string", enum = { "list", "save", "remove" } },
+    name = { type = "string", description = "For save and remove: lowercase letters, digits, _ or -, up to 40" },
+    base = { type = "string", description = "Agent it starts from, e.g. aranha, pi, codex, claude; required for a new one" },
+    model = { type = "string", description = "Default model" },
+    description = { type = "string", description = "Up to 500 bytes" },
+    mode = { type = "string", enum = { "read", "edit" }, description = "Default mode" },
+    timeout = { type = "number", description = "Seconds" },
+    idle_timeout = { type = "number", description = "Seconds without output before it is stopped" },
+    quiet = { type = "number", description = "Seconds without output before a warning" },
   },
   required = { "action" },
   run = function(a, ctx)
