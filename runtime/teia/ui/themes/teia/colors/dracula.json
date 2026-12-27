@@ -1,0 +1,17 @@
+{
+  "name": "Dracula",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#282a36",
+    "card": "#343746",
+    "panel": "#2f3140",
+    "line": "#565a75",
+    "fg": "#f8f8f2",
+    "dim": "#9ba5cb",
+    "accent": "#bd93f9",
+    "ok": "#50fa7b",
+    "warn": "#ffb86c",
+    "err": "#ff5555",
+    "alt": "#ff79c6"
+  }
+}

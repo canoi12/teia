@@ -1,4 +1,4 @@
-// The place of the canvas when the theme brings a scene of its own (scene.js of a theme). The scene
+// The place of the canvas when the world brings a scene of its own (its scene.js). The scene
 // draws and moves the elements; this keeps what is common: labels, open windows, connecting and errors.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { describeNode, edgeHue, isEdgeActive } from "./elements.js";
@@ -9,7 +9,7 @@ import { currentTheme, isLight, tint, useTheme } from "./theme.js";
 const BARS = ".g-chat-inline-bar, .g-task-inline-bar, .g-bot-inline-bar, .g-proj-inline-bar, .g-widget-inline-bar, .g-block-inline-bar";
 const UNMOVED = { x: 0, y: 0, z: 1 }, EDGE = 24, DROP = 90;
 
-const memoryKey = workspaceId => `teia.scene.${currentTheme().active}.${workspaceId}`;
+const memoryKey = workspaceId => `teia.scene.${currentTheme().world}.${workspaceId}`;
 
 function recall(key) {
   try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }

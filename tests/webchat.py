@@ -1220,7 +1220,7 @@ try:
         check(save(style="planet")[0] == 400 and save(style="spider")[0] == 200, "look of a theme not in use")
         check(req("/api/settings", {"appearance": {"theme": "orbit"}})[0] == 200 and look() is None, "a new theme starts with its look")
         check(save(name="Ana Silva")[0] == 200 and look() is None and save(style="planet")[0] == 200 and look() == "planet", "look in a theme")
-        check(req("/api/settings", {"appearance": {"theme": "paper"}})[0] == 200 and look() == "spider", "a theme of colors shares the look")
+        check(req("/api/settings", {"appearance": {"theme": "teia/paper"}})[0] == 200 and look() == "spider", "a theme of colors shares the look")
         check(save(style="orb")[0] == 200 and req("/api/settings", {"appearance": {"theme": "orbit"}})[0] == 200 and look() == "planet", "both kept")
         check(save(style="")[0] == 200 and look() is None and req("/api/settings", {"appearance": {"theme": None}})[0] == 200 and look() == "orb", "forgotten in one")
         shutil.rmtree(own_theme); check(save(style="web")[0] == 200, "back")

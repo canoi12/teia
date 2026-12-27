@@ -1,0 +1,17 @@
+{
+  "name": "One Dark",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#21252b",
+    "card": "#2c313a",
+    "panel": "#282c34",
+    "line": "#434956",
+    "fg": "#d7dae0",
+    "dim": "#8f97a6",
+    "accent": "#61afef",
+    "ok": "#98c379",
+    "warn": "#e5c07b",
+    "err": "#e06c75",
+    "alt": "#c678dd"
+  }
+}

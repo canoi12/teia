@@ -106,9 +106,20 @@ local function clean_theme(id, t)
   return out
 end
 
--- Whether the user has code in a theme: choosing it runs that code in the page.
+-- A directory of themes/ with code is a world: it draws the canvas in its own way. Its colors/ holds more
+-- themes for it, one file each. A directory without code is one more theme of the default world.
+local CODE_DIRS = { "", "/bots", "/nodes" }
+local function is_world(id, safe)
+  if id == DEFAULT then return true end
+  for _, dir in ipairs(CODE_DIRS) do
+    if names_in("themes/" .. id .. dir, "^(.+)%.js$", safe)[1] then return true end
+  end
+  return false
+end
+
+-- Whether the user has code in a world: choosing it runs that code in the page.
 local function has_code(id)
-  for _, dir in ipairs({ "", "/bots", "/nodes" }) do
+  for _, dir in ipairs(CODE_DIRS) do
     for _, e in ipairs(core.scandir(trees()[1] .. "/themes/" .. id .. dir) or {}) do
       if e.name:match("%.js$") then return true end
     end
@@ -116,20 +127,38 @@ local function has_code(id)
   return false
 end
 
+-- A theme by its id: "orbit", or "orbit/mars" for colors/mars.json of the world "orbit".
 local function read_theme(id, safe)
-  local body = plain(id) and M.read("themes/" .. id .. "/theme.json", safe)
+  local dir, colors = id:match("^([^/]+)/([^/]+)$")
+  dir = dir or id
+  if colors and not is_world(dir, safe) then return nil end
+  local path = "themes/" .. dir .. (colors and "/colors/" .. colors or "/theme") .. ".json"
+  local body = plain(path) and M.read(path, safe)
   if not body then return nil end
   local t = clean_theme(id, core.json_decode(body))
-  t.code = not safe and id ~= DEFAULT and has_code(id)
+  if colors and t.name == id then t.name = colors end
+  t.dir, t.world = dir, is_world(dir, safe) and dir or DEFAULT
   return t
 end
 
--- The theme with this id, or the default one, completed with the base colors of the default.
+-- What a choice stands for. "paper" was a directory before it became "teia/paper".
+local function find_theme(id, safe)
+  if not id then return nil end
+  return read_theme(id, safe) or not id:find("/", 1, true) and read_theme(DEFAULT .. "/" .. id, safe)
+    or read_theme(id:match("^[^/]+"), safe) or nil
+end
+
+-- The theme with this id, or the default one. The base colors and fonts it lacks come from its world and
+-- from the default one.
 local function theme(id, safe)
-  local shipped = read_theme(DEFAULT, true) or clean_theme(DEFAULT, {})
+  local shipped = read_theme(DEFAULT, true)
+  if not shipped then shipped = clean_theme(DEFAULT, {}); shipped.dir, shipped.world = DEFAULT, DEFAULT end
   local base = read_theme(DEFAULT, safe) or shipped -- the user may have changed the default one too
-  local t = id and id ~= DEFAULT and read_theme(id, safe) or base
-  for _, from in ipairs({ base, shipped }) do
+  local t = find_theme(id, safe) or base
+  local world = t.id ~= t.world and read_theme(t.world, safe) or t
+  t.bot = world.bot
+  if t.dir == t.world then for k, v in pairs(world.fonts) do t.fonts[k] = t.fonts[k] or v end end
+  for _, from in ipairs({ world, base, shipped }) do
     for k, v in pairs(from.colors) do if t.colors[k] == nil then t.colors[k] = v end end
   end
   return t
@@ -137,10 +166,26 @@ end
 
 function M.has_theme(id) return read_theme(id) ~= nil end
 
-function M.themes(safe)
-  local out = core.json_array()
+-- The worlds, the default one first, each with its themes: its own, those of colors/ and, in the default
+-- world, the directories without code.
+function M.worlds(safe)
+  local out, by_id = core.json_array(), {}
+  local function add_theme(world, id)
+    local t = theme(id, safe)
+    world.themes[#world.themes + 1] = { id = t.id, name = t.name, scheme = t.scheme, colors = t.colors, problems = t.problems }
+    return t
+  end
+  local function add_world(id)
+    local world = { id = id, code = not safe and id ~= DEFAULT and has_code(id), themes = core.json_array() }
+    out[#out + 1], by_id[id] = world, world
+    world.name = add_theme(world, id).name
+    for _, name in ipairs(names_in("themes/" .. id .. "/colors", NAME .. "%.json$", safe)) do add_theme(world, id .. "/" .. name) end
+  end
+  add_world(DEFAULT)
   for _, id in ipairs(names_in("themes", NAME .. "$", safe)) do
-    if read_theme(id, safe) then out[#out + 1] = theme(id, safe) end
+    if id ~= DEFAULT and read_theme(id, safe) then
+      if is_world(id, safe) then add_world(id) else add_theme(by_id[DEFAULT], id) end
+    end
   end
   return out
 end
@@ -156,18 +201,18 @@ function M.theme_css(id, safe)
   end
   set("", t.colors)
   set("font-", t.fonts)
-  local style = "themes/" .. t.id .. "/style.css"
+  local style = "themes/" .. t.dir .. "/style.css"
   return (M.read(style, safe) and ('@import url("%s");\n'):format(style) or "")
     .. ":root {\n  color-scheme:" .. t.scheme .. ";\n" .. table.concat(out, "\n") .. "\n}\n"
 end
 
--- name -> SVG source: those of the default theme, and over them those of the active one.
 -- Who the program and the agents are does not change with the theme.
 local function is_identity(icon) return icon == "app" or icon:find("^agent%-") ~= nil end
 
+-- name -> SVG source: those of the default world, and over them those of the active one.
 function M.theme_icons(id, safe)
   local icons, n = {}, 0
-  for _, name in ipairs({ DEFAULT, theme(id, safe).id }) do
+  for _, name in ipairs({ DEFAULT, theme(id, safe).dir }) do
     local dir = "themes/" .. name .. "/icons"
     for _, icon in ipairs(names_in(dir, NAME .. "%.svg$", safe)) do
       local body = (name == DEFAULT or not is_identity(icon)) and M.read(dir .. "/" .. icon .. ".svg", safe)
@@ -180,9 +225,9 @@ function M.theme_icons(id, safe)
   return icons
 end
 
--- The files that draw the canvas: "nodes/task" -> the themes that have it, the active one first.
+-- The files that draw the canvas: "nodes/task" -> the worlds that have it, the active one first.
 function M.theme_parts(id, safe)
-  local parts, active = {}, theme(id, safe).id
+  local parts, active = {}, theme(id, safe).world
   for _, name in ipairs(active == DEFAULT and { DEFAULT } or { active, DEFAULT }) do
     local function add(part)
       parts[part] = parts[part] or {}
@@ -202,19 +247,18 @@ function M.active_theme() return prefs.get("appearance").theme end
 
 function M.has_bot_style(name) return M.theme_parts(M.active_theme())["bots/" .. name] ~= nil end
 
--- A theme with looks of its own ("bot" in theme.json) keeps its own choice for each bot; the others share
+-- A world with looks of its own ("bot" in theme.json) keeps its own choice for each bot; the others share
 -- the one of the default theme. Stored together: "spider;orbit=planet".
 local function look_scope()
-  local id = M.active_theme()
-  local t = id and id ~= DEFAULT and read_theme(id)
-  return t and t.bot and id or nil
+  local t = theme(M.active_theme())
+  return t.world ~= DEFAULT and t.bot and t.world or nil
 end
 
 function M.bot_look(stored)
   local scope = look_scope()
   for part in (stored or ""):gmatch("[^;]+") do
-    local theme_id, look = part:match("^(.-)=(.+)$")
-    if theme_id == scope then return look or part end
+    local world, look = part:match("^(.-)=(.+)$")
+    if world == scope then return look or part end
   end
 end
 
@@ -230,7 +274,7 @@ end
 -- Everything the page needs of the theme, besides its style sheet.
 function M.theme_state(id, safe)
   local t = theme(id, safe)
-  return { active = t.id, bot = t.bot, themes = M.themes(safe), icons = M.theme_icons(id, safe), parts = M.theme_parts(id, safe) }
+  return { world = t.world, active = t.id, bot = t.bot, worlds = M.worlds(safe), icons = M.theme_icons(id, safe), parts = M.theme_parts(id, safe) }
 end
 
 -- Fails with an explanation when the shipped files are missing, instead of a blank page.

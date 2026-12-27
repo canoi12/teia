@@ -1,7 +1,7 @@
 // Settings & Preferences side panel: Permissions, Appearance, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
-import { SAFE, Svg, loadTheme, setTheme, useTheme } from "./theme.js";
+import { SAFE, Svg, loadTheme, setTheme, themeOf, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { AgentIcon } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
@@ -38,32 +38,44 @@ const TABS = [
 const SWATCHES = ["bg", "card", "fg", "accent", "ok", "warn", "err"];
 
 function AppearancePane({ onError }) {
-  const { active, themes } = useTheme(), [busy, setBusy] = useState(false), [asking, setAsking] = useState(null);
-  useEffect(() => { loadTheme(); }, []); // a theme may have been added meanwhile
+  const { world, active, worlds } = useTheme(), [busy, setBusy] = useState(false), [asking, setAsking] = useState(null);
+  useEffect(() => { loadTheme(); }, []); // one may have been added meanwhile
   const pick = async id => {
     setBusy(true); setAsking(null); onError("");
     try { await setTheme(id); } catch (e) { onError(e.message); } finally { setBusy(false); }
   };
+  const here = worlds.find(w => w.id === world);
   return html`<div class="settings-section">
-    <div class="settings-section-title">Theme</div>
-    ${SAFE && html`<p class="dim">This is the safe page: it keeps the original theme. Your choice is for the normal page.</p>`}
+    <div class="settings-section-title">World</div>
+    <p class="dim">How the canvas is drawn. Each world has its own themes.</p>
+    ${SAFE && html`<p class="dim">This is the safe page: it keeps the original look. Your choice is for the normal page.</p>`}
+    <div class="theme-list" role="radiogroup" aria-label="World">
+      ${worlds.map(w => html`<div key=${w.id}>
+        <button type="button" role="radio" aria-checked=${w.id === world} disabled=${busy} class=${"theme-opt world-opt" + (w.id === world ? " active" : "")}
+          onClick=${() => { if (w.id !== world) w.code ? setAsking(w.id) : pick(themeOf(w)); }}>
+          <span class="theme-name">${w.name}</span>
+          <small class="dim">${w.themes.length} ${w.themes.length === 1 ? "theme" : "themes"}</small>
+        </button>
+        ${asking === w.id && html`<div class="theme-warn">
+          <span>This world has code. It can do everything this page can: read conversations, start agents and approve edits.</span>
+          <button type="button" class="explorer-btn primary" disabled=${busy} onClick=${() => pick(themeOf(w))}>Use it</button>
+          <button type="button" class="explorer-btn" onClick=${() => setAsking(null)}>Cancel</button>
+        </div>`}
+        ${w.id === world && brokenParts().map(({ name, error }) => html`<div key=${name} class="settings-err">${error.url.replace(/^.*themes\//, "")}: ${error.message}</div>`)}
+      </div>`)}
+    </div>
+    ${here && html`<div class="settings-section-title">Theme of ${here.name}</div>
     <div class="theme-list" role="radiogroup" aria-label="Theme">
-      ${themes.map(t => html`<div key=${t.id}>
+      ${here.themes.map(t => html`<div key=${t.id}>
         <button type="button" role="radio" aria-checked=${t.id === active} disabled=${busy}
-          class=${"theme-opt" + (t.id === active ? " active" : "")} onClick=${() => t.code && t.id !== active ? setAsking(t.id) : pick(t.id)}>
+          class=${"theme-opt" + (t.id === active ? " active" : "")} onClick=${() => pick(t.id)}>
           <span class="theme-name">${t.name}</span>
           <span class="theme-swatches" aria-hidden="true">${SWATCHES.map(c => html`<i key=${c} style=${{ background: t.colors[c] }}></i>`)}</span>
         </button>
-        ${asking === t.id && html`<div class="theme-warn">
-          <span>This theme has code. It can do everything this page can: read conversations, start agents and approve edits.</span>
-          <button type="button" class="explorer-btn primary" disabled=${busy} onClick=${() => pick(t.id)}>Use it</button>
-          <button type="button" class="explorer-btn" onClick=${() => setAsking(null)}>Cancel</button>
-        </div>`}
-        ${t.id === active && brokenParts().map(({ name, error }) => html`<div key=${name} class="settings-err">${error.url.replace(/^.*themes\//, "")}: ${error.message}</div>`)}
         ${t.problems.map(p => html`<div key=${p} class="settings-err">${p}</div>`)}
       </div>`)}
     </div>
-    <p class="dim">Your themes are folders in <code>runtime/teia/ui/themes</code>, inside the configuration folder of Teia.</p>
+    <p class="dim">To add a theme to this world, save a file in <code>runtime/teia/ui/themes/${here.id}/colors</code>, inside the configuration folder of Teia.</p>`}
   </div>`;
 }
 

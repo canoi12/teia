@@ -1,0 +1,17 @@
+{
+  "name": "Monokai",
+  "scheme": "dark",
+  "colors": {
+    "bg": "#272822",
+    "card": "#34352d",
+    "panel": "#2e2f28",
+    "line": "#57584c",
+    "fg": "#f8f8f2",
+    "dim": "#a59f85",
+    "accent": "#66d9ef",
+    "ok": "#a6e22e",
+    "warn": "#fd971f",
+    "err": "#f92672",
+    "alt": "#ae81ff"
+  }
+}
