@@ -283,6 +283,12 @@ Stop.
 - **Customization:** customize each bot's color, avatar (built-in icon, initial letter, or uploaded
   image), and canvas style (`Web`, `Spider`, `Orb`, or
   [your own](#canvas-styles-of-bots)).
+- **Permission policy:** the **permissions** section of the bot panel picks a policy preset (**Ask**,
+  **Edits**, **Commands**, **Full** or **Orchestrator**) or **No policy (per conversation)**, and lists
+  what each of the nine capabilities does under it. The choice is saved at once. The presets come from
+  `GET /api/policy/presets`. See [the policy](CONFIGURATION.md#permission-policy). While a policy governs a
+  conversation, its options menu replaces the approval levels with a note that the bot's policy applies,
+  and the page stops sending `approval_mode` for it.
 
 ## Interactive IDE Features
 

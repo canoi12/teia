@@ -343,7 +343,7 @@ function toolTokens(costs, groups, isBot) {
 }
 
 function ComposerMenu({
-  approvalMode, globalApproval, noAsk, onSelectApproval,
+  approvalMode, globalApproval, noAsk, onSelectApproval, policyActive,
   maxSteps, onSteps,
   native, toolGroups, activeToolGroups, context, isBot, onChangeTools,
   canCompact, sending, onCompact,
@@ -393,8 +393,9 @@ function ComposerMenu({
   const shown = presets.find(p => p.id === hint) || (selected.length === 0 ? TOOL_PRESETS[0] : preset);
 
   // What runs without asking stays in sight, also when it comes from Settings.
-  const fromSettings = !approvalMode && !!APPROVAL_TONES[globalApproval];
-  const perm = fromSettings ? permOptions.find(o => o.value === globalApproval) : approvalMode ? curPerm : null;
+  const fromSettings = !policyActive && !approvalMode && !!APPROVAL_TONES[globalApproval];
+  // A policy in force replaces the level: no level is shown as chosen.
+  const perm = policyActive ? null : fromSettings ? permOptions.find(o => o.value === globalApproval) : approvalMode ? curPerm : null;
   const tone = perm ? APPROVAL_TONES[perm.value] || " perm-ask" : "";
   const customized = (native && maxSteps !== "") || (native && selected.length > 0);
   const summaryParts = [];
@@ -414,7 +415,8 @@ function ComposerMenu({
     ${open && html`<div ref=${popRef} class=${"popover popover-options" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Conversation options">
       <div class="options-scroll">
         <div class="options-head">Permissions</div>
-        <div class="options-perms" role="group" aria-label="Approval level">
+        ${policyActive && html`<div class="popover-note">This conversation follows the bot's policy. Change it in the bot's panel.</div>`}
+        ${!policyActive && html`<div class="options-perms" role="group" aria-label="Approval level">
           ${permOptions.map(o => html`<button type="button" key=${o.value || "default"}
             class=${"popover-item agent-item" + (approvalMode === o.value ? " active" : "")}
             title=${o.title + " — " + o.desc}
@@ -422,7 +424,7 @@ function ComposerMenu({
             <b>${o.title}</b>
             <small>${o.desc}</small>
           </button>`)}
-        </div>
+        </div>`}
         ${native && onSteps && html`<div class="popover-note">Step limit</div>
         <div class="chips" role="group" aria-label="Step limit">
           ${STEP_OPTIONS.map(([v, label]) => html`<button type="button" key=${label}
@@ -683,7 +685,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         ? `/api/bots/${ctx.botId}/widgets/${ctx.slug}/ask`
         : `/api/bots/${ctx.botId}/sketches/${ctx.slug}/ask`;
       body = { instruction: draft };
-      if (approvalMode) body.approval_mode = approvalMode;
+      if (approvalMode && !chat.policy_active) body.approval_mode = approvalMode;
       if (effort) body.effort = effort;
       if (directEngine) {
         body.engine = directEngine;
@@ -701,7 +703,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       body = { text: draft, workspace };
       if (mode === "queue" || mode === "steer") body.mode = mode;
       if (!id && cwd) body.cwd = cwd;
-      if (approvalMode) body.approval_mode = approvalMode;
+      if (approvalMode && !chat.policy_active) body.approval_mode = approvalMode;
       if (id ? effortDirty.current : effort) body.effort = effort;
       if (directEngine) {
         if (!id) body.engine = directEngine;
@@ -983,6 +985,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             onSelect=${level => { effortDirty.current = true; setEffort(level); }} />`}
           <${ComposerMenu}
             approvalMode=${approvalMode}
+            policyActive=${!!chat.policy_active}
             globalApproval=${defaults && defaults.approval_mode}
             noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
             onSelectApproval=${chooseApproval}

@@ -1878,3 +1878,9 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
 .ctx-prompt-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
 .ctx-prompt-submit { background:var(--accent-14); border-color:var(--running); color:var(--fg); }
 .ctx-prompt-submit:hover:not(:disabled) { background:var(--accent-21); }
+.bot-policy { display:flex; flex-direction:column; gap:6px; }
+.bot-policy select { width:100%; box-sizing:border-box; font-size:14px; }
+.bot-policy-caps { margin:0; display:grid; grid-template-columns:1fr 1fr; gap:2px 12px; font-size:12px; }
+.bot-policy-caps div { display:flex; justify-content:space-between; gap:8px; }
+.bot-policy-caps dt { color:var(--muted); }
+.bot-policy-caps dd { margin:0; }

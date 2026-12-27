@@ -7656,7 +7656,7 @@ test("policy: run_lua enforces caller policy on read, outside read, and spawn", 
 end)
 end
 
-test("policy: BOT_ORCHESTRATOR preset matches spec and stays unattached", function()
+test("policy: BOT_ORCHESTRATOR preset matches spec and is a selectable preset", function()
   local policy = require("teia.policy")
   local o = policy.BOT_ORCHESTRATOR
   assert(type(o) == "table", "BOT_ORCHESTRATOR must be exported")
@@ -7669,8 +7669,16 @@ test("policy: BOT_ORCHESTRATOR preset matches spec and stays unattached", functi
   eq(o.delegate_edit, "ask")
   eq(o.delegate_command, "ask")
   eq(o.read_outside, "deny")
-  eq(policy.LEVELS.BOT_ORCHESTRATOR, nil)
-  eq(policy.LEVELS.bot_orchestrator, nil)
+  local found
+  for _, p in ipairs(policy.presets()) do
+    if p.id == "orchestrator" then found = p end
+  end
+  assert(found, "orchestrator must appear in presets()")
+  for cap, decision in pairs(o) do eq(found.policy[cap], decision) end
+  found.policy.read_project = "deny"
+  eq(policy.BOT_ORCHESTRATOR.read_project, "allow") -- presets() hands out copies
+  eq(#policy.presets(), 5)
+  eq(policy.LEVELS.orchestrator, nil) -- not an approval level
 end)
 
 test("policy: bots.lua preserves nil-policy behaviour and enforces orchestrator/explicit policies", function()

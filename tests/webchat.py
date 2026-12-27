@@ -3065,6 +3065,30 @@ try:
         check(req("/api/fs/tree?scope=bogus&id=1")[0] == 400, "invalid scope")
 
     @test
+    def policy_presets_route():
+        check(req("/api/policy/presets", headers={"X-Teia-Token": None})[0] == 403, "presets require token")
+        status, r = req("/api/policy/presets")
+        check(status == 200, f"presets status {status}")
+        ids = [p["id"] for p in r["presets"]]
+        check(ids == ["ask", "edits", "commands", "full", "orchestrator"], f"preset ids {ids}")
+        check(len(r["capabilities"]) == 9, "nine capabilities")
+        for p in r["presets"]:
+            check(sorted(p["policy"]) == sorted(r["capabilities"]), f"{p['id']} covers every capability")
+            check(p["label"] and p["description"], f"{p['id']} has label and description")
+        orch = [p for p in r["presets"] if p["id"] == "orchestrator"][0]["policy"]
+        check(orch["write_project"] == "deny" and orch["delegate_read"] == "allow", "orchestrator decisions")
+        # A new bot has no policy until one is chosen; the page saves a preset's object as is.
+        bid = req("/api/workspaces/1/bots", {"name": "PresetBot"})[1]["id"]
+        try:
+            check(req("/api/bots/%d" % bid)[1].get("policy") is None, "new bot has no policy")
+            check(req("/api/bots/%d" % bid, {"policy": orch})[0] == 200, "save preset")
+            check(req("/api/bots/%d" % bid)[1]["policy"] == orch, "preset stored")
+            check(req("/api/bots/%d" % bid, {"policy": None})[0] == 200, "clear policy")
+            check(req("/api/bots/%d" % bid)[1].get("policy") is None, "policy cleared")
+        finally:
+            req("/api/bots/%d/remove" % bid, {})
+
+    @test
     def skills_and_tools_api():
         q = urllib.parse.quote
         # Auth checks: 403 without token

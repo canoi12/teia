@@ -29,7 +29,8 @@ M.LEVELS = {
 
 -- Bot-orchestrator preset: reads the project and writes in @me/docs/, delegates reads freely,
 -- asks for prompt state, edit delegations, and shell-capable delegations, and denies direct repo
--- edits, commands, and outside reads. Exported here and attached nowhere by default.
+-- edits, commands, and outside reads. A preset a bot can choose (see M.presets);
+-- it is not applied to any bot by default.
 M.BOT_ORCHESTRATOR = {
   read_project = "allow",
   write_project = "deny",
@@ -103,6 +104,29 @@ local function check_decision(decision, capability)
 end
 
 -- Returns a fresh capability -> decision table for a legacy approval level.
+-- Ordered presets for the page, so it never repeats the capability tables. Each policy is a copy.
+local PRESET_INFO = {
+  { "ask", "Ask", "Reads freely; asks before edits, commands and outside reads." },
+  { "edits", "Edits", "Edits the project without asking; asks before commands and outside reads." },
+  { "commands", "Commands", "Edits, runs commands and delegates without asking; asks for outside reads and prompt state." },
+  { "full", "Full", "Legacy level with the same decisions as Commands." },
+}
+function M.capability_list()
+  return core.json_array({ "read_project", "write_project", "run_command", "write_home", "write_prompt_state",
+    "delegate_read", "delegate_edit", "delegate_command", "read_outside" })
+end
+
+function M.presets()
+  local list = {}
+  for _, p in ipairs(PRESET_INFO) do
+    list[#list + 1] = { id = p[1], label = p[2], description = p[3], policy = M.merge(PRESETS[p[1]]) }
+  end
+  list[#list + 1] = { id = "orchestrator", label = "Orchestrator",
+    description = "Reads and writes its own docs, delegates; no direct project edits or commands.",
+    policy = M.merge(M.BOT_ORCHESTRATOR) }
+  return core.json_array(list)
+end
+
 function M.preset(level)
   if not M.LEVELS[level] then error("unknown approval level: " .. tostring(level), 0) end
   local out = {}

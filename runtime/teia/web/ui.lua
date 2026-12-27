@@ -5,6 +5,7 @@ local core = require("teia.core")
 local files_api = require("teia.web.files_api")
 local mcp = require("teia.mcp")
 local closing = require("teia.web.closing")
+local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local skills = require("teia.skills")
 local store = require("teia.store")
@@ -387,6 +388,7 @@ local GET = {
     local q = parse_query(qs)
     return files_api.read(q.scope, q.id, q.cwd, q.path)
   end },
+  { "^/api/policy/presets$", function() return { capabilities = policy.capability_list(), presets = policy.presets() } end },
   { "^/api/skills$", function() return { skills = core.json_array(skills.list()) } end },
   { "^/api/skills/read$", function() return call_api(skills.read_info, nil) end },
   { "^/api/skills/read%?(.*)$", function(_, qs)
