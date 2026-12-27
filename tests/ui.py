@@ -186,6 +186,49 @@ try:
     check(themes()["active"] == "teia" and "--bg:#14161a;" in css(), "a theme that is gone")
     check(choose(None) == 200, "back to the default")
 
+    # A phone, through Tailscale Serve: it keeps the Host of the phone and says whose device it is.
+    ts = "note.tail1.ts.net"
+    phone = {"Host": ts, "Tailscale-User-Login": "me@example.com", "X-Forwarded-For": "100.64.0.2", "X-Forwarded-Host": ts}
+    without = lambda name: {k: v for k, v in phone.items() if k != name}
+    def post(path, body=b"{}", headers=None, auth=True): return get(path, {**js, **(headers or {})}, "POST", auth=auth, body=body)
+    def pair(code, headers=phone, name="Pixel"): return get("/api/token", {**headers, "X-Teia-Phone-Code": code, "X-Teia-Phone-Name": name}, "POST", auth=False)
+    def new_code(): return json.loads(post("/api/phones/code", json.dumps({"host": ts, "login": "me@example.com"}).encode())[2])["code"]
+    check(get("/", phone, auth=False)[0] == 403, "no address of Tailscale before teia phone")
+    for bad in ({}, {"host": "localhost", "login": "me"}, {"host": "127.0.0.1", "login": "me"}, {"host": ts + ":443", "login": "me"}, {"host": ts + "/x", "login": "me"},
+                {"host": ts, "login": ""}, {"host": ts, "login": "a\nb"}, {"host": 3, "login": "me"}):
+        check(post("/api/phones/code", json.dumps(bad).encode())[0] == 400, "phone code for %r" % bad)
+    code = new_code()
+    check(len(code) == 8 and code.isdigit() and get("/", phone, auth=False)[0] == 200, "the page for the phone")
+    check(b"token" not in get("/", phone, auth=False)[2] and get("/api/state", phone, auth=False)[0] == 403, "without a key it gets only the page")
+    for what, bad in (("no login", without("Tailscale-User-Login")), ("another account", {**phone, "Tailscale-User-Login": "you@example.com"}),
+                      ("funnel", {**without("Tailscale-User-Login"), "Tailscale-Funnel-Request": "?1"}), ("funnel with a login", {**phone, "Tailscale-Funnel-Request": "?1"}),
+                      ("another name", {**phone, "Host": "evil.tail1.ts.net"}), ("http origin", {**phone, "Origin": "http://" + ts}), ("foreign origin", {**phone, "Origin": "https://evil.example"}),
+                      ("the local name through a proxy", {**phone, "Host": host}), ("the local name, forwarded", {"X-Forwarded-For": "100.64.0.2"})):
+        check(get("/", bad, auth=False)[0] == 403 and get("/api/state", bad)[0] == 403 and pair(code, bad)[0] == 403, "phone: " + what)
+    check(get("/api/state", phone)[0] == 403, "the token of the daemon does not work there")
+    key = json.loads(post("/api/app-key")[2])["key"]
+    check(get("/api/token", {**phone, "X-Teia-App-Key": key}, "POST", auth=False)[0] == 403, "nor the key of the app")
+    check(get("/api/token", {**phone, "X-Teia-Code": json.loads(post("/api/codes")[2])["code"]}, "POST", auth=False)[0] == 403, "nor a code of teia open")
+    check(get("/api/token", {"X-Teia-Phone-Code": code}, "POST", auth=False)[0] == 403, "a phone code only works on a phone")
+    status, _, body = pair(code, name="Pix\x1bel " + "x" * 100)
+    mine_ = json.loads(body)["token"]
+    with_key = {**phone, "X-Teia-Token": mine_, "Origin": "https://" + ts}
+    check(status == 200 and len(mine_) == 32 and mine_ not in (token, key) and get("/api/state", with_key)[0] == 200, "a phone gets its key")
+    check(pair(code)[0] == 403, "a code works once")
+    check(get("/api/state", {"X-Teia-Token": mine_})[0] == 403, "the key of a phone does not work on the computer")
+    for path, method in (("/api/phones", "GET"), ("/api/phones/code", "POST"), ("/api/phones/1/remove", "POST"), ("/api/codes", "POST"), ("/api/app-key", "POST"), ("/api/app-key/remove", "POST")):
+        check(get(path, {**with_key, **js}, method, body=b"{}" if method == "POST" else None)[0] == 403, "a phone gives no access: " + path)
+    listed = get("/api/phones")[2]
+    check(mine_.encode() not in listed and [p["id"] for p in json.loads(listed)["phones"]] == [1] and "\x1b" not in json.loads(listed)["phones"][0]["name"], "list of phones")
+    code = new_code()
+    wrong = "%08d" % ((int(code) + 1) % 10**8)
+    check([pair(wrong)[0] for _ in range(5)] == [403] * 5 and pair(code)[0] == 403, "a code dies after wrong ones")
+    old, code = new_code(), new_code()
+    check(old == code or pair(old)[0] == 403, "a new code replaces the last")
+    second = json.loads(pair(code)[2])["token"]
+    check(post("/api/phones/1/remove")[0] == 200 and post("/api/phones/1/remove")[0] == 404, "remove a phone")
+    check(get("/api/state", with_key)[0] == 403 and get("/api/state", {**phone, "X-Teia-Token": second})[0] == 200, "only the removed one loses access")
+
     # The binary alone, without the runtime directory beside it, explains itself.
     alone = os.path.join(tmp.name, "alone", os.path.basename(TEIA))
     os.mkdir(os.path.dirname(alone))
@@ -238,6 +281,14 @@ try:
     check(get("/frame/" + "0" * 32, auth=False)[0] == 404, "unknown widget frame")
     check(get("/frame/xyz", auth=False)[0] == 404, "malformed widget frame")
     check(get(url, {"Host": "evil.example"}, auth=False)[0] == 403, "foreign host on a widget frame")
+
+    # A proxy opens many connections at once: past the limit they wait.
+    many = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(100)]
+    for s in many:
+        s.sendall(("GET /app.js HTTP/1.1\r\nHost: %s\r\n\r\n" % host).encode())
+    check(all(s.recv(12) == b"HTTP/1.1 200" for s in many), "many connections at once")
+    for s in many:
+        s.close()
 
     # Idle clients hold at most the fixed number of slots, and only for a while.
     idle = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(40)]

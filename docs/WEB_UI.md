@@ -61,6 +61,26 @@ to the address it was installed from (`127.0.0.1` and the port).
 - **Icon:** the files of `ui/app/`. `icon.svg` is the source, and the PNG files are drawn from it. The browser may
   take a while to replace the icon of an app that is already installed.
 
+### Using It from a Phone
+
+teia listens only on this computer, so a phone reaches it through [Tailscale](https://tailscale.com/download),
+which also gives the HTTPS that the microphone and the installed app need. Once:
+
+1. Install Tailscale on the computer and on the phone, signed in to the same account.
+2. Turn on MagicDNS and HTTPS Certificates in its [DNS page](https://login.tailscale.com/admin/dns). The name of
+   the computer goes to a public list of certificates.
+3. Run `sudo tailscale serve --bg 7878`, with the port of the daemon.
+
+Then, for each phone, run `teia phone`: it checks the steps above and shows the address and a code that works
+once, for 10 minutes. On an iPhone, add the page to the Home Screen first and type the code in the app, which
+does not share access with Safari.
+
+- **Who gets in:** only devices signed in to the Tailscale account of this computer, and of those only the ones
+  with a key. Tailscale Funnel, which publishes to the internet, is refused.
+- **What a phone can do:** everything the page does, agents that run commands included. It cannot connect other
+  phones. **Settings > Install > Phones** lists them and removes one at once.
+- **To stop it all:** `sudo tailscale serve --https=443 off`.
+
 ## Changing the Interface
 
 The files of the page are not in the binary. teia looks for each one in two directories with the

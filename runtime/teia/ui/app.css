@@ -1823,3 +1823,11 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
 .bot-policy-caps div { display:flex; justify-content:space-between; gap:8px; }
 .bot-policy-caps dt { color:var(--muted); }
 .bot-policy-caps dd { margin:0; }
+
+/* Phones: the first screen (pair.js) and their list in Settings */
+.pair { margin:auto; padding:24px; max-width:22em; box-sizing:border-box; display:flex; flex-direction:column; gap:14px; }
+.pair h1 { font-size:20px; margin:0; }
+.pair input { font:24px var(--mono); letter-spacing:.08em; text-align:center; padding:10px; }
+.pair button { padding:12px; font-size:16px; }
+.phone-row { display:flex; align-items:center; gap:10px; }
+.phone-row > span { flex:1; min-width:0; display:flex; flex-direction:column; }

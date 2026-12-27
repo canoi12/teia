@@ -1,5 +1,6 @@
 // The service worker of the installed app. It keeps nothing: every request goes to teia, so the page is
 // always the one of the running version. It only answers when a window opens and teia is not there.
+const REMOTE = location.protocol === "https:"; // a phone, through Tailscale
 const STOPPED = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -15,10 +16,12 @@ const STOPPED = `<!DOCTYPE html>
 </style>
 </head>
 <body><main>
-<h1>teia is not running</h1>
+${REMOTE ? `<h1>The computer is not answering</h1>
+<p>Check that it is on, that teia runs there and that Tailscale is connected on both sides. This window opens on its own.</p>`
+  : `<h1>teia is not running</h1>
 <p>Start it in a terminal, and this window opens on its own:</p>
 <p><code>systemctl --user start teia</code></p>
-<p>Without the service, use <code>teia ui</code>. To install the service, <code>teia daemon install</code>.</p>
+<p>Without the service, use <code>teia ui</code>. To install the service, <code>teia daemon install</code>.</p>`}
 </main>
 <script>
   setInterval(() => fetch("/", { cache: "no-store" }).then(r => { if (r.ok) location.reload(); }, () => {}), 2000);
@@ -28,9 +31,11 @@ const STOPPED = `<!DOCTYPE html>
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 addEventListener("install", () => skipWaiting());
+const stopped = () => new Response(STOPPED, {
+  status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CSP },
+});
 addEventListener("fetch", e => {
   if (e.request.mode !== "navigate" || e.request.destination !== "document") return;
-  e.respondWith(fetch(e.request).catch(() => new Response(STOPPED, {
-    status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CSP },
-  })));
+  // 502 is Tailscale speaking for a teia that is not there.
+  e.respondWith(fetch(e.request).then(r => r.status === 502 ? stopped() : r, stopped));
 });

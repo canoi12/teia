@@ -17,8 +17,10 @@ struct conn {
 };
 
 static uv_tcp_t server;
-static int serving, nconns, handler_ref = LUA_NOREF;
+static int serving, waiting, nconns, handler_ref = LUA_NOREF;
 static conn *conns;
+
+static void on_connection(uv_stream_t *s, int status);
 
 static void on_close(uv_handle_t *h) {
   conn *c = h->data;
@@ -28,6 +30,10 @@ static void on_close(uv_handle_t *h) {
   nconns--;
   free(c->out);
   free(c);
+  if (waiting && serving) {
+    waiting = 0;
+    on_connection((uv_stream_t *)&server, 0);
+  }
 }
 static void drop(conn *c) {
   if (c->closing) return;
@@ -75,8 +81,12 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
 
 static void on_connection(uv_stream_t *s, int status) {
   if (status < 0) return;
-  conn *c = calloc(1, sizeof *c);
-  if (!c) return;
+  /* When full, the next one waits: libuv stops listening until it is taken. A proxy opens many at once. */
+  conn *c = nconns < TEIA_MAX_CONNS ? calloc(1, sizeof *c) : NULL;
+  if (!c) {
+    waiting = 1;
+    return;
+  }
   uv_tcp_init(&teia.loop, &c->tcp);
   uv_timer_init(&teia.loop, &c->timer);
   c->tcp.data = c->timer.data = c;
@@ -84,9 +94,8 @@ static void on_connection(uv_stream_t *s, int status) {
   c->next = conns;
   if (conns) conns->prev = c;
   conns = c;
-  /* Accept even when full: libuv stops listening until the pending one is taken. */
   nconns++;
-  if (uv_accept(s, (uv_stream_t *)&c->tcp) || nconns > TEIA_MAX_CONNS) {
+  if (uv_accept(s, (uv_stream_t *)&c->tcp)) {
     drop(c);
     return;
   }
@@ -111,7 +120,7 @@ static int l_serve(lua_State *L) {
   uv_ip4_addr("127.0.0.1", port, &addr);
   uv_tcp_init(&teia.loop, &server);
   int rc = uv_tcp_bind(&server, (const struct sockaddr *)&addr, 0);
-  if (!rc) rc = uv_listen((uv_stream_t *)&server, 16, on_connection);
+  if (!rc) rc = uv_listen((uv_stream_t *)&server, 128, on_connection);
   if (!rc) rc = uv_tcp_getsockname(&server, (struct sockaddr *)&got, &size);
   if (rc) {
     uv_close((uv_handle_t *)&server, NULL);

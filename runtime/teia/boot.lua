@@ -27,6 +27,7 @@ usage: teia chat [-c] [-m provider/model] [--effort level]
        teia daemon uninstall       stop doing it
        teia open [--safe] [dir]    open the page of the daemon in this project; --safe ignores
                                    your changes to the interface
+       teia phone                  connect a phone to the daemon, through Tailscale
        teia tasks [n]              list the latest tasks
        teia show <id>              show a task and its answer
        teia events <id>            show a task's raw output
@@ -173,13 +174,14 @@ return function(args)
   if first == "tools" then
     return run_script(function() return require("teia.tools_user").command(args) end, first, args)
   end
-  if first == "open" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
+  if first == "open" or first == "phone" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
     future.go(function()
       local daemon = require("teia.web.daemon")
       if first == "open" then
         local safe = args[2] == "--safe"
         return daemon.open(args[safe and 3 or 2], safe)
       end
+      if first == "phone" then return daemon.phone() end
       return daemon.command({ args[2], args[3] })
     end):on_done(function(f)
       if not f.value[1] then io.stderr:write("teia: ", tostring(f.value[2]), "\n") end

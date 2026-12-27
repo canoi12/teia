@@ -137,6 +137,50 @@ function M.open(dir, safe)
   teia.exec(open_cmd, { timeout = 10 })
 end
 
+-- What a command of Tailscale answers in JSON.
+local function tailscale(...)
+  if not util.which("tailscale") then error("Tailscale is not installed: https://tailscale.com/download (here and on the phone, with the same account)", 0) end
+  local r = teia.exec({ "tailscale", ... }, { timeout = 15 })
+  local out = r.ok and core.json_decode(r.stdout)
+  if type(out) ~= "table" then error("tailscale " .. table.concat({ ... }, " ") .. ": " .. util.printable(r.error or r.stderr:gsub("%s+$", "")), 0) end
+  return out
+end
+
+-- `teia phone`: checks Tailscale, which the user sets up, and shows a code that connects one phone.
+function M.phone()
+  local d = M.running()
+  if not d then error("the daemon is not running; use `teia daemon install`", 0) end
+  local status = tailscale("status", "--json")
+  if status.BackendState ~= "Running" then error("Tailscale is not connected: run `sudo tailscale up`", 0) end
+  local me = type(status.Self) == "table" and status.Self or {}
+  local host = tostring(me.DNSName or ""):gsub("%.$", ""):lower()
+  local user
+  for id, u in pairs(type(status.User) == "table" and status.User or {}) do
+    if tonumber(id) and tonumber(id) == tonumber(me.UserID) then user = u end -- as numbers: they may not fit one exactly
+  end
+  if type(me.Tags) == "table" and me.Tags[1] or type(user) ~= "table" then
+    error("this computer has no Tailscale account of its own (it is tagged), so teia cannot tell who is asking", 0)
+  end
+  if type(status.CertDomains) ~= "table" or not status.CertDomains[1] then
+    error("turn on MagicDNS and HTTPS Certificates first: https://login.tailscale.com/admin/dns", 0)
+  end
+  local serve = tailscale("serve", "status", "--json")
+  local at = host .. ":443"
+  if type(serve.AllowFunnel) == "table" and serve.AllowFunnel[at] then
+    error("Tailscale Funnel publishes this address on the internet: turn it off with `tailscale funnel --https=443 off`", 0)
+  end
+  local web = type(serve.Web) == "table" and serve.Web[at]
+  local root = type(web) == "table" and type(web.Handlers) == "table" and web.Handlers["/"]
+  local to = type(root) == "table" and root.Proxy
+  if to ~= "http://127.0.0.1:" .. d.port and to ~= "http://localhost:" .. d.port then
+    error((to and "https://" .. host .. " already leads to " .. util.printable(tostring(to)) .. "; to use it for teia" or "one step is missing")
+      .. (": run\n\n  sudo tailscale serve --bg %d\n\nand then `teia phone` again"):format(d.port), 0)
+  end
+  local code = post(d, "/api/phones/code", { host = host, login = user.LoginName }).code
+  print(("On the phone, with Tailscale connected, open\n\n  https://%s/\n\nand type this code (works once, for 10 minutes):\n\n  %s %s\n"):format(host, code:sub(1, 4), code:sub(5)))
+  print("On an iPhone, add the page to the Home Screen first and type the code there: the app does not share access with Safari.")
+end
+
 -- args: what follows "daemon". The server itself is started by boot.lua.
 function M.command(args)
   local port = args[2] and (tonumber(args[2]) or error("invalid port: " .. args[2], 0))

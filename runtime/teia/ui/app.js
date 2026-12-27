@@ -22,6 +22,7 @@ import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
 import { Inbox } from "./inbox.js";
+import { pair } from "./pair.js";
 
 const ChatModeIcon = () => html`<${Svg} name="mode-chat" size=${14} />`;
 
@@ -1261,5 +1262,6 @@ function App() {
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 
+await pair();
 await loadTheme(); // the icons are part of the first drawing
 render(html`<${App} />`, document.body);

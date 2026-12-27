@@ -66,7 +66,8 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/parts.js`, `fx.js`, `links.js` | Load the files of a scene (a directory of `themes/` with code) that draw the canvas, run them on every frame, and shape the threads |
 | `runtime/teia/ui/scene_view.js`, `elements.js` | Run the `scene.js` of a scene in place of the canvas, with labels and windows over it; describe the elements to what draws them |
 | `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes, one file each in `colors/` of their scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
-| `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`; the systemd unit |
+| `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`, `teia phone`; the systemd unit |
+| `runtime/teia/web/phones.lua`, `ui/pair.js` | Phones through Tailscale Serve: who is let in, codes and keys; the screen that asks for the code |
 | `runtime/teia/web/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/web/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
 | `runtime/teia/web/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
@@ -115,6 +116,9 @@ Changes that touch these need a test that tries to break them.
   daemon never goes to its log or to a command line: `teia open` passes a code that works once, for one
   minute. The installed app keeps a key (`app_key` in `settings`) that only gets the token and can be removed.
   The page builds elements from text, never markup, `markdown.js` included.
+- The only other name `teia ui` answers to is the one Tailscale Serve forwards, for the account of this computer
+  (`Tailscale-User-Login`, never Funnel), over https. There the token is refused: each phone has its own key, given
+  for a code of `teia phone`, and cannot give access to others. A forwarded request is never taken for a local one.
 - Files of the page are served without the token: only plain names of known types, never through links that
   leave their directory. The only service worker is the shipped `sw.js`, and it stores nothing. Those of the user run with all the page can do, so `edit_file` and `write_file`
   always ask there, whatever the approval level, and `/safe/` never serves them.

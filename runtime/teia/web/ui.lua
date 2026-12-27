@@ -5,6 +5,7 @@ local core = require("teia.core")
 local files_api = require("teia.web.files_api")
 local mcp = require("teia.mcp")
 local closing = require("teia.web.closing")
+local phones = require("teia.web.phones")
 local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local skills = require("teia.skills")
@@ -403,6 +404,7 @@ local GET = {
     return call_api(tools_user.read_source, q.name)
   end },
   { "^/api/closed%-tasks%?(.*)$", function(_, qs) return closed_tasks(parse_query(qs)) end },
+  { "^/api/phones$", phones.list },
   { "^/api/settings$", settings_payload },
   { "^/api/tool%-groups$", tool_groups_payload },
   { "^/api/voice/status$", function() return voice.status() end },
@@ -424,6 +426,8 @@ local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
   { "^/api/app%-key$", app_key },
   { "^/api/app%-key/remove$", function() store.set_setting("app_key", ""); return {} end },
+  { "^/api/phones/code$", function(b) return phones.new_code(b.host, b.login) end },
+  { "^/api/phones/(%d+)/remove$", function(_, id) return phones.remove(tonumber(id)) end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
@@ -551,8 +555,11 @@ local function handle(request, hosts, token, codes)
     if size and start - 1 + tonumber(size) < core.max_request and #request - start + 1 < tonumber(size) then return nil end
   end
   -- A foreign name resolving to 127.0.0.1 (DNS rebinding) or a foreign page is refused.
-  if not hosts[headers.host or ""] then return fail(403) end
-  if headers.origin and headers.origin ~= "http://" .. headers.host then return fail(403) end
+  -- One that came through a proxy is only welcome at the address of Tailscale, never as a local one.
+  local remote = not hosts[headers.host or ""]
+  if remote and not phones.allows(headers) then return fail(403) end
+  if not remote and (headers["x-forwarded-for"] or headers["x-forwarded-host"]) then return fail(403) end
+  if headers.origin and headers.origin ~= (remote and "https://" or "http://") .. headers.host then return fail(403) end
   if method ~= "GET" and method ~= "POST" then return fail(405) end
 
   if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" then
@@ -579,7 +586,17 @@ local function handle(request, hosts, token, codes)
   end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
   -- The files above are public; everything else needs the token, or a code or key to get it.
-  if method == "POST" and path == "/api/token" then
+  if remote then
+    if method == "POST" and path == "/api/token" then
+      local key = phones.pair(headers["x-teia-phone-code"], headers["x-teia-phone-name"])
+      return key and json({ token = key }) or fail(403)
+    end
+    if not phones.known(headers["x-teia-token"]) then return fail(403) end
+    -- A phone does not give access to others, here or there: what it has ends when it is removed.
+    if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key") then
+      return response(403, "json", core.json_encode({ error = "only on the computer" }))
+    end
+  elseif method == "POST" and path == "/api/token" then
     local code, key = headers["x-teia-code"], headers["x-teia-app-key"]
     if code then
       local expires = codes[code]
@@ -589,8 +606,9 @@ local function handle(request, hosts, token, codes)
       return json({ token = token })
     end
     return fail(403)
+  elseif headers["x-teia-token"] ~= token then
+    return fail(403)
   end
-  if headers["x-teia-token"] ~= token then return fail(403) end
   if method == "POST" then
     if headers["content-type"] ~= "application/json" then return fail(415) end
     local size = (headers["content-length"] or ""):match("^%d+$")
