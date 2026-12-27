@@ -17,7 +17,7 @@ mine = os.path.join(tmp.name, "runtime", "teia", "ui")
 def put(path, text):
     path = os.path.join(mine, *path.split("/"))
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", newline="\n") as f:
         f.write(text)
 put("voice.js", "// my voice\n")
 put("lib/extra.js", "// my library\n")

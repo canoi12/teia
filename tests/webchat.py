@@ -1329,7 +1329,7 @@ try:
         put(P + "/repo/edited.txt", "before\n"); put(P + "/repo/.gitignore", "skip\n"); put(P + "/repo/skip", "x"); git("add", "."); git("commit", "-qm", "x")
         put(P + "/repo/" + ("new.txt" if os.name == "nt" else "new <b>.txt"), "not committed\n"); put(P + "/repo/staged", "s"); git("add", "staged")
         before = (git("status", "--porcelain"), git("count-objects"))
-        temporary = lambda: [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("teia-")]
+        temporary = lambda: [f for f in os.listdir(vtmp) if f.startswith("teia-")]
         left = temporary()
         # The diff of an edit has only what changed meanwhile, and the repository is left alone.
         c = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "EDIT", "mode": "edit", "cwd": P + "/repo"}]))
