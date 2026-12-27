@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 21
+local VERSION = 22
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -64,6 +64,17 @@ CREATE TABLE IF NOT EXISTS blocks (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS blocks_workspace ON blocks(workspace_id);
+CREATE TABLE IF NOT EXISTS workflow_runs ( -- see service/workflows.lua; code is what it ran, whatever the block says now
+  id INTEGER PRIMARY KEY AUTOINCREMENT, block_id INTEGER NOT NULL, bot_id INTEGER NOT NULL, title TEXT NOT NULL, code TEXT NOT NULL,
+  started_by TEXT NOT NULL, status TEXT NOT NULL, owner INTEGER REFERENCES runs(id), -- the teia that is running it
+  value TEXT, output TEXT, error TEXT, started_at INTEGER NOT NULL, ended_at INTEGER);
+CREATE INDEX IF NOT EXISTS workflow_runs_block ON workflow_runs(block_id);
+CREATE INDEX IF NOT EXISTS workflow_runs_status ON workflow_runs(status);
+CREATE TABLE IF NOT EXISTS workflow_steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES workflow_runs(id), name TEXT NOT NULL,
+  kind TEXT NOT NULL, status TEXT NOT NULL, effects INTEGER, -- 1: it started something that must not start twice by itself
+  value TEXT, error TEXT, question TEXT, chat_id INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, UNIQUE (run_id, name));
+CREATE TABLE IF NOT EXISTS workflow_state (block_id INTEGER PRIMARY KEY, memory TEXT, slot INTEGER); -- slot: the last time of its schedule
 ]]
 
 local function upgrade(h)
@@ -316,10 +327,17 @@ function M.create_workspace(name)
   return db:last_id()
 end
 function M.rename_workspace(id, name) conn():query("UPDATE workspaces SET name = ? WHERE id = ?", name, id) end
+-- Those whose block is gone.
+local function forget_workflows()
+  db:query("DELETE FROM workflow_steps WHERE run_id IN (SELECT id FROM workflow_runs WHERE block_id NOT IN (SELECT id FROM blocks))")
+  db:query("DELETE FROM workflow_runs WHERE block_id NOT IN (SELECT id FROM blocks)")
+  db:query("DELETE FROM workflow_state WHERE block_id NOT IN (SELECT id FROM blocks)")
+end
 function M.remove_workspace(id)
   transaction(function()
     db:query("UPDATE chats SET workspace_id = NULL WHERE workspace_id = ?", id)
     db:query("DELETE FROM blocks WHERE workspace_id = ?", id)
+    forget_workflows()
     db:query("DELETE FROM canvas WHERE workspace_id = ?", id)
     db:query("DELETE FROM workspace_projects WHERE workspace_id = ?", id)
     db:query("DELETE FROM workspaces WHERE id = ?", id)
@@ -381,6 +399,14 @@ end
 -- Where things are on the canvas of a workspace. items: key -> JSON text, or false to forget it.
 function M.layout(workspace) return conn():query("SELECT key, json FROM canvas WHERE workspace_id = ?", workspace) end
 
+-- For each workspace, a text that is another one after any change to its blocks.
+function M.blocks_marks()
+  local out = {}
+  for _, r in ipairs(conn():query("SELECT workspace_id AS w, count(*) || '.' || sum(id) || '.' || max(updated_at) AS mark FROM blocks GROUP BY 1")) do
+    out[r.w] = r.mark
+  end
+  return out
+end
 function M.blocks(workspace_id)
   return conn():query(
     "SELECT id, workspace_id, parent_key, kind, title, body, meta, created_at, updated_at FROM blocks WHERE workspace_id = ? ORDER BY id",
@@ -412,7 +438,10 @@ function M.update_block(id, kind, title, body, meta_json)
 end
 
 function M.delete_block(id)
-  conn():query("DELETE FROM blocks WHERE id = ? OR parent_key = 'block:' || ?", id, id)
+  transaction(function()
+    db:query("DELETE FROM blocks WHERE id = ? OR parent_key = 'block:' || ?", id, id)
+    forget_workflows()
+  end)
 end
 
 function M.delete_blocks_by_parent(workspace_id, parent_key)

@@ -76,6 +76,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks |
 | `runtime/teia/service/extensions.lua`, `model_filter.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; its form and its question |
+| `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
@@ -120,7 +121,10 @@ Changes that touch these need a test that tries to break them.
   and `delegation.authorize`. Do not add a second way in. Their requests pass `delegation.requests` first.
   `delegation.choose` and `delegation.gate` may refuse a worker or change its agent there, and never let one through.
 - Extensions (`service/extensions.lua`) are written only by their own form on the page: not by a tool, a widget or the
-  blocks API. One that cannot be read refuses.
+  blocks API. One that cannot be read refuses. The one exception is `save_workflow`, which always asks and shows the whole code.
+- A workflow runs in the process of `run_lua`, with its rules. A bot cannot start one. `flow.fetch` only reads the sites
+  of its settings over https and follows no redirect; workers of a run that began by itself are always asked.
+- A step that started a worker or a conversation never runs again by itself after a crash: the user decides.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.
 - A bot also reads its own directory (`ctx.home`, `@me/`) and writes there only through the tools in

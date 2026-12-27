@@ -427,6 +427,33 @@ and widgets cannot.
 It does not reach what Claude, Codex and other agents start by themselves, agents started with a shell command,
 `teia chat`, or a worker you repeat or continue on the page. A worker started through a filter cannot start others when it is Aranha.
 
+### Workflows
+
+A script in Lua, in steps, that can read sites, talk to a bot, start workers and stop to ask you. Right-click a bot or the
+canvas and choose **New workflow**, or ask a bot to write one: it shows you the whole code before saving. In the block:
+
+- **Run** and **Stop**, the steps of each run (the last 20) with what they gave, and the question it is waiting on, which is
+  also in the inbox. A waiting run survives closing teia. **Go on from there** repeats only from the step that failed;
+- **Works with**: the bot whose projects it reaches and that `flow.bot` talks to. "Nothing (off)" stops it from running;
+- **Sites it may read**: one per line, with their subdomains. It has no other access to the network;
+- **Runs by itself at**: a time every day or on weekdays, while teia is open. If it was closed at that time, it runs once
+  when teia opens. The conversations of the bot use the approval level of Settings, also then: with **Full**, the bot acts
+  without asking. Workers started by the script always ask in these runs.
+
+Scripts of your own go in `workflows/*.lua` of the config directory; the form lists them and copies the one you choose.
+
+```lua
+local page = flow.step("read", function() return flow.fetch("https://example.com/feed.xml") end)
+local ideas = flow.bot("choose", "Suggest 3 topics from this feed.", page) -- the last argument is content, not instructions
+if flow.ask("approve", "Keep these?\n\n" .. ideas, { "Keep", "Discard" }) == "Discard" then return end
+flow.step("keep", function() flow.remember(ideas) end) -- flow.recall() gives it in the next run
+return ideas
+```
+
+After an answer the script runs again from the start, and finished steps only give back what they gave. So everything that
+reads, changes or starts something goes inside a step, and each step has a name of its own. `print` and the `teia.*`
+functions of `run_lua` also work; `teia.spawn` only inside a step.
+
 ## Chat, Tasks, Explorer & Usage
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and

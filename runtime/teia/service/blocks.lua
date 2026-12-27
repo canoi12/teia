@@ -75,7 +75,7 @@ local function format(r)
   }
 end
 
-M.format = format
+M.on_remove = {} -- functions called after a block is gone
 
 function M.list(workspace_id)
   workspace(workspace_id)
@@ -115,6 +115,7 @@ end
 function M.remove(id)
   local _ = store.block(id) or refuse(404, "block not found")
   store.delete_block(id)
+  for _, fn in ipairs(M.on_remove) do fn() end
   return { ok = true }
 end
 

@@ -18,6 +18,8 @@ local function str(v, name, optional)
 end
 
 -- job = { code, args = table?, test = string?, timeout = seconds? }; see sandbox.lua.
+-- job.workflow = { methods }: also gives the script `flow` (service/workflows.lua), whose requests go to methods.
+-- job.before_spawn(request), job.after_authorize(plan): called for each worker; either may refuse it.
 -- Returns { ok, output, value, error }.
 function M.run(job, ctx)
   if type(job) == "string" then job = { code = job } end
@@ -79,10 +81,12 @@ function M.run(job, ctx)
     if job.test then error("tests cannot start agents; replace teia.spawn with a stub", 0) end
     if spawned >= MAX_SPAWNS then error(("limit of %d workers per script"):format(MAX_SPAWNS), 0) end
     spawned = spawned + 1
+    if job.before_spawn then job.before_spawn(a) end
     local o = delegation.plan(delegation.requests({ a }, ctx)[1], ctx)
     if not delegation.authorize(o, ctx) then
       error(o.mode == "edit" and "the user did not authorize the edit" or "the user did not authorize the delegation", 0)
     end
+    if job.after_authorize then job.after_authorize(o) end
     if closed then error("the script has ended", 0) end
     local w = delegation.start(o, ctx)
     workers[w.id] = w
@@ -101,6 +105,8 @@ function M.run(job, ctx)
     local w = workers[a.task]
     return w ~= nil and w:cancel() or false
   end
+
+  for name, fn in pairs(job.workflow and job.workflow.methods or {}) do methods[name] = fn end
 
   local function handle(line)
     if closed then return end
@@ -153,7 +159,8 @@ function M.run(job, ctx)
     end,
   })
   if not proc then return { error = err, output = "" } end
-  proc:write(core.json_encode({ code = util.utf8(job.code), args = job.args, test = job.test and util.utf8(job.test) }) .. "\n")
+  proc:write(core.json_encode({ code = util.utf8(job.code), args = job.args, workflow = job.workflow and true or nil,
+    test = job.test and util.utf8(job.test) }) .. "\n")
   local off = ctx.turn:on_cancel(function() finish({ error = "cancelled by the user" }) end)
   done:wait_done()
   off()

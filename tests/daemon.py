@@ -63,7 +63,7 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["TEIA_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (21,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (22,), "version")
         check(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone() == ("blocks",), "blocks table")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "context_size", "engine", "ext_session_id", "tool_groups", "effort", "policy"} <= cols, cols)
@@ -113,7 +113,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (21,), "v14 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (22,), "v14 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("tool_groups" in cols, cols)
         check(db.execute("SELECT tool_groups FROM chats WHERE id = 10").fetchone() == (None,), "v14 chat preserved with NULL tool_groups")
@@ -134,7 +134,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (21,), "v18 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (22,), "v18 version")
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}
         check("policy" in bot_cols, bot_cols)
         check(db.execute("SELECT policy FROM bots WHERE id = 1").fetchone() == (None,), "v18 bot preserved with NULL policy")
@@ -153,7 +153,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (21,), "v19 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (22,), "v19 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("policy" in cols, cols)
         check(db.execute("SELECT policy FROM chats WHERE id = 1").fetchone() == (None,), "v19 chat preserved with NULL policy")
@@ -252,6 +252,50 @@ try:
             stop(daemon); daemon = start()
             check(req("GET", "/api/state", phone)[0] == 200, "the phone survives a restart")
             check(stop(daemon) == 143 and run("open")[0] == 1, "stopped")
+
+        @test
+        def workflows_go_on_after_a_crash():
+            global daemon
+            daemon = start()
+            token = json.loads(sqlite3.connect(env["TEIA_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])["token"]
+            def ask(path, body=None):
+                s, b = req("POST" if body is not None else "GET", path, {"X-Teia-Token": token, "Content-Type": "application/json"}, None if body is None else json.dumps(body))
+                check(s == 200, (path, s, b)); return json.loads(b)
+            def wait(*states, step=None):
+                for _ in range(200):
+                    v = ask("/api/workflows/%d" % w)["run"]
+                    if v["status"] in states and (not step or any(x["name"] == step and x["status"] == "running" for x in v["steps"])): return v
+                    time.sleep(0.05)
+                raise AssertionError((states, v))
+            def crash(change=None):
+                global daemon
+                daemon.kill(); daemon.communicate()
+                if change:
+                    db = sqlite3.connect(env["TEIA_DB"]); db.execute(change); db.commit(); db.close()
+                daemon = start()
+            def count(): return [x["value"] for x in v["steps"] if x["name"] == "count"]
+            bot = ask("/api/workspaces/1/bots", {"name": "Flows"})["id"]
+            code = """
+                local n = flow.step("count", function() flow.remember((flow.recall() or 0) + 1); return flow.recall() end)
+                local a = flow.ask("go", "Go on?")
+                flow.step("slow", function() flow.remember(flow.recall() + 100); teia.sleep(1.5) end)
+                return a .. " " .. n .. " " .. flow.recall()"""
+            w = ask("/api/workspaces/1/extensions", {"type": "workflow", "parent_key": "bot:%d" % bot, "body": code})["id"]
+            # The question is still there, and so is the answer; a step without workers starts again by itself.
+            r = ask("/api/workflows/%d/run" % w, {})["id"]; wait("waiting"); crash()
+            v = wait("waiting"); check(v["asks"][0]["question"] == "Go on?" and count() == ["1"], v)
+            ask("/api/workflows/runs/%d/answer" % r, {"question": v["asks"][0]["id"], "option": "1"})
+            wait("running", step="slow"); crash()
+            v = wait("done", "failed"); check(v["value"] == "Yes 1 201" and count() == ["1"], v)
+            # One that had started a worker is only repeated if the user says so.
+            for option, status in (("again", "done"), ("stop", "cancelled")):
+                r = ask("/api/workflows/%d/run" % w, {})["id"]; v = wait("waiting")
+                ask("/api/workflows/runs/%d/answer" % r, {"question": v["asks"][0]["id"], "option": "1"})
+                wait("running", step="slow"); crash("UPDATE workflow_steps SET effects = 1 WHERE status = 'running'")
+                v = wait("waiting"); check('in the middle of "slow"' in v["asks"][0]["question"], v)
+                ask("/api/workflows/runs/%d/answer" % r, {"question": v["asks"][0]["id"], "option": option})
+                v = wait("done", "failed", "cancelled"); check(v["status"] == status, v)
+            check(stop(daemon) == 143, "exit code")
 
         @test
         def service_file():

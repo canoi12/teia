@@ -56,6 +56,9 @@ loads them only for `teia ui`, `teia daemon`, `teia open` and `teia phone`. Runn
 - `blocks.lua` — canvas blocks of a workspace, project, bot or widget, and their tools
 - `extensions.lua`, `model_filter.lua` — extensions: a type registers its settings and what it does; each use is
   a block of kind `extension` with its own settings, connected to a bot or a conversation. The model filter is the first
+- `workflows.lua`, `workflow_tools.lua` — workflows, another extension: a Lua script in steps kept in `workflow_steps`. A
+  question ends the process; the answer runs the script again from the start, and finished steps give back what they gave.
+  `watch` takes over what a dead teia left and starts what the schedules ask for
 - `files_api.lua`, `images_api.lua` — files for the explorer and widgets; images of the messages in pieces
 - `voice.lua`, `voice_live.lua`, `whisper_server.lua` — speech to text on this computer
 

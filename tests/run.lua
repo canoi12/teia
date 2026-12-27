@@ -9368,6 +9368,7 @@ end)
 test("agent: the prompt names only the families whose tools are offered", function()
   require("teia.service.bot_assets")
   require("teia.service.blocks")
+  require("teia.service.workflow_tools")
   with_auto(function(run, bot)
     local function prompt(groups, who)
       local _, _, system = run({ groups = groups, bot = who })
@@ -9387,7 +9388,7 @@ test("agent: the prompt names only the families whose tools are offered", functi
     assert(widgets:find("edit_widget", 1, true) and widgets:find("save_widget", 1, true), widgets)
     lacks(widgets, "save_sketch", "save_block")
     local all = prompt({ "all" }, bot)
-    assert(all:find("a file, plan, widget, sketch, or block", 1, true), all)
+    assert(all:find("a file, plan, widget, sketch, block, or workflow", 1, true), all)
     local project = prompt({ "all" })
     assert(project:find("creating or updating a file, call", 1, true), project)
     lacks(project, "widget, sketch")
@@ -10075,6 +10076,72 @@ test("qr: the drawings of texts of several sizes", function()
 10111010101110011011111111110
 10000010111100101010111001010
 11111110110100000101000100100]])
+end)
+
+test("workflows: schedule and pages", function()
+  local extensions, workflows = require("teia.service.extensions"), require("teia.service.workflows")
+  local bot = store.create_bot(1, "Flow", "flow-" .. util.random_hex())
+  store.link_bot(bot, store.add_project(core.cwd()), true)
+  local http, now, asked = core.http, core.now, {}
+  core.http = function(o)
+    asked[#asked + 1] = o.url
+    if o.url:find("moved") then o.on_done(301) return { cancel = function() end } end
+    o.on_data(o.url:find("big") and ("x"):rep(1024 * 1024 + 1) or "page \255")
+    o.on_done(200)
+    return { cancel = function() end }
+  end
+  local function last(id)
+    for _ = 1, 200 do
+      local r = workflows.view(id).run
+      if r and r.status ~= "running" then return r end
+      teia.sleep(0.02)
+    end
+    error("the workflow did not end")
+  end
+  local ok, err = pcall(function()
+    local at = function(d, h, m) return os.time({ year = 2026, month = 3, day = d, hour = h, min = m }) * 1000 end -- the 2nd is a Monday
+    local clock = at(6, 8, 0) -- Friday
+    core.now = function() return clock end
+    local b = extensions.create(1, { type = "workflow", parent_key = "bot:" .. bot, title = "Daily",
+      body = 'return flow.step("s", function() return flow.fetch("https://www.example.com/" .. (flow.recall() or "a")) end)',
+      settings = { sites = { "example.com" }, schedule = { at = "09:00", days = "weekdays" } } })
+    local function runs() workflows.tick(); return #workflows.view(b.id).runs end
+    eq(runs(), 0) -- the time that passed before it was saved does not count
+    clock = at(6, 9, 1); eq(runs(), 1); eq(last(b.id).value, "page \239\191\189"); eq(workflows.view(b.id).run.started_by, "schedule")
+    eq(asked[1], "https://www.example.com/a")
+    eq(runs(), 1)
+    clock = at(8, 12, 0); eq(runs(), 1) -- not on Sunday
+    clock = at(11, 12, 0); eq(runs(), 2); last(b.id); eq(runs(), 2) -- the days teia was closed count as one
+    extensions.update(b.id, { parent_key = "" })
+    clock = at(12, 12, 0); eq(runs(), 2) -- off
+    extensions.update(b.id, { parent_key = "bot:" .. bot }); eq(runs(), 2)
+    for path, why in pairs({ big = "larger than 1 MB", moved = "final address" }) do
+      extensions.update(b.id, { body = ('flow.step("s", function() return flow.fetch("https://example.com/%s") end)'):format(path) })
+      workflows.start(b.id)
+      local r = last(b.id)
+      eq(r.status, "failed"); assert(r.error:find(why, 1, true), r.error)
+    end
+    -- By itself, every worker is asked; by a click, only what always is.
+    extensions.update(b.id, { body = 'return flow.step("s", function() return teia.spawn("sh", { prompt = "echo hi" }):wait().text end)' })
+    workflows.start(b.id); local r = last(b.id); assert(r.value == "hi", r.error)
+    for i, allow in ipairs({ true, false }) do
+      clock = at(15 + i, 12, 0); workflows.tick()
+      local run
+      for _ = 1, 200 do
+        run = workflows.active()[1]
+        if run.asks[1] then break end
+        teia.sleep(0.02)
+      end
+      assert(run.asks[1].question:find("began by itself", 1, true), run.asks[1].question)
+      workflows.answer(run.id, { question = run.asks[1].id, allow = allow })
+      eq(last(b.id).status, allow and "done" or "failed")
+    end
+    require("teia.service.blocks").remove(b.id)
+    eq(#store.query("SELECT 1 FROM workflow_runs WHERE block_id = ?", b.id), 0)
+  end)
+  core.http, core.now = http, now
+  store.remove_bot(bot)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
 rm_tree(suite_cfg)

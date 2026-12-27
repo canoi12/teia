@@ -16,6 +16,7 @@ local util = require("teia.util")
 local voice = require("teia.service.voice")
 local webchat = require("teia.service.webchat")
 local worker = require("teia.worker")
+local workflows = require("teia.service.workflows")
 
 local DEFAULT_PORT = 7878
 local MAX_HEAD = 16 * 1024
@@ -109,6 +110,13 @@ local function home()
   for _, w in ipairs(out.workspaces) do
     for _, b in ipairs(w.bots) do with_look(b) end
   end
+  out.flows = workflows.active()
+  return out
+end
+
+local function inbox()
+  local out = tasks.inbox()
+  out.flows = workflows.active()
   return out
 end
 
@@ -127,7 +135,10 @@ end
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", home },
-  { "^/api/inbox$", tasks.inbox },
+  { "^/api/inbox$", inbox },
+  { "^/api/workflows/files$", workflows.files },
+  { "^/api/workflows/(%d+)$", function(_, id) return workflows.view(tonumber(id)) end },
+  { "^/api/workflows/(%d+)/runs/(%d+)$", function(_, id, r) return workflows.view(tonumber(id), tonumber(r)) end },
   { "^/api/theme$", function() return ui_files.theme_state(ui_files.active_theme(), false) end },
   { "^/api/theme%?safe=1$", function() return ui_files.theme_state(nil, true) end },
   { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },
@@ -231,6 +242,10 @@ local POST = {
   { "^/api/workspaces/(%d+)/blocks/clear$", function(b, w) return webchat.clear_blocks(tonumber(w), b.parent_key) end },
   { "^/api/workspaces/(%d+)/extensions$", function(b, w) return webchat.create_extension(tonumber(w), b) end },
   { "^/api/extensions/(%d+)$", function(b, id) return webchat.update_extension(tonumber(id), b) end },
+  { "^/api/workflows/(%d+)/run$", function(_, id) return workflows.start(tonumber(id)) end },
+  { "^/api/workflows/runs/(%d+)/cancel$", function(_, r) return workflows.cancel(tonumber(r)) end },
+  { "^/api/workflows/runs/(%d+)/resume$", function(_, r) return workflows.resume(tonumber(r)) end },
+  { "^/api/workflows/runs/(%d+)/answer$", function(b, r) return workflows.answer(tonumber(r), b) end },
   { "^/api/blocks/(%d+)$", function(b, id) return webchat.update_block(tonumber(id), b) end },
   { "^/api/blocks/(%d+)/remove$", function(_, id) return webchat.remove_block(tonumber(id)) end },
   { "^/api/workspaces/(%d+)/projects/(%d+)/remove$", function(_, w, p) return webchat.remove_project(tonumber(w), tonumber(p)) end },
@@ -475,6 +490,7 @@ function M.start(arg, lasting)
     error(("cannot listen on port %d: %s (is the daemon running? use `teia open`; or try another port)"):format(port, err), 0)
   end
   voice.sync()
+  workflows.watch()
   phones.port = bound
   lan.start(bound % 65535 + 1, answer)
   hosts["127.0.0.1:" .. bound], hosts["localhost:" .. bound] = true, true

@@ -10,7 +10,10 @@ local M = {}
 local types = {}
 local refuse = util.raise
 
--- t = { name, title, defaults = function() -> settings, check = function(settings) -> settings or refuses }
+-- t = { name, title, defaults = function() -> settings, check = function(settings) -> settings or refuses,
+--   body = function(text) -> text or refuses?      it also has a text, such as code
+--   many = true?      several can be connected to the same place; bots = true?      only to bots
+--   saved = function(block)? }
 function M.register(t)
   assert(type(t.name) == "string" and t.title and t.defaults and t.check, "invalid extension")
   types[t.name] = t
@@ -31,41 +34,66 @@ function M.of(parent_key, type_name)
   end
 end
 
-local function check_parent(workspace_id, pk, type_name, id)
+local function check_parent(workspace_id, pk, t, id)
   if pk == nil or pk == core.null or pk == "" then return "workspace:" .. workspace_id end
   local kind, n = tostring(pk):match("^(%a+):(%d+)$")
   n = tonumber(n)
   if kind == "workspace" and n == workspace_id then return pk end
-  local owner = kind == "bot" and store.bot(n) or kind == "chat" and store.chat(n)
-  if not owner or owner.workspace ~= workspace_id then refuse(400, "connect it to a bot or a conversation of this workspace") end
-  for _, r in ipairs(store.extensions_of(pk)) do
-    if r.id ~= id and settings_of(r).type == type_name then
+  local owner = kind == "bot" and store.bot(n) or kind == "chat" and not t.bots and store.chat(n)
+  if not owner or owner.workspace ~= workspace_id then refuse(400, t.bots and "connect it to a bot of this workspace" or "connect it to a bot or a conversation of this workspace") end
+  for _, r in ipairs(t.many and {} or store.extensions_of(pk)) do
+    if r.id ~= id and settings_of(r).type == t.name then
       refuse(409, ('"%s" is already connected there'):format(util.utf8(r.title)))
     end
   end
   return kind .. ":" .. n
 end
 
+-- The text of the types that have one.
+local function body_of(t, body)
+  if body == nil or body == core.null then return nil end
+  if not t.body then refuse(400, "this extension has no text") end
+  return t.body(body)
+end
+
+-- What create and update would keep, checked before the user is asked.
+function M.checked(type_name, body, settings)
+  local t = types[type_name]
+  return { body = body_of(t, body), settings = t.check(settings) }
+end
+
 function M.create(workspace_id, b)
   if not store.workspace(workspace_id) then refuse(404, "workspace not found") end
   local t = type(b.type) == "string" and types[b.type] or refuse(400, "unknown extension")
   local settings = t.check(b.settings == nil and t.defaults() or b.settings)
-  return blocks.create(workspace_id, { parent_key = check_parent(workspace_id, b.parent_key, t.name),
+  local out = blocks.create(workspace_id, { parent_key = check_parent(workspace_id, b.parent_key, t), body = body_of(t, b.body),
     title = b.title or t.title, meta = { type = t.name, settings = settings } }, true)
+  if t.saved then t.saved(out) end
+  return out
 end
 
 function M.update(id, b)
   local r = store.block(id)
   local meta = r and r.kind == "extension" and settings_of(r) or {}
   local t = types[meta.type] or refuse(404, "extension not found")
-  local parent = b.parent_key ~= nil and check_parent(r.workspace_id, b.parent_key, t.name, id) or r.parent_key
+  local parent = b.parent_key ~= nil and check_parent(r.workspace_id, b.parent_key, t, id) or r.parent_key
   local new = b.settings ~= nil and { type = t.name, settings = t.check(b.settings) } or nil
-  local out = blocks.update(id, { title = b.title, meta = new }, true)
+  local out = blocks.update(id, { title = b.title, meta = new, body = body_of(t, b.body) }, true)
   if parent ~= r.parent_key then
     store.move_block(id, parent)
     out.parent_key = parent
   end
+  if t.saved then t.saved(out) end
   return out
+end
+
+-- One block of a type: { id, title, body, workspace_id, parent_key, settings }, or nil.
+function M.get(id, type_name)
+  local r = store.block(id)
+  local meta = r and r.kind == "extension" and settings_of(r) or {}
+  if meta.type ~= type_name or type(meta.settings) ~= "table" then return nil end
+  r.settings = meta.settings
+  return r
 end
 
 return M

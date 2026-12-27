@@ -23,11 +23,12 @@ import { ClosedButton, Countdown, isLeaving } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
 import { ModelFilterForm, extensionSummary } from "./extensions.js";
+import { WorkflowPanel, workflowSummary } from "./workflow.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
 export function buildGraph({
   workspaceId, bots = [], projects = [], tasks = [], chats = {}, blocks = [],
-  active = [], planRuns = [], saved = {},
+  active = [], flows = [], planRuns = [], saved = {},
   expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
   hiddenArtifacts = {}, closed = new Map(),
 }) {
@@ -331,7 +332,7 @@ export function buildGraph({
     const bExpanded = !!expandedBlocks[bk];
     const hasParent = !!(bl.parent_key && nodeMap.has(bl.parent_key));
     pushNode({
-      key: bk, kind: "block", block: bl, parent: hasParent ? bl.parent_key : null,
+      key: bk, kind: "block", block: bl, flow: flows.find(f => f.block === bl.id), parent: hasParent ? bl.parent_key : null,
       expanded: bExpanded, r: bExpanded ? (bl.kind === "extension" ? 235 : 170) : 44, mass: bExpanded ? 2.1 : 0.95,
     });
     if (hasParent) {
@@ -457,7 +458,8 @@ const ExpandModalIcon = () => html`<${Svg} name="expand" size=${14} />`;
 const CollapseIcon = () => html`<${Svg} name="minus" size=${14} />`;
 
 const BLOCK_ICONS = ["checklist", "link", "media", "card", "extension"];
-const BlockKindIcon = ({ kind }) => html`<${Svg} name=${"block-" + (BLOCK_ICONS.includes(kind) ? kind : "note")} size=${13} />`;
+const isWorkflow = block => block.kind === "extension" && !!block.meta && block.meta.type === "workflow";
+const BlockKindIcon = ({ kind, workflow }) => html`<${Svg} name=${workflow ? "workflow" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note")} size=${13} />`;
 
 function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   const sizeKey = "teia.widgetSize." + node.key;
@@ -611,6 +613,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
         { label: "New sketch", icon: "sketch", onSelect: () => act.createSketch(node.id) },
         { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
         { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
+        { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
         { sep: true },
         { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "bot", id: node.id, title: node.name }) },
         { label: "Open soul", icon: "soul", onSelect: () => act.openDoc(node.id, "soul") },
@@ -694,6 +697,7 @@ export function canvasMenuItems(act, opts = {}) {
   if (act.addProject) items.push({ label: "Add project", icon: "project", onSelect: () => act.addProject() });
   if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
   if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter") });
+  if (act.openExtension) items.push({ label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") });
   items.push({ sep: true });
   if (act.fitView) items.push({ label: "See everything", icon: "fit-view", onSelect: () => act.fitView() });
   if (act.tidy) items.push({ label: "Tidy up", icon: "tidy-up", onSelect: () => act.tidy() });
@@ -1013,7 +1017,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const bl = node.block || {};
     const meta = (bl.meta && typeof bl.meta === "object") ? bl.meta : {};
     const accentColor = typeof meta.color === "string" && /^#[0-9a-f]{6}$/i.test(meta.color) ? meta.color : null;
-    const kind = bl.kind || "note";
+    const kind = bl.kind || "note", workflow = isWorkflow(bl);
     const items = kind === "checklist" && Array.isArray(meta.items) ? meta.items : null;
     const doneCount = items ? items.filter(it => it && typeof it === "object" && it.done).length : 0;
     const safeUrl = typeof meta.url === "string" && /^https?:\/\//i.test(meta.url) ? meta.url : null;
@@ -1035,7 +1039,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           onPointerDownCapture=${e => { if (!e.target.closest(".g-block-inline-actions")) act.raise(node.key); }}>
         <div class="g-block-inline jelly-expand">
           <div class="g-block-inline-bar">
-            <span class="g-block-inline-icon"><${BlockKindIcon} kind=${kind} /></span>
+            <span class="g-block-inline-icon"><${BlockKindIcon} kind=${kind} workflow=${workflow} /></span>
             <span class="g-block-inline-title" title=${bl.title || "Untitled"}>${bl.title || "Untitled"}</span>
             <div class="g-block-inline-actions">
               <${ConfirmDelete} cls="icon head-btn" label="Delete block" resetKey=${bl.id}
@@ -1045,7 +1049,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             </div>
           </div>
           <div class="g-block-inline-body" onPointerDown=${e => e.stopPropagation()} onWheel=${e => e.stopPropagation()}>
-            ${extension && html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`}
+            ${workflow ? html`<${WorkflowPanel} key=${bl.id} block=${bl} bots=${bots} flow=${node.flow} act=${act} />`
+              : extension && html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`}
             ${(meta.tag || meta.source) && html`<div class="g-block-tags">
               ${meta.tag && html`<span class="g-block-tag">${String(meta.tag)}</span>`}
               ${meta.source && html`<span class="g-block-tag muted">${String(meta.source)}</span>`}
@@ -1061,7 +1066,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
                 </label>`;
               })}
             </div>`}
-            ${bl.body && html`<div class="g-block-text">${bl.body}</div>`}
+            ${bl.body && !extension && html`<div class="g-block-text">${bl.body}</div>`}
             ${!extension && html`<div class="g-block-inline-foot">
               <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.startChatFromBlock(bl); }}>
                 <${ChatPlusIcon} /><span>New chat from block</span>
@@ -1075,15 +1080,15 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     return html`<div class=${"g-node g-block" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
         data-gnode=${node.key} style=${blockStyle} title=${bl.title || "Block"} onContextMenu=${onCtx}>
       <div class="g-body g-block-card">
-        <${Seal}><${BlockKindIcon} kind=${kind} /><//>
+        <${Seal}><${BlockKindIcon} kind=${kind} workflow=${workflow} /><//>
         <div class="g-block-head">
-          <span class="g-block-kind">${kind}</span>
+          <span class="g-block-kind">${workflow ? "workflow" : kind}</span>
           ${pillText && html`<span class="g-block-tag">${String(pillText)}</span>`}
         </div>
         <div class="g-block-title">${bl.title || "Untitled"}</div>
         ${items
           ? html`<div class="g-block-preview">${doneCount}/${items.length} done</div>`
-          : kind === "extension" ? html`<div class="g-block-preview">${extensionSummary(bl)}</div>`
+          : kind === "extension" ? html`<div class="g-block-preview">${workflow ? workflowSummary(bl, node.flow) : extensionSummary(bl)}</div>`
           : (bl.body ? html`<div class="g-block-preview">${bl.body}</div>` : null)}
       </div>
     </div>`;
@@ -1181,7 +1186,7 @@ export function openNode(node, act, setActionKey, setPlanPopoverBot) {
 }
 
 export function GraphCanvas({
-  view, graphRef, workspaceId, bots, projects, tasks, chats, blocks = [], active, planRuns = [], saved, now, selected,
+  view, graphRef, workspaceId, bots, projects, tasks, chats, blocks = [], active, flows, planRuns = [], saved, now, selected,
   expandedChats = {}, expandedTasks = {}, expandedBots = {}, expandedProjects = {}, expandedWidgets = {}, expandedBlocks = {},
   hiddenArtifacts = {}, closed, approvalMode = "ask",
   again = null, onChat, order = {},
@@ -1206,7 +1211,7 @@ export function GraphCanvas({
 
   const theme = useTheme();
   const { nodes: gNodes, edges: gEdges } = buildGraph({
-    workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved,
+    workspaceId, bots, projects, tasks, chats, blocks, active, flows, planRuns, saved,
     expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts, closed,
   });
   const stateRef = useRef({ nodes: gNodes, edges: gEdges });

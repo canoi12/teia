@@ -4,6 +4,7 @@ import { Svg } from "./theme.js";
 import { CloseIcon, nameOf } from "./canvas.js";
 import { usePopoverClose } from "./picker.js";
 import { ApprovalButtons, WorkerQuestion } from "./task.js";
+import { WorkflowAsk } from "./workflow.js";
 
 const FINE = new Set(["queued", "running", "succeeded", "cancelled"]);
 // A worker that was closed or brought back (closed is 1 or 0) has been seen already.
@@ -44,7 +45,7 @@ function Row({ state, place, what, detail, at, now, onOpen, onClose, children })
   </li>`;
 }
 
-// What waits, for the list and for the notifications. An item: key, which no other ever has; task or chat; at;
+// What waits, for the list and for the notifications. An item: key, which no other ever has; task, chat, or flow and ask; at;
 // place, its name; go, the workspace and what to show there.
 export function inboxOf(home, tasks, current) {
   const taskItem = (t, kind, at) => {
@@ -57,9 +58,15 @@ export function inboxOf(home, tasks, current) {
     return { key: `chat:${a.chat}:${a.approval}:${a.since}`, chat: a, at: a.since, place: place.name,
       go: { workspace: place.workspace, what: { board: place.board, chat: a.chat, title: a.title, cwd: a.cwd } } };
   };
+  const flowItem = (f, key, at, ask) => {
+    const place = placeOf(f, home, current);
+    return { key: `flow:${f.id}:${key}`, flow: f, ask, at, place: place.name, go: { workspace: place.workspace, what: { board: place.board, block: f.block } } };
+  };
+  const flows = home.flows || [];
   return {
     asks: home.active.filter(a => a.activity === "waiting").map(chatItem)
-      .concat(tasks.filter(t => t.ask).map(t => taskItem(t, "ask" + t.ask.id, t.ask.at))).sort((a, b) => a.at - b.at), // the longest wait first
+      .concat(tasks.filter(t => t.ask).map(t => taskItem(t, "ask" + t.ask.id, t.ask.at)),
+        flows.flatMap(f => f.asks.map(a => flowItem(f, a.id, a.at, a)))).sort((a, b) => a.at - b.at), // the longest wait first
     broken: tasks.filter(failed).sort((a, b) => b.id - a.id).map(t => taskItem(t, "failed", t.ended_at)),
   };
 }
@@ -83,6 +90,8 @@ export function Inbox({ asks, broken, now, show, act, onGo, onClose }) {
       ${asks.length > 0 && html`<h3>Needs your answer</h3>
         <ul>${asks.map(item => {
           const { key, task: t, chat: a, at, place } = item, open = () => go(item);
+          if (item.flow) return html`<${Row} key=${key} state="var(--other)" place=${place} what=${item.flow.title} at=${at} now=${now}
+            onOpen=${open}><${WorkflowAsk} flow=${item.flow} ask=${item.ask} act=${act} /></${Row}>`;
           if (t) return html`<${Row} key=${"task" + t.id} state="var(--other)" place=${place} what=${taskName(t)} at=${at} now=${now}
             onOpen=${open}><${WorkerQuestion} task=${t} act=${act} /></${Row}>`;
           return html`<${Row} key=${a.chat} state="var(--other)" place=${place} what=${a.title} at=${at} now=${now} onOpen=${open}>

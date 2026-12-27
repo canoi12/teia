@@ -122,8 +122,52 @@ package.loadlib, os.execute = nil, nil -- extra defense; the guarantee is the lo
 os.date() -- loads the time zone while files can still be opened
 core.lockdown()
 
--- { code, args?, test? }. With test, the test is the script and calls the code as tool(args).
+-- What a workflow has besides: its steps are kept, so when it goes on from a pause it runs from the start and
+-- each finished step only gives back what it gave before.
+local function flow_api()
+  local flow = {}
+  local function name_of(name)
+    if type(name) ~= "string" or name == "" then error("each step needs a name", 0) end
+    return clean(name)
+  end
+  function flow.step(name, fn)
+    name = name_of(name)
+    if type(fn) ~= "function" then error("usage: flow.step(name, function() ... end)", 0) end
+    local r = call("flow_begin", { name = name })
+    if r.done then
+      if r.error then error(r.error, 0) end
+      return r.value
+    end
+    local ran, v = pcall(fn)
+    if ran then
+      if type(v) == "string" then v = clean(v) end
+      local s, err = core.json_encode({ v = v })
+      if s then
+        call("flow_end", { id = r.id, value = s })
+        return core.json_decode(s).v -- the same that it gives when it is not run again
+      end
+      v = ("the result of the step cannot be kept: %s"):format(err)
+    end
+    v = clean(tostring(v))
+    call("flow_end", { id = r.id, error = v })
+    error(v, 0)
+  end
+  function flow.ask(name, question, options)
+    return call("flow_ask", { name = name_of(name), question = clean(tostring(question)), options = options })
+  end
+  function flow.bot(name, prompt, data)
+    if data ~= nil and type(data) ~= "string" then data = core.json_encode(data, true) or tostring(data) end
+    return call("flow_bot", { name = name_of(name), prompt = clean(prompt), data = clean(data) })
+  end
+  function flow.fetch(url) return call("flow_fetch", { url = url }) end
+  function flow.recall() return call("flow_recall") end
+  function flow.remember(v) call("flow_remember", { value = v }) end
+  return flow
+end
+
+-- { code, args?, test?, workflow? }. With test, the test is the script and calls the code as tool(args).
 local job = core.json_decode(core.read_line() or "null")
+if job.workflow then env.flow = flow_api() end
 local finished = false
 local function finish(msg)
   finished = true

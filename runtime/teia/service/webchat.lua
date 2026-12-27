@@ -56,6 +56,7 @@ local function ensure_run()
   run = run or store.begin_run("ui")
   return run
 end
+M.run_id = ensure_run
 
 -- "env/..." is the one-off provider of TEIA_BASE_URL / MICO_BASE_URL, which has no name to look up.
 local function model(ref)
@@ -306,9 +307,9 @@ function M.home()
   for i, p in ipairs(store.projects()) do
     out[i] = { id = p.id, path = util.utf8(p.path), worktrees = (project_worktrees(p.path)) }
   end
-  local spaces, by_id = core.json_array(), {}
+  local spaces, by_id, marks = core.json_array(), {}, store.blocks_marks()
   for i, w in ipairs(store.workspaces()) do
-    spaces[i] = { id = w.id, name = w.name, projects = core.json_array(), bots = core.json_array() }
+    spaces[i] = { id = w.id, name = w.name, blocks = marks[w.id], projects = core.json_array(), bots = core.json_array() }
     by_id[w.id] = spaces[i]
   end
   for _, p in ipairs(store.placements()) do table.insert(by_id[p.workspace_id].projects, p.project_id) end
@@ -903,6 +904,7 @@ local function finish_turn(id, t, opts)
   t.session, t.text, t.thought = nil, nil, nil
   t.live_tools, t.live_tools_by_id = nil, nil
   t.live_subagents, t.live_subagents_by_id = nil, nil
+  if t.ended then t.ended:resolve(true) end
   drain_queue(id, t)
 end
 
@@ -1281,6 +1283,22 @@ function M.send(id, place, text, ref, opts, sent_at)
   return res
 end
 
+-- Sends a prompt to a bot in a new conversation, tells its id, and waits for the answer. Returns it, or nil and why.
+function M.ask_bot(bot_id, prompt, started)
+  local id = M.send(nil, { bot = bot_id }, prompt).id
+  started(id)
+  local t = turns[id]
+  if t.busy then
+    t.ended = future.new()
+    t.ended:wait_done()
+  end
+  if t.error then return nil, t.error end
+  local list = store.messages(id)
+  local last = list[#list] and core.json_decode(list[#list].json)
+  if not last or last.role ~= "assistant" or type(last.content) ~= "string" then return nil, "the bot gave no answer" end
+  return util.utf8(last.content)
+end
+
 function M.cancel(id)
   chat(id)
   queues[id] = nil
@@ -1368,10 +1386,8 @@ function M.compact(id, focus)
   return { id = id }
 end
 
-function M.approve(id, approval, allow, option_id, form)
-  chat(id)
-  local a = turns[id] and turns[id].approval
-  if not a or a.id ~= approval then refuse(409, "this question is no longer open") end
+-- Answers a question held in memory: { future, options?, form? }.
+function M.resolve_approval(a, allow, option_id, form)
   if option_id == core.null then option_id = nil end
   if option_id ~= nil then
     if type(option_id) ~= "string" then refuse(400, "option must be a string") end
@@ -1389,6 +1405,13 @@ function M.approve(id, approval, allow, option_id, form)
     a.future:resolve(allow and a.form and a.form.read(form) or allow)
   end
   return { ok = true }
+end
+
+function M.approve(id, approval, allow, option_id, form)
+  chat(id)
+  local a = turns[id] and turns[id].approval
+  if not a or a.id ~= approval then refuse(409, "this question is no longer open") end
+  return M.resolve_approval(a, allow, option_id, form)
 end
 
 -- Tasks, from the page. What the user asks for there needs no other approval, but a bot keeps its reach.

@@ -46,7 +46,8 @@ function claim(keys) {
 
 const short = s => { const t = (s || "").replace(/\s+/g, " ").trim(); return t.length > 160 ? t.slice(0, 159) + "\u2026" : t; };
 
-function textOf({ chat, task, place }) {
+function textOf({ chat, task, flow, ask, place }) {
+  if (flow) return { title: "A workflow needs your answer", body: [place, short(`${flow.title}: ${ask.question}`)].filter(Boolean).join("\n") };
   const kind = chat ? "A conversation needs your answer" : task.ask ? "A worker needs your answer" : "A worker failed";
   return { title: kind, body: [place, short(chat ? chat.question : task.ask ? task.ask.question : `${taskName(task)}: ${task.error || task.status}`)].filter(Boolean).join("\n") };
 }
@@ -58,7 +59,7 @@ async function notify(items) {
   if (watching || !items.length) return;
   const page = await navigator.serviceWorker.getRegistration();
   const one = items.length === 1 && textOf(items[0]);
-  const asks = items.filter(i => i.chat || i.task.ask).length, broken = items.length - asks;
+  const asks = items.filter(i => i.chat || i.flow || i.task.ask).length, broken = items.length - asks;
   const { title, body } = one || { title: `${items.length} new items in the inbox`,
     body: [asks && `${asks} waiting for your answer`, broken && `${broken} failed`].filter(Boolean).join(", ") };
   await page.showNotification(title, { body, tag: items[0].key, icon: "app/icon-192.png", data: one ? items[0].go : {} });
@@ -107,7 +108,7 @@ export function NotificationsPane({ title, onError }) {
   return html`<div class="settings-form"><div class="settings-section">
     <div class="settings-section-head"><h3>${title}</h3>
       <span class=${"settings-pill " + (isOn() ? "ok" : "muted")}>${isOn() ? "on" : why ? "unavailable" : "off"}</span></div>
-    <small class="settings-hint">Tells you when a conversation or a worker needs your answer, or a worker fails, while you are not looking at teia. For this browser only.</small>
+    <small class="settings-hint">Tells you when a conversation, a worker or a workflow needs your answer, or a worker fails, while you are not looking at teia. For this browser only.</small>
     ${why ? html`<p class="settings-hint" role="status">${why}</p>`
       : html`<div><button type="button" class=${"explorer-btn" + (isOn() ? "" : " primary")} onClick=${isOn() ? turnOff : turnOn}>${isOn() ? "Turn off" : "Turn on"}</button></div>`}
     <small class="settings-hint">The page or the installed app must stay open${REMOTE ? ", and a phone stops pages that stay long in the background" : ""}: closed, it tells you nothing.</small>

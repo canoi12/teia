@@ -205,6 +205,10 @@ function AsideResizeHandle({ onResize, onReset }) {
 function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onRemoveChat, choose, onWatch, ask, reload, onProblem, onAsideResize, onAsideReset }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save } = useLayout(id, onProblem);
+  const seenBlocks = useRef(workspace.blocks);
+  useEffect(() => { // a bot may have made or changed one
+    if (seenBlocks.current !== workspace.blocks) { seenBlocks.current = workspace.blocks; reloadBlocks(); }
+  }, [workspace.blocks]);
   const [camera, setCamera] = useState(storedCamera(cameraKey) || { x: 40, y: 20, z: 1 });
   const [spread, setSpread] = useState(storedSpread);
   const [selected, setSelected] = useState(null);
@@ -402,7 +406,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     },
     // Opens the one connected to parentKey, or makes one there; without parentKey, a new one that is off.
     openExtension: async (type, parentKey = "") => {
-      const there = parentKey && blocks.find(b => b.kind === "extension" && b.parent_key === parentKey && b.meta && b.meta.type === type);
+      const there = parentKey && type !== "workflow" && blocks.find(b => b.kind === "extension" && b.parent_key === parentKey && b.meta && b.meta.type === type);
       const block = there || await act.createExtension({ type, parent_key: parentKey });
       if (!block) return;
       expandBlock("block:" + block.id);
@@ -416,7 +420,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       } catch (e) { onProblem(e.message); return null; }
     },
     duplicateExtension: async block => {
-      const copy = await act.createExtension({ type: block.meta.type, title: block.title, settings: block.meta.settings });
+      const copy = await act.createExtension({ type: block.meta.type, title: block.title, settings: block.meta.settings, body: block.body || undefined });
       if (copy) expandBlock("block:" + copy.id);
     },
     updateExtension: async (blockId, patch) => { // whoever calls it shows what went wrong
@@ -740,6 +744,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     reload,
     cancelTask: task => ask(`/api/tasks/${task}/cancel`, {}),
     answerTask: (task, body) => ask(`/api/tasks/${task}/answer`, body),
+    answerFlow: (run, body) => ask(`/api/workflows/runs/${run}/answer`, body),
     removeTask: async task => {
       if (!await ask(`/api/tasks/${task}/remove`, {})) return false;
       collapseTask("task:" + task);
@@ -779,7 +784,10 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     const hasBoard = workspace.bots.some(b => "bot:" + b.id === request.board) || projects.some(p => "project:" + p.id === request.board);
     if (!hasBoard) return;
     onDone();
-    if (request.focusKey && chats[request.focusKey]) {
+    if (request.block) {
+      showNode("block:" + request.block);
+      expandBlock("block:" + request.block);
+    } else if (request.focusKey && chats[request.focusKey]) {
       setModal(null);
       raise(request.focusKey);
       if (!isNarrow()) {
@@ -833,7 +841,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
   return html`<div class="stage">
       <${sceneDef ? SceneView : GraphCanvas} key=${sceneDef ? "scene" : "canvas"} def=${sceneDef} view=${view} graphRef=${graphRef} workspaceId=${id}
         bots=${workspace.bots} projects=${projects} tasks=${tasks} closed=${closed} chats=${chats} blocks=${blocks}
-        active=${home.active} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
+        active=${home.active} flows=${home.flows} planRuns=${home.plan_runs || []} saved=${saved || {}} now=${now} selected=${selected}
         expandedChats=${expandedChats} expandedTasks=${expandedTasks} expandedBots=${expandedBots}
         expandedProjects=${expandedProjects} expandedWidgets=${expandedWidgets} expandedBlocks=${expandedBlocks} hiddenArtifacts=${hiddenArtifacts}
         approvalMode=${home.approval_mode || "ask"}
@@ -962,7 +970,7 @@ function App() {
   };
   const [asking, setAsking] = useState(null);
   const choose = q => new Promise(resolve => setAsking({ ...q, done: id => { setAsking(null); resolve(id); } }));
-  const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [] });
+  const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [], flows: [] });
   const { scene } = useTheme();
   useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [scene]); // the looks of the bots depend on it
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
@@ -1108,6 +1116,7 @@ function App() {
       }
     },
     answerTask: (task, body) => act.ask(`/api/tasks/${task}/answer`, body),
+    answerFlow: (run, body) => act.ask(`/api/workflows/runs/${run}/answer`, body),
     answerChat: (chat, body) => act.ask(`/api/chats/${chat}/approve`, body),
     closeTasks: async ids => {
       try {
@@ -1137,7 +1146,7 @@ function App() {
       localStorage.setItem("workspace", id);
       setChosen(id);
       if (mode === "chat" && what) {
-        if (what.plan || what.newPlan || what.sketch || what.newSketch || what.widget || what.newWidget) {
+        if (what.plan || what.newPlan || what.sketch || what.newSketch || what.widget || what.newWidget || what.block) {
           localStorage.setItem("teia view", "canvas");
           setMode("canvas");
           setRequest({ ...what, workspace: id });
@@ -1168,7 +1177,7 @@ function App() {
 
   const hidden = useHiddenInbox(), [showInbox, setShowInbox] = useState(0);
   const newer = hidden && hidden.now > now; // until the page is seen and asks again
-  const inbox = inboxOf(newer ? { ...home, active: hidden.active } : home, newer ? hidden.tasks : tasks, workspace);
+  const inbox = inboxOf(newer ? { ...home, active: hidden.active, flows: hidden.flows } : home, newer ? hidden.tasks : tasks, workspace);
   useNotifications([...inbox.asks, ...inbox.broken], home.workspaces.length > 0 ? now : 0, go => {
     if (go.workspace) act.go(go.workspace, go.what);
     else setShowInbox(n => n + 1);
