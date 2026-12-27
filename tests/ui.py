@@ -72,7 +72,7 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/teia/colors/paper.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/themes/orbit/bots/planet.js", "/parts.js", "/links.js", "/elements.js", "/scene_view.js", "/vendor/preact.js", "/installed.js", "/sw.js", "/app/manifest.json", "/app/icon.svg", "/app/icon-192.png"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/teia/colors/paper.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/themes/orbit/bots/planet.js", "/parts.js", "/links.js", "/elements.js", "/scene_view.js", "/vendor/preact.js", "/installed.js", "/phone.js", "/pair.js", "/sw.js", "/app/manifest.json", "/app/icon.svg", "/app/icon-192.png"):
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
@@ -216,7 +216,7 @@ try:
     check(status == 200 and len(mine_) == 32 and mine_ not in (token, key) and get("/api/state", with_key)[0] == 200, "a phone gets its key")
     check(pair(code)[0] == 403, "a code works once")
     check(get("/api/state", {"X-Teia-Token": mine_})[0] == 403, "the key of a phone does not work on the computer")
-    for path, method in (("/api/phones", "GET"), ("/api/phones/code", "POST"), ("/api/phones/1/remove", "POST"), ("/api/codes", "POST"), ("/api/app-key", "POST"), ("/api/app-key/remove", "POST")):
+    for path, method in (("/api/phones", "GET"), ("/api/phones/code", "POST"), ("/api/phones/invite", "POST"), ("/api/phones/1/remove", "POST"), ("/api/codes", "POST"), ("/api/app-key", "POST"), ("/api/app-key/remove", "POST")):
         check(get(path, {**with_key, **js}, method, body=b"{}" if method == "POST" else None)[0] == 403, "a phone gives no access: " + path)
     listed = get("/api/phones")[2]
     check(mine_.encode() not in listed and [p["id"] for p in json.loads(listed)["phones"]] == [1] and "\x1b" not in json.loads(listed)["phones"][0]["name"], "list of phones")

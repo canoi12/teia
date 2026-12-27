@@ -161,3 +161,17 @@ export function zoomAt(c, factor, px, py) {
   const z = Math.min(ZOOM.max, Math.max(ZOOM.min, c.z * factor));
   return { x: px - (px - c.x) * z / c.z, y: py - (py - c.y) * z / c.z, z };
 }
+
+// A path or command to copy.
+export function CopyPath({ path }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(path); } catch { return; }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+  return html`<div class="settings-cmd">
+    <code title=${path}>${path}</code>
+    <button type="button" class="settings-copy-btn" onClick=${copy}>${copied ? "Copied" : "Copy"}</button>
+  </div>`;
+}

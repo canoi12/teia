@@ -426,6 +426,7 @@ local POST = {
   { "^/api/codes$", function() return { code = new_code() } end },
   { "^/api/app%-key$", app_key },
   { "^/api/app%-key/remove$", function() store.set_setting("app_key", ""); return {} end },
+  { "^/api/phones/invite$", function() return phones.invite() end },
   { "^/api/phones/code$", function(b) return phones.new_code(b.host, b.login) end },
   { "^/api/phones/(%d+)/remove$", function(_, id) return phones.remove(tonumber(id)) end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
@@ -651,6 +652,7 @@ function M.start(arg, lasting)
     error(("cannot listen on port %d: %s (is the daemon running? use `teia open`; or try another port)"):format(port, err), 0)
   end
   voice.sync()
+  phones.port = bound
   hosts["127.0.0.1:" .. bound], hosts["localhost:" .. bound] = true, true
   if lasting then
     store.set_setting("daemon", core.json_encode({ pid = core.pid(), port = bound, token = token }))

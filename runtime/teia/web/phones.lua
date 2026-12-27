@@ -2,6 +2,9 @@
 -- loopback port and says whose device is asking. teia answers there only to the account of this computer.
 -- Each phone has a key of its own, given for a short code; the token of the daemon never leaves by here.
 local core = require("teia.core")
+local exec = require("teia.exec")
+local future = require("teia.future")
+local qr = require("teia.web.qr")
 local store = require("teia.store")
 local util = require("teia.util")
 
@@ -10,6 +13,7 @@ local CODE_MS, TRIES = 10 * 60000, 5
 local MAX_PHONES = 20
 local SEEN_MS = 10 * 60000 -- how old the time of the last use may get before it is saved again
 local pending -- the code that waits for a phone: { code, expires, tries }
+local invite = {} -- what the page shows while it connects one: see M.invite
 
 -- { host, login, phones = { { id, key, name, added, seen } } }
 local function read()
@@ -34,7 +38,7 @@ function M.new_code(host, login)
   if type(host) ~= "string" or #host > 253 or not host:match("^[%l%d%-]+%.[%l%d%-%.]*%l$") then util.raise(400, "invalid Tailscale name") end
   if type(login) ~= "string" or login == "" or #login > 320 or login:find("[%c]") then util.raise(400, "invalid Tailscale account") end
   local saved = read()
-  if #saved.phones >= MAX_PHONES then util.raise(409, "too many phones: remove one in Settings > Install") end
+  if #saved.phones >= MAX_PHONES then util.raise(409, "too many phones: remove one in Phone access") end
   if saved.host ~= host or saved.login ~= login then
     saved.host, saved.login = host, login
     write(saved)
@@ -42,7 +46,73 @@ function M.new_code(host, login)
   local n = 0
   for b in assert(core.random(6)):gmatch(".") do n = (n * 256 + b:byte()) % 2 ^ 45 end
   pending = { code = ("%08d"):format(n % 1e8), expires = core.hrtime() + CODE_MS, tries = 0 }
-  return { code = pending.code }
+  local url = ("https://%s/#phone=%s"):format(host, pending.code) -- the browser never sends what follows the #
+  return { code = pending.code, url = url, qr = core.json_array(qr(url)) }
+end
+
+local function tailscale(...)
+  local r = exec({ "tailscale", ... }, { timeout = 15 })
+  local out = r.ok and core.json_decode(r.stdout)
+  if type(out) == "table" then return out end
+  return nil, { text = "Tailscale did not answer: " .. util.oneline(util.utf8(r.error or r.stderr), 200) }
+end
+
+-- Whether Tailscale, which the user sets up, leads to this port. Returns { host, login, ip }, or nil and the
+-- step that is missing: { text, command, link }. Waits, so it runs inside a task.
+function M.setup(port)
+  if not util.which("tailscale") then
+    return nil, { text = "Install Tailscale on this computer and on the phone, signed in to the same account.", link = "https://tailscale.com/download" }
+  end
+  local status, failed = tailscale("status", "--json")
+  if not status then return nil, failed end
+  if status.BackendState ~= "Running" then return nil, { text = "Connect Tailscale on this computer.", command = "sudo tailscale up" } end
+  local me = type(status.Self) == "table" and status.Self or {}
+  local host = tostring(me.DNSName or ""):gsub("%.$", ""):lower()
+  local user
+  for id, u in pairs(type(status.User) == "table" and status.User or {}) do
+    if tonumber(id) and tonumber(id) == tonumber(me.UserID) then user = u end -- as numbers: they may not fit one exactly
+  end
+  if type(me.Tags) == "table" and me.Tags[1] or type(user) ~= "table" then
+    return nil, { text = "This computer has no Tailscale account of its own (it is tagged), so teia cannot tell who is asking." }
+  end
+  if type(status.CertDomains) ~= "table" or not status.CertDomains[1] then
+    return nil, { text = "Turn on MagicDNS and HTTPS Certificates in Tailscale. The name of this computer goes to a public list of certificates.",
+      link = "https://login.tailscale.com/admin/dns" }
+  end
+  local serve
+  serve, failed = tailscale("serve", "status", "--json")
+  if not serve then return nil, failed end
+  local at = host .. ":443"
+  if type(serve.AllowFunnel) == "table" and serve.AllowFunnel[at] then
+    return nil, { text = "Tailscale Funnel publishes this address on the internet. Turn it off.", command = "sudo tailscale funnel --https=443 off" }
+  end
+  local web = type(serve.Web) == "table" and serve.Web[at]
+  local root = type(web) == "table" and type(web.Handlers) == "table" and web.Handlers["/"]
+  local to = type(root) == "table" and root.Proxy
+  if to ~= "http://127.0.0.1:" .. port and to ~= "http://localhost:" .. port then
+    return nil, { command = "sudo tailscale serve --bg " .. port, text = to
+      and ("Tailscale already leads to %s. This makes it lead to teia instead."):format(util.oneline(util.utf8(tostring(to)), 100))
+      or "Let Tailscale lead to teia. It stays on after a restart." }
+  end
+  return { host = host, login = user.LoginName, ip = type(me.TailscaleIPs) == "table" and me.TailscaleIPs[1] or nil }
+end
+
+-- Starts connecting a phone from the page, which follows it through M.list().
+function M.invite()
+  if invite.state == "checking" then return M.list() end
+  invite = { state = "checking" }
+  future.go(function()
+    local found, missing = M.setup(M.port)
+    if not found then invite = { state = "missing", missing = missing }; return end
+    local new = M.new_code(found.host, found.login)
+    invite = { state = "ready", host = found.host, ip = found.ip, code = new.code, url = new.url, qr = new.qr, pending = pending }
+  end):on_done(function(f)
+    if f.value[1] then return end
+    local e = f.value[2]
+    if not util.is_status_error(e) then io.stderr:write("teia: phones: ", util.printable(e), "\n") end
+    invite = { state = "missing", missing = { text = util.is_status_error(e) and e.message or "Could not check Tailscale." } }
+  end)
+  return M.list()
 end
 
 -- The key for a phone that has the code, or nil. A code works once and dies after a few wrong ones.
@@ -56,6 +126,7 @@ function M.pair(code, name)
     return nil
   end
   pending = nil
+  if invite.pending == p then invite = { state = "connected" } end
   local saved, id = read(), 0
   for _, d in ipairs(saved.phones) do id = math.max(id, d.id) end
   name = util.oneline(util.utf8(util.printable(name or "")), 40)
@@ -77,11 +148,14 @@ function M.known(key)
   return false
 end
 
--- Without the keys.
+-- What the page shows, without the keys.
 function M.list()
   local saved, out = read(), core.json_array()
   for i, d in ipairs(saved.phones) do out[i] = { id = d.id, name = d.name, added = d.added, seen = d.seen } end
-  return { host = saved.host, phones = out }
+  if invite.pending and (invite.pending ~= pending or core.hrtime() > pending.expires) then invite = { state = "expired" } end
+  local shown = {}
+  for k, v in pairs(invite) do if k ~= "pending" then shown[k] = v end end
+  return { phones = out, invite = shown }
 end
 
 function M.remove(id)

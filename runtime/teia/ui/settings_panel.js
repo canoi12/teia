@@ -1,9 +1,11 @@
-// Settings & Preferences side panel: Permissions, Workers, Appearance, Voice, Providers, Agents, Aranha (Native Tools), MCP, and Install.
+// Settings & Preferences side panel: Permissions, Workers, Appearance, Voice, Providers, Agents, Aranha (Native Tools), MCP, Phone access, and Install.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, themeOf, useTheme } from "./theme.js";
-import { api } from "./api.js";
+import { REMOTE, api } from "./api.js";
+import { CopyPath } from "./canvas.js";
 import { InstallPane } from "./installed.js";
+import { PhoneIcon, PhonePane } from "./phone.js";
 import { AgentIcon, effortOf, providerKey, useAgentModels } from "./picker.js";
 import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
 
@@ -39,6 +41,7 @@ const TABS = [
   { id: "agents", title: "Agents", Icon: AgentsIcon },
   { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon },
   { id: "mcp", title: "MCP Server", Icon: McpIcon },
+  ...(REMOTE ? [] : [{ id: "phone", title: "Phone access", Icon: () => html`<${PhoneIcon} size=${16} />` }]),
   { id: "install", name: "Install", title: "Install as an App", Icon: InstallIcon },
 ];
 
@@ -127,19 +130,6 @@ function EffortFields({ agent, installed, efforts: told, saved, onError, onSaved
       <option value="">Set for one model...</option>
       ${free.map(id => html`<option key=${id} value=${id}>${label(id)}</option>`)}
     </select>`}
-  </div>`;
-}
-
-function CopyPath({ path }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(path); } catch { return; }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
-  return html`<div class="settings-cmd">
-    <code title=${path}>${path}</code>
-    <button type="button" class="settings-copy-btn" onClick=${copy}>${copied ? "Copied" : "Copy"}</button>
   </div>`;
 }
 
@@ -515,6 +505,8 @@ export function SettingsPanel({ onClose, onSaved }) {
         onSaved=${res => { setData(res); if (onSaved) onSaved(); }} />`}
 
       ${tab === "appearance" && html`<${AppearancePane} onError=${setErr} />`}
+
+      ${tab === "phone" && html`<${PhonePane} onError=${setErr} />`}
 
       ${tab === "install" && html`<${InstallPane} onError=${setErr} />`}
 

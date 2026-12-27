@@ -71,14 +71,15 @@ which also gives the HTTPS that the microphone and the installed app need. Once:
    the computer goes to a public list of certificates.
 3. Run `sudo tailscale serve --bg 7878`, with the port of the daemon.
 
-Then, for each phone, run `teia phone`: it checks the steps above and shows the address and a code that works
-once, for 10 minutes. On an iPhone, add the page to the Home Screen first and type the code in the app, which
-does not share access with Safari.
+Then, for each phone, press the phone button in the top bar (or **Settings > Phone access**) and point its camera
+at the QR code. The panel checks the steps above and says which one is missing. `teia phone` shows the same in a
+terminal. The link of the QR code carries a code that works once, for 10 minutes, and that can also be typed.
+On an iPhone, the app of the Home Screen does not share access with Safari: ask for another code and type it there.
 
 - **Who gets in:** only devices signed in to the Tailscale account of this computer, and of those only the ones
   with a key. Tailscale Funnel, which publishes to the internet, is refused.
 - **What a phone can do:** everything the page does, agents that run commands included. It cannot connect other
-  phones. **Settings > Install > Phones** lists them and removes one at once.
+  phones. **Phone access** lists them and removes one at once.
 - **To stop it all:** `sudo tailscale serve --https=443 off`.
 
 ## Changing the Interface

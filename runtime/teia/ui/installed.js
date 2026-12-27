@@ -14,23 +14,6 @@ const setOffer = e => { offer = e; for (const fn of listeners) fn(); };
 addEventListener("beforeinstallprompt", e => { e.preventDefault(); setOffer(e); });
 addEventListener("appinstalled", () => setOffer(null));
 
-const day = ms => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-
-function Phones({ onError }) {
-  const [data, setData] = useState(null);
-  const load = (path, body) => { onError(""); return api(path, body).then(setData, e => onError(e.message)); };
-  useEffect(() => { load("/api/phones"); }, []);
-  return html`<div class="settings-section">
-    <div class="settings-section-head"><h3>Phones</h3></div>
-    <small class="settings-hint">A phone reaches this computer through Tailscale, signed in to the same account. To connect one, run <code>teia phone</code> in a terminal. A connected phone can do everything this page can.</small>
-    ${data && data.phones.map(p => html`<div key=${p.id} class="phone-row">
-      <span><strong>${p.name}</strong><small class="settings-hint">Added ${day(p.added)} · last used ${day(p.seen)}</small></span>
-      <button type="button" class="explorer-btn" onClick=${() => load(`/api/phones/${p.id}/remove`, {})}>Remove</button>
-    </div>`)}
-    ${data && !data.phones.length && html`<p class="settings-hint">No phone is connected.</p>`}
-  </div>`;
-}
-
 export function InstallPane({ onError }) {
   const [, tick] = useState(0);
   const [note, setNote] = useState("");
@@ -56,7 +39,6 @@ export function InstallPane({ onError }) {
         : offer ? html`<div><button type="button" class="explorer-btn primary" onClick=${install}>Install</button></div>`
         : html`<p class="settings-hint">Use the install option of the browser, in the address bar or its menu. Chrome, Chromium, Edge and Brave have one; if teia is already installed, they offer to open it instead. On an iPhone, use Share, then Add to Home Screen.</p>`}
     </div>
-    ${!REMOTE && html`<${Phones} onError=${onError} />`}
     ${!REMOTE && html`<div class="settings-section">
       <div class="settings-section-head"><h3>Access of installed apps</h3></div>
       <small class="settings-hint">An installed app keeps a key in the browser, so that its icon opens without teia open. Remove it if you no longer trust that browser profile.</small>

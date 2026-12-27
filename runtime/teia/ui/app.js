@@ -2,7 +2,7 @@
 // Text from the database is only ever rendered as text, never as markup.
 import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme, useTheme } from "./theme.js";
-import { api } from "./api.js";
+import { REMOTE, api } from "./api.js";
 import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
 import { ChevronIcon, usePopoverClose } from "./picker.js";
 import { GraphCanvas } from "./graph.js";
@@ -23,6 +23,7 @@ import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
 import { Inbox } from "./inbox.js";
 import { pair } from "./pair.js";
+import { PhoneIcon, PhonePanel } from "./phone.js";
 
 const ChatModeIcon = () => html`<${Svg} name="mode-chat" size=${14} />`;
 
@@ -983,7 +984,7 @@ function App() {
   const [request, setRequest] = useState(null);
   const [open, setOpen] = useState(new Set()); // windows of the workspace on screen
   const [chatListVersion, setChatListVersion] = useState(0);
-  const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills" | "settings"
+  const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills" | "phone" | "settings"
   const [asideWidth, setAsideWidth] = useState(() => {
     try {
       const v = parseInt(localStorage.getItem("teia.asideWidth"), 10);
@@ -1203,6 +1204,9 @@ function App() {
       <button type="button" class=${sidePanel === "usage" ? "usage-btn active" : "usage-btn"}
         aria-label="Usage & Quotas" title="Usage & Quotas"
         onClick=${() => setSidePanel(v => v === "usage" ? null : "usage")}><${UsageIcon} /></button>
+      ${!REMOTE && html`<button type="button" class=${sidePanel === "phone" ? "usage-btn active" : "usage-btn"}
+        aria-label="Phone access" title="Phone access"
+        onClick=${() => setSidePanel(v => v === "phone" ? null : "phone")}><${PhoneIcon} /></button>`}
       <button type="button" class=${sidePanel === "settings" ? "usage-btn active" : "usage-btn"}
         aria-label="Settings" title="Settings"
         onClick=${() => setSidePanel(v => v === "settings" ? null : "settings")}><${SettingsIcon} /></button>
@@ -1239,6 +1243,7 @@ function App() {
       ${sidePanel && html`<${AsideResizeHandle} onResize=${setAsideWidth} onReset=${resetAsideWidth} />`}
       ${sidePanel === "usage" && html`<${UsagePanel} onClose=${() => setSidePanel(null)} />`}
       ${sidePanel === "skills" && html`<${SkillsPanel} onClose=${() => setSidePanel(null)} />`}
+      ${sidePanel === "phone" && html`<${PhonePanel} onClose=${() => setSidePanel(null)} />`}
       ${sidePanel === "settings" && html`<${SettingsPanel} onClose=${() => setSidePanel(null)} onSaved=${() => { invalidateVoiceStatus(); reloadAll(); }} />`}
     </main>
     <${Palette} open=${paletteOpen} onClose=${() => setPaletteOpen(false)} home=${home} workspace=${workspace} mode=${mode}

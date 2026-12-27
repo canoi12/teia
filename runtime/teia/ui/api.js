@@ -10,6 +10,7 @@ export const hasToken = () => !!keep.getItem("token");
 const start = new URLSearchParams(location.hash.slice(1).replace(/^(?=[0-9a-f]+(&|$))/, "token="));
 history.replaceState(null, "", location.pathname);
 if (start.get("token")) keep.setItem("token", start.get("token"));
+if (REMOTE && start.get("phone")) await arrive(start.get("phone"));
 if (start.get("code")) await enter("x-teia-code", start.get("code"));
 
 // The icon of the installed app opens the address alone, so the app keeps a key that gets the token. The
@@ -31,7 +32,17 @@ async function enter(header, value, more = {}) {
   return res ? res.status : 0;
 }
 
-export const enterPhone = (code, name) => enter("x-teia-phone-code", code, { "x-teia-phone-name": name });
+export function enterPhone(code) {
+  const name = (navigator.userAgent.match(/iPhone|iPad|Android/) || ["Browser"])[0];
+  return enter("x-teia-phone-code", code, { "x-teia-phone-name": name });
+}
+
+// From the QR code. A phone that already has access keeps its key; the code stays for another one.
+async function arrive(code) {
+  const res = hasToken() && await fetch("/api/state", { headers: { "x-teia-token": keep.getItem("token") } }).catch(() => null);
+  if (res && res.ok) return;
+  if (await enterPhone(code) !== 200) sessionStorage.setItem("phone-refused", "1");
+}
 
 async function enterApp() {
   if (REMOTE || !inApp()) return false;

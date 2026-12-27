@@ -198,18 +198,18 @@ try:
             check(json.loads(body)["run"] != first_run, "a page can tell that the daemon started again")
             check(json.loads(req("POST", "/api/token", {"X-Teia-App-Key": app_key})[1])["token"] == stored["token"], "the key of the installed app survives it too")
             # teia phone: Tailscale is the user's to set up; each missing step is explained.
-            check("not installed" in run("phone")[2], "without Tailscale")
+            check("Install Tailscale" in run("phone")[2], "without Tailscale")
             state = {"BackendState": "Stopped"}
             web = {}
             def tailscale():
                 put(D + "/bin/tailscale", "#!/bin/sh\n[ $1 = serve ] && cat '%s/serve.json' || cat '%s/status.json'\n" % (D, D), 0o755)
                 put(D + "/status.json", json.dumps(state)); put(D + "/serve.json", json.dumps(web))
                 return run("phone")
-            check("tailscale up" in tailscale()[2], "not connected")
+            check("sudo tailscale up" in tailscale()[2], "not connected")
             state.update(BackendState="Running", Self={"DNSName": "note.tail1.ts.net.", "UserID": 1234567890123456}, User={"1234567890123456": {"LoginName": "me@example.com"}})
             check("HTTPS Certificates" in tailscale()[2], "no certificates")
             state["CertDomains"] = ["note.tail1.ts.net"]
-            check("tailscale serve --bg %d" % port in tailscale()[2], "not served")
+            check("sudo tailscale serve --bg %d" % port in tailscale()[2], "not served")
             proxy = lambda p: {"note.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:%d" % p}}}}
             web["Web"] = proxy(1)
             check("already leads to http://127.0.0.1:1" in tailscale()[2], "serves something else")
@@ -221,11 +221,29 @@ try:
             del state["Self"]["Tags"]
             rc, out, err = tailscale()
             check(rc == 0 and "https://note.tail1.ts.net/" in out and stored["token"] not in out, (rc, out, err))
+            check("\x1b" not in out, "no drawing outside a terminal")
             code = "".join(re.search(r"^  (\d{4}) (\d{4})$", out, re.M).groups())
             phone = {"Host": "note.tail1.ts.net", "Tailscale-User-Login": "me@example.com"}
             status, body = req("POST", "/api/token", {**phone, "X-Teia-Phone-Code": code})
             phone["X-Teia-Token"] = json.loads(body)["token"]
             check(status == 200 and req("GET", "/api/state", phone)[0] == 200, "the code connects the phone")
+            # The page asks the daemon for the same.
+            def ask(method="GET", path="/api/phones"):
+                s, b = req(method, path, {**h, "Content-Type": "application/json"}, "{}" if method == "POST" else None)
+                check(s == 200, (s, b))
+                return json.loads(b)
+            def invite():
+                got = ask("POST", "/api/phones/invite")
+                for _ in range(100):
+                    if got["invite"]["state"] != "checking": break
+                    time.sleep(0.05); got = ask()
+                return got["invite"]
+            got = invite()
+            check(got["state"] == "ready" and got["url"] == "https://note.tail1.ts.net/#phone=" + got["code"] and len(got["qr"]) == len(got["qr"][0]), got)
+            check(req("POST", "/api/token", {**phone, "X-Teia-Phone-Code": got["code"]})[0] == 200, "the code of the page")
+            check(ask()["invite"] == {"state": "connected"} and len(ask()["phones"]) == 2, "the page sees the phone arrive")
+            state["BackendState"] = "Stopped"; tailscale()
+            check(invite()["missing"]["command"] == "sudo tailscale up", "the page explains what is missing")
             stop(daemon); daemon = start()
             check(req("GET", "/api/state", phone)[0] == 200, "the phone survives a restart")
             check(stop(daemon) == 143 and run("open")[0] == 1, "stopped")
