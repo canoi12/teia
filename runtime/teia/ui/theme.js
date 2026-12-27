@@ -1,10 +1,12 @@
-// The active theme on the page: its icons, its colors for the canvases, and the switch between themes.
+// The active theme on the page: its icons, its colors for the canvases, its parts (parts.js), and the
+// switch between themes.
 // The colors reach the style sheets through theme.css, which the server writes (web/ui_files.lua).
 import { html, useState, useEffect } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { loadParts, onParts } from "./parts.js";
 
 export const SAFE = new URL(import.meta.url).pathname.startsWith("/safe/");
-let theme = { active: "teia", themes: [], icons: {} };
+let theme = { active: "teia", themes: [], icons: {}, parts: {}, bot: null };
 const listeners = new Set(), parsed = new Map(), tints = new Map();
 
 export async function loadTheme() {
@@ -13,17 +15,21 @@ export async function loadTheme() {
   } catch (e) {
     console.error("teia: the theme was not loaded:", e);
   }
+  await loadParts(theme.parts);
   parsed.clear();
   tints.clear();
   for (const fn of listeners) fn();
 }
+
+export const currentTheme = () => theme;
 
 export function useTheme() {
   const [, tick] = useState(0);
   useEffect(() => {
     const fn = () => tick(n => n + 1);
     listeners.add(fn);
-    return () => { listeners.delete(fn); };
+    const off = onParts(fn);
+    return () => { listeners.delete(fn); off(); };
   }, []);
   return theme;
 }

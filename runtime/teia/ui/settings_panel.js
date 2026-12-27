@@ -1,5 +1,6 @@
 // Settings & Preferences side panel: Permissions, Appearance, Voice, Providers, Agents, Aranha (Native Tools), and MCP.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { brokenParts } from "./parts.js";
 import { SAFE, Svg, loadTheme, setTheme, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { SpiderIcon } from "./picker.js";
@@ -37,10 +38,10 @@ const TABS = [
 const SWATCHES = ["bg", "card", "fg", "accent", "ok", "warn", "err"];
 
 function AppearancePane({ onError }) {
-  const { active, themes } = useTheme(), [busy, setBusy] = useState(false);
+  const { active, themes } = useTheme(), [busy, setBusy] = useState(false), [asking, setAsking] = useState(null);
   useEffect(() => { loadTheme(); }, []); // a theme may have been added meanwhile
   const pick = async id => {
-    setBusy(true); onError("");
+    setBusy(true); setAsking(null); onError("");
     try { await setTheme(id); } catch (e) { onError(e.message); } finally { setBusy(false); }
   };
   return html`<div class="settings-section">
@@ -49,10 +50,16 @@ function AppearancePane({ onError }) {
     <div class="theme-list" role="radiogroup" aria-label="Theme">
       ${themes.map(t => html`<div key=${t.id}>
         <button type="button" role="radio" aria-checked=${t.id === active} disabled=${busy}
-          class=${"theme-opt" + (t.id === active ? " active" : "")} onClick=${() => pick(t.id)}>
+          class=${"theme-opt" + (t.id === active ? " active" : "")} onClick=${() => t.code && t.id !== active ? setAsking(t.id) : pick(t.id)}>
           <span class="theme-name">${t.name}</span>
           <span class="theme-swatches" aria-hidden="true">${SWATCHES.map(c => html`<i key=${c} style=${{ background: t.colors[c] }}></i>`)}</span>
         </button>
+        ${asking === t.id && html`<div class="theme-warn">
+          <span>This theme has code. It can do everything this page can: read conversations, start agents and approve edits.</span>
+          <button type="button" class="explorer-btn primary" disabled=${busy} onClick=${() => pick(t.id)}>Use it</button>
+          <button type="button" class="explorer-btn" onClick=${() => setAsking(null)}>Cancel</button>
+        </div>`}
+        ${t.id === active && brokenParts().map(({ name, error }) => html`<div key=${name} class="settings-err">${error.url.replace(/^.*themes\//, "")}: ${error.message}</div>`)}
         ${t.problems.map(p => html`<div key=${p} class="settings-err">${p}</div>`)}
       </div>`)}
     </div>

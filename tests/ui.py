@@ -71,7 +71,7 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/paper/theme.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/vendor/preact.js"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/focus.js", "/palette.js", "/skills_panel.js", "/settings_panel.js", "/plan.js", "/sketch.js", "/widget.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/paper/theme.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/parts.js", "/links.js", "/vendor/preact.js"):
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
@@ -91,14 +91,13 @@ try:
                  "/..\\outside.js", "/safe", *(["/leak.js", "/leaks/x.js"] if linked else [])):
         check(get(path, auth=False)[0] == 404, "must not serve " + path)
     check(get("/voice.js", method="POST", auth=False)[0] == 405, "post to a file")
-    styles = lambda q="": json.loads(get("/api/bot-styles" + q)[2])["styles"]
+    themes = lambda q="": json.loads(get("/api/theme" + q)[2])
+    styles = lambda q="": sorted(p[5:] for p in themes(q)["parts"] if p.startswith("bots/"))
     check(styles() == ["orb", "owl", "spider", "web"] and styles("?safe=1") == ["orb", "spider", "web"], "bot styles")
-    check(get("/api/bot-styles", auth=False)[0] == 403, "no token on the styles")
     put("themes/teia/bots/late.js", "// added while it runs\n")
     check("late" in styles(), "a new style needs no restart")
 
     # Themes: a style sheet and icons that complete the default ones.
-    themes = lambda q="": json.loads(get("/api/theme" + q)[2])
     css = lambda path="/theme.css": get(path, auth=False)[2].decode()
     def choose(value):
         return get("/api/settings", {"Content-Type": "application/json"}, "POST", body=json.dumps({"appearance": {"theme": value}}).encode())[0]
@@ -110,7 +109,10 @@ try:
     put("themes/night/theme.json", json.dumps({"name": "Night", "colors": {"bg": "#000010", "accent": "hsl(30 90% 60%)"}, "fonts": {"text": "Georgia, serif"}}))
     put("themes/night/icons/spider.svg", "<svg>mine</svg>")
     put("themes/night/style.css", "b { color: red }\n")
-    put("themes/bad/theme.json", json.dumps({"scheme": "blue", "colors": {"bg": "red;} b{x:y", "fg": "url(//evil.example/x)", "a;b": "#fff", "ok": 3, "err": "#f00"}, "fonts": {"text": "a;b"}}))
+    check(not next(x for x in themes()["themes"] if x["id"] == "night")["code"], "a theme without code")
+    for part in ("nodes/task", "nodes/chat", "links", "background", "helper", "bots/moon"):
+        put("themes/night/" + part + ".js", "// mine\n")
+    put("themes/bad/theme.json", json.dumps({"scheme": "blue", "colors": {"bg": "red;} b{x:y", "fg": "url(//evil.example/x)", "a;b": "#fff", "ok": 3, "err": "#f00"}, "bot": "../x", "fonts": {"text": "a;b"}}))
     put("themes/worse/theme.json", "{")
     check(choose("night") == 200 and themes()["active"] == "night", "choose a theme")
     check(css().startswith('@import url("themes/night/style.css");') and "--bg:#000010;" in css() and "--accent:hsl(30 90% 60%);" in css()
@@ -119,9 +121,15 @@ try:
     check(get("/themes/night/style.css", auth=False)[0] == 200 and css("/theme.css?12") == css(), "files of the theme")
     check("#000010" not in css("/safe/theme.css") and themes("?safe=1")["active"] == "teia"
           and [x["id"] for x in themes("?safe=1")["themes"]] == ["paper", "teia"], "safe theme")
+    parts = themes()["parts"]
+    check(parts["nodes/task"] == ["night", "teia"] and parts["nodes/chat"] == ["night"] and parts["nodes/bot"] == ["teia"]
+          and parts["links"] == ["night", "teia"] and parts["background"] == ["night"] and "helper" not in parts
+          and parts["bots/moon"] == ["night"] and parts["bots/web"] == ["teia"], "parts of the theme over the default: %r" % parts)
+    check(next(x for x in themes()["themes"] if x["id"] == "night")["code"], "a theme with code says so")
+    check(all(v == ["teia"] for v in themes("?safe=1")["parts"].values()) and not any(x["code"] for x in themes("?safe=1")["themes"]), "safe parts")
     check(choose("bad") == 200 and "--err:#f00;" in css() and "--bg:#14161a;" in css(), "a bad value gives way to the default")
     check(not any(x in css() for x in ("evil", "x:y", "a;b")), "theme.json cannot carry rules")
-    check(len(next(x for x in themes()["themes"] if x["id"] == "bad")["problems"]) == 6, "problems are explained")
+    check(len(next(x for x in themes()["themes"] if x["id"] == "bad")["problems"]) == 7, "problems are explained")
     check(choose("worse") == 200 and "--bg:#14161a;" in css() and themes()["themes"][-1]["problems"], "broken theme.json")
     for bad in ("none", "../teia", "a/b", 3, {"a": 1}):
         check(choose(bad) == 400, "theme %r" % (bad,))

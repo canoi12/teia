@@ -324,7 +324,7 @@ function M.home()
     end
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, color = b.color,
-      avatar = b.avatar, style = b.style,
+      avatar = b.avatar, style = ui_files.bot_look(b.style),
       avatar_url = avatar_url,
       projects = links[b.id],
       plans = bot_plans,
@@ -389,7 +389,7 @@ function M.bot(id)
   for i, p in ipairs(store.bot_projects(id)) do projects[i] = p.id end
   local out = {
     id = id, name = b.name, model = b.model, color = b.color,
-    avatar = b.avatar, style = b.style,
+    avatar = b.avatar, style = ui_files.bot_look(b.style),
     avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
     projects = projects, dir = util.utf8(bots.dir(b)),
   }
@@ -476,14 +476,13 @@ function M.update_bot(id, b)
   if avatar == "image" and not avatar_write and not bot_assets.read_avatar(old) then
     refuse(400, "upload an avatar image first")
   end
-  local style = b.style == nil and old.style or b.style
-  if style ~= nil then
-    if type(style) ~= "string" then refuse(400, "style must be a string") end
-    if style == "" then
-      style = nil
-    elseif style ~= old.style and not ui_files.has_bot_style(style) then
-      refuse(400, "no such canvas style: " .. style)
+  local style = old.style
+  if b.style ~= nil then
+    if type(b.style) ~= "string" then refuse(400, "style must be a string") end
+    if b.style ~= "" and b.style ~= ui_files.bot_look(style) and not ui_files.has_bot_style(b.style) then
+      refuse(400, "no such canvas style: " .. b.style)
     end
+    style = ui_files.with_bot_look(style, b.style ~= "" and b.style or nil)
   end
   for _, what in ipairs({ "soul", "memory" }) do
     local text = b[what]

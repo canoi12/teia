@@ -1,10 +1,12 @@
 // Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
-import { Svg } from "./theme.js";
+import { Svg, useTheme } from "./theme.js";
 import { api } from "./api.js";
 import { createSim } from "./physics.js";
-import { botStyle, useBotStyles } from "./bot_styles.js";
-import { createFxLayer, edgeEndpoints } from "./fx.js";
+import { botStyle } from "./bot_styles.js";
+import { createFxLayer } from "./fx.js";
+import { linkOf, nodePart, nodeSize } from "./links.js";
+import { part } from "./parts.js";
 import { Chat } from "./chat.js";
 import { TaskPanel } from "./task.js";
 import { FilesIcon } from "./filetree.js";
@@ -339,16 +341,14 @@ export function buildGraph({
       edges.push({ a: bl.parent_key, b: bk, rest: bExpanded ? 260 : 190, strength: 0.07, cls: "block-link", active: false });
     }
   }
+  // A theme may give an element another size, which the physics follows.
+  for (const n of nodes) {
+    const def = n.kind !== "bot" && !n.expanded && part(nodePart(n.kind));
+    if (!def || !(def.radius || def.width || def.height)) continue;
+    const { radius, width, height } = nodeSize(n);
+    n.r = radius || Math.max(30, (width + height) / 5);
+  }
   return { nodes, edges };
-}
-
-function edgeCurve(pa, na, pb, nb, cls) {
-  const { a, b } = edgeEndpoints(pa, na, pb, nb, cls);
-  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
-  const bend = Math.min(22, len * 0.07);
-  const mx = (a.x + b.x) / 2 - (dy / len) * bend, my = (a.y + b.y) / 2 + (dx / len) * bend;
-  return { d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,
-    midX: 0.25 * a.x + 0.5 * mx + 0.25 * b.x, midY: 0.25 * a.y + 0.5 * my + 0.25 * b.y };
 }
 
 const ChatBubbleIcon = () => html`<${Svg} name="chat" size=${13} />`;
@@ -1077,13 +1077,13 @@ export function GraphCanvas({
   const rafRef = useRef(0), draggingRef = useRef(false), warmupRef = useRef(false), lastTsRef = useRef(0);
   const latest = useRef();
 
-  useBotStyles(); // draws again when they arrive
+  const theme = useTheme();
   const { nodes: gNodes, edges: gEdges } = buildGraph({
     workspaceId, bots, projects, tasks, chats, blocks, active, planRuns, saved,
     expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts,
   });
   const stateRef = useRef({ nodes: gNodes, edges: gEdges });
-  stateRef.current = { nodes: gNodes, edges: gEdges };
+  stateRef.current = { nodes: gNodes, edges: gEdges, selected: actionKey };
   const changed = sim.sync(gNodes, gEdges, saved);
   if (!warmupRef.current && sim.nodes.size > 0) {
     warmupRef.current = true;
@@ -1113,6 +1113,7 @@ export function GraphCanvas({
       camera: cameraRef.current,
       nodes: stateRef.current.nodes,
       edges: stateRef.current.edges,
+      selected: stateRef.current.selected,
       positions: simRef.current.nodes,
       dragKey: dragRef.current,
     }));
@@ -1307,26 +1308,29 @@ export function GraphCanvas({
   const planBotPos = planBot && sim.nodes.get(planBot.key);
 
   const nodeByKey = new Map(gNodes.map(n => [n.key, n]));
+  // Kinds whose card the theme draws on the canvas: the page keeps only the text.
+  const bare = ["project", "wt", "chat", "task", "widget", "sketch", "block", "planrun"]
+    .filter(k => (part(nodePart(k)) || {}).bare).map(k => " bare-" + k).join("");
 
   return html`<div class=${"view graph-view" + (fxReady ? " fx-ready" : "")} ref=${view} onPointerDown=${down}
       onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; }}>
     <canvas class="graph-fx" ref=${fxCanvasRef} aria-hidden="true" />
-    <div class="world" style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
+    <div class=${"world" + bare} style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
       <svg>${gEdges.map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;
-        return html`<path key=${e.a + ">" + e.b} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${edgeCurve(a, nodeByKey.get(e.a), b, nodeByKey.get(e.b), e.cls).d} />`;
+        return html`<path key=${e.a + ">" + e.b} class=${"g-edge" + (e.cls ? " " + e.cls : "")} d=${linkOf(e, a, nodeByKey.get(e.a), b, nodeByKey.get(e.b)).svg} />`;
       })}
-      ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${edgeCurve(sim.nodes.get(wire.from.key), wire.from, wire, null, "access").d} />`}</svg>
+      ${wire && sim.nodes.get(wire.from.key) && html`<path class="access" d=${linkOf({ cls: "access" }, sim.nodes.get(wire.from.key), wire.from, wire, null).svg} />`}</svg>
       ${gEdges.filter(e => e.cls === "access").map(e => {
         const a = sim.nodes.get(e.a), b = sim.nodes.get(e.b);
         if (!a || !b) return null;
-        const { midX, midY } = edgeCurve(a, nodeByKey.get(e.a), b, nodeByKey.get(e.b), e.cls);
+        const mid = linkOf(e, a, nodeByKey.get(e.a), b, nodeByKey.get(e.b)).at(0.5);
         const proj = gNodes.find(n => n.key === e.b);
         return html`<button type="button" key=${"cut " + e.a + e.b} class="cut"
           title=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
           aria-label=${`Disconnect ${e.bot.name} from ${proj ? proj.name : ""}`}
-          style=${{ left: midX - 10 + "px", top: midY - 10 + "px" }}
+          style=${{ left: mid.x - 10 + "px", top: mid.y - 10 + "px" }}
           onClick=${ev => { ev.stopPropagation(); act.connect(e.bot.id, e.projectId, false); }}><${CloseIcon} /></button>`;
       })}
       ${gNodes.map(n => {

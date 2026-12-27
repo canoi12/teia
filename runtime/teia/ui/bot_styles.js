@@ -1,11 +1,8 @@
-// The looks a bot can have on the canvas. Each one is a file of themes/teia/bots/, shipped or added
-// by the user; docs/WEB_UI.md describes what such a file exports.
-import { useState, useEffect } from "./vendor/preact.js";
-import { api } from "./api.js";
+// The looks a bot can have on the canvas: the files of bots/ in the default theme and in the active one.
+import { dropPart, part, partsOf } from "./parts.js";
+import { currentTheme } from "./theme.js";
 
-const DIR = "themes/teia/bots/", DEFAULT = "web";
-const SAFE = new URL(import.meta.url).pathname.startsWith("/safe/");
-const RADIUS = 58, MIN_RADIUS = 30, MAX_RADIUS = 120;
+const FALLBACK = "web", RADIUS = 58, MIN_RADIUS = 30;
 
 // What is drawn when even the default look is missing or broken.
 const PLAIN = {
@@ -21,84 +18,25 @@ const PLAIN = {
   },
 };
 
-// Nothing but the label for the instant it takes to load them.
-const BLANK = { ...PLAIN, draw() {} };
-
-const styles = new Map(); // id -> { id, label, radius, draw, error?, original? }
-const listeners = new Set();
-const changed = () => { for (const fn of listeners) fn(); };
-
-async function read(base, id) {
-  const def = (await import(base + DIR + id + ".js")).default;
-  if (!def || typeof def.draw !== "function") throw new Error("it must export default { draw(ctx, bot, frame) { ... } }");
-  const radius = Number.isFinite(def.radius) ? Math.min(MAX_RADIUS, Math.max(MIN_RADIUS, def.radius)) : RADIUS;
-  return { id, label: typeof def.label === "string" && def.label ? def.label : id, radius, draw: def.draw.bind(def) };
+const looks = new WeakMap(); // the same object for the same file, so previews are not drawn again
+function look(id, def) {
+  if (!looks.has(def)) looks.set(def, { id, def, label: def.label || id, radius: Math.max(MIN_RADIUS, def.radius || RADIUS), draw: def.draw });
+  return looks.get(def);
 }
+const find = id => { const def = part("bots/" + id); return def && look(id, def); };
 
-// What stands in for a look that failed: the shipped file, when it was a change of one, or a circle.
-async function standIn(id, error) {
-  const original = SAFE ? null : await read("/safe/", id).catch(() => null);
-  return { ...(original || { ...PLAIN, id, label: id }), error: String(error && error.message || error), original: !!original };
-}
-
-const load = id => read("./", id).catch(e => {
-  console.error(`teia: the canvas style "${id}" was not loaded:`, e);
-  return standIn(id, e);
-});
-
-// Loads the looks that are not loaded yet, so a new file shows up without reloading the page.
-// A changed file needs a reload: the browser keeps the modules it already has.
-let loading = null, ready = false;
-export function loadBotStyles() {
-  loading = loading || (async () => {
-    try {
-      const { styles: ids } = await api("/api/bot-styles" + (SAFE ? "?safe=1" : ""));
-      const fresh = await Promise.all(ids.filter(id => !styles.has(id)).map(load));
-      for (const s of fresh) styles.set(s.id, s);
-      let gone = false;
-      for (const id of [...styles.keys()]) if (!ids.includes(id)) { styles.delete(id); gone = true; }
-      if (fresh.length || gone) changed();
-    } catch (e) {
-      console.error("teia: the canvas styles were not loaded:", e);
-    } finally {
-      loading = null;
-      if (!ready) { ready = true; changed(); }
-    }
-  })();
-  return loading;
-}
-
-const usable = s => s && (!s.error || s.original);
+export const defaultBotStyle = () => currentTheme().bot || FALLBACK;
 
 // The look to draw for the style of a bot: its own, the default one, or a plain circle.
-export function botStyle(id) {
-  if (!ready) return BLANK;
-  const own = styles.get(id || DEFAULT);
-  if (usable(own)) return own;
-  const def = styles.get(DEFAULT);
-  return usable(def) ? def : PLAIN;
-}
+export const botStyle = id => id && find(id) || find(defaultBotStyle()) || find(FALLBACK) || PLAIN;
 
-// A look that fails while drawing is replaced until the page reloads.
-export function dropBotStyle(id, error) {
-  const s = styles.get(id);
-  if (!s) return;
-  console.error(`teia: the canvas style "${id}" failed and was turned off:`, error);
-  styles.set(id, { ...s, ...PLAIN, id, label: s.label, error: String(error && error.message || error), original: false });
-  changed();
-  if (!s.error) standIn(id, error).then(next => { styles.set(id, { ...next, label: s.label }); changed(); });
-}
+export const dropBotStyle = (style, error) => dropPart("bots/" + style.id, style.def, error);
 
-// The list for the panel, the default first. Looks for new files when the component appears.
-export function useBotStyles() {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const fn = () => tick(n => n + 1);
-    listeners.add(fn);
-    loadBotStyles();
-    return () => { listeners.delete(fn); };
-  }, []);
-  return [...styles.values()].sort((a, b) => (b.id === DEFAULT) - (a.id === DEFAULT) || a.label.localeCompare(b.label));
+// The list for the panel, the default first.
+export function botStyles() {
+  const first = defaultBotStyle();
+  return partsOf("bots/").map(({ name, def, error }) => {
+    const id = name.slice(5);
+    return { id, look: def ? look(id, def) : PLAIN, label: def && def.label || id, error: error && error.message };
+  }).sort((a, b) => (b.id === first) - (a.id === first) || a.label.localeCompare(b.label));
 }
-
-export { DEFAULT as DEFAULT_BOT_STYLE };

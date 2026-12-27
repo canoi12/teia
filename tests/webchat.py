@@ -1210,6 +1210,17 @@ try:
         os.unlink(looks + "/owl.js")
         check(save(name="Ana Silva", style="owl")[0] == 200, "a style whose file is gone does not block the panel")
         check(save(style="web")[0] == 200 and save(style="owl")[0] == 400, "but cannot be chosen again")
+        # A theme with looks of its own has its own choice, and gives the other back.
+        own_theme = conf + "/runtime/teia/ui/themes/orbit"
+        os.makedirs(own_theme + "/bots"); put(own_theme + "/theme.json", '{"bot": "planet"}'); put(own_theme + "/bots/planet.js", "export default {}")
+        def look(): return req("/api/bots/%d" % a)[1].get("style")
+        check(save(style="planet")[0] == 400 and save(style="spider")[0] == 200, "look of a theme not in use")
+        check(req("/api/settings", {"appearance": {"theme": "orbit"}})[0] == 200 and look() is None, "a new theme starts with its look")
+        check(save(name="Ana Silva")[0] == 200 and look() is None and save(style="planet")[0] == 200 and look() == "planet", "look in a theme")
+        check(req("/api/settings", {"appearance": {"theme": "paper"}})[0] == 200 and look() == "spider", "a theme of colors shares the look")
+        check(save(style="orb")[0] == 200 and req("/api/settings", {"appearance": {"theme": "orbit"}})[0] == 200 and look() == "planet", "both kept")
+        check(save(style="")[0] == 200 and look() is None and req("/api/settings", {"appearance": {"theme": None}})[0] == 200 and look() == "orb", "forgotten in one")
+        shutil.rmtree(own_theme); check(save(style="web")[0] == 200, "back")
         check(save(soul="lost", was={"soul": ""})[0] == 409 and save(soul="x")[0] == 409, "stale")
         for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "},
                     {"color": 3}, {"color": "red"}, {"color": "#fff"}, {"color": "#zzzzzz"},

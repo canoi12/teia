@@ -127,7 +127,7 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).
 2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/web/<name>.lua` for web-only code; auto-globbed into `embedded.c` by CMake); keep modules small and focused. Core modules (`runtime/teia/`) must never `require("teia.web.*")`.
 3. **New Web UI JS file**: add it to `runtime/teia/ui/` (the build copies the directory beside the binary) and to the asset checks (`tests/ui.py`), and import it with a relative path. NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
-   To change or extend the page of this user only (no rebuild), write the file under `~/.config/teia/runtime/teia/ui/`, which wins over the shipped one; a look for bots is one file in `themes/teia/bots/` there, and a theme (colors, fonts, icons) is `themes/<name>/theme.json`, which the user then chooses in Settings. See "Changing the Interface" in `docs/WEB_UI.md`.
+   To change or extend the page of this user only (no rebuild), write the file under `~/.config/teia/runtime/teia/ui/`, which wins over the shipped one; a look for bots is one file in `themes/teia/bots/` there, and a theme is `themes/<name>/`, with a `theme.json` (colors, fonts) and optional files for icons and canvas drawings, which the user then chooses in Settings. See "Changing the Interface" in `docs/WEB_UI.md`.
 4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`.
 
 ## Security Invariants & Verification

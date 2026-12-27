@@ -4,13 +4,14 @@
 -- "Safe" answers ignore the first tree, so a broken change never locks the user out.
 local config = require("teia.config")
 local core = require("teia.core")
+local prefs = require("teia.prefs")
 local util = require("teia.util")
 
 local M = {}
 local MAX_FILE = 8 * 1024 * 1024
 local MAX_ICON, MAX_ICONS = 64 * 1024, 500
 local DEFAULT = "teia"
-local BOTS = "themes/teia/bots"
+local NAME = "^([%w_][%w_%-]*)"
 M.TYPES = {
   html = "text/html; charset=utf-8", js = "text/javascript; charset=utf-8", css = "text/css; charset=utf-8",
   json = "application/json; charset=utf-8", png = "image/png", jpg = "image/jpeg", webp = "image/webp", svg = "image/svg+xml",
@@ -70,14 +71,6 @@ local function names_in(dir, pattern, safe)
   return names
 end
 
--- The bot looks there are: one file each.
-function M.bot_styles(safe) return names_in(BOTS, "^([%w_][%w_%-]*)%.js$", safe) end
-
-function M.has_bot_style(name)
-  for _, n in ipairs(M.bot_styles()) do if n == name then return true end end
-  return false
-end
-
 -- What goes into the style sheet is checked here, so theme.json cannot carry rules: a theme that needs
 -- them has a style.css.
 local COLOR_FUNCTIONS = { rgb = true, rgba = true, hsl = true, hsla = true, hwb = true, lab = true, lch = true, oklab = true, oklch = true }
@@ -89,7 +82,7 @@ local function css_font(v) return type(v) == "string" and #v <= 200 and v:match(
 
 -- Problems are for who writes the theme; the rest of it still counts.
 local function clean_theme(id, t)
-  local out = { id = id, name = id, scheme = "dark", colors = {}, fonts = {}, problems = core.json_array() }
+  local out = { id = id, name = id, scheme = "dark", colors = {}, fonts = {}, code = false, problems = core.json_array() }
   local function problem(s, ...)
     out.problems[#out.problems + 1] = util.utf8(util.cut(util.printable(s:format(...)), 200))
   end
@@ -107,13 +100,28 @@ local function clean_theme(id, t)
   end
   section("colors", out.colors, css_color, 'a color like "#5aa9ff"')
   section("fonts", out.fonts, css_font, "a list of font names")
+  if type(t.bot) == "string" and #t.bot <= 64 and t.bot:match(NAME .. "$") then out.bot = t.bot
+  elseif t.bot ~= nil then problem("bot must be the name of a file of bots/, without .js") end
   table.sort(out.problems)
   return out
 end
 
+-- Whether the user has code in a theme: choosing it runs that code in the page.
+local function has_code(id)
+  for _, dir in ipairs({ "", "/bots", "/nodes" }) do
+    for _, e in ipairs(core.scandir(trees()[1] .. "/themes/" .. id .. dir) or {}) do
+      if e.name:match("%.js$") then return true end
+    end
+  end
+  return false
+end
+
 local function read_theme(id, safe)
   local body = plain(id) and M.read("themes/" .. id .. "/theme.json", safe)
-  return body and clean_theme(id, core.json_decode(body)) or nil
+  if not body then return nil end
+  local t = clean_theme(id, core.json_decode(body))
+  t.code = not safe and id ~= DEFAULT and has_code(id)
+  return t
 end
 
 -- The theme with this id, or the default one, completed with the base colors of the default.
@@ -131,7 +139,7 @@ function M.has_theme(id) return read_theme(id) ~= nil end
 
 function M.themes(safe)
   local out = core.json_array()
-  for _, id in ipairs(names_in("themes", "^([%w_][%w_%-]*)$", safe)) do
+  for _, id in ipairs(names_in("themes", NAME .. "$", safe)) do
     if read_theme(id, safe) then out[#out + 1] = theme(id, safe) end
   end
   return out
@@ -158,7 +166,7 @@ function M.theme_icons(id, safe)
   local icons, n = {}, 0
   for _, name in ipairs({ DEFAULT, theme(id, safe).id }) do
     local dir = "themes/" .. name .. "/icons"
-    for _, icon in ipairs(names_in(dir, "^([%w_][%w_%-]*)%.svg$", safe)) do
+    for _, icon in ipairs(names_in(dir, NAME .. "%.svg$", safe)) do
       local body = M.read(dir .. "/" .. icon .. ".svg", safe)
       if body and #body <= MAX_ICON and (icons[icon] or n < MAX_ICONS) then
         if not icons[icon] then n = n + 1 end
@@ -169,9 +177,57 @@ function M.theme_icons(id, safe)
   return icons
 end
 
+-- The files that draw the canvas: "nodes/task" -> the themes that have it, the active one first.
+function M.theme_parts(id, safe)
+  local parts, active = {}, theme(id, safe).id
+  for _, name in ipairs(active == DEFAULT and { DEFAULT } or { active, DEFAULT }) do
+    local function add(part)
+      parts[part] = parts[part] or {}
+      table.insert(parts[part], name)
+    end
+    for _, dir in ipairs({ "bots", "nodes" }) do
+      for _, file in ipairs(names_in("themes/" .. name .. "/" .. dir, NAME .. "%.js$", safe)) do add(dir .. "/" .. file) end
+    end
+    for _, file in ipairs(names_in("themes/" .. name, NAME .. "%.js$", safe)) do
+      if file == "links" or file == "background" then add(file) end
+    end
+  end
+  return parts
+end
+
+function M.active_theme() return prefs.get("appearance").theme end
+
+function M.has_bot_style(name) return M.theme_parts(M.active_theme())["bots/" .. name] ~= nil end
+
+-- A theme with looks of its own ("bot" in theme.json) keeps its own choice for each bot; the others share
+-- the one of the default theme. Stored together: "spider;orbit=planet".
+local function look_scope()
+  local id = M.active_theme()
+  local t = id and id ~= DEFAULT and read_theme(id)
+  return t and t.bot and id or nil
+end
+
+function M.bot_look(stored)
+  local scope = look_scope()
+  for part in (stored or ""):gmatch("[^;]+") do
+    local theme_id, look = part:match("^(.-)=(.+)$")
+    if theme_id == scope then return look or part end
+  end
+end
+
+function M.with_bot_look(stored, look)
+  local scope, out = look_scope(), {}
+  for part in (stored or ""):gmatch("[^;]+") do
+    if part:match("^(.-)=") ~= scope then out[#out + 1] = part end
+  end
+  if look then table.insert(out, scope and #out + 1 or 1, (scope and scope .. "=" or "") .. look) end
+  return out[1] and table.concat(out, ";") or nil
+end
+
 -- Everything the page needs of the theme, besides its style sheet.
 function M.theme_state(id, safe)
-  return { active = theme(id, safe).id, themes = M.themes(safe), icons = M.theme_icons(id, safe) }
+  local t = theme(id, safe)
+  return { active = t.id, bot = t.bot, themes = M.themes(safe), icons = M.theme_icons(id, safe), parts = M.theme_parts(id, safe) }
 end
 
 -- Fails with an explanation when the shipped files are missing, instead of a blank page.

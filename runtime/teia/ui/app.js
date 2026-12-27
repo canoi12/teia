@@ -884,6 +884,8 @@ function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) 
 function App() {
   const [{ tasks, now }, offline, setState] = usePoll("/api/state", 1500, { tasks: [], now: 0 });
   const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [] });
+  const theme = useTheme().active;
+  useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [theme]); // the looks of the bots depend on it
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));

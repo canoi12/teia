@@ -89,6 +89,7 @@ What it leaves out comes from `Teia`. A new theme appears in the list, but is us
 |---|---|
 | `theme.json` | `scheme`: `"dark"` or `"light"`. `colors`: `bg`, `card`, `panel`, `line`, `fg` (text), `dim` (secondary text), `accent`, `ok`, `warn`, `err`, `alt`. `fonts`: `text`, `mono` |
 | `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>` |
+| `bots/`, `nodes/`, `links.js`, `background.js` | [What is drawn on the canvas](#drawing-the-canvas) |
 | `style.css` | Any other rule, such as `@font-face` with a font file of the theme. Use `:root:root` to override a variable |
 
 The page mixes every other shade from these colors, in `shades.css`; `colors` may also set one of
@@ -121,12 +122,56 @@ with the origin at the center of the bot. The avatar, the name and the model go 
 | Argument | Fields |
 |---|---|
 | `bot` | `name`, `hue` (0 to 360, from its color), `radius`, `activity` (`"busy"`, `"waiting"` or `null`) |
-| `frame` | `time` in seconds, `active` (working or waiting for you), `motion` (`x`, `y`: how much it is being pulled, about -26 to 26), `reduced` (the user asked for less motion: draw it still), `seed` (a number of this bot, to vary it), `light` (the theme is light), `tint(name, alpha)` (a color of the theme, such as `tint("accent", 0.5)`) |
+| `frame` | `time` in seconds, `active` (working or waiting for you), `motion` (`x`, `y`: how much it is being pulled, about -26 to 26), `reduced` (the user asked for less motion: draw it still), `seed` (a number of this bot, to vary it), `light` (the theme is light), `tint(name, alpha)` (a color of the theme, such as `tint("accent", 0.5)`), `zoom`, `dt` (seconds since the last frame) |
 
 `themes/teia/gel.js` has the gelatinous body of `Orb` and `Spider`: `import { drawGel } from "../gel.js"`.
 A new file shows up when a bot panel opens; a changed one, when the page reloads. A file with the name
-of a shipped style replaces it. One that fails gives way to the original or a plain circle, and the
-panel shows the error.
+of a shipped style replaces it.
+
+Looks in `themes/<name>/bots/` exist only while that theme is in use. `"bot": "planet"` in its
+`theme.json` makes `bots/planet.js` the look of bots without another choice. Such a theme remembers its
+own choice for each bot; the others share the one made in `Teia`.
+
+### Drawing the Canvas
+
+A theme can also redraw everything else on the canvas. Each file is optional: without it, the one of
+`themes/teia/` is used.
+
+| File | Exports by default |
+|---|---|
+| `nodes/<kind>.js` | `draw(ctx, node, frame)`, under the threads, and `over(ctx, node, frame)`, above them. The origin is the center of the element. Kinds: `bot` (the light around any look), `project`, `worktree`, `chat`, `task` (a worker), `plan`, `widget`, `sketch`, `block` |
+| `links.js` | `curve(from, to, link)`: up to two points that bend the thread, or `[]` for a straight one. `draw(ctx, link, frame)`: what goes on it, in canvas coordinates |
+| `background.js` | `draw(ctx, view, frame)`, behind everything. `view` has the visible `x`, `y`, `width` and `height` in canvas coordinates |
+
+The page writes the names, buttons and cards on top. In `nodes/`, `bare: true` hides the box of the
+card, so that `draw` can make another shape under the text. `width` and `height`, or `radius` for
+`project`, say how much room your drawing takes, for the threads and the physics.
+
+```js
+// ~/.config/teia/runtime/teia/ui/themes/amber/nodes/chat.js
+export default {
+  bare: true,
+  draw(ctx, node, { tint }) {
+    if (node.expanded) return; // open, it is a window
+    ctx.beginPath();
+    ctx.ellipse(0, 0, node.width / 2, node.height / 2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = tint("card");
+    ctx.fill();
+    ctx.strokeStyle = tint("accent", node.active || node.selected ? 1 : 0.5);
+    ctx.stroke();
+  },
+};
+```
+
+| Argument | Fields |
+|---|---|
+| `node` | `id`, `kind`, `name`, `hue`, `radius` or `width` and `height`, `expanded`, `selected`, `active` (someone works on it), `activity`, `status` (of a task), `caught` (a bot reaches this project) |
+| `link` | `kind` (`access`, `chat`, `task`, `wt`, `widget`, `sketch`, `block`, `session`, `plan-flow`, `plan-target`), `active`, `hue`, `from`, `to`, `length`, `at(u)` (`x`, `y` and `angle` from 0 to 1 along it), `trace(ctx)` (makes it the current path) |
+| `frame` | That of the bots, and `busy` (`nodes` and `links` at work now) with `index` (which of them this one is), to draw less on each when there are many |
+
+The threads at rest are SVG: change `.world > svg path` in `style.css`. A file that fails to load or
+draw gives way to the one of `Teia` until the page reloads, and Settings → Appearance or the bot panel
+shows why. The page asks before using a theme of yours that has code.
 
 ## Workspaces, Projects & Worktrees
 

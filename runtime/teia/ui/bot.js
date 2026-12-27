@@ -2,9 +2,9 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { BOT_COLORS, BOT_ICONS, BotAvatar, BotIconSvg, ConfirmDelete, botHue, nameOf } from "./canvas.js";
-import { DEFAULT_BOT_STYLE, dropBotStyle, useBotStyles } from "./bot_styles.js";
+import { botStyles, defaultBotStyle, dropBotStyle } from "./bot_styles.js";
 import { ModelPicker } from "./picker.js";
-import { isLight, tint, useTheme } from "./theme.js";
+import { isLight, loadTheme, tint, useTheme } from "./theme.js";
 
 // One file of the directory of the bot: opens to show its text, and can be deleted.
 function File({ path, file }) {
@@ -38,9 +38,9 @@ function StylePreview({ style, name, hue }) {
     ctx.scale(scale, scale);
     try {
       style.draw(ctx, { name, hue, radius: style.radius, activity: null },
-        { time: 0, seed: 1, light: isLight(), tint, active: false, reduced: true, motion: { x: 0, y: 0 } });
+        { time: 0, seed: 1, light: isLight(), tint, active: false, reduced: true, motion: { x: 0, y: 0 }, busy: { nodes: 0, links: 0 }, zoom: 1, dt: 0 });
     } catch (e) {
-      dropBotStyle(style.id, e);
+      dropBotStyle(style, e);
     }
   }, [style, hue, theme]);
   return html`<canvas ref=${ref} aria-hidden="true" />`;
@@ -79,7 +79,9 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const [note, setNote] = useState("");
   const [removing, setRemoving] = useState(false);
   const fileRef = useRef();
-  const styles = useBotStyles();
+  useTheme();
+  useEffect(() => { loadTheme(); }, []); // a style may have been added meanwhile
+  const styles = botStyles();
   const path = "/api/bots/" + bot.id;
   const changed = was ? FIELDS.filter(f => form[f] !== undefined && form[f] !== (was[f] || "")) : [];
   const attempt = async fn => {
@@ -134,7 +136,7 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
     }
   };
   const curAvatar = value("avatar") || "spider";
-  const curStyle = value("style") || DEFAULT_BOT_STYLE;
+  const curStyle = value("style") || defaultBotStyle();
   const curAvatarUrl = value("avatar_url");
   const previewName = value("name") || bot.name;
   const hue = botHue(bot.id, previewName, value("color") || null);
@@ -175,7 +177,7 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
           ${styles.map(s => html`<button key=${s.id} type="button" role="radio" aria-checked=${curStyle === s.id}
             class=${"bot-style-opt" + (curStyle === s.id ? " active" : "")} title=${s.error || s.label}
             onClick=${() => { setNote(""); setForm({ ...form, style: s.id }); }}>
-            <${StylePreview} style=${s} name=${previewName} hue=${hue} /><span>${s.label}</span>
+            <${StylePreview} style=${s.look} name=${previewName} hue=${hue} /><span>${s.label}</span>
           </button>`)}
         </div>
         ${styles.filter(s => s.error).map(s => html`<p key=${s.id} class="problem">${s.label}: ${s.error}</p>`)}

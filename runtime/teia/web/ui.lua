@@ -297,15 +297,11 @@ local function settings_payload()
   }
 end
 
-local function active_theme() return prefs.get("appearance").theme end
-
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", function() return webchat.home() end },
-  { "^/api/theme$", function() return ui_files.theme_state(active_theme(), false) end },
+  { "^/api/theme$", function() return ui_files.theme_state(ui_files.active_theme(), false) end },
   { "^/api/theme%?safe=1$", function() return ui_files.theme_state(nil, true) end },
-  { "^/api/bot%-styles$", function() return { styles = ui_files.bot_styles(false) } end },
-  { "^/api/bot%-styles%?safe=1$", function() return { styles = ui_files.bot_styles(true) } end },
   { "^/api/projects/(%d+)/worktrees$", function(_, id) return webchat.project_worktrees(tonumber(id), false) end },
   { "^/api/projects/(%d+)/worktrees%?(.+)$", function(_, id, qs)
     local refresh = false
@@ -500,7 +496,7 @@ local function handle(request, hosts, token, codes)
     local file = path:sub(safe and 7 or 2)
     local body, kind
     if file:match("^theme%.css%??%d*$") then -- the number keeps a changed theme out of the cache of the page
-      body, kind = ui_files.theme_css(not safe and active_theme() or nil, safe), ui_files.TYPES.css
+      body, kind = ui_files.theme_css(not safe and ui_files.active_theme() or nil, safe), ui_files.TYPES.css
     else
       body, kind = ui_files.read(file == "" and "index.html" or file, safe)
     end
