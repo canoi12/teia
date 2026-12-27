@@ -7717,7 +7717,7 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
   local hermes = require("teia.agents.hermes")
   local agy = require("teia.agents.agy")
   eq(claude.separates_shell, true)
-  eq(aranha.separates_shell, true)
+  eq(aranha.separates_shell, nil)
   eq(codex.separates_shell, nil)
   eq(pi.separates_shell, nil)
   eq(opencode.separates_shell, nil)
@@ -7756,13 +7756,13 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
         }
       end
 
-      -- Nil policy: legacy behaviour (allows edit delegation to non-separating agent with 1 approval, no o.policy)
+      -- Nil policy: edit delegation to non-separating agent asks with kind "cmd" (cannot be auto-approved by --edit)
       local nil_ctx = make_ctx(nil)
       local o_nil = delegation.plan({ agent = "opencode", prompt = "hi", mode = "edit" }, nil_ctx)
       eq(delegation.authorize(o_nil, nil_ctx), true)
       eq(asked, 1)
-      eq(kinds[1], "edit")
-      eq(questions[1]:find("shell", 1, true), nil)
+      eq(kinds[1], "cmd")
+      assert(questions[1]:find("shell", 1, true), questions[1])
       eq(o_nil.policy, nil)
 
       -- BOT_ORCHESTRATOR: delegate_read allowed without asking; passes effective policy to worker
@@ -7793,20 +7793,20 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       assert(tostring(err_ac):find("delegate_command", 1, true), tostring(err_ac))
       assert(tostring(err_ac):find("sh-sep", 1, true), tostring(err_ac))
 
-      -- BOT_ORCHESTRATOR (delegate_command: ask): asks mentioning shell and proceeds when approved, granting worker run_command
+      -- BOT_ORCHESTRATOR (delegate_command: ask): asks mentioning shell with kind "cmd" and proceeds when approved, granting worker run_command
       local o_oc = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, orch_ctx)
       eq(delegation.authorize(o_oc, orch_ctx), true)
       eq(asked, 1)
-      eq(kinds[1], "edit")
+      eq(kinds[1], "cmd")
       assert(questions[1]:find("shell", 1, true), questions[1])
       eq(o_oc.policy.run_command, "allow")
       eq(o_oc.policy.write_project, "deny")
 
-      -- ACP separating agent also asks mentioning shell under delegate_command: ask
+      -- ACP separating agent also asks mentioning shell with kind "cmd" under delegate_command: ask
       local o_acp_ask = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit", acp = true }, orch_ctx)
       eq(delegation.authorize(o_acp_ask, orch_ctx), true)
       eq(asked, 2)
-      eq(kinds[2], "edit")
+      eq(kinds[2], "cmd")
       assert(questions[2]:find("shell", 1, true), questions[2])
       eq(o_acp_ask.policy.run_command, "allow")
 
@@ -7818,21 +7818,21 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       eq(o_oc_rej.policy, nil)
       allow = true
 
-      -- Legacy edits preset (delegate_edit: allow, delegate_command: ask) now asks instead of refusing
+      -- Legacy edits preset (delegate_edit: allow, delegate_command: ask) now asks with kind "cmd" instead of refusing
       local edits_ctx = make_ctx(policy.preset("edits"))
       local o_edits = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, edits_ctx)
       eq(delegation.authorize(o_edits, edits_ctx), true)
       eq(asked, 1)
-      eq(kinds[1], "edit")
+      eq(kinds[1], "cmd")
       assert(questions[1]:find("shell", 1, true), questions[1])
       eq(o_edits.policy.run_command, "allow")
 
-      -- delegate_command: allow proceeds with no extra question for the shell side
+      -- delegate_command: allow proceeds with no extra question for the shell side, still using kind "cmd"
       local cmd_allow_ctx = make_ctx(policy.merge(policy.BOT_ORCHESTRATOR, { delegate_command = "allow" }))
       local o_oc_ask_edit = delegation.plan({ agent = "opencode", prompt = "edit", mode = "edit" }, cmd_allow_ctx)
       eq(delegation.authorize(o_oc_ask_edit, cmd_allow_ctx), true)
       eq(asked, 1)
-      eq(kinds[1], "edit")
+      eq(kinds[1], "cmd")
       eq(questions[1]:find("shell", 1, true), nil)
       eq(o_oc_ask_edit.policy.run_command, "allow")
 
@@ -7881,6 +7881,52 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       eq(r_sep.status, "succeeded")
       local evs_sep = store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_sep.id)
       eq(#evs_sep, 0)
+
+      -- Item 1d & Item 6: pi (non-separating) asks with kind "cmd"; --edit stub (approves kind == "edit" only) refuses it
+      worker.configure("pi", require("teia.agents.pi"))
+      local pi_ctx = make_ctx(policy.BOT_ORCHESTRATOR)
+      local o_pi = delegation.plan({ agent = "pi", prompt = "edit", mode = "edit" }, pi_ctx)
+      eq(delegation.authorize(o_pi, pi_ctx), true)
+      eq(asked, 1)
+      eq(kinds[1], "cmd")
+
+      local edit_only_ctx = {
+        cwd = proj,
+        turn = Turn.new(),
+        notify = function() end,
+        policy = nil,
+        approve = function(_, kind) return kind == "edit" end,
+      }
+      local o_pi_edit_only = delegation.plan({ agent = "pi", prompt = "edit", mode = "edit" }, edit_only_ctx)
+      eq(delegation.authorize(o_pi_edit_only, edit_only_ctx), false)
+      local tools = require("teia.tools")
+      require("teia.tools_agents")
+      local d_res, d_ok = tools.call("delegate", core.json_encode({
+        tasks = { { agent = "pi", prompt = "edit", mode = "edit" } },
+      }), edit_only_ctx)
+      eq(d_ok, false)
+      assert(d_res:find("the user did not authorize task 1 (edit); none were started", 1, true), d_res)
+
+      -- Separating agent still asks with kind "edit"
+      local sep_ctx = make_ctx(policy.BOT_ORCHESTRATOR)
+      local o_sep_edit = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit" }, sep_ctx)
+      eq(delegation.authorize(o_sep_edit, sep_ctx), true)
+      eq(asked, 1)
+      eq(kinds[1], "edit")
+
+      -- Item 6: refused read delegation reports (read), not (edit)
+      local read_deny_ctx = {
+        cwd = proj,
+        turn = Turn.new(),
+        notify = function() end,
+        policy = { delegate_read = "ask" },
+        approve = function() return false end,
+      }
+      local r_res, r_ok = tools.call("delegate", core.json_encode({
+        tasks = { { agent = "pi", prompt = "inspect", mode = "read" } },
+      }), read_deny_ctx)
+      eq(r_ok, false)
+      assert(r_res:find("the user did not authorize task 1 (read); none were started", 1, true), r_res)
     end, debug.traceback)
     worker.reload(saved_profiles)
     if not ok then error(err, 0) end
@@ -7961,6 +8007,125 @@ test("policy: webchat_widgets gates preserve nil-policy behaviour and enforce po
     end
   end, debug.traceback)
   prefs.save({ permissions = { approval_mode = "ask" } })
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("policy: save_tool, manage_agents, and save_block enforce policy gates", function()
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  require("teia.tools_agents")
+  require("teia.tools_user")
+  require("teia.web.blocks")
+
+  local tmp = tmp_root .. "/teia-test-pol-gates-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(tmp .. "/proj"))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local function spec_names(ctx)
+    local set = {}
+    for _, s in ipairs(tools.specs(ctx)) do set[s["function"].name] = true end
+    return set
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.workspaces()[1].id
+    local pid = store.add_project(tmp .. "/proj")
+    local bid = bots.create(ws, "GateBot")
+    store.link_bot(bid, pid, true)
+    local bot = store.bot(bid)
+
+    local asked, questions, kinds, allow = 0, {}, {}, true
+    local function make_ctx(pol, with_bot)
+      asked, questions, kinds = 0, {}, {}
+      return {
+        cwd = tmp .. "/proj",
+        bot = with_bot and bot or nil,
+        turn = Turn.new(),
+        policy = pol,
+        approve = function(q, kind)
+          asked = asked + 1
+          questions[#questions + 1] = q
+          kinds[#kinds + 1] = kind
+          return allow
+        end,
+      }
+    end
+
+    -- 1. save_tool: write_prompt_state deny hides/refuses; ask prompts once with kind "tool"
+    local deny_ps = make_ctx({ write_prompt_state = "deny" })
+    eq(spec_names(deny_ps).save_tool, nil)
+    local res, call_ok = tools.call("save_tool", core.json_encode({
+      name = "pol_gate_tool",
+      description = "test tool",
+      code = "return 1",
+      test = "assert(tool({}) == 1)",
+    }), deny_ps)
+    eq(call_ok, false); eq(asked, 0)
+    assert(res:find("write_prompt_state", 1, true), res)
+
+    local ask_ps = make_ctx({ write_prompt_state = "ask" })
+    assert(spec_names(ask_ps).save_tool)
+    allow = false
+    res, call_ok = tools.call("save_tool", core.json_encode({
+      name = "pol_gate_tool",
+      description = "test tool",
+      code = "return 1",
+      test = "assert(tool({}) == 1)",
+    }), ask_ps)
+    eq(call_ok, false); eq(asked, 1); eq(kinds[1], "tool")
+    assert(res:find("did not authorize", 1, true), res)
+    allow = true
+
+    -- 2. manage_agents: stays visible under deny; list works; save/remove refused; ask prompts once
+    deny_ps = make_ctx({ write_prompt_state = "deny" })
+    assert(spec_names(deny_ps).manage_agents)
+    res, call_ok = tools.call("manage_agents", core.json_encode({ action = "list" }), deny_ps)
+    eq(call_ok, true); eq(asked, 0)
+    res, call_ok = tools.call("manage_agents", core.json_encode({
+      action = "save", name = "custom_gate_agent", base = "aranha",
+    }), deny_ps)
+    eq(call_ok, false); eq(asked, 0)
+    assert(res:find("write_prompt_state", 1, true), res)
+
+    ask_ps = make_ctx({ write_prompt_state = "ask" })
+    allow = false
+    res, call_ok = tools.call("manage_agents", core.json_encode({
+      action = "save", name = "custom_gate_agent", base = "aranha",
+    }), ask_ps)
+    eq(call_ok, false); eq(asked, 1)
+    assert(res:find("did not authorize", 1, true), res)
+    allow = true
+
+    -- 3. save_block: write_home deny hides/refuses; ask prompts once with kind "write" naming action and parent_key
+    local deny_home = make_ctx({ write_home = "deny" }, true)
+    eq(spec_names(deny_home).save_block, nil)
+    res, call_ok = tools.call("save_block", core.json_encode({ title = "Blocked" }), deny_home)
+    eq(call_ok, false); eq(asked, 0)
+    assert(res:find("write_home", 1, true), res)
+
+    local ask_home = make_ctx({ write_home = "ask" }, true)
+    assert(spec_names(ask_home).save_block)
+    allow = false
+    res, call_ok = tools.call("save_block", core.json_encode({ title = "AskBlock", parent_key = "project:" .. pid }), ask_home)
+    eq(call_ok, false); eq(asked, 1); eq(kinds[1], "write")
+    assert(questions[1]:find("Create", 1, true), questions[1])
+    assert(questions[1]:find("project:" .. pid, 1, true), questions[1])
+
+    allow = true
+    ask_home = make_ctx({ write_home = "ask" }, true)
+    res, call_ok = tools.call("save_block", core.json_encode({ title = "AskBlock", parent_key = "project:" .. pid }), ask_home)
+    eq(call_ok, true); eq(asked, 1); eq(kinds[1], "write")
+  end, debug.traceback)
   config.dir = orig_dir
   rm(tmp)
   if not ok then error(err, 0) end

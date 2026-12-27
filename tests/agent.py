@@ -248,8 +248,8 @@ def delegation():
     check(out.count("done by the worker") == 2, out)
     out = tool("delegate", tasks=[{"agent": "opencode", "prompt": "a"}, {"agent": "opencode", "prompt": "EDIT", "mode": "edit"}])
     check("did not authorize" in out and not os.path.exists(P + "/edited.txt"), out)
-    ask("--edit", 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}')
-    check(os.path.exists(P + "/edited.txt"), "--edit"); os.unlink(P + "/edited.txt")
+    out = ask("--edit", 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}')[1]
+    check("did not authorize" in out and not os.path.exists(P + "/edited.txt"), "--edit does not unlock non-separating edit delegation")
     check("unknown agent" in tool("delegate", tasks=[{"agent": "x", "prompt": "a"}]), "agent")
 
 if sys.platform == "linux":

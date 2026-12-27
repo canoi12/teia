@@ -209,7 +209,7 @@ function M.write(scope, id, cwd, rel, text)
   if not real_parent or not util.same_path(real_parent, parent) or not inside(real_parent, root) then
     refuse(403, "cannot write through a symlink")
   end
-  if util.is_link(parent, name) or util.is_link(parent, name .. ".tmp") then
+  if util.is_link(parent, name) then
     refuse(403, "cannot write through a symlink")
   end
   local st = core.stat(full)

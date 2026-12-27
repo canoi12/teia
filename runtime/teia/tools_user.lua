@@ -156,7 +156,7 @@ local function show(spec, code)
 end
 
 tools.register({
-  name = "save_tool", access = "write",
+  name = "save_tool", access = "write", capability = "write_prompt_state",
   description = [[Creates or replaces a tool of your own, kept for future conversations. Runs the test, then asks the user to approve; the tool can be used right after.
 code is the body of a Lua function: it gets the arguments in `args`, returns the result, and has the same isolated environment and teia.* functions as run_lua.
 test is a Lua script that calls tool(args) and checks results with assert. It reads the current project like any script but cannot start agents: replace teia.spawn with a stub if the tool delegates.
