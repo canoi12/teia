@@ -101,6 +101,9 @@ local function check_decision(decision, capability)
   if not M.DECISIONS[decision] then
     error(("invalid decision %q for %s"):format(tostring(decision), capability), 0)
   end
+  if capability == "write_prompt_state" and decision == "allow" then
+    error("write_prompt_state cannot be allow: memory and skills always ask", 0)
+  end
 end
 
 -- Returns a fresh capability -> decision table for a legacy approval level.
@@ -193,8 +196,20 @@ function M.resolve(inputs)
   if inputs.request ~= nil and inputs.request ~= core.null then
     return M.merge(nil, inputs.request)
   end
-  if inputs.chat ~= nil and inputs.chat ~= core.null then
-    return M.merge(nil, inputs.chat)
+  local chat = inputs.chat
+  if chat ~= nil and chat ~= core.null and chat ~= "" then
+    local decoded = chat
+    if type(chat) == "string" then
+      local ok, res = pcall(core.json_decode, chat)
+      if not ok then
+        error(("chat has an invalid stored policy: %s"):format(tostring(res)), 0)
+      end
+      decoded = res
+    end
+    if type(decoded) ~= "table" then
+      error("chat has an invalid stored policy: policy must be a table", 0)
+    end
+    return M.merge(nil, decoded)
   end
   local bot = inputs.bot
   if bot == nil or bot == core.null or bot == "" then return nil end

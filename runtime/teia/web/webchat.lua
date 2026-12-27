@@ -39,7 +39,6 @@ local MAX_HOME_BOT_CACHE = 100
 
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
-local chat_policies = {} -- chat id -> policy table (in-memory only; chats table has no policy column)
 local queues = {} -- chat id -> { items = { { id, place, text, ref, opts }, ... }, steer = nil }
 local queue_seq = 0
 local approvals, run = 0, nil
@@ -123,7 +122,6 @@ end
 local widgets = webchat_widgets.new({
   bot = bot,
   send = function(...) return M.send(...) end,
-  chat_policy = function(chat_id) return chat_policies[chat_id] end,
 })
 M.list_widgets = widgets.list_widgets
 M.get_widget = widgets.get_widget
@@ -331,6 +329,7 @@ function M.home()
       avatar = b.avatar, style = ui_files.bot_look(b.style),
       avatar_url = avatar_url,
       policy = ok_bp and bot_policy or nil,
+      policy_error = not ok_bp and tostring(bot_policy) or nil,
       projects = links[b.id],
       plans = bot_plans,
       sketches = bot_sketches,
@@ -406,6 +405,7 @@ function M.bot(id)
     avatar = b.avatar, style = ui_files.bot_look(b.style),
     avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
     policy = ok_p and bot_policy or nil,
+    policy_error = not ok_p and tostring(bot_policy) or nil,
     projects = projects, dir = util.utf8(bots.dir(b)),
   }
   for _, what in ipairs({ "soul", "memory" }) do
@@ -744,7 +744,7 @@ function M.view(id, rev)
   else
     local b = c.bot and store.bot(c.bot) or nil
     local ok_p, resolved_p = pcall(policy.resolve, {
-      chat = chat_policies[id],
+      chat = c.policy,
       bot = (not c.engine) and b and b.policy or nil,
       bot_name = b and b.name,
     })
@@ -1223,7 +1223,7 @@ function M.send(id, place, text, ref, opts, sent_at)
   if id and turns[id] and turns[id].busy then
     return enqueue_send(id, place, text, req)
   end
-  local chat_pol = (not req.policy_set) and id and chat_policies[id] or nil
+  local chat_pol = (not req.policy_set) and target.chat and target.chat.policy or nil
   local bot_pol = (not target.engine) and target.bot and target.bot.policy or nil
   local ok_pol, pol = pcall(policy.resolve, {
     request = req.policy,
@@ -1250,7 +1250,7 @@ function M.send(id, place, text, ref, opts, sent_at)
     res = start_native_turn(id, target, text, req, pol, sent_at)
   end
   if req.policy_set and res and res.id then
-    chat_policies[res.id] = req.policy
+    store.set_chat_policy(res.id, req.policy and core.json_encode(req.policy) or nil)
   end
   return res
 end
@@ -1324,7 +1324,13 @@ function M.compact(id, focus)
   local provider = model(c.model or b and b.model)
   provider.effort = c.effort
   local session = agent.new({ provider = provider, cwd = c.cwd, resume = id, workspace = c.workspace, bot = b })
+  local ok_pol, pol = pcall(policy.resolve, {
+    chat = c.policy,
+    bot = b and b.policy or nil,
+    bot_name = b and b.name,
+  })
   local t = { turn = Turn.new(), session = session, cwd = c.cwd, busy = true,
+    policy = ok_pol and pol or nil,
     text = {}, log = { "compacting conversation..." }, at = #session.messages }
   turns[id] = t
   future.go(session.compact, session, t.turn, make_ui(t), focus):on_done(function(f)
@@ -1455,7 +1461,6 @@ function M.remove_chat(id, workers)
     end
   end
   turns[id] = nil
-  chat_policies[id] = nil
   queues[id] = nil
   webchat_subagents.forget(id)
   store.delete_chat(id)

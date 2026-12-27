@@ -80,6 +80,7 @@ const samePolicy = (a, b) => !!a && !!b && Object.keys({ ...a, ...b }).every(k =
 // Saved at once, since it is not a text field and a bot in use should not wait for Save.
 function PolicyPicker({ was, path, onSaved, setNote }) {
   const [info, setInfo] = useState(null);
+  const [saving, setSaving] = useState(false);
   useEffect(() => { api("/api/policy/presets").then(setInfo).catch(e => setNote(e.message)); }, []);
   if (!info) return null;
   const current = info.presets.find(p => samePolicy(p.policy, was.policy));
@@ -87,20 +88,24 @@ function PolicyPicker({ was, path, onSaved, setNote }) {
   const choose = async e => {
     const preset = info.presets.find(p => p.id === e.currentTarget.value);
     setNote("");
+    setSaving(true);
     try {
       onSaved(await api(path, { policy: preset ? preset.policy : null }));
     } catch (err) {
       setNote(err.message);
+    } finally {
+      setSaving(false);
     }
   };
   const shown = current || (custom ? { policy: was.policy, description: "A custom policy set through the API." } : null);
   return html`<div class="bot-policy">
     <label>policy
-      <select value=${current ? current.id : custom ? "custom" : ""} onChange=${choose}>
+      <select disabled=${saving} value=${current ? current.id : custom ? "custom" : ""} onChange=${choose}>
         <option value="">No policy (per conversation)</option>
         ${info.presets.map(p => html`<option key=${p.id} value=${p.id}>${p.label}</option>`)}
         ${custom && html`<option value="custom" disabled>Custom</option>`}
       </select></label>
+    ${was.policy_error && html`<small class="problem">${was.policy_error}</small>`}
     <small>${shown ? shown.description : "Each conversation chooses its own approval level."}</small>
     ${shown && html`<dl class="bot-policy-caps">
       ${info.capabilities.map(c => html`<div key=${c}><dt>${c}</dt><dd>${shown.policy[c] || "ask"}</dd></div>`)}
@@ -258,7 +263,7 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
         <small class=${note === "saved" ? "" : "problem"}>${note}</small></div>
     </form>
     <h3>permissions</h3>
-    <${PolicyPicker} was=${was} path=${path} setNote=${setNote} onSaved=${r => { setWas(r); act.reload(); }} />
+    <${PolicyPicker} was=${was} path=${path} setNote=${setNote} onSaved=${r => { setWas(prev => prev ? { ...prev, policy: r.policy ?? null, policy_error: r.policy_error ?? null } : r); act.reload(); }} />
     <h3>projects it can use</h3>
     ${projects.map(p => html`<label key=${p.id} class="check" title=${p.path}><input type="checkbox" checked=${bot.projects.includes(p.id)}
       onChange=${e => act.connect(bot.id, p.id, e.currentTarget.checked)} />${nameOf(p.path)}</label>`)}

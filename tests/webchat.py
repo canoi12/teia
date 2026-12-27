@@ -3578,7 +3578,10 @@ try:
             # Bot stored policy: invalid rejected (400), valid persisted, reported in policy_active for native chats,
             # ignored for external-engine chats, and blocks widget fs/write even if approval_mode is edits
             check(req("/api/workspaces/1/bots", {"name": "BadPolBot", "policy": {"bogus": "deny"}})[0] == 400, "create_bot invalid policy")
+            check(req("/api/workspaces/1/bots", {"name": "BadPromptBot", "policy": {"write_prompt_state": "allow"}})[0] == 400, "create_bot write_prompt_state allow rejected")
             check(req("/api/bots/%d" % bid, {"policy": {"write_project": "maybe"}})[0] == 400, "update_bot invalid policy")
+            check(req("/api/bots/%d" % bid, {"policy": {"write_prompt_state": "allow"}})[0] == 400, "update_bot write_prompt_state allow rejected")
+            check(req("/api/bots/%d/chats" % bid, {"text": "hi", "policy": {"write_prompt_state": "allow"}})[0] == 400, "send write_prompt_state allow rejected")
             up_res = req("/api/bots/%d" % bid, {"policy": orch_policy})
             check(up_res[0] == 200 and up_res[1].get("policy") == orch_policy, up_res)
 
@@ -3597,14 +3600,47 @@ try:
             check(v_ext.get("policy_active") is False, v_ext)
             check(not any("policy warning" in l for l in v_ext["log"]), v_ext["log"])
 
-            # Widget fs/write respects bot's stored policy (write_project=deny) even when approval_mode=edits
+            # Widget fs/write and run_widget_cmd respect bot's stored policy (write_project=deny, run_command=deny) even when approval_mode=edits
             st_cw, r_cw = req("/api/bots/%d/widgets" % bid, {"title": "PolWidget"})
             check(st_cw == 200, r_cw)
             w_slug = r_cw["slug"]
             check(req("/api/settings", {"permissions": {"approval_mode": "edits"}})[0] == 200, "set edits mode")
             st_w, r_w = req("/api/bots/%d/widgets/%s/fs/write" % (bid, w_slug), {"path": "w-nope.txt", "text": "x"})
             check(st_w == 403 and "write_project" in r_w.get("error", ""), (st_w, r_w))
+            st_cmd, r_cmd = req("/api/bots/%d/widgets/%s/run" % (bid, w_slug), {"cmd": "echo hi", "confirmed": True})
+            check(st_cmd == 403 and "run_command" in r_cmd.get("error", ""), (st_cmd, r_cmd))
+            # Widget fs/tree and fs/read respect read_project=deny and read_project=ask
+            st_tr_d, r_tr_d = req("/api/bots/%d/widgets/%s/fs/tree" % (bid, w_slug), {"policy": {"read_project": "deny"}})
+            check(st_tr_d == 403 and "read_project" in r_tr_d.get("error", ""), (st_tr_d, r_tr_d))
+            st_rd_d, r_rd_d = req("/api/bots/%d/widgets/%s/fs/read" % (bid, w_slug), {"path": "hello.txt", "policy": {"read_project": "deny"}})
+            check(st_rd_d == 403 and "read_project" in r_rd_d.get("error", ""), (st_rd_d, r_rd_d))
+            st_rd_a, r_rd_a = req("/api/bots/%d/widgets/%s/fs/read" % (bid, w_slug), {"path": "hello.txt", "policy": {"read_project": "ask"}})
+            check(st_rd_a == 403 and "confirmation required" in r_rd_a.get("error", ""), (st_rd_a, r_rd_a))
             req("/api/settings", {"permissions": {"approval_mode": "ask"}})
+
+            # Precedence request > chat > bot over HTTP, and chat policy persists in DB
+            r_p1 = req("/api/bots/%d/chats" % bid, {
+                "text": tool("write_file", path="chat-over-bot.txt", content="from-chat"),
+                "policy": {"write_project": "ask", "run_command": "deny"},
+            })
+            check(r_p1[0] == 200, r_p1)
+            pcid = r_p1[1]["id"]
+            ap_p1 = until(pcid, lambda x: x.get("approval"), "chat policy overrides bot policy to ask")["approval"]
+            check(req("/api/chats/%d/approve" % pcid, {"approval": ap_p1["id"], "allow": True})[0] == 200, "approve chat override")
+            finish(pcid)
+            check(os.path.exists(P + "/chat-over-bot.txt"), "chat policy overrode bot deny")
+            db = sqlite3.connect(env["TEIA_DB"], timeout=10)
+            stored_cp = db.execute("SELECT policy FROM chats WHERE id = ?", (pcid,)).fetchone()
+            db.close()
+            check(stored_cp and json.loads(stored_cp[0]).get("write_project") == "ask", stored_cp)
+            r_p2 = req("/api/chats/%d" % pcid, {
+                "text": tool("write_file", path="req-over-chat.txt", content="from-req"),
+                "policy": {"write_project": "deny"},
+            })
+            check(r_p2[0] == 200, r_p2)
+            v_p2 = finish(pcid)
+            check("write_project" in last_tool(v_p2)["result"], v_p2["items"])
+            check(not os.path.exists(P + "/req-over-chat.txt"), "request policy overrode chat policy")
 
             # execute_plan under bot's stored orch_policy omits denied tools from both user and system prompts
             st_cp, r_cp = req("/api/bots/%d/plans" % bid, {"title": "Orch Plan", "content": "# Orch Plan\n- [ ] Step 1\n"})
@@ -3617,9 +3653,22 @@ try:
             check("delegate" in ep_user and "edit_file" not in ep_user and "write_file" not in ep_user and "run_command" not in ep_user, ep_user)
             check("edit_file" not in ep_sys and "write_file" not in ep_sys and "run_command" not in ep_sys, ep_sys)
 
+            # Corrupt stored bot policy: send returns 400 and bot payload / home report policy_error
+            db = sqlite3.connect(env["TEIA_DB"], timeout=10)
+            db.execute("UPDATE bots SET policy = ? WHERE id = ?", ("{corrupt-json", bid))
+            db.commit()
+            db.close()
+            st_cor_bot, r_cor_bot = req("/api/bots/%d" % bid)
+            check(st_cor_bot == 200 and r_cor_bot.get("policy") is None and r_cor_bot.get("policy_error"), r_cor_bot)
+            st_cor_home, r_cor_home = req("/api/home")
+            home_bot = [b for w in r_cor_home["workspaces"] for b in w["bots"] if b["id"] == bid][0]
+            check(home_bot.get("policy") is None and home_bot.get("policy_error"), home_bot)
+            st_cor_send, r_cor_send = req("/api/bots/%d/chats" % bid, {"text": "hello"})
+            check(st_cor_send == 400 and "invalid stored policy" in r_cor_send.get("error", ""), (st_cor_send, r_cor_send))
+
             # Clear bot policy with null
             clr_bot = req("/api/bots/%d" % bid, {"policy": None})
-            check(clr_bot[0] == 200 and clr_bot[1].get("policy") is None, clr_bot)
+            check(clr_bot[0] == 200 and clr_bot[1].get("policy") is None and clr_bot[1].get("policy_error") is None, clr_bot)
 
             # execute_plan without policy restores edit_file/write_file/run_command in the prompt
             st_ep2, r_ep2 = req("/api/bots/%d/plans/%s/execute" % (bid, r_cp["slug"]), {})

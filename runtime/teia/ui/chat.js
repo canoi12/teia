@@ -571,6 +571,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
   const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
+  const botId = isBot ? (widgetContext ? widgetContext.botId : sketchContext ? sketchContext.botId : +(start?.match(/^\/api\/bots\/(\d+)\/chats$/)?.[1] || 0)) : 0;
+  const botObj = botId && defaults && defaults.workspaces ? defaults.workspaces.flatMap(w => w.bots || []).find(b => b.id === botId) : null;
+  const policyActive = id ? !!chat.policy_active : (!directEngine && !!(botObj && (botObj.policy || botObj.policy_error)));
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
   useEffect(() => { setMaxSteps(stepLimits.get(modeKey) ?? ""); }, [modeKey]);
@@ -685,7 +688,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         ? `/api/bots/${ctx.botId}/widgets/${ctx.slug}/ask`
         : `/api/bots/${ctx.botId}/sketches/${ctx.slug}/ask`;
       body = { instruction: draft };
-      if (approvalMode && !chat.policy_active) body.approval_mode = approvalMode;
+      if (approvalMode && !policyActive) body.approval_mode = approvalMode;
       if (effort) body.effort = effort;
       if (directEngine) {
         body.engine = directEngine;
@@ -703,7 +706,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
       body = { text: draft, workspace };
       if (mode === "queue" || mode === "steer") body.mode = mode;
       if (!id && cwd) body.cwd = cwd;
-      if (approvalMode && !chat.policy_active) body.approval_mode = approvalMode;
+      if (approvalMode && !policyActive) body.approval_mode = approvalMode;
       if (id ? effortDirty.current : effort) body.effort = effort;
       if (directEngine) {
         if (!id) body.engine = directEngine;
@@ -985,7 +988,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             onSelect=${level => { effortDirty.current = true; setEffort(level); }} />`}
           <${ComposerMenu}
             approvalMode=${approvalMode}
-            policyActive=${!!chat.policy_active}
+            policyActive=${policyActive}
             globalApproval=${defaults && defaults.approval_mode}
             noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
             onSelectApproval=${chooseApproval}

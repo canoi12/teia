@@ -143,15 +143,21 @@ A policy maps each capability to a decision. It is a JSON object such as
 - **Capabilities:** `read_project`, `write_project`, `run_command`, `write_home` (the bot's own
   `@me/` directory), `write_prompt_state` (memory and skills), `delegate_read`, `delegate_edit`,
   `delegate_command` and `read_outside`.
-- **Decisions:** `allow`, `ask` (the person approves each time) and `deny` (refused, and the tool is not
-  offered to the model).
+- **Decisions:** `allow`, `ask` (the person approves each time) and `deny` (refused; tools with a single
+  capability are not offered to the model, while multi-capability tools — `delegate`, `run_lua`,
+  `manage_agents` and `write_own_file` — stay in the list and fail at run time). `write_prompt_state`
+  cannot be `allow` because memory and skills always ask.
 - **Presets:** the four approval levels `ask`, `edits`, `commands` and `full` are presets of the same
   table, and **orchestrator** is a fifth for bots: it reads the project, writes in `@me/docs/`, delegates
   reads freely, asks before edit and command delegations, and denies direct edits, commands and outside
   reads. `GET /api/policy/presets` lists them. No bot has a policy unless one is chosen.
-- **Where it is set:** a bot's `policy` (`PUT /api/bots/:id`, `null` clears it; the bot panel does this),
-  and a `policy` object in a request. The order is request, then conversation, then bot. A request that
-  sends both `approval_mode` and `policy` is rejected with 400; `approval_mode` alone is still accepted. A stored policy that no longer parses refuses the send with an error.
+- **Where it is set:** a bot's `policy` (`POST /api/bots/:id`, `null` clears it; the bot panel does this),
+  and a `policy` object in a request (stored with the conversation so it persists across restarts). The
+  order is request, then conversation, then bot. A bot policy change applies from the next turn (a
+  running turn keeps the policy it started with). Widgets do not carry a chat id unless `chat_id` is
+  passed, so they follow the bot or request policy. A request that sends both `approval_mode` and
+  `policy` is rejected with 400; `approval_mode` alone is still accepted. A stored policy that no longer
+  parses refuses the send with an error.
 - **Engines:** a bot's policy applies to teia's own (native) conversations. It is ignored in chats with an
   external engine (ACP, CLI or Codex), which follow their own approvals.
 - **Read delegations:** an agent with no read-only mode cannot be started to read when `write_project`

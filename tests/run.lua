@@ -6897,7 +6897,7 @@ test("webchat.home: mtime cache avoids re-reading unchanged bot files and invali
     bots.write(bot, "soul", "Be concise.")
     bots.write(bot, "memory", "Remember tests.")
     bot_assets.write_avatar(bot, png)
-    store.update_bot(bid, bot.name, bot.model, bot.color, "image", bot.style)
+    store.update_bot(bid, bot.name, bot.model, bot.color, "image", bot.style, bot.policy)
     bots.save_plan(bot, "p1", "# Initial Plan\n- [ ] step 1\n")
     bot_assets.save_sketch(bot, "s1", {
       title = "Arch Diagram",
@@ -7373,6 +7373,33 @@ test("policy: resolve precedence, normalization, and stored bot policy validatio
   throws("Orch.*invalid stored policy", policy.resolve, { bot = '{"bogus":"deny"}', bot_name = "Orch" })
   throws("Orch.*invalid stored policy", policy.resolve, { bot = '{"write_project":"maybe"}', bot_name = "Orch" })
   throws("invalid stored policy", policy.resolve, { bot = "[\"allow\"]" })
+
+  -- write_prompt_state = "allow" is refused everywhere (memory and skills always ask)
+  throws("memory and skills always ask", policy.merge, nil, { write_prompt_state = "allow" })
+  throws("memory and skills always ask", policy.resolve, { request = { write_prompt_state = "allow" } })
+  throws("memory and skills always ask", policy.decide, { write_prompt_state = "allow" }, "write_prompt_state")
+  throws("memory and skills always ask", policy.resolve, { bot = '{"write_prompt_state":"allow"}', bot_name = "Orch" })
+end)
+
+test("tools.visible narrows allowed_tools by policy", function()
+  local tools = require("teia.tools")
+  local orig = { names = { read_file = true, edit_file = true }, user = false, list = { "extra" } }
+  -- No policy -> identity
+  eq(tools.visible({}, orig), orig)
+  eq(tools.visible({ policy = nil }, orig), orig)
+  -- With policy denying write_project -> edit_file removed, user/list preserved
+  local v1 = tools.visible({ policy = { read_project = "allow", write_project = "deny" } }, orig)
+  assert(v1 ~= orig)
+  eq(v1.names.read_file, true)
+  eq(v1.names.edit_file, nil)
+  eq(v1.user, false)
+  eq(v1.list[1], "extra")
+  -- nil allowed -> user defaults to true, list is nil
+  local v2 = tools.visible({ policy = { write_project = "deny" } }, nil)
+  eq(v2.names.read_file, true)
+  eq(v2.names.edit_file, nil)
+  eq(v2.user, true)
+  eq(v2.list, nil)
 end)
 
 local function with_policy_tmp(fn)
