@@ -1,6 +1,7 @@
 -- Aranha: teia's native agent via `teia ask --json --stdin`.
 local core = require("teia.core")
 local effort = require("teia.effort")
+local policy = require("teia.policy")
 local util = require("teia.util")
 
 -- Refused here, before a worker starts: "provider/model", or a provider that has a default model.
@@ -35,7 +36,27 @@ local function models(opts)
   return out
 end
 
+-- The questions of `teia ask --json --approvals`.
+local approvals = { read_mode = true } -- a worker that only reads asks too, about files outside and its steps
+
+function approvals.read(line)
+  if not line:find('"approval"', 1, true) then return nil end
+  local ev = core.json_decode(line)
+  if type(ev) ~= "table" or ev.type ~= "approval" or type(ev.question) ~= "string" then return nil end
+  local kind = type(ev.kind) == "string" and ev.kind or nil
+  -- It only asks to read what is outside the project or looks secret.
+  return { id = ev.id, kind = kind, question = ev.question, outside = kind == "read", steps = kind == "steps",
+    limit = ev.limit == true }
+end
+
+function approvals.answer(req, allow, _why, unlimited)
+  return core.json_encode({ id = req.id, allow = allow == true, unlimited = unlimited == true or nil }) .. "\n"
+end
+
+function approvals.auto_approve(q, level) return policy.auto_approves(level, q.kind) end
+
 return {
+  approvals = approvals,
   description = "teia's own general-purpose agent (Aranha), always available: reads, edits and runs commands with any configured provider's model",
   models = models,
   efforts = effort.of_providers,
@@ -45,7 +66,7 @@ return {
       error("aranha cannot be used here: you are an aranha worker; do the work yourself", 0)
     end
     if opts.max_cost_usd then error("aranha has no cost limit (max_cost_usd)", 0) end
-    local argv = { assert(core.exepath()), "ask", "--json", "--stdin" }
+    local argv = { assert(core.exepath()), "ask", "--json", opts.ask and "--approvals" or "--stdin" }
     if opts.mode == "edit" then argv[#argv + 1] = "--edit" end
     if opts.model and opts.model ~= "" then
       check_model(opts.model)
@@ -61,7 +82,13 @@ return {
       argv[#argv + 1] = "--session"
       argv[#argv + 1] = tostring(opts.session)
     end
-    return { argv = argv, stdin = opts.prompt, env = { TEIA_ARANHA_WORKER = "1" } }
+    local steps = opts.max_steps or require("teia.prefs").get("workers").max_steps
+    if steps then
+      argv[#argv + 1] = "--max-steps"
+      argv[#argv + 1] = ("%d"):format(steps)
+    end
+    return { argv = argv, env = { TEIA_ARANHA_WORKER = "1" }, approvals = opts.ask and true or nil,
+      stdin = opts.ask and core.json_encode({ prompt = util.utf8(opts.prompt) }) .. "\n" or opts.prompt }
   end,
   on_line = function(line, r, emit)
     local d = core.json_decode(line)

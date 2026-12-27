@@ -3,7 +3,7 @@ import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { ClosedButton, Countdown, isLeaving } from "./closed.js";
 import { openContextMenu, taskMenuItems } from "./contextmenu.js";
 import { Svg } from "./theme.js";
-import { Icon, color, seconds, shortModel, silent } from "./canvas.js";
+import { Icon, notice, seconds, shortModel, taskColor } from "./canvas.js";
 
 const FOLD = "fold workers";
 const working = t => t.status === "running" || t.status === "queued";
@@ -15,7 +15,7 @@ function Worker({ task: t, now, selected, act, onOpen }) {
   const row = useRef();
   useEffect(() => { if (selected) row.current.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [selected]);
   return html`<button ref=${row} type="button" class=${"worker-row" + (selected ? " active" : "") + (isLeaving(t) ? " leaving" : "")}
-    style=${{ "--state": t.quiet ? "var(--other)" : color(t.status) }} aria-pressed=${selected}
+    style=${{ "--state": taskColor(t) }} aria-pressed=${selected}
     title=${`${t.agent} #${t.id}${t.model ? " · " + t.model : ""} · ${t.status} · ${seconds(t, now)}\n\n${t.prompt || ""}`}
     onClick=${() => selected ? act.select(null) : onOpen(t.id)}
     onContextMenu=${e => openContextMenu(e, taskMenuItems(t, {
@@ -30,7 +30,7 @@ function Worker({ task: t, now, selected, act, onOpen }) {
     <span class="worker-prompt">${prompt || `${t.agent} #${t.id}`}</span>
     <span class="worker-who">${t.agent} #${t.id}${t.model ? " · " + shortModel(t.model) : ""}</span>
     <span class="worker-meta">
-      <span class=${ended ? "g-task-end" : ""}>${t.quiet ? silent(t) : t.status}</span>
+      <span class=${ended ? "g-task-end" : ""}>${notice(t) || t.status}</span>
       <span class="worker-time">${t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
     </span>
   </button>`;

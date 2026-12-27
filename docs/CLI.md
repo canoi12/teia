@@ -45,7 +45,9 @@ provider.
 
 After 40 steps (model responses) in one turn, teia asks before going on, at any approval level. The
 preference `permissions.max_steps` (Settings on the page, stored in `prefs.json`) changes the number;
-`0` removes the limit. It also applies to `teia chat` and `teia ask`. A model that repeats the same
+`0` removes the limit. It also applies to `teia chat` and `teia ask`, which takes `--max-steps n` for one run.
+`workers.max_steps` is the same for `aranha` workers. A worker of the page asks there and goes on from where it is;
+started from a terminal or a script it stops, and `continue_task` or its session goes on. A model that repeats the same
 call with the same result (in a row, or in a cycle within the last 12 steps, with no new change in between)
 is told so the 3rd time and stopped for a question the 6th. A note on the tool result also tells it
 when an identical call failed again, or when one tool keeps failing.

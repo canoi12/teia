@@ -11,7 +11,8 @@ local seen = {} -- id -> when a page last had it open; its time counts from ther
 
 function M.settings()
   local p = prefs.get("workers")
-  return { close_minutes = p.close_minutes or MINUTES, max_finished = p.max_finished or MAX_FINISHED }
+  return { close_minutes = p.close_minutes or MINUTES, max_finished = p.max_finished or MAX_FINISHED,
+    approval_mode = p.approval_mode, max_steps = p.max_steps }
 end
 
 -- When the time of a task ends, or nil if time does not close it. The limit may close it sooner.

@@ -117,6 +117,11 @@ local function state(list)
     if w then limit = w.opts.quiet end
     if t.heard_at and limit and now - t.heard_at >= limit * 1000 then t.quiet = now - t.heard_at end
     t.heard_at = nil
+    local q = w and w.questions[1]
+    if q then
+      t.quiet = nil
+      t.ask = { id = q.id, question = q.text, at = q.at, limit = q.limit, more = #w.questions - 1 }
+    end
     t.closes_at = closes_at(t)
     tasks[#tasks + 1] = t
   end
@@ -473,6 +478,7 @@ local POST = {
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_widget(tonumber(id), slug) end },
   { "^/api/widget%-runs/([%w_-]+)/cancel$", function(_, id) return webchat.cancel_widget_run(id) end },
   { "^/api/tasks/(%d+)/cancel$", function(_, id) return webchat.cancel_task(tonumber(id)) end },
+  { "^/api/tasks/(%d+)/answer$", function(b, id) return webchat.answer_task(tonumber(id), b.question, b.allow, b.unlimited) end },
   { "^/api/tasks/(%d+)/repeat$", function(_, id) return webchat.repeat_task(tonumber(id)) end },
   { "^/api/tasks/(%d+)/continue$", function(b, id) return webchat.continue_task(tonumber(id), b.prompt, b.mode) end },
   { "^/api/tasks/(%d+)/remove$", function(_, id) return webchat.remove_task(tonumber(id)) end },
@@ -646,6 +652,7 @@ function M.start(arg, lasting)
   local port = arg == nil and DEFAULT_PORT or tonumber(arg)
   if not port or port < 0 or port > 65535 or port % 1 ~= 0 then error("invalid port: " .. tostring(arg), 0) end
   ui_files.check()
+  worker.interactive = true -- the page shows what they ask
   store.reap() -- fail now, not on the first request, if the database cannot be opened
   local saved = lasting and core.json_decode(store.setting("daemon") or "")
   local token, hosts, codes = type(saved) == "table" and saved.token or util.random_hex(), {}, {}

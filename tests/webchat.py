@@ -4020,6 +4020,74 @@ try:
             check(req("/api/settings", {"permissions": {"max_steps": None}})[1]["permissions"]["max_steps"] == 40, "unset")
 
     @test
+    def workers_ask():
+        """A worker with a permission of its own asks for the rest, and at its step limit, without stopping."""
+        settings = lambda **w: req("/api/settings", {"workers": w})
+        def asking(id, n=1):
+            for _ in range(200):
+                t = [t for t in req("/api/state")[1]["tasks"] if t.get("chat_id") == id and t.get("ask")]
+                if t: return t[0]
+                v = req("/api/chats/%d" % id)[1]
+                check(v["busy"], ("the worker did not ask", v))
+                time.sleep(0.05)
+            check(False, "no question of the worker")
+        def answer(t, **a): return req("/api/tasks/%d/answer" % t["id"], {"question": t["ask"]["id"], **a})
+        def start(prompt, **kw):
+            return send(tool("delegate", tasks=[{"agent": "aranha", "prompt": prompt, "mode": "edit"}]), **kw)
+        result = lambda id: [i for i in finish(id)["items"] if i["role"] == "tool"][-1]["result"]
+        check("approval_mode" not in req("/api/settings")[1]["workers"], "no permission of their own")
+        check(settings(approval_mode="all")[0] == 400 and settings(max_steps=-1)[0] == 400, "invalid settings")
+        check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "worker_level": "all"})[0] == 400, "invalid level")
+        try:
+            st, s = settings(approval_mode="edits")
+            check(st == 200 and s["workers"]["approval_mode"] == "edits", s)
+            # The conversation asks for everything; its worker starts and edits alone, and asks to run a command.
+            target = P + "/by_worker.txt"
+            result(start(tool("write_file", path="by_worker.txt", content="hi")))
+            check(os.path.exists(target), "edited without a question")
+            run = tool("run_command", command="echo ran > ran.txt")
+            id = start(run); t = asking(id)
+            check("echo ran" in t["ask"]["question"] and not t["ask"].get("limit") and "quiet" not in t, t)
+            check(any("needs your answer" in l for l in req("/api/chats/%d" % id)[1]["log"]), "told in the conversation")
+            check(answer(t, allow="yes")[0] == 400 and answer({**t, "ask": {"id": 99}}, allow=True)[0] == 409, "bad answers")
+            check(not os.path.exists(P + "/ran.txt"), "waits")
+            check(answer(t, allow=True)[0] == 200, "answered"); result(id)
+            check(os.path.exists(P + "/ran.txt") and answer(t, allow=True)[0] == 409, "ran, and the question is over")
+            os.remove(P + "/ran.txt")
+            id = start(run); t = asking(id); answer(t, allow=False)
+            check("task #" in result(id) and not os.path.exists(P + "/ran.txt"), "denied")
+            # A level for one conversation.
+            result(start(run, worker_level="commands"))
+            check(os.path.exists(P + "/ran.txt"), "commands without a question")
+            id = start(run, worker_level="ask")
+            v = until(id, lambda v: v.get("approval"), "asks before it starts")
+            req("/api/chats/%d/approve" % id, {"approval": v["approval"]["id"], "allow": False}); finish(id)
+            # Claude Code asks through its own protocol.
+            ask = {"tool_name": "Bash", "input": {"command": "make"}}
+            id = send(tool("delegate", tasks=[{"agent": "claude", "mode": "edit", "prompt": "ASKPERM " + json.dumps({"asks": [ask], "then": "answer"})}]))
+            t = asking(id); check("Allow claude to use Bash?\nmake" in t["ask"]["question"], t); answer(t, allow=True)
+            check('"allow"' in result(id).replace("\\", ""), "claude got the answer")
+            # The step limit.
+            check(settings(max_steps=1)[1]["workers"]["max_steps"] == 1, "step limit of the workers")
+            step = tool("list_dir", path=".")
+            id = start(step); t = asking(id)
+            check("Reached 1 steps" in t["ask"]["question"] and t["ask"]["limit"], t)
+            answer(t, allow=True); check(": succeeded in" in result(id), "went on")
+            id = start(step); t = asking(id); answer(t, allow=False)
+            check("limit of 1 steps" in result(id), "stopped")
+            id = start(step); t = asking(id); answer(t, allow=True, unlimited=True)
+            check(": succeeded in" in result(id), "without a limit")
+            settings(max_steps=0); check(": succeeded in" in result(start(step)), "no limit in the settings")
+            # Stopping the conversation closes the question.
+            settings(max_steps=1); id = start(step); t = asking(id)
+            req("/api/chats/%d/cancel" % id, {}); finish(id)
+            check(answer(t, allow=True)[0] == 409, "cancelled")
+        finally:
+            settings(approval_mode=None, max_steps=None)
+            for f in ("by_worker.txt", "ran.txt"):
+                if os.path.exists(P + "/" + f): os.remove(P + "/" + f)
+
+    @test
     def chat_tool_groups():
         # Invalid tool_groups rejected with 400
         check(req("/api/workspaces/1/projects/1/chats", {"text": "hi", "tool_groups": "dispatch"})[0] == 400, "string tool_groups")

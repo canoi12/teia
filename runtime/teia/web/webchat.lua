@@ -689,19 +689,6 @@ local function items(id)
   return out
 end
 
-local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
-local AUTO_KINDS = {
-  edits = { edit = true },
-  commands = { edit = true, cmd = true },
-  full = { edit = true, cmd = true, read = true },
-}
-
-local function should_auto_approve(mode, kind)
-  if type(kind) ~= "string" then return false end
-  local allowed = AUTO_KINDS[mode]
-  return allowed ~= nil and allowed[kind] == true
-end
-
 -- The agent preferred for a conversation's workers and its model. Aranha is who answers and what
 -- delegate uses by default: choosing it, as older conversations could, is no preference.
 local function preferred(agent, model)
@@ -805,7 +792,7 @@ local function make_ui(t)
   last:resolve(true)
   -- ask (optional): whoever asks can take the question back: ask.withdrawn = true, and resolve ask.future if set.
   function ui.approve(question, kind_or_options, ask)
-    if not t.policy and type(kind_or_options) == "string" and should_auto_approve(t.approval_mode, kind_or_options) then
+    if not t.policy and policy.auto_approves(t.approval_mode, kind_or_options) then
       if t.turn.cancelled then return false end
       return true
     end
@@ -1008,13 +995,14 @@ local function parse_send(text, ref, opts)
       refuse(400, "tool_groups must be a list of tool group names")
     end
   end
-  if opts.approval_mode ~= nil and opts.approval_mode ~= core.null then
-    if type(opts.approval_mode) ~= "string" then refuse(400, "approval_mode must be a string") end
-    if opts.approval_mode ~= "" and not APPROVAL_MODES[opts.approval_mode] then
-      refuse(400, "invalid approval_mode")
-    end
+  local function level(name)
+    local v = opts[name]
+    if v == nil or v == core.null or v == "" then return nil end
+    if type(v) ~= "string" then refuse(400, name .. " must be a string") end
+    if not policy.LEVELS[v] then refuse(400, "invalid " .. name) end
+    return v
   end
-  local req_approval = (type(opts.approval_mode) == "string" and opts.approval_mode ~= "") and opts.approval_mode or nil
+  local req_approval, worker_level = level("approval_mode"), level("worker_level")
   local chosen_effort = opts.effort ~= core.null and opts.effort or ""
   if opts.effort ~= nil and chosen_effort ~= "" and not effort.valid(chosen_effort) then refuse(400, "invalid effort") end
   local max_steps = opts.max_steps ~= core.null and opts.max_steps or nil
@@ -1045,6 +1033,7 @@ local function parse_send(text, ref, opts)
     tool_groups_set = tool_groups_set,
     tool_groups = tool_groups,
     approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask",
+    worker_level = worker_level or prefs.get("workers").approval_mode,
     max_steps = max_steps,
     effort = opts.effort ~= nil and chosen_effort or nil, -- "" goes back to the default
     policy_set = policy_set,
@@ -1174,6 +1163,8 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
     tool_groups = req.tool_groups_set and req.tool_groups or nil,
     project_cwd = target.project_cwd,
     max_steps = req.max_steps,
+    approval_mode = req.approval_mode,
+    worker_level = req.worker_level,
   })
   if target.joins then store.set_chat_workspace(id, target.workspace_id) end
   if c and c.model ~= provider.ref then session:set_provider(provider) end
@@ -1379,6 +1370,15 @@ function M.cancel_task(id)
   return { ok = true }
 end
 
+-- unlimited: also lifts the step limit that the question is about.
+function M.answer_task(id, question, allow, unlimited)
+  task(id)
+  if type(allow) ~= "boolean" then refuse(400, "allow must be true or false") end
+  local w = worker.live[id]
+  if not w or not w:answer(question, allow, unlimited == true) then refuse(409, "this question is no longer open") end
+  return { ok = true }
+end
+
 local function start_task(t, request)
   if t.status == "queued" or t.status == "running" then refuse(409, "this task did not finish yet") end
   if request.continue_task then
@@ -1388,7 +1388,8 @@ local function start_task(t, request)
   end
   local b = t.bot_id and (store.bot(t.bot_id) or refuse(409, "the bot of this task was removed"))
   local ctx = { cwd = t.cwd, bot = b, home = b and bots.dir(b), roots = b and function() return bots.roots(b) end,
-    chat = t.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
+    chat = t.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end,
+    approval_mode = prefs.get("permissions").approval_mode, worker_level = prefs.get("workers").approval_mode }
   ensure_run()
   local ok, w = pcall(function()
     local o = delegation.plan(request, ctx)

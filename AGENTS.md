@@ -89,7 +89,7 @@ the real CLI and say so in your report.
 | `runtime/teia/config.lua` | Built-in plus user providers and agents |
 | `runtime/teia/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
 | `runtime/teia/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
-| `runtime/teia/policy.lua` | Capability presets (the four levels plus the bot orchestrator, listed by `presets()` for the page) and permission decisions (`allow`, `ask`, `deny`) |
+| `runtime/teia/policy.lua` | Capability presets (the four levels plus the bot orchestrator, listed by `presets()` for the page) and permission decisions (`allow`, `ask`, `deny`); what a level answers by itself and what a policy says of a question of an agent |
 | `runtime/teia/tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua` | Model tools: FS/outline, direct code edits/commands, delegation/agents, models, FTS5 search, `run_lua` |
 | `runtime/teia/edit.lua` | Literal replacement and its guiding errors, shared by `edit_file` and `edit_widget` |
 | `runtime/teia/tools_user.lua` | Self-made tools: `save_tool`, loading, `teia tools` |
@@ -128,7 +128,8 @@ Changes that touch these need a test that tries to break them.
   always ask there, whatever the approval level, and `/safe/` never serves them.
 - Approval is asked on the terminal or on the page, one question at a time, and an answer names the
   question it is for. With neither (`teia ask`, scripts), the answer is no. A CLI agent asks through the
-  `approvals` of its profile (`claude.lua`); one without them runs read-only when the level is **Ask**.
+  `approvals` of its profile (`claude.lua`); one without them runs read-only when the level is **Ask**. A worker asks the same way, only when
+  `worker.interactive` says that a page is there to answer (`Worker:answer`).
 - Text from models and workers goes through `util.printable` before it reaches the terminal, and
   through `util.utf8` before it reaches JSON.
 - API keys come from environment variables. Never print, store or pass them to workers explicitly.

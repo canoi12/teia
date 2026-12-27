@@ -5,6 +5,9 @@ import { Svg } from "./theme.js";
 const STATES = ["succeeded", "running", "queued", "failed"];
 export const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
+// How a worker is doing, when that is not just its status: it waits for the user, or has gone quiet.
+export const notice = t => t.ask ? "needs your answer" : t.quiet ? silent(t) : null;
+export const taskColor = t => notice(t) ? "var(--other)" : color(t.status);
 export const silent = t => { const s = Math.round(t.quiet / 1000); return "no output for " + (s < 120 ? s + " s" : Math.round(s / 60) + " min"); };
 export const nameOf = path => path.split("/").pop() || path || "other tasks";
 const ACTIVITY = { waiting: "waiting for your answer", busy: "working" };

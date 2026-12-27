@@ -2,11 +2,15 @@
 local changes = require("teia.changes")
 local core = require("teia.core")
 local effort = require("teia.effort")
+local files = require("teia.files")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local util = require("teia.util")
 
-local M = { max_parallel = 4, live = {} } -- live: id -> worker that did not finish yet
+-- live: id -> worker that did not finish yet. interactive: someone sees the questions of the workers
+-- and calls Worker:answer (the page); without that no worker is told that it can ask.
+local M = { max_parallel = 4, live = {}, interactive = false }
 local profiles = {}
 local queue, running = {}, 0
 
@@ -144,6 +148,8 @@ local function finish(w, result)
   result.model = (type(result.model) == "string" and result.model ~= "" and result.model) or w.seen_model or w.opts.model
   result.ok = result.status == "succeeded"
   result.duration = w.started and (core.hrtime() - w.started) / 1000 or 0
+  w.questions = {}
+  if w.cleanup then pcall(w.cleanup); w.cleanup = nil end
   w.status, w.result = result.status, result
   local ok, err = pcall(store.end_task, w.id, result)
   if not ok then io.stderr:write("teia: end_task: ", tostring(err), "\n") end
@@ -251,10 +257,78 @@ local function record_activity(w, ev)
   end
 end
 
+-- Time spent waiting for the user, which counts for no limit.
+local function waited(w)
+  return w.waited + (w.asked_at and core.hrtime() - w.asked_at or 0)
+end
+
+-- Calls stop("timeout" or "idle_timeout") when w passes one of its limits. core.timer has no handle:
+-- a timer rearms itself until the end.
+local function limit_time(w, stop)
+  local timeout, idle = w.opts.timeout, w.opts.idle_timeout
+  if not timeout and not idle then return end
+  local function check()
+    if w.result or w.ended then return end
+    local now, left = core.hrtime(), math.huge
+    if timeout then left = timeout * 1000 - (now - w.started - waited(w)) end
+    if left <= 0 then return stop("timeout") end
+    if idle then
+      local quiet = idle * 1000 - (w.asked_at and 0 or now - w.heard)
+      if quiet <= 0 then return stop("idle_timeout") end
+      left = math.min(left, quiet)
+    end
+    core.timer(math.max(1, math.ceil(left)), check)
+  end
+  check()
+end
+
+-- What is left of a question that nobody answers any more.
+local function drop_question(w, i)
+  local q = table.remove(w.questions, i)
+  if #w.questions == 0 then
+    w.waited, w.asked_at, w.heard = waited(w), nil, core.hrtime()
+  end
+  return q
+end
+
+-- A question of the agent of w: answered here by its level, or kept until Worker:answer.
+local function on_question(w, q)
+  local approvals, opts = w.profile.approvals, w.opts
+  if q.finished then return w.proc:close_stdin() end
+  if q.withdrawn then
+    for i, open in ipairs(w.questions) do
+      if open.request.id == q.withdrawn then return drop_question(w, i) end
+    end
+    return
+  end
+  local function reply(...) return w.proc:write(approvals.answer(q, ...)) end
+  if q.refuse then return reply(false, q.refuse) end
+  if opts.mode == "read" and not (q.outside or q.steps) then return reply(false, "this task only reads") end
+  local level = opts.level or "edits"
+  if opts.policy and not q.steps then
+    local inp = type(q.input) == "table" and q.input or {}
+    local path = inp.file_path or inp.path or inp.notebook_path
+    local outside = q.outside or type(path) == "string" and path ~= "" and not files.in_project(path, opts.cwd)
+    local decision, cap = policy.decide_question(opts.policy, q.kind, outside)
+    if decision == "deny" then return reply(false, "policy denies " .. cap) end
+  end
+  if M.auto_answer(approvals, q, level, opts.cwd) then return reply(true) end
+  local text = util.utf8(util.printable(q.question or ("Allow %s to use %s?\n%s"):format(w.agent, util.oneline(q.name or "a tool", 120), q.text or "")))
+  if #text > MAX_BODY then
+    text = ("(showing only the first %d of %d bytes)\n"):format(MAX_BODY, #text) .. util.cut(text, MAX_BODY)
+  end
+  w.asked = (w.asked or 0) + 1
+  w.questions[#w.questions + 1] = { id = w.asked, text = text, at = core.now(), limit = q.limit == true, request = q }
+  w.asked_at = w.asked_at or core.hrtime()
+  if opts.on_ask then opts.on_ask(w, text) end
+end
+
 local function launch(w)
   local profile, opts = w.profile, w.opts
   local result, plain, errtail = {}, {}, ""
   local parse_error
+  local cmd = w.command
+  local asks = cmd.approvals == true
   local function emit(ev) record_activity(w, ev) end
 
   local on_out, flush_out = util.line_splitter(function(line)
@@ -274,24 +348,33 @@ local function launch(w)
       local ok, err = pcall(opts.on_line, line)
       if not ok then io.stderr:write("teia: on_line: ", tostring(err), "\n") end
     end
+    if asks and w.proc then
+      local ok, err = pcall(function()
+        local q = profile.approvals.read(line)
+        if q then on_question(w, q) end
+      end)
+      if not ok then parse_error = parse_error or "cannot read a question of the agent: " .. tostring(err) end
+      if parse_error then w.proc:kill() end -- it would wait for an answer forever
+    end
   end)
   local on_err, flush_err = util.line_splitter(function(line)
     store.event(w.id, "stderr", line)
     errtail = (errtail .. line .. "\n"):sub(-STDERR_TAIL)
   end)
 
-  local cmd = w.command
   w.started = core.hrtime()
   w.heard = w.started
   local proc, err = core.process({
-    argv = util.resolve_argv(cmd.argv), stdin = cmd.stdin, env = cmd.env, cwd = opts.cwd,
-    timeout_ms = opts.timeout and opts.timeout * 1000,
-    idle_ms = opts.idle_timeout and opts.idle_timeout * 1000,
+    argv = util.resolve_argv(cmd.argv), stdin = asks or cmd.stdin, env = cmd.env, cwd = opts.cwd,
+    -- One that asks is timed by limit_time, which does not count the wait for the user.
+    timeout_ms = not asks and opts.timeout and opts.timeout * 1000 or nil,
+    idle_ms = not asks and opts.idle_timeout and opts.idle_timeout * 1000 or nil,
     max_output = opts.max_output,
     on_stdout = function(s) w.heard = core.hrtime(); on_out(s) end,
     on_stderr = function(s) w.heard = core.hrtime(); on_err(s) end,
     on_exit = function(code, signal, reason)
       release(w)
+      reason = reason and (w.stop_reason or not parse_error and reason) or nil
       flush_out(); flush_err()
       result.exit_code = code
       if not profile.on_line then result.text = table.concat(plain, "\n") end
@@ -299,10 +382,10 @@ local function launch(w)
         result.status = reason
         result.error = reason == "cancelled" and w.why or "stopped by teia: " .. reason
       else
-        if signal ~= 0 then
-          result.error = "process killed by signal " .. signal
-        elseif parse_error then
+        if parse_error then
           result.error = parse_error
+        elseif signal ~= 0 then
+          result.error = "process killed by signal " .. signal
         elseif not result.error and code ~= 0 then
           result.error = "exited with code " .. code
         elseif not result.error and profile.on_line and result.text == nil then
@@ -320,6 +403,13 @@ local function launch(w)
     return finish(w, { status = "failed", error = err })
   end
   w.proc = proc
+  if asks then
+    limit_time(w, function(reason) w.stop_reason = reason; proc:kill() end)
+    if not proc:write(cmd.stdin) then
+      parse_error = "cannot send the task to the agent"
+      proc:kill()
+    end
+  end
 end
 
 local READ_ONLY_KINDS = { read = true, search = true, fetch = true, think = true }
@@ -393,28 +483,12 @@ local function launch_acp(w)
   w.heard = w.started
   w.turn = Turn.new()
 
-  local finished, stop_reason = false, nil
-  if opts.timeout then
-    core.timer(opts.timeout * 1000, function()
-      if finished or w.result or w.turn.cancelled then return end
-      stop_reason = "timeout"
-      w.turn:cancel()
-    end)
-  end
-  if opts.idle_timeout then
-    local idle_ms = opts.idle_timeout * 1000
-    local function arm_idle()
-      if finished or w.result or w.turn.cancelled then return end
-      local elapsed = core.hrtime() - w.heard
-      if elapsed >= idle_ms then
-        stop_reason = "idle_timeout"
-        w.turn:cancel()
-        return
-      end
-      core.timer(math.max(1, idle_ms - elapsed), arm_idle)
-    end
-    core.timer(idle_ms, arm_idle)
-  end
+  local stop_reason
+  limit_time(w, function(reason)
+    if w.turn.cancelled then return end
+    stop_reason = reason
+    w.turn:cancel()
+  end)
 
   local function emit_acp(ev)
     local stored = {
@@ -530,7 +604,7 @@ local function launch_acp(w)
 
   future.go(function()
     local res, err = run_acp()
-    finished = true
+    w.ended = true
     release(w)
     if res then
       result.text = res.text or table.concat(chunks)
@@ -560,7 +634,7 @@ local function launch_acp(w)
     finish(w, result)
     pump()
   end):on_done(function(f)
-    finished = true
+    w.ended = true
     if not f.value[1] then
       fail(w, f.value[2])
       pump()
@@ -632,8 +706,30 @@ function M.unknown_agent(agent)
   return ("unknown agent: %s (available: %s)%s"):format(agent, list, close)
 end
 
+-- Whether a level answers a question of an agent. Without a rule of its own (auto_approve), what an agent
+-- still asks with its edits accepted is outside the project or protected: only "full" allows it.
+function M.auto_answer(approvals, q, level, cwd)
+  if type(approvals.auto_approve) == "function" then return approvals.auto_approve(q, level, cwd) == true end
+  return level == "full" or level == "commands" and q.kind == "cmd"
+end
+
+-- Whether a worker with these options can ask in the middle of its work. A command replaced in the
+-- configuration may not know about questions, so it is tried once.
+function M.can_ask(profile, o)
+  local a = profile and profile.approvals
+  if not M.interactive or o.acp or type(a) ~= "table" or type(a.read) ~= "function" then return false end
+  if o.mode ~= "edit" and not a.read_mode then return false end
+  if profile.asks == nil then
+    local ok, cmd = pcall(profile.command, { prompt = "x", mode = "edit", ask = "edits", cwd = o.cwd })
+    profile.asks = ok and cmd.approvals == true
+    if ok and type(cmd.cleanup) == "function" then pcall(cmd.cleanup) end
+  end
+  return profile.asks
+end
+
 -- Fills in and checks the options without starting anything. Fails with a clear message.
-function M.validate(agent, opts)
+-- starting: the command is about to run, so it may have what M.spawn removes at the end.
+function M.validate(agent, opts, starting)
   local profile = profiles[agent]
   if not profile then error(M.unknown_agent(agent), 0) end
   local o = {}
@@ -666,16 +762,18 @@ function M.validate(agent, opts)
     end
     return o, profile, nil
   end
+  o.ask = starting and M.can_ask(profile, o) and "edits" or nil
   return o, profile, profile.command(o)
 end
 
 function M.spawn(agent, opts)
-  local o, profile, command = M.validate(agent, opts)
+  local o, profile, command = M.validate(agent, opts, true)
   local w = setmetatable({
     agent = agent, profile = profile, opts = o, status = "queued",
     seen_model = o.model,
     command = command, future = future.new(),
     activity = {}, activity_by_id = {},
+    questions = {}, waited = 0, cleanup = command and command.cleanup,
   }, Worker)
   w.id = store.create_task({ agent = agent, model = o.model, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })
   M.live[w.id] = w
@@ -767,9 +865,23 @@ function Worker:wait(timeout)
   return nil, "timeout"
 end
 
--- Seconds since the last output, or nil if it is not running.
+-- The user's answer to one of w.questions. unlimited: also lifts the step limit it is about.
+-- Returns false if it is no longer open.
+function Worker:answer(id, allow, unlimited)
+  for i, q in ipairs(self.questions) do
+    if q.id == id then
+      drop_question(self, i)
+      store.event(self.id, "stderr", ("teia: %s by the user: %s"):format(allow and "allowed" or "denied", util.oneline(q.text, 300)))
+      self.proc:write(self.profile.approvals.answer(q.request, allow, nil, allow and q.limit and unlimited or nil))
+      return true
+    end
+  end
+  return false
+end
+
+-- Seconds since the last output, or nil if it is not running or waits for the user.
 function Worker:silence()
-  return (self.proc or self.turn) and not self.result and (core.hrtime() - self.heard) / 1000 or nil
+  return (self.proc or self.turn) and not self.result and not self.asked_at and (core.hrtime() - self.heard) / 1000 or nil
 end
 
 -- why: what the result says, if not that teia stopped it.

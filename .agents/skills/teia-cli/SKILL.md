@@ -33,6 +33,8 @@ Scripts only need an agent. `ask` and `chat` also need a model: `-m provider/mod
 `ask` prints the answer on stdout and progress on stderr. It has no terminal to ask on, so anything
 that needs approval is refused. `--edit` approves every edit delegated in that run: pass it only when
 the user asked for changes. Reads outside the project and of files that look secret stay refused.
+With `--json --approvals` the program that runs it answers instead: standard input has `{"prompt": ...}` in one
+line, and each `approval` event expects a line `{"id": ..., "allow": true}` back.
 
 Permissions: `agy` uses `--mode plan` in read mode and `--mode accept-edits` in edit mode; `hermes`
 supports edit mode only and refuses `mode = "read"`.

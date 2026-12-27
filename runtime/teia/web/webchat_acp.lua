@@ -127,28 +127,14 @@ return function(deps)
     return nil
   end
 
+  local ACP_KINDS = { edit = "edit", delete = "edit", move = "edit", execute = "cmd", cmd = "cmd",
+    read = "read", search = "read", fetch = "read", think = "read" }
+
   local function acp_policy_decision(pol, params, cwd)
     local raw_kind = type(params) == "table" and ((type(params.toolCall) == "table" and params.toolCall.kind) or params.kind) or ""
-    local tc_kind = type(raw_kind) == "string" and raw_kind:lower() or ""
     local path = acp_param_path(params)
-    local outside = path ~= nil and not files.in_project(path, cwd)
-    if tc_kind == "edit" or tc_kind == "delete" or tc_kind == "move" then
-      local d = policy.decide(pol, "write_project")
-      if d == "deny" then return "deny" end
-      if outside then
-        local do_out = policy.decide(pol, "read_outside")
-        if do_out == "deny" then return "deny" end
-        if d == "ask" or do_out == "ask" then return "ask" end
-        return "allow"
-      end
-      return d
-    elseif tc_kind == "execute" or tc_kind == "cmd" then
-      return policy.decide(pol, "run_command")
-    elseif tc_kind == "read" or tc_kind == "search" or tc_kind == "fetch" or tc_kind == "think" then
-      if outside then return policy.decide(pol, "read_outside") end
-      return policy.decide(pol, "read_project")
-    end
-    return "ask"
+    return (policy.decide_question(pol, type(raw_kind) == "string" and ACP_KINDS[raw_kind:lower()] or nil,
+      path ~= nil and not files.in_project(path, cwd)))
   end
 
   -- Silence watchdog of one turn. core.timer has no handle, so a single timer rearms itself until

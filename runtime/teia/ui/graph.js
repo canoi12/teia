@@ -13,7 +13,7 @@ import { TaskPanel } from "./task.js";
 import { FilesIcon } from "./filetree.js";
 import {
   BotAvatar, BranchIcon, ChatPlusIcon, CloseIcon, ConfirmDelete, Dot, FolderIcon, SlidersIcon,
-  agentClass, botHue, color, nameOf, seconds, shortModel, silent, summary, wtLabel, wtTitle, zoomAt,
+  agentClass, botHue, nameOf, notice, seconds, shortModel, summary, taskColor, wtLabel, wtTitle, zoomAt,
 } from "./canvas.js";
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { ClosedButton, Countdown, isLeaving } from "./closed.js";
@@ -1120,7 +1120,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     </div>`;
   }
   const t = node.task, model = t.model ? shortModel(t.model) : "";
-  const stColor = t.quiet ? "var(--other)" : color(t.status);
+  const stColor = taskColor(t);
   const live = t.status === "running" || t.status === "queued";
   if (expanded) {
     return html`<div class=${"g-node g-task-inline" + (selected ? " selected" : "")}
@@ -1165,7 +1165,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       <div class="g-task-meta">
         <span class="g-task-who">${t.agent} #${t.id}</span>
         ${ended && html`<span class="g-task-end">${t.status}</span>`}
-        <span class="g-task-time">${live && html`<i class="dot" />`}${t.quiet ? silent(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
+        <span class="g-task-time">${live && html`<i class="dot" />`}${notice(t) ? notice(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
       </div>
     </div>
   </div>`;

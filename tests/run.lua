@@ -7954,7 +7954,7 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       eq(kinds[1], "cmd")
       assert(questions[1]:find("shell", 1, true), questions[1])
       eq(o_oc.policy.run_command, "allow")
-      eq(o_oc.policy.write_project, "deny")
+      eq(o_oc.policy.write_project, "allow") -- the bot does not edit; its workers do
 
       -- ACP separating agent also asks mentioning shell with kind "cmd" under delegate_command: ask
       local o_acp_ask = delegation.plan({ agent = "sh-sep", prompt = "edit", mode = "edit", acp = true }, orch_ctx)
@@ -8002,7 +8002,7 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       eq(asked, 1)
       eq(kinds[1], "edit")
       eq(questions[1]:find("shell", 1, true), nil)
-      eq(o_claude.policy.write_project, "deny")
+      eq(o_claude.policy.write_project, "allow")
       eq(o_claude.policy.run_command, "deny")
 
       -- Worker that cannot enforce a deny emits exactly one store.event warning and still runs
@@ -8016,16 +8016,14 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       eq(#evs, 1)
       assert(evs[1].line:find("run_command", 1, true), evs[1].line)
 
-      -- Edit approval granted through delegate_command does not warn about run_command, while still warning about write_project: deny
+      -- Edit approval granted through delegate_command does not warn about run_command, nor does the worker inherit write_project: deny
       local o_sh_orch = delegation.plan({ agent = "sh", prompt = "echo ok", mode = "edit" }, orch_ctx)
       eq(delegation.authorize(o_sh_orch, orch_ctx), true)
       local w_orch = delegation.start(o_sh_orch, orch_ctx)
       local r_orch = w_orch:wait()
       eq(r_orch.status, "succeeded"); eq(r_orch.text, "ok")
       local evs_orch = store.query("SELECT stream, line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_orch.id)
-      eq(#evs_orch, 1)
-      assert(evs_orch[1].line:find("write_project", 1, true), evs_orch[1].line)
-      eq(evs_orch[1].line:find("run_command", 1, true), nil)
+      eq(#evs_orch, 0)
 
       -- Worker that CAN separate shell enforces run_command: deny without a warning
       local o_sep = delegation.plan({ agent = "sh-sep", prompt = "ok", mode = "edit" }, warn_ctx)
@@ -9473,6 +9471,107 @@ test("agents and providers are told apart", function()
   worker.reload(saved)
   if not ok then error(err, 0) end
 end)
+
+test("workers: a permission of their own, apart from that of the conversation", function()
+  local worker, delegation, policy, prefs = require("teia.worker"), require("teia.delegation"), require("teia.policy"), require("teia.prefs")
+  local config, Turn = require("teia.config"), require("teia.turn")
+  local saved, orig_dir, tmp = {}, config.dir, os.tmpname() .. "-workers"
+  for _, n in ipairs({ "claude", "pi", "codex", "aranha", "opencode" }) do
+    saved[n] = worker.profile(n) or false
+    worker.configure(n, config.agents()[n])
+  end
+  worker.configure("mute", { approvals = require("teia.agents.claude").approvals, -- its command knows no questions
+    command = function() return { argv = { "echo" } } end })
+  config.dir = function() return tmp end
+  local ok, err = xpcall(function()
+    local asked
+    local function try(agent, mode, ctx)
+      asked = {}
+      ctx.cwd, ctx.turn, ctx.notify, ctx.model = core.cwd(), Turn.new(), function() end, "openai/m"
+      ctx.approve = function(_, kind) asked[#asked + 1] = kind or "none"; return true end
+      local o = { agent = agent, mode = mode, cwd = ctx.cwd, prompt = "x" }
+      local ok_a, res = pcall(delegation.authorize, o, ctx)
+      return ok_a and table.concat(asked, ",") or tostring(res), o
+    end
+    -- Without a page nobody could answer: a worker is never told to ask.
+    eq(worker.can_ask(worker.profile("claude"), { mode = "edit" }), false)
+    eq(try("aranha", "edit", {}), "cmd")
+    worker.interactive = true
+    for name, want in pairs({ claude = true, pi = true, aranha = true, codex = false, opencode = false, mute = false }) do
+      eq(worker.can_ask(worker.profile(name), { mode = "edit" }), want)
+    end
+    eq(worker.can_ask(worker.profile("claude"), { mode = "read" }), false)
+    eq(worker.can_ask(worker.profile("aranha"), { mode = "read" }), true)
+    eq(worker.can_ask(worker.profile("claude"), { mode = "edit", acp = true }), false)
+    -- No level of their own: as the conversation, whose level answers the question.
+    local q, o = try("aranha", "edit", { approval_mode = "ask" })
+    eq(q, "edit"); eq(o.level, "edits")
+    q, o = try("aranha", "edit", { approval_mode = "commands" })
+    eq(q, "edit"); eq(o.level, "commands")
+    -- One of their own: the conversation may only read and they edit, or the other way round.
+    q, o = try("aranha", "edit", { approval_mode = "ask", worker_level = "edits" })
+    eq(q, ""); eq(o.level, "edits")
+    eq(try("codex", "edit", { approval_mode = "ask", worker_level = "edits" }), "worker") -- runs commands and cannot ask
+    eq(try("mute", "edit", { worker_level = "edits" }), "worker")
+    eq(try("codex", "edit", { worker_level = "commands" }), "")
+    q, o = try("claude", "edit", { approval_mode = "full", worker_level = "ask" })
+    eq(q, "worker"); eq(o.level, "edits")
+    -- A bot that orchestrates: its workers edit, which its policy still gates.
+    q, o = try("aranha", "edit", { policy = policy.BOT_ORCHESTRATOR })
+    eq(q, "edit"); eq(o.level, "edits"); eq(o.policy.write_project, "allow"); eq(o.policy.run_command, "ask")
+    eq(try("aranha", "edit", { policy = policy.merge(policy.BOT_ORCHESTRATOR, { delegate_edit = "allow" }) }), "")
+    eq(try("aranha", "edit", { worker_level = "commands", policy = policy.merge(policy.BOT_ORCHESTRATOR, { delegate_edit = "allow" }) }), "cmd")
+    q, o = try("aranha", "edit", { worker_level = "full", policy = policy.merge(policy.BOT_ORCHESTRATOR, { delegate_command = "deny" }) })
+    eq(o.policy.run_command, "deny")
+    assert(try("aranha", "edit", { worker_level = "full", policy = { delegate_edit = "deny" } }):find("policy denies delegate_edit", 1, true))
+    -- The mode when the model names none.
+    local function mode(pol) return delegation.plan({ agent = "opencode", prompt = "x" }, { cwd = core.cwd(), policy = pol }).mode end
+    eq(mode(nil), "read"); eq(mode(policy.preset("edits")), "read"); eq(mode(policy.BOT_ORCHESTRATOR), "edit")
+    eq(mode(policy.merge(policy.BOT_ORCHESTRATOR, { delegate_edit = "deny" })), "read")
+    -- Preferences.
+    for _, bad in ipairs({ "all", 3 }) do throws("invalid workers.approval_mode", prefs.save, { workers = { approval_mode = bad } }) end
+    throws("invalid workers.max_steps", prefs.save, { workers = { max_steps = 1001 } })
+    local w = prefs.save({ workers = { approval_mode = "commands", max_steps = 0 } }).workers
+    eq(w.approval_mode, "commands"); eq(w.max_steps, 0)
+    local cmd = worker.profile("aranha").command({ mode = "edit", prompt = "x", ask = "edits" })
+    eq(table.concat(cmd.argv, " ", 2), "ask --json --approvals --edit --max-steps 0")
+    eq(cmd.stdin, '{"prompt":"x"}\n'); eq(cmd.approvals, true)
+    eq(prefs.save({ workers = { approval_mode = "", max_steps = "" } }).workers.max_steps, nil)
+  end, debug.traceback)
+  worker.interactive, config.dir = false, orig_dir
+  for n, p in pairs(saved) do if p then worker.register(n, p) end end
+  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(tmp))
+  if not ok then error(err, 0) end
+end)
+
+if not util.is_windows then
+test("workers: waiting for the user counts for no time limit", function()
+  local worker = require("teia.worker")
+  local a = { read = function(line) return line == "ask" and { id = 1, kind = "cmd", question = "run it?" } or nil end,
+    answer = function(_, allow) return tostring(allow) .. "\n" end }
+  worker.configure("asker", { approvals = a, on_line = function(line, r) r.text = line end, command = function(o)
+    return { argv = { "sh", "-c", "echo ask; read x; echo got $x; " .. o.prompt }, stdin = "", approvals = o.ask and true or nil }
+  end })
+  worker.interactive = true
+  local ok, err = xpcall(function()
+    local function start(prompt)
+      local told
+      local w = worker.spawn("asker", { mode = "edit", prompt = prompt, timeout = 0.4, idle_timeout = 0.3, on_ask = function(_, q) told = q end })
+      eq(w:wait(0.8), nil); eq(told, "run it?"); eq(w:silence(), nil); eq(#w.questions, 1)
+      return w
+    end
+    local w = start("true")
+    eq(w:answer(99, true), false); eq(w:answer(1, true), true); eq(w:answer(1, true), false)
+    local r = w:wait(); eq(r.status, "succeeded"); eq(r.text, "got true")
+    w = start("sleep 5"); w:answer(1, false)
+    r = w:wait(); eq(r.status, "idle_timeout"); eq(r.error, "stopped by teia: idle_timeout"); eq(r.text, "got false")
+    w = start("true"); w:cancel("enough")
+    r = w:wait(); eq(r.status, "cancelled"); eq(r.error, "enough"); eq(#w.questions, 0)
+  end, debug.traceback)
+  worker.interactive = false
+  if not ok then error(err, 0) end
+end)
+end
 
 test("aranha: a worker without a model, and no worker inside a worker", function()
   local worker, config = require("teia.worker"), require("teia.config")

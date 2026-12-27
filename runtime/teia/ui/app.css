@@ -622,6 +622,11 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
 .inbox-menu ul { list-style:none; margin:0; padding:0; }
 .inbox-menu > .hint { margin:0; padding:8px 9px; }
 .inbox-row { display:flex; align-items:center; gap:2px; border-radius:8px; }
+.inbox-row:has(.approval) { flex-wrap:wrap; }
+.inbox-row > .approval { flex:0 0 calc(100% - 18px); margin:0 9px 8px; min-width:0; box-sizing:border-box; }
+.inbox-row > .approval pre { margin:0; max-height:220px; overflow:auto; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.task-panel .approval { margin-bottom:10px; }
+.task-panel .approval pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .inbox-row:hover { background:color-mix(in srgb, var(--contrast) 7%, transparent); }
 .inbox-row > .icon { flex:none; }
 .inbox-open { flex:1; min-width:0; display:grid; grid-template-columns:auto minmax(0, 1fr); align-items:center; gap:2px 8px; padding:7px 9px; border:0; background:transparent; color:var(--fg); text-align:left; }

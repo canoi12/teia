@@ -251,21 +251,65 @@ local function make_json_ui(opts)
   function ui.tool_error(name, msg)
     emit({ type = "tool_error", name = util.utf8(tostring(name or "")), error = util.utf8(tostring(msg or "")) })
   end
-  function ui.approve(question, kind)
-    return kind == "edit" and opts.approve_edits == true
+  function ui.approve(question, kind, info)
+    if kind == "edit" and opts.approve_edits then return true end
+    return opts.ask ~= nil and opts.ask(question, kind, info) or false
   end
   return ui
+end
+
+-- `teia ask --json --approvals`: whoever started it answers the questions. Standard input has one JSON
+-- object for each line: { prompt } first, then { id, allow, unlimited }. At its end nobody answers.
+local function start_approvals()
+  local prompt, open, seq, closed = future.new(), {}, 0, false
+  local function receive(line)
+    local msg = core.json_decode(line)
+    if type(msg) ~= "table" then return end
+    if type(msg.prompt) == "string" then return prompt:resolve(msg.prompt) end
+    local f = open[msg.id]
+    if f then f:resolve(msg.allow == true and (msg.unlimited == true and "unlimited" or true)) end
+  end
+  local feed = util.line_splitter(receive)
+  core.stdin(function(s)
+    if s then return feed(s) end
+    closed = true
+    prompt:resolve("")
+    for _, f in pairs(open) do f:resolve(false) end
+  end)
+  local function ask(question, kind, info)
+    if closed then return false end
+    seq = seq + 1
+    local id, f = seq, future.new()
+    open[id] = f
+    io.stdout:write(assert(core.json_encode({ type = "approval", id = id, kind = kind, question = util.utf8(question),
+      limit = info and info.limit or nil })), "\n")
+    io.stdout:flush()
+    local off = current and current:on_cancel(function() f:resolve(false) end)
+    f:wait_done()
+    if off then off() end
+    open[id] = nil
+    return f.value
+  end
+  prompt:wait_done()
+  return prompt.value, ask
 end
 
 -- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit.
 function M.ask(args)
   local words, approve_edits, ref, use_stdin, json_mode, resume_id = {}, false, nil, false, false, nil
-  local level
+  local level, approvals, max_steps, ask
   local i = 2
   while args[i] do
     if args[i] == "--edit" then approve_edits = true
     elseif args[i] == "--stdin" then use_stdin = true
     elseif args[i] == "--json" then json_mode = true
+    elseif args[i] == "--approvals" then approvals = true
+    elseif args[i] == "--max-steps" then
+      i = i + 1
+      max_steps = tonumber(args[i])
+      if not max_steps or not (max_steps >= 0 and max_steps <= 1000) or max_steps % 1 ~= 0 then
+        error("--max-steps needs an integer between 0 (no limit) and 1000", 0)
+      end
     elseif args[i] == "--session" then
       i = i + 1
       local raw = args[i] or error("--session needs a conversation id", 0)
@@ -278,15 +322,19 @@ function M.ask(args)
     else words[#words + 1] = args[i] end
     i = i + 1
   end
-  local prompt = use_stdin and (io.stdin:read("*a") or ""):match("^%s*(.-)%s*$") or table.concat(words, " ")
-  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit] [--stdin] [--session <id>] [--json] \"question\"", 0) end
+  if approvals and not json_mode then error("--approvals needs --json", 0) end
+  local prompt
+  if approvals then prompt, ask = start_approvals()
+  else prompt = use_stdin and (io.stdin:read("*a") or "") or table.concat(words, " ") end
+  if approvals or use_stdin then prompt = prompt:match("^%s*(.-)%s*$") end
+  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
   local ui = json_mode
-    and make_json_ui({ approve_edits = approve_edits })
+    and make_json_ui({ approve_edits = approve_edits, ask = ask })
     or make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
   tools_user.load_all(function(s) ui.info("! " .. s) end)
   local provider = config.model(ref)
   provider.effort = level
-  local session = agent.new({ provider = provider, cwd = core.cwd(), resume = resume_id })
+  local session = agent.new({ provider = provider, cwd = core.cwd(), resume = resume_id, max_steps = max_steps })
   interrupts()
   if json_mode then
     ui.emit({ type = "init", session_id = tostring(session.chat_id), model = provider.ref })

@@ -8,6 +8,26 @@ import { highlightLine, langFromPath } from "./highlight.js";
 const money = v => "$" + v.toFixed(4);
 export const active = t => t.status === "running" || t.status === "queued";
 
+// What a worker asks in the middle of its work, for its panel and for the inbox.
+export function WorkerQuestion({ task, act }) {
+  const [busy, setBusy] = useState(false);
+  const { id, question, limit, more } = task.ask;
+  useEffect(() => setBusy(false), [id]);
+  const answer = async (allow, unlimited) => {
+    setBusy(true);
+    if (!await act.answerTask(task.id, { question: id, allow, ...(unlimited ? { unlimited } : {}) })) setBusy(false);
+  };
+  return html`<div class="approval" role="group" aria-label=${`Question of ${task.agent} #${task.id}`}>
+    <pre>${question}</pre>
+    <div class="approval-actions">
+      <button type="button" class="allow" disabled=${busy} onClick=${() => answer(true)}>${limit ? "Continue" : "Allow"}</button>
+      ${limit && html`<button type="button" disabled=${busy} title="Do not ask about steps again in this task" onClick=${() => answer(true, true)}>Continue without a limit</button>`}
+      <button type="button" disabled=${busy} onClick=${() => answer(false)}>${limit ? "Stop" : "Deny"}</button>
+      ${more > 0 && html`<small class="muted">${more} more after this</small>`}
+    </div>
+  </div>`;
+}
+
 // Details of the selected task; polls every 900ms while running and refreshes on state changes.
 function useDetail(task) {
   const [detail, setDetail] = useState(null);
@@ -209,6 +229,7 @@ export function TaskPanel({ task, now, what, act, onChat, onClose, inline = fals
       </span>
       <button class="icon" aria-label="Close the details" onClick=${onClose}>×</button>
     </h2>`}
+    ${task.ask && html`<${WorkerQuestion} task=${task} act=${act} />`}
     ${task.quiet && html`<p class="quiet">${silent(task)}. It may be stuck, or thinking for long.</p>`}
     <div class="row">
       ${active(task) ? html`<button class="danger" onClick=${() => act.cancelTask(task.id)}>Cancel this task</button>`

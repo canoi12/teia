@@ -408,7 +408,7 @@ the canvas.
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. Each message and answer shows when it was sent, which the model does
-  not see. The options button beside the model holds the approval level, the step limit, the tools and
+  not see. The options button beside the model holds the approval level, that of the workers it starts, the step limit, the tools and
   **Compact context**. It shows the approval level when the conversation has its own, or when the one
   from Settings approves anything by itself. Native conversations have a step limit per turn (Settings, or per
   conversation in the options); teia asks before going on past it. Their **Tools** section chooses the
@@ -466,7 +466,12 @@ the canvas.
   and one brought back stays until you close it. Closing a conversation asks what to do with workers
   that are still running; deleting it asks whether to delete its workers or keep them, closed, in the
   project.
-- **Inbox:** the button in the top bar counts what waits for you in every workspace: agents that
+- **Questions of the workers:** a worker of `aranha`, `claude` or `pi` that needs a permission beyond its
+  level, or an `aranha` one at its step limit, waits for you instead of being refused. Answer in the inbox or in
+  its panel; at the step limit you can also let it go on without one. The time it waits counts for no timeout,
+  but it does hold one of the places of the workers that run at once. Settings → Workers has the level and the step
+  limit; see [CONFIGURATION.md](CONFIGURATION.md).
+- **Inbox:** the button in the top bar counts what waits for you in every workspace: agents and workers that
   stopped to ask, the longest wait first, and workers that failed or were interrupted. Click one to go
   to it. A failure leaves the list when you close the worker, here or on the canvas.
 - **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset

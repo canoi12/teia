@@ -212,6 +212,7 @@ export function FocusView({
     reload, select: selectPanel,
     connect: (botId, projectId, connected) => ask(`/api/bots/${botId}/projects`, { project: projectId, connected }),
     cancelTask: taskId => ask(`/api/tasks/${taskId}/cancel`, {}),
+    answerTask: (task, body) => ask(`/api/tasks/${task}/answer`, body),
     removeTask: async taskId => {
       if (!await ask(`/api/tasks/${taskId}/remove`, {})) return false;
       setSelected(s => s === "task:" + taskId ? null : s);

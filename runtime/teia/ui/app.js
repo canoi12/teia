@@ -753,6 +753,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     connect: (bot, project, connected) => ask(`/api/bots/${bot}/projects`, { project, connected }),
     reload,
     cancelTask: task => ask(`/api/tasks/${task}/cancel`, {}),
+    answerTask: (task, body) => ask(`/api/tasks/${task}/answer`, body),
     removeTask: async task => {
       if (!await ask(`/api/tasks/${task}/remove`, {})) return false;
       collapseTask("task:" + task);
@@ -1112,6 +1113,7 @@ function App() {
         return false;
       }
     },
+    answerTask: (task, body) => act.ask(`/api/tasks/${task}/answer`, body),
     closeTasks: async ids => {
       try {
         for (const task of ids) await api(`/api/tasks/${task}/close`, {});
@@ -1197,7 +1199,7 @@ function App() {
         <${SearchIcon} />
         <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
-      <${Inbox} home=${home} tasks=${tasks} now=${now} current=${workspace} onGo=${act.go} onClose=${act.closeTasks} />
+      <${Inbox} home=${home} tasks=${tasks} now=${now} current=${workspace} act=${act} onGo=${act.go} onClose=${act.closeTasks} />
       <button type="button" class=${sidePanel === "skills" ? "usage-btn active" : "usage-btn"}
         aria-label="Skills & Tools" title="Skills & Tools"
         onClick=${() => setSidePanel(v => v === "skills" ? null : "skills")}><${SkillsIcon} /></button>

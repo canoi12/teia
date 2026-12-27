@@ -72,7 +72,8 @@ return {
   `r.usage = { input =, output = }`. Ignore lines you do not recognize. Without `on_line`, all of stdout
   is the answer.
 - Optional `approvals = { read(line), answer(request, allow, why) }`: the CLI asks for permission on stdout
-  and waits on stdin, and the page of `teia ui` answers. `command` then honours `o.ask` and returns
+  and waits on stdin, and the page of `teia ui` answers, in a chat or for a worker that edits (`read_mode = true`: also
+  for one that reads). `auto_approve(request, level, cwd)` says what a level answers by itself. `command` then honours `o.ask` and returns
   `approvals = true`. See `claude.lua`. Without it, a direct chat with the level **Ask** is read-only.
 - Capture real output with `teia events <id>` and add a parser test with those lines to `tests/run.lua`.
 - With the real CLI, check: a read, a refused write in read mode, an edit, a resumed session, a failure.

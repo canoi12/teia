@@ -227,12 +227,13 @@ function M.active_groups(chat_id)
   return states[chat_id] and states[chat_id].active
 end
 
--- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model?, tool_groups?, max_steps? }
--- max_steps: 0 = no limit; nil = the preference
+-- opts = { provider, cwd, resume = chat_id?, workspace = id?, bot = store.bot(id)?, delegate_agent?, delegate_model?, tool_groups?, max_steps?, approval_mode?, worker_level? }
+-- max_steps: 0 = no limit; nil = the preference. approval_mode, worker_level: see delegation.lua
 function M.new(opts)
   local self = setmetatable({ provider = opts.provider, cwd = opts.cwd, bot = opts.bot,
     delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model,
     tool_groups = normalize_tool_groups(opts.tool_groups), max_steps = opts.max_steps,
+    approval_mode = opts.approval_mode, worker_level = opts.worker_level,
     messages = {}, totals = { input = 0, output = 0, cache_hit = 0 } }, Session)
   if opts.resume then
     self.chat_id = opts.resume
@@ -641,7 +642,8 @@ local function fingerprint(calls, args, results)
   return table.concat(out)
 end
 
--- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind) -> bool }
+-- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind, info) -> bool }
+-- info.limit: the question is about the step limit, and "unlimited" lifts it for the rest of the turn.
 -- sent_at (optional): when the user sent the input, if it waited in a queue.
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
 function Session:run(input, turn, ui, sent_at)
@@ -652,7 +654,8 @@ function Session:run(input, turn, ui, sent_at)
   local bot = self.bot
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
     chat = self.chat_id, model = self.provider.ref, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
-    delegate_agent = self.delegate_agent, delegate_model = self.delegate_model }
+    delegate_agent = self.delegate_agent, delegate_model = self.delegate_model,
+    approval_mode = self.approval_mode, worker_level = self.worker_level }
   local allowed = choose_tools(self, ctx, turn)
   ctx.allowed_tools = allowed
   ctx.max_output = context.budget(self.window)
@@ -758,9 +761,10 @@ function Session:run(input, turn, ui, sent_at)
       same, last, recent = 0, nil, {}
     end
     if per > 0 and step >= limit then
-      local more = ui.approve(("Reached %d steps in this turn. Continue for %d more steps?"):format(step, per), "steps")
+      local more = ui.approve(("Reached %d steps in this turn. Continue for %d more steps?"):format(step, per), "steps", { limit = true })
       if turn.cancelled then return interrupted() end
-      if more then limit = limit + per else break end
+      if more == "unlimited" then per = 0
+      elseif more then limit = limit + per else break end
     end
   end
   append(self, { role = "assistant", content = "[stopped: turn step limit]" })

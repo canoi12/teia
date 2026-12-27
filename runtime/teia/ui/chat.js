@@ -261,6 +261,7 @@ const EMPTY = { items: [] };
 let born; // the conversation just created here, whose window replaces the one being typed in
 const drafts = new Map(); // text not sent yet, kept while a window is minimized
 const approvalModes = new Map(); // per-conversation approval mode override, keyed by chat id or window key
+const workerLevels = new Map(); // the same for the level of its workers
 const stepLimits = new Map(); // the same for the step limit of native conversations; 0 means no limit
 const STEP_OPTIONS = [["", "Default"], [40, "40"], [100, "100"], [0, "No limit"]];
 
@@ -270,6 +271,15 @@ const APPROVAL_OPTIONS = [
   { value: "edits", label: "Auto-edit", title: "Auto-edit", desc: "Auto-approve file edits" },
   { value: "commands", label: "Auto-cmd", title: "Auto-cmd", desc: "Auto-approve edits & commands" },
   { value: "full", label: "Full", title: "Full", desc: "Auto-approve edits, commands & reads" },
+];
+
+// The level of the workers, apart from that of the conversation.
+export const WORKER_LEVELS = [
+  { value: "", label: "Default", title: "Default", desc: "What Settings says" },
+  { value: "ask", label: "Ask", title: "Ask", desc: "Asks before one that edits starts, and before each command" },
+  { value: "edits", label: "Edits", title: "Edits", desc: "Starts and edits without asking, asks before each command" },
+  { value: "commands", label: "Commands", title: "Edits and commands", desc: "Asks only for files outside the project" },
+  { value: "full", label: "Full", title: "Full", desc: "Asks for nothing but its step limit" },
 ];
 
 const APPROVAL_TONES = { edits: " perm-edits", commands: " perm-elevated", full: " perm-elevated" };
@@ -344,7 +354,7 @@ function toolTokens(costs, groups, isBot) {
 
 function ComposerMenu({
   approvalMode, globalApproval, noAsk, onSelectApproval, policyActive,
-  maxSteps, onSteps,
+  maxSteps, onSteps, workerLevel, onWorkerLevel,
   native, toolGroups, activeToolGroups, context, isBot, onChangeTools,
   canCompact, sending, onCompact,
 }) {
@@ -397,10 +407,11 @@ function ComposerMenu({
   // A policy in force replaces the level: no level is shown as chosen.
   const perm = policyActive ? null : fromSettings ? permOptions.find(o => o.value === globalApproval) : approvalMode ? curPerm : null;
   const tone = perm ? APPROVAL_TONES[perm.value] || " perm-ask" : "";
-  const customized = (native && maxSteps !== "") || (native && selected.length > 0);
+  const customized = (native && (maxSteps !== "" || workerLevel !== "")) || (native && selected.length > 0);
   const summaryParts = [];
   if (perm) summaryParts.push(`Approval: ${perm.title}${fromSettings ? " (from Settings)" : noAsk && approvalMode === "ask" ? " (read-only)" : ""}`);
   if (native && maxSteps !== "") summaryParts.push(`Steps: ${maxSteps === 0 ? "No limit" : maxSteps}`);
+  if (native && workerLevel) summaryParts.push(`Workers: ${WORKER_LEVELS.find(o => o.value === workerLevel).title}`);
   if (native && selected.length > 0) summaryParts.push(`Tools: ${toolLabel}`);
   const title = summaryParts.length ? "Options — " + summaryParts.join(" · ") : "Conversation options";
 
@@ -424,6 +435,12 @@ function ComposerMenu({
             <b>${o.title}</b>
             <small>${o.desc}</small>
           </button>`)}
+        </div>`}
+        ${native && html`<div class="popover-note">Workers it starts</div>
+        <div class="chips" role="group" aria-label="Approval level of the workers">
+          ${WORKER_LEVELS.map(o => html`<button type="button" key=${o.label}
+            class=${"chip" + (workerLevel === o.value ? " active" : "")} aria-pressed=${workerLevel === o.value}
+            title=${o.title + ": " + o.desc} onClick=${() => onWorkerLevel(o.value)}>${o.label}</button>`)}
         </div>`}
         ${native && onSteps && html`<div class="popover-note">Step limit</div>
         <div class="chips" role="group" aria-label="Step limit">
@@ -557,6 +574,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const [effort, setEffort] = useState("");
   const [toolGroups, setToolGroups] = useState([]);
   const [approvalMode, setApprovalMode] = useState(() => approvalModes.get(modeKey) || "");
+  const [workerLevel, setWorkerLevel] = useState(() => workerLevels.get(modeKey) || "");
   const [maxSteps, setMaxSteps] = useState(() => stepLimits.get(modeKey) ?? "");
   const [draft, setText] = useState(drafts.get(key) || "");
   const [problem, setProblem] = useState("");
@@ -576,7 +594,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const policyActive = id ? !!chat.policy_active : (!directEngine && !!(botObj && (botObj.policy || botObj.policy_error)));
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
+  useEffect(() => { setWorkerLevel(workerLevels.get(modeKey) || ""); }, [modeKey]);
   useEffect(() => { setMaxSteps(stepLimits.get(modeKey) ?? ""); }, [modeKey]);
+  const chooseWorkerLevel = level => {
+    if (level) workerLevels.set(modeKey, level);
+    else workerLevels.delete(modeKey);
+    setWorkerLevel(level);
+  };
   const chooseSteps = n => {
     if (n !== "") stepLimits.set(modeKey, n);
     else stepLimits.delete(modeKey);
@@ -695,6 +719,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
+        if (workerLevel) body.worker_level = workerLevel;
         if (model) body.model = model;
         if (delegateAgent) {
           body.delegate_agent = delegateAgent;
@@ -713,6 +738,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
+        if (workerLevel) body.worker_level = workerLevel;
         if (model) body.model = model;
         if (!id || delegateDirty.current) {
           if (delegateAgent || id) {
@@ -743,6 +769,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         approvalModes.delete(key);
         if (maxSteps !== "") stepLimits.set("chat:" + newId, maxSteps);
         stepLimits.delete(key);
+        if (workerLevel) workerLevels.set("chat:" + newId, workerLevel);
+        workerLevels.delete(key);
         born = newId;
         setSending(false);
         return onCreated && onCreated(newId);
@@ -993,6 +1021,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
             noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
             onSelectApproval=${chooseApproval}
             maxSteps=${maxSteps}
+            workerLevel=${workerLevel}
+            onWorkerLevel=${chooseWorkerLevel}
             onSteps=${!chat.engine && !directEngine ? chooseSteps : null}
             native=${!chat.engine && !directEngine}
             toolGroups=${toolGroups}

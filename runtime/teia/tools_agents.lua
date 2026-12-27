@@ -49,7 +49,7 @@ tools.register({
         properties = {
           agent = { type = "string", description = "Agent name (default: the preferred agent, else aranha)" },
           prompt = { type = "string", description = "Complete instructions: context, files, expected result" },
-          mode = { type = "string", enum = { "read", "edit" }, description = "read (default) only investigates; edit changes files and asks the user for approval" },
+          mode = { type = "string", enum = { "read", "edit" }, description = "read only investigates; edit changes files, with the approval the user chose. Default: read, or edit if you cannot edit the project yourself" },
           cwd = { type = "string", description = "Working directory (default: the project's)" },
           model = { type = "string", description = "Only if the user asks for a specific model; use list_models to check exact IDs" },
           continue_task = { type = "integer", description = "Continues the session of an earlier task, by id" },

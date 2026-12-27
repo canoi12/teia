@@ -7,7 +7,7 @@ import { CopyPath } from "./canvas.js";
 import { InstallPane } from "./installed.js";
 import { PhoneIcon, PhonePane } from "./phone.js";
 import { AgentIcon, effortOf, providerKey, useAgentModels } from "./picker.js";
-import { TOOL_PRESETS, sameGroups, forgetToolCosts } from "./chat.js";
+import { TOOL_PRESETS, WORKER_LEVELS, sameGroups, forgetToolCosts } from "./chat.js";
 
 export const SettingsIcon = () => html`<${Svg} name="settings" size=${16} />`;
 
@@ -54,14 +54,35 @@ function WorkersPane({ saved: prefs, onError, onSaved }) {
   // Each choice is stored at once: there is nothing else in this tab to save with it.
   const save = async (key, value) => {
     setBusy(true); onError("");
-    try { onSaved(await api("/api/settings", { workers: { [key]: +value } })); } catch (e) { onError(e.message); } finally { setBusy(false); }
+    try { onSaved(await api("/api/settings", { workers: { [key]: value } })); } catch (e) { onError(e.message); } finally { setBusy(false); }
   };
+  const steps = String(prefs.max_steps ?? "");
   const minutes = String(prefs.close_minutes), max = String(prefs.max_finished);
   return html`<div class="settings-form"><div class="settings-section">
     <div class="settings-section-head"><h3>Workers</h3></div>
     <label class="settings-field">
+      <span>Permission of the workers</span>
+      <select value=${prefs.approval_mode || ""} disabled=${busy} onChange=${e => save("approval_mode", e.currentTarget.value)}>
+        <option value="">Same as the conversation (default)</option>
+        ${WORKER_LEVELS.filter(o => o.value).map(o => html`<option key=${o.value} value=${o.value}>${o.title}</option>`)}
+      </select>
+      ${prefs.approval_mode && html`<small class="settings-hint">${WORKER_LEVELS.find(o => o.value === prefs.approval_mode).desc}.</small>`}
+      <small class="settings-hint">A level of their own, whatever the conversation that starts them may do. Each conversation can choose another in its options.
+        A bot that only orchestrates starts workers that edit. Aranha, Claude Code and Pi ask in the inbox for what is not allowed; the others
+        cannot ask in the middle of their work, so you are asked before they start.</small>
+    </label>
+    <label class="settings-field">
+      <span>Step limit of Aranha workers</span>
+      <select value=${steps} disabled=${busy} onChange=${e => save("max_steps", e.currentTarget.value === "" ? null : +e.currentTarget.value)}>
+        <option value="">Same as Permissions (default)</option>
+        ${steps !== "" && !STEP_LIMITS.includes(steps) && html`<option key=${steps} value=${steps}>${steps} (saved)</option>`}
+        ${STEP_LIMITS.map(v => html`<option key=${v} value=${v}>${v === "0" ? "No limit" : v}</option>`)}
+      </select>
+      <small class="settings-hint">At the limit the worker waits and asks in the inbox whether to go on from where it is.</small>
+    </label>
+    <label class="settings-field">
       <span>Close a finished worker after</span>
-      <select value=${minutes} disabled=${busy} onChange=${e => save("close_minutes", e.currentTarget.value)}>
+      <select value=${minutes} disabled=${busy} onChange=${e => save("close_minutes", +e.currentTarget.value)}>
         ${!CLOSE_AFTER.some(([v]) => v === minutes) && html`<option key=${minutes} value=${minutes}>${minutes} minutes (saved)</option>`}
         ${CLOSE_AFTER.map(([v, name]) => html`<option key=${v} value=${v}>${name}</option>`)}
       </select>
@@ -69,7 +90,7 @@ function WorkersPane({ saved: prefs, onError, onSaved }) {
     </label>
     <label class="settings-field">
       <span>Finished workers on the canvas, per conversation</span>
-      <select value=${max} disabled=${busy} onChange=${e => save("max_finished", e.currentTarget.value)}>
+      <select value=${max} disabled=${busy} onChange=${e => save("max_finished", +e.currentTarget.value)}>
         ${!MAX_FINISHED.includes(max) && html`<option key=${max} value=${max}>${max} (saved)</option>`}
         ${MAX_FINISHED.map(v => html`<option key=${v} value=${v}>${v === "10" ? "10 (default)" : v}</option>`)}
       </select>

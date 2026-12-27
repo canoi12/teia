@@ -158,6 +158,14 @@ A policy maps each capability to a decision. It is a JSON object such as
   passed, so they follow the bot or request policy. A request that sends both `approval_mode` and
   `policy` is rejected with 400; `approval_mode` alone is still accepted. A stored policy that no longer
   parses refuses the send with an error.
+- **Workers:** `workers.approval_mode` in `prefs.json` (Settings → Workers), or `worker_level` in a request,
+  gives the workers started from the page a level apart from the conversation's: `ask` (asks before one that
+  edits starts), `edits`, `commands` or `full`. Without it they follow the conversation, except that one whose
+  policy denies `write_project` but not `delegate_edit`, such as **orchestrator**, starts workers with `edits`,
+  and its delegations edit when the model names no mode. The policy still decides whether a delegation starts
+  (`delegate_edit`, `delegate_command`), and `delegate_command = "deny"` keeps commands from the worker too.
+  `aranha`, `claude` and `pi` ask on the page, in the middle of the work, for what the level does not cover.
+  The others cannot ask: one that would run commands beyond its level needs approval before it starts.
 - **Engines:** a bot's policy applies to teia's own (native) conversations. It is ignored in chats with an
   external engine (ACP, CLI or Codex), which follow their own approvals.
 - **Read delegations:** an agent with no read-only mode cannot be started to read when `write_project`

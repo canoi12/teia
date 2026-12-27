@@ -149,6 +149,46 @@ function M.decide(rules, capability)
   return decision
 end
 
+-- Kinds of question (see ctx.approve) that each approval level answers by itself. A question of any
+-- other kind, or of none, is always asked.
+local AUTO_KINDS = {
+  edits = { edit = true },
+  commands = { edit = true, cmd = true },
+  full = { edit = true, cmd = true, read = true },
+}
+
+function M.auto_approves(level, kind)
+  local allowed = AUTO_KINDS[level]
+  return type(kind) == "string" and allowed ~= nil and allowed[kind] == true
+end
+
+-- What the rules say of an agent's question: kind is "edit", "cmd" or "read"; outside: of the project.
+-- Returns the decision and the capability that made it.
+function M.decide_question(rules, kind, outside)
+  if kind == "edit" then
+    local d = M.decide(rules, "write_project")
+    if d == "deny" then return "deny", "write_project" end
+    if outside then
+      local out = M.decide(rules, "read_outside")
+      if out == "deny" then return "deny", "read_outside" end
+      if d == "ask" or out == "ask" then return "ask", "read_outside" end
+      return "allow", "write_project"
+    end
+    return d, "write_project"
+  elseif kind == "cmd" then
+    return M.decide(rules, "run_command"), "run_command"
+  elseif kind == "read" then
+    local cap = outside and "read_outside" or "read_project"
+    return M.decide(rules, cap), cap
+  end
+  return "ask", "policy"
+end
+
+-- A conversation that cannot edit the project itself but may have others do it.
+function M.orchestrates(rules)
+  return rules ~= nil and M.decide(rules, "write_project") == "deny" and M.decide(rules, "delegate_edit") ~= "deny"
+end
+
 -- Returns the policy table attached to ctx (directly or via ctx.turn), or nil.
 function M.for_ctx(ctx)
   if not ctx then return nil end

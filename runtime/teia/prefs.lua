@@ -3,6 +3,7 @@
 local config = require("teia.config")
 local core = require("teia.core")
 local effort = require("teia.effort")
+local policy = require("teia.policy")
 local tools = require("teia.tools")
 local util = require("teia.util")
 
@@ -13,8 +14,9 @@ local VOICE_KEYS = { model = true, models_dir = true, lang = true, threads = tru
 local PERMISSIONS_KEYS = { approval_mode = true, max_steps = true }
 local AGENT_KEYS = { tool_groups = true }
 local APPEARANCE_KEYS = { theme = true }
-local WORKERS_KEYS = { close_minutes = { 0, 1440 }, max_finished = { 1, 50 } } -- 0: never by time
-local APPROVAL_MODES = { ask = true, edits = true, commands = true, full = true }
+-- close_minutes 0: never by time; max_steps 0: no limit, unset: the one of permissions;
+-- approval_mode unset: the one of the conversation.
+local WORKERS_KEYS = { close_minutes = { 0, 1440 }, max_finished = { 1, 50 }, max_steps = { 0, 1000 }, approval_mode = true }
 
 function M.expand_home(path)
   if type(path) ~= "string" then return path end
@@ -66,7 +68,7 @@ local function validate_permissions_field(k, v)
   if not PERMISSIONS_KEYS[k] then error(("unknown permissions preference: %s"):format(tostring(k)), 0) end
   if k == "approval_mode" then
     if is_unset(v) or v == "" then return nil end
-    if type(v) ~= "string" or not APPROVAL_MODES[v] then
+    if type(v) ~= "string" or not policy.LEVELS[v] then
       error("invalid permissions.approval_mode: expected ask, edits, commands, or full", 0)
     end
     return v
@@ -103,6 +105,12 @@ local function validate_workers_field(k, v)
   local range = WORKERS_KEYS[k]
   if not range then error(("unknown workers preference: %s"):format(tostring(k)), 0) end
   if is_unset(v) or v == "" then return nil end
+  if k == "approval_mode" then
+    if type(v) ~= "string" or not policy.LEVELS[v] then
+      error("invalid workers.approval_mode: expected ask, edits, commands, or full", 0)
+    end
+    return v
+  end
   if type(v) ~= "number" or not (v >= range[1] and v <= range[2]) or v % 1 ~= 0 then
     error(("invalid workers.%s: expected integer between %d and %d"):format(k, range[1], range[2]), 0)
   end

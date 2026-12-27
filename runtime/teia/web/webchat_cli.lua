@@ -73,26 +73,8 @@ function M.new(deps)
   end
 
   local function cli_policy_decision(pol, q, cwd)
-    local kind = type(q) == "table" and q.kind or nil
     local path = cli_input_path(q)
-    local outside = path ~= nil and not files.in_project(path, cwd)
-    if kind == "edit" then
-      local d = policy.decide(pol, "write_project")
-      if d == "deny" then return "deny", "write_project" end
-      if outside then
-        local do_out = policy.decide(pol, "read_outside")
-        if do_out == "deny" then return "deny", "read_outside" end
-        if d == "ask" or do_out == "ask" then return "ask", "read_outside" end
-        return "allow", "write_project"
-      end
-      return d, "write_project"
-    elseif kind == "cmd" then
-      return policy.decide(pol, "run_command"), "run_command"
-    elseif kind == "read" then
-      if outside then return policy.decide(pol, "read_outside"), "read_outside" end
-      return policy.decide(pol, "read_project"), "read_project"
-    end
-    return "ask", "policy"
+    return policy.decide_question(pol, q.kind, path ~= nil and not files.in_project(path, cwd))
   end
 
   local function send_cli(id, c, b, engine, cwd, workspace_id, joins, text, ref, project_cwd, approval_mode, pol, sent_at, req_effort)
@@ -419,12 +401,8 @@ function M.new(deps)
                 return proc:write(prof.approvals.answer(q, false, "policy denies " .. cap))
               end
               auto = not t.turn.cancelled and dec == "allow"
-            elseif type(prof.approvals.auto_approve) == "function" then
-              auto = not t.turn.cancelled and prof.approvals.auto_approve(q, approval_mode, cwd)
             else
-              -- What the agent still asks with its edits accepted is outside the project or protected: only
-              -- "full" allows that without a question.
-              auto = not t.turn.cancelled and (approval_mode == "full" or approval_mode == "commands" and q.kind == "cmd")
+              auto = not t.turn.cancelled and worker.auto_answer(prof.approvals, q, approval_mode, cwd)
             end
             if auto then
               return proc:write(prof.approvals.answer(q, true))

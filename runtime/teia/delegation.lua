@@ -13,6 +13,19 @@ local function separates_shell(prof)
   return prof ~= nil and (prof.separates_shell == true or (prof.defaults and prof.defaults.separates_shell == true))
 end
 
+-- The approval level of the workers of a conversation, and whether it is their own instead of the
+-- conversation's. ctx.worker_level is the one chosen for them; ctx.approval_mode, the conversation's.
+-- One that orchestrates has nothing to lend: its workers edit, and ask for the rest.
+local function worker_level(ctx, pol)
+  if ctx.worker_level then return ctx.worker_level, true end
+  if policy.orchestrates(pol) then return "edits", true end
+  if pol then
+    local commands = policy.decide(pol, "run_command") == "allow" and policy.decide(pol, "delegate_command") == "allow"
+    return commands and "commands" or "edits", false
+  end
+  return ctx.approval_mode or "ask", false
+end
+
 local function effective_policy(pol, mode, shell_granted)
   if mode == "read" then
     return policy.merge(pol, { write_project = "deny", run_command = "deny" })
@@ -23,7 +36,7 @@ local function effective_policy(pol, mode, shell_granted)
   return policy.merge(pol)
 end
 
-local function unenforced_capabilities(prof, pol, mode, is_acp)
+local function unenforced_capabilities(prof, pol, mode, is_acp, asks)
   if not pol then return {} end
   local d_write = policy.decide(pol, "write_project")
   local d_cmd = policy.decide(pol, "run_command")
@@ -35,7 +48,7 @@ local function unenforced_capabilities(prof, pol, mode, is_acp)
     end
   else
     if d_write == "deny" then cant[#cant + 1] = "write_project" end
-    if d_cmd == "deny" and (is_acp or not separates_shell(prof)) then
+    if d_cmd == "deny" and (is_acp or not (separates_shell(prof) or asks)) then
       cant[#cant + 1] = "run_command"
     end
   end
@@ -64,7 +77,7 @@ function M.plan(t, ctx)
       o[k] = v
     end
   end
-  o.mode = o.mode or "read"
+  o.mode = o.mode or ctx and policy.orchestrates(policy.for_ctx(ctx)) and "edit" or "read"
   if o.continue_task then
     local old = M.task(o.continue_task, ctx)
     if not old.session_id then error(("task %d has no session to continue"):format(o.continue_task), 0) end
@@ -89,7 +102,11 @@ function M.authorize(o, ctx)
   local pol = policy.for_ctx(ctx)
   local is_edit = o.mode == "edit"
   local prof = worker.profile(o.agent)
-  local non_sep = is_edit and (o.acp or not separates_shell(prof))
+  -- One that asks before each command separates them too.
+  local non_sep = is_edit and (o.acp or not (separates_shell(prof) or worker.can_ask(prof, o)))
+  local level, own = worker_level(ctx, pol)
+  local shell = non_sep or is_edit and own and policy.auto_approves(level, "cmd")
+  o.level = level == "ask" and "edits" or level -- whoever lets it start lets it edit
   if pol ~= nil then
     local cap = is_edit and "delegate_edit" or "delegate_read"
     local decision = policy.decide(pol, cap)
@@ -99,8 +116,8 @@ function M.authorize(o, ctx)
     if not is_edit and prof and prof.no_read_only and policy.decide(pol, "write_project") == "deny" then
       error(("policy denies write_project: cannot delegate in read mode to %s, which has no read-only mode (use another agent or allow write_project)"):format(o.agent), 0)
     end
-    local cmd_decision = non_sep and policy.decide(pol, "delegate_command") or nil
-    if cmd_decision == "deny" then
+    local cmd_decision = shell and policy.decide(pol, "delegate_command") or nil
+    if cmd_decision == "deny" and non_sep then
       error(("policy denies delegate_command: cannot delegate an edit to %s, which cannot separate edits from shell execution"):format(o.agent), 0)
     end
     o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
@@ -112,10 +129,14 @@ function M.authorize(o, ctx)
           and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
           or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt))
         or ("Allow %s to read in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
-      local kind = non_sep and "cmd" or (is_edit and "edit" or "read")
+      local kind = shell and "cmd" or (is_edit and "edit" or "read")
       if not ctx.approve(q, kind) then return false end
     end
-    o.policy = effective_policy(pol, o.mode, non_sep)
+    -- A level of its own replaces the policy, except for what delegations may never do.
+    o.policy = effective_policy(own and policy.preset(o.level) or pol, o.mode, non_sep)
+    if is_edit and not non_sep and policy.decide(pol, "delegate_command") == "deny" then
+      o.policy = policy.merge(o.policy, { run_command = "deny" })
+    end
     return true
   end
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
@@ -123,7 +144,9 @@ function M.authorize(o, ctx)
   local q = non_sep
     and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(o.agent, o.cwd, o.prompt)
     or ("Allow %s to edit files in %s?\n%s"):format(o.agent, o.cwd, o.prompt)
-  return not is_edit or ctx.approve(q, non_sep and "cmd" or "edit")
+  if not is_edit or own and policy.auto_approves(level, non_sep and "cmd" or "edit") then return true end
+  -- With a level of their own, that of the conversation does not answer for them.
+  return ctx.approve(q, own and "worker" or non_sep and "cmd" or "edit")
 end
 
 -- Starts it, reports on screen and cancels it along with the turn.
@@ -134,8 +157,11 @@ function M.start(o, ctx)
   if pol ~= nil and o.policy == nil then
     o.policy = effective_policy(pol, o.mode)
   end
+  o.on_ask = function(w, text)
+    ctx.notify(("? #%d %s needs your answer: %s"):format(w.id, w.agent, util.oneline(text, 120)))
+  end
   local w = worker.spawn(o.agent, o)
-  local cant = unenforced_capabilities(w.profile, o.policy, o.mode, o.acp)
+  local cant = unenforced_capabilities(w.profile, o.policy, o.mode, o.acp, w.command and w.command.approvals)
   if #cant > 0 then
     store.event(w.id, "stderr", ("teia: policy warning: %s (%s) cannot enforce %s"):format(
       o.agent, o.acp and "acp" or o.mode, table.concat(cant, ", ")))
