@@ -10,7 +10,8 @@ typedef struct conn conn;
 typedef struct {
   uv_tcp_t tcp;
   tls_server *tls; /* NULL on loopback */
-  int serving, closing, waiting, nconns, handler_ref; /* each has its own slots: the network cannot take those of loopback */
+  int serving, closing, nconns, handler_ref; /* each has its own slots: the network cannot take those of loopback */
+  int waiting; /* connections libuv told of and nobody took: it does not tell again. One at most on Unix, up to 32 on Windows */
   conn *conns;
 } listener;
 struct conn {
@@ -46,7 +47,7 @@ static void on_close(uv_handle_t *h) {
   tls_conn_free(c->tls);
   free(c);
   if (l->waiting && l->serving) {
-    l->waiting = 0;
+    l->waiting--;
     on_connection((uv_stream_t *)&l->tcp, 0);
   }
 }
@@ -171,10 +172,10 @@ static int is_private(const struct sockaddr *a) {
 static void on_connection(uv_stream_t *s, int status) {
   listener *l = s->data;
   if (status < 0) return;
-  /* When full, the next one waits: libuv stops listening until it is taken. A proxy opens many at once. */
+  /* When full, the next ones wait for a slot. A proxy opens many at once. */
   conn *c = l->nconns < TEIA_MAX_CONNS ? calloc(1, sizeof *c) : NULL;
   if (!c) {
-    l->waiting = 1;
+    l->waiting++;
     return;
   }
   c->on = l;

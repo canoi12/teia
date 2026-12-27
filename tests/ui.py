@@ -299,6 +299,7 @@ try:
 
     # A proxy opens many connections at once: past the limit they wait.
     many = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(100)]
+    time.sleep(0.5) # all of them reach the server before any slot is free
     for s in many:
         s.sendall(("GET /app.js HTTP/1.1\r\nHost: %s\r\n\r\n" % host).encode())
     check(all(s.recv(12) == b"HTTP/1.1 200" for s in many), "many connections at once")
