@@ -172,7 +172,7 @@ local function auto_groups(self, ctx, unloaded)
     local kind = self.bot and "bot" or "project"
     local sets = AUTO_SETS[kind]
     local function fits(groups)
-      local allowed = tools.choose(groups)
+      local allowed = tools.visible(ctx, tools.choose(groups))
       ctx.allowed_tools = allowed
       return (#system_prompt(self, allowed) + #core.json_encode(tools.specs(ctx))) / 3 <= window * AUTO_SHARE
     end
@@ -219,7 +219,7 @@ local function choose_tools(self, ctx, turn)
   local allowed, list = tools.choose(groups)
   self.used_groups = list or { "all" }
   self.state.active = default and self.used_groups or nil
-  return allowed
+  return tools.visible(ctx, allowed)
 end
 
 -- What Auto or the preference used in the last or current turn of a conversation, if known.

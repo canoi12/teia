@@ -325,10 +325,12 @@ function M.home()
     for k in pairs(entry.files) do
       if not seen_files[k] then entry.files[k] = nil end
     end
+    local ok_bp, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
     table.insert(by_id[b.workspace_id].bots, {
       id = b.id, name = b.name, model = b.model, color = b.color,
       avatar = b.avatar, style = ui_files.bot_look(b.style),
       avatar_url = avatar_url,
+      policy = ok_bp and bot_policy or nil,
       projects = links[b.id],
       plans = bot_plans,
       sketches = bot_sketches,
@@ -382,18 +384,28 @@ function M.remove_project(workspace_id, project_id)
   return { ok = true }
 end
 
-function M.create_bot(workspace_id, name)
+local function parse_bot_policy(raw)
+  if raw == nil or raw == core.null or raw == "" then return nil end
+  if type(raw) ~= "table" then refuse(400, "policy must be an object") end
+  local ok_p, merged = pcall(policy.merge, nil, raw)
+  if not ok_p then refuse(400, tostring(merged)) end
+  return core.json_encode(merged)
+end
+
+function M.create_bot(workspace_id, name, policy_val)
   workspace(workspace_id)
-  return { id = bots.create(workspace_id, name_of(name)) }
+  return { id = bots.create(workspace_id, name_of(name), parse_bot_policy(policy_val)) }
 end
 
 function M.bot(id)
   local b, projects = bot(id), core.json_array()
   for i, p in ipairs(store.bot_projects(id)) do projects[i] = p.id end
+  local ok_p, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
   local out = {
     id = id, name = b.name, model = b.model, color = b.color,
     avatar = b.avatar, style = ui_files.bot_look(b.style),
     avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
+    policy = ok_p and bot_policy or nil,
     projects = projects, dir = util.utf8(bots.dir(b)),
   }
   for _, what in ipairs({ "soul", "memory" }) do
@@ -498,10 +510,14 @@ function M.update_bot(id, b)
       texts[what] = text
     end
   end
+  local bot_policy = old.policy
+  if b.policy ~= nil then
+    bot_policy = parse_bot_policy(b.policy)
+  end
   for what, text in pairs(texts) do bots.write(old, what, text) end
   if avatar_write then bot_assets.write_avatar(old, avatar_write)
   elseif avatar_clear then bot_assets.remove_avatar(old) end
-  store.update_bot(id, name, ref, color, avatar, style)
+  store.update_bot(id, name, ref, color, avatar, style, bot_policy)
   if home_cache[id] then home_cache[id].docs = {} end
   return M.bot(id)
 end
@@ -722,6 +738,18 @@ function M.view(id, rev)
   local tg = (t and t.session and t.session.tool_groups) or tools.parse_groups(c.tool_groups)
   local active = not tg and not c.engine and agent.active_groups(id) or nil
   local pref_agent, pref_model = preferred(c.delegate_agent, c.delegate_model)
+  local policy_active
+  if t and t.busy then
+    policy_active = t.policy ~= nil
+  else
+    local b = c.bot and store.bot(c.bot) or nil
+    local ok_p, resolved_p = pcall(policy.resolve, {
+      chat = chat_policies[id],
+      bot = (not c.engine) and b and b.policy or nil,
+      bot_name = b and b.name,
+    })
+    policy_active = not ok_p or resolved_p ~= nil
+  end
   local out = { id = id, project = chat_project(c), bot = c.bot, cwd = c.cwd and util.utf8(c.cwd) or nil,
     model = c.model, effort = c.effort, engine = c.engine, ext_session_id = c.ext_session_id,
     delegate_agent = pref_agent, delegate_model = pref_model,
@@ -730,7 +758,8 @@ function M.view(id, rev)
     compact_at = not c.engine and agent.COMPACT_SHARE or nil, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
-    approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask" }
+    approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask",
+    policy_active = policy_active }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   local subagents = webchat_subagents.collect({
     chat_id = id,
@@ -1005,6 +1034,9 @@ local function parse_send(text, ref, opts)
       refuse(400, "policy must be an object")
     end
   end
+  if req_approval and req_policy then
+    refuse(400, "cannot set both approval_mode and policy")
+  end
   return {
     opts = opts,
     mode = req_mode,
@@ -1191,7 +1223,15 @@ function M.send(id, place, text, ref, opts, sent_at)
   if id and turns[id] and turns[id].busy then
     return enqueue_send(id, place, text, req)
   end
-  local pol = req.policy_set and req.policy or (id and chat_policies[id] or nil)
+  local chat_pol = (not req.policy_set) and id and chat_policies[id] or nil
+  local bot_pol = (not target.engine) and target.bot and target.bot.policy or nil
+  local ok_pol, pol = pcall(policy.resolve, {
+    request = req.policy,
+    chat = chat_pol,
+    bot = bot_pol,
+    bot_name = target.bot and target.bot.name,
+  })
+  if not ok_pol then refuse(400, tostring(pol)) end
   local res
   if target.engine then
     if acp.supported(target.engine) then

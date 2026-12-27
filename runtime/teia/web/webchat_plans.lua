@@ -1,6 +1,7 @@
 -- Bot plans and active plan execution tracking for `teia ui`.
 local bots = require("teia.bots")
 local core = require("teia.core")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local util = require("teia.util")
 local webchat_assets = require("teia.web.webchat_assets")
@@ -106,13 +107,32 @@ return function(deps)
     return { slug = slug, chat_id = res.id }
   end
 
+  local function execution_tools_line(pol)
+    local can_write = not pol or policy.decide(pol, "write_project") ~= "deny"
+    local can_cmd = not pol or policy.decide(pol, "run_command") ~= "deny"
+    if can_write and can_cmd then
+      return "- Use `delegate` for parallel or larger tasks, or `edit_file`, `write_file`, and `run_command` for direct changes."
+    elseif can_write then
+      return "- Use `delegate` for parallel or larger tasks, or `edit_file` and `write_file` for direct changes."
+    elseif can_cmd then
+      return "- Use `delegate` for parallel or larger tasks, or `run_command` for direct changes."
+    end
+    return "- Use `delegate` for parallel or larger tasks."
+  end
+
   function P.execute_plan(bot_id, slug, b)
     b = type(b) == "table" and b or {}
     local bot_row, p = base.read_existing(bot_id, slug)
     webchat_assets.check_strings(b, { "notes", "section", "model", "engine" })
+    local ok_pol, pol = pcall(policy.resolve, {
+      bot = (not webchat_assets.is_external_engine(b.engine)) and bot_row.policy or nil,
+      bot_name = bot_row.name,
+    })
+    if not ok_pol then util.raise(400, tostring(pol)) end
     local section = b.section and b.section:match("^%s*(.-)%s*$") or nil
     if section == "" then section = nil end
     local target = plan_target(bot_row, slug, b.engine)
+    local tools_line = execution_tools_line(pol)
     local parts
     if section then
       parts = {
@@ -120,7 +140,7 @@ return function(deps)
         "",
         "Instructions:",
         ("- Execute only section %q across the connected projects/worktrees; leave other sections untouched unless strictly required."):format(section),
-        "- Use `delegate` for parallel or larger tasks, or `edit_file`, `write_file`, and `run_command` for direct changes.",
+        tools_line,
         ("- As steps in section %q finish, update completed `- [ ]` checkboxes to `- [x]` in %s (`save_plan`)."):format(section, target),
         "- Verify all relevant tests and checks pass for your changes before reporting completion.",
         "",
@@ -131,7 +151,7 @@ return function(deps)
         "",
         "Instructions:",
         "- Execute the plan step-by-step across the connected projects/worktrees.",
-        "- Use `delegate` for parallel or larger tasks, or `edit_file`, `write_file`, and `run_command` for direct changes.",
+        tools_line,
         ("- Check off completed `- [ ]` checkboxes to `- [x]` in %s (`save_plan`) as steps finish."):format(target),
         "- Verify all relevant tests and checks pass before reporting completion.",
         "",

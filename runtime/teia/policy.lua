@@ -1,4 +1,5 @@
 -- Capability policies and presets for the four legacy approval levels.
+local core = require("teia.core")
 local M = {}
 
 M.CAPABILITIES = {
@@ -160,6 +161,36 @@ function M.merge(base, overrides)
     end
   end
   return out
+end
+
+-- Resolves a normalized policy table with precedence request > chat > bot, or nil when none is set.
+function M.resolve(inputs)
+  if not inputs then return nil end
+  if inputs.request ~= nil and inputs.request ~= core.null then
+    return M.merge(nil, inputs.request)
+  end
+  if inputs.chat ~= nil and inputs.chat ~= core.null then
+    return M.merge(nil, inputs.chat)
+  end
+  local bot = inputs.bot
+  if bot == nil or bot == core.null or bot == "" then return nil end
+  local label = (type(inputs.bot_name) == "string" and inputs.bot_name ~= "") and ("bot " .. inputs.bot_name) or "bot"
+  local decoded = bot
+  if type(bot) == "string" then
+    local ok, res = pcall(core.json_decode, bot)
+    if not ok then
+      error(("%s has an invalid stored policy: %s"):format(label, tostring(res)), 0)
+    end
+    decoded = res
+  end
+  if type(decoded) ~= "table" then
+    error(("%s has an invalid stored policy: policy must be a table"):format(label), 0)
+  end
+  local ok, merged = pcall(M.merge, nil, decoded)
+  if not ok then
+    error(("%s has an invalid stored policy: %s"):format(label, tostring(merged)), 0)
+  end
+  return merged
 end
 
 return M

@@ -182,18 +182,23 @@ function M.new(deps)
     return (base.read_existing(bot_id, slug))
   end
 
-  local function resolve_widget_policy(b)
+  local function resolve_widget_policy(b, bot_row)
+    local req_pol
     local raw = b and b.policy
     if raw ~= nil and raw ~= core.null then
       if type(raw) ~= "table" then util.raise(400, "policy must be an object") end
-      local ok, merged = pcall(policy.merge, nil, raw)
-      if not ok then util.raise(400, tostring(merged)) end
-      return merged
+      req_pol = raw
     end
-    if b and b.chat_id ~= nil and b.chat_id ~= core.null and deps and deps.chat_policy then
-      return deps.chat_policy(b.chat_id)
-    end
-    return nil
+    local chat_pol = b and b.chat_id ~= nil and b.chat_id ~= core.null and deps and deps.chat_policy
+      and deps.chat_policy(b.chat_id) or nil
+    local ok, pol = pcall(policy.resolve, {
+      request = req_pol,
+      chat = chat_pol,
+      bot = bot_row and bot_row.policy or nil,
+      bot_name = bot_row and bot_row.name,
+    })
+    if not ok then util.raise(400, tostring(pol)) end
+    return pol
   end
 
   local function resolve_widget_project(bot_row, proj_sel)
@@ -243,7 +248,7 @@ function M.new(deps)
     local proj = resolve_widget_project(bot_row, b.project)
     if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
     if type(b.text) ~= "string" then util.raise(400, "text must be a string") end
-    local pol = resolve_widget_policy(b)
+    local pol = resolve_widget_policy(b, bot_row)
     if pol ~= nil then
       local decision = policy.decide(pol, "write_project")
       if decision == "deny" then util.raise(403, "policy denies write_project") end
@@ -421,7 +426,7 @@ function M.new(deps)
       end
     end
 
-    local pol = resolve_widget_policy(b)
+    local pol = resolve_widget_policy(b, bot_row)
     if pol ~= nil then
       local decision = policy.decide(pol, "run_command")
       if decision == "deny" then util.raise(403, "policy denies run_command") end
