@@ -1,7 +1,7 @@
 # Working on teia
 
-teia is a general-purpose code agent that can also run others: a small C core plus a Lua (LuaJIT) runtime embedded in one static
-binary, with the runtime tree (and the web page) in files beside it. [README.md](README.md) covers usage. This file is for
+teia is a general-purpose code agent that can also run others: a small C core, one static binary, plus a Lua
+(LuaJIT) runtime and the web page, read from a tree of files beside it. [README.md](README.md) covers usage. This file is for
 agents that change the code.
 
 ## Rules
@@ -35,8 +35,8 @@ ctest --test-dir build-asan --output-on-failure -j3
 ```
 
 `TEIA_RUNTIME=$PWD/runtime build/teia ...` loads the Lua files from disk, so Lua changes need no
-rebuild while you iterate. Rebuild before finishing: the tests use the embedded Lua and the page copied to
-`build/runtime`.
+rebuild while you iterate. Rebuild before finishing: the tests use the Lua files and the page copied to
+`build/runtime`. Lua files are read when first required, so restart what is running after a build.
 
 Set `TEIA_DB` to a scratch file (or `:memory:`) and `TEIA_CONFIG_DIR` to an empty directory when you
 try things by hand, so you do not touch the user's history or depend on their configuration.
@@ -59,7 +59,7 @@ the real CLI and say so in your report.
 
 | Path | Role |
 |---|---|
-| `src/main.c` | Startup, event loop, signals, timers, embedded module loader |
+| `src/main.c` | Startup, event loop, signals, timers, where the runtime tree is, loader of `teia.*` |
 | `src/process.c` | Child processes: groups, timeouts, output limits |
 | `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
@@ -152,6 +152,8 @@ Changes that touch these need a test that tries to break them.
   names, and its key (`lan` in `settings`) never leaves the database.
 - The runtime tree (`core.runtime`) is `$TEIA_RUNTIME`, or `runtime/` or `../share/teia/runtime` from the binary. One
   found without the variable must belong to the user or root and not be writable by group or others, or teia does not start.
+- `require` finds `teia.*` only there: never in `<config dir>/runtime/`, the current directory, the directory of a script,
+  `LUA_PATH` or `LUA_CPATH`. One that is missing or does not load is an error, not a reason to look elsewhere.
 - Files of the page are served without the token: only plain names of known types, never through links that
   leave their directory. The only service worker is the shipped `sw.js`, and it stores nothing. Those of the user run with all the page can do, so `edit_file` and `write_file`
   always ask there, whatever the approval level, and `/safe/` never serves them.

@@ -60,6 +60,41 @@ if [ "$(id -u)" -ne 0 ] && command -v chmod >/dev/null; then
   done
 fi
 
+# teia.* comes only from that tree: not from the current directory, the directory of a script or LUA_PATH.
+mkdir -p "$T/evil/teia"; echo 'error("planted")' | tee "$T/evil/teia/util.lua" > "$T/evil/teia/init.lua"
+echo 'return "planted"' > "$T/evil/teia/extra.lua"
+echo 'return "beside"' > "$T/evil/helper.lua"
+echo 'assert(require("helper") == "beside" and require("teia.util").runtime_file and not pcall(require, "teia.extra"))' > "$T/evil/main.lua"
+(cd "$T/evil" && LUA_PATH="$T/evil/?.lua;$T/evil/?/init.lua" LUA_CPATH="$T/evil/?.so" "$T_BIN" main.lua) || die "a script shadows teia.*"
+(cd "$T/evil" && LUA_PATH="./?.lua" "$T_BIN" -e 'assert(package.path == "" and package.cpath == "")
+  for _, name in ipairs({ "helper", "teia.extra", "teia.../evil", "teia.", "teia/util", "teiax" }) do assert(not pcall(require, name), name) end') || die "require outside the runtime"
+
+# A tree with an odd path, given as a relative one, reaches the processes that run elsewhere.
+mkdir "$T/a;b?c"; cp -R "$SRC/runtime" "$T/a;b?c/runtime"; mkdir -p "$T/a;b?c/docs"; cp "$SRC/docs/extensions.md" "$T/a;b?c/docs"
+(cd "$T/a;b?c" && TEIA_RUNTIME=runtime "$T_BIN" -e '
+  assert(os.getenv("TEIA_RUNTIME") == teia.exec({ "sh", "-c", "printf %s \"$TEIA_RUNTIME\"" }).stdout and os.getenv("TEIA_RUNTIME"):sub(1, 1) == "/")
+  if jit.os == "Linux" then
+    local r = require("teia.runlua").run({ code = "return 41 + 1" }, { turn = require("teia.turn").new() })
+    assert(r.ok and r.value == "42", r.error)
+  end') || die "relative runtime"
+echo 'local = 1' > "$T/a;b?c/runtime/teia/diff.lua"
+TEIA_RUNTIME="$T/a;b?c/runtime" "$T_BIN" -e 'require("teia.diff")' 2>"$T/broken" && die "a broken module"
+grep -q "error loading module 'teia.diff' from file" "$T/broken" || die "broken module: $(cat "$T/broken")"
+TEIA_RUNTIME="$SRC/runtime" "$T_BIN" -e 'require("teia.nope")' 2>"$T/broken" && die "a missing module"
+grep -q "no file '.*/runtime/teia/nope.lua'" "$T/broken" || die "missing module: $(cat "$T/broken")"
+
+# Alone, the binary still says its version, and what is missing.
+mkdir "$T/alone"; cp "$T_BIN" "$T/alone/teia"
+env -u TEIA_RUNTIME -u MICO_RUNTIME "$T/alone/teia" --version >"$T/alone/out" 2>"$T/alone/err" && die "a version without a runtime"
+grep -q '^teia ' "$T/alone/out" && grep -q 'beside the teia binary' "$T/alone/err" || die "version alone: $(cat "$T/alone/out" "$T/alone/err")"
+
+# A link works, and replacing the binary (a build) does not take its path from who is running.
+cp -R "$(dirname "$T_BIN")/runtime" "$T/alone/runtime"; chmod 0755 "$T/alone/runtime"; ln -s "$T/alone/teia" "$T/link"
+env -u TEIA_RUNTIME -u MICO_RUNTIME TARGET="$T/alone/teia" "$T/link" -e '
+  local core, path = require("teia.core"), os.getenv("TARGET")
+  assert(teia.exec({ "sh", "-c", "cp \"$TARGET\" \"$TARGET.new\" && rm \"$TARGET\" && mv \"$TARGET.new\" \"$TARGET\"" }).ok)
+  assert(core.stat(core.exepath()) and core.exepath() == core.realpath(path), core.exepath())' || die "the path of the binary after a build"
+
 # Installed: works away from the build, and installing again takes away what is gone.
 if command -v cmake >/dev/null; then
   P="$T/pre fix"

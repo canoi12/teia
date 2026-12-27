@@ -120,6 +120,7 @@ env.load, env.loadstring = load_text, load_text
 
 package.loadlib, os.execute = nil, nil -- extra defense; the guarantee is the lockdown
 os.date() -- loads the time zone while files can still be opened
+-- From here on nothing can be required for the first time: the files are out of reach.
 core.lockdown()
 
 -- What a workflow has besides: its steps are kept, so when it goes on from a pause it runs from the start and

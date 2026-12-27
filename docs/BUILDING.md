@@ -14,9 +14,9 @@ cmake --build build --target teia -j
 ctest --test-dir build --output-on-failure -j3
 ```
 
-The `build/teia` binary embeds the Lua runtime and depends only on libc. The build also copies the
-runtime tree (the Lua files, the web page and what goes with them) to `build/runtime/`. teia does not
-start without it, so to move or distribute the binary, take the `runtime` directory along, beside it
+The `build/teia` binary depends only on libc. The rest of teia is the runtime tree (the Lua files, the
+web page and what goes with them), which the build copies to `build/runtime/`. teia does not
+start without it (`teia --version` says which one it uses, or what is wrong), so to move or distribute the binary, take the `runtime` directory along, beside it
 (or in `../share/teia/runtime`). Found that way, it must belong to you or root and not be writable by
 group or others (`chmod -R go-w runtime`). A link to `build/teia` is fine. The binary needs a glibc at least as new as the build machine's: to distribute it, build on an older distro.
 
@@ -75,8 +75,9 @@ ctest --test-dir build --output-on-failure -j2
 
 - **`TEIA_RUNTIME`:** Run `TEIA_RUNTIME=$PWD/runtime build/teia ...` to load Lua files and
   `runtime/teia/ui/` assets directly from disk without rebuilding. Rebuild before running `ctest`
-  or finishing, as tests use the embedded copy. Without it, only a change to the page also shows after a
-  build, without restarting `teia ui`.
+  or finishing, as tests use the copy in `build/runtime`. A change to the page shows without restarting
+  `teia ui`; one to a Lua file needs a restart. Restart after every build or install: Lua files are read when
+  first needed, so a teia left running could mix two versions.
 - **`TEIA_DB`:** Set `TEIA_DB` to a scratch file (or `:memory:`) when testing by hand so you do not
   touch `~/.local/state/teia/teia.db`.
 - **`TEIA_CONFIG_DIR`:** Point `TEIA_CONFIG_DIR` at an empty directory to test without relying on

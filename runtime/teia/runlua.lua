@@ -144,7 +144,7 @@ function M.run(job, ctx)
   proc, err = core.process({
     argv = { assert(core.exepath()), "--sandbox" }, stdin = true, clean_env = true,
     cwd = util.is_windows and util.tmpdir() or "/",
-    env = { TZ = os.getenv("TZ"), TEIA_RUNTIME = os.getenv("TEIA_RUNTIME"), MICO_RUNTIME = os.getenv("MICO_RUNTIME"),
+    env = { TZ = os.getenv("TZ"), TEIA_RUNTIME = core.runtime,
       ASAN_OPTIONS = os.getenv("ASAN_OPTIONS") and "detect_leaks=0" },
     timeout_ms = limit * 1000,
     on_stdout = on_out,

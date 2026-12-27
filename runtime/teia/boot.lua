@@ -123,7 +123,6 @@ return function(args)
     io.stdout:write(USAGE)
     return core.stop(first and 0 or 2)
   end
-  if first == "--version" then print("teia " .. core.version); return core.stop(0) end
   if first == "chat" or first == "ask" then
     load_tools()
     local fn = require("teia.chat")[first]

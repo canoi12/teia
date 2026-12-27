@@ -1,6 +1,6 @@
 /* teia core: event loop + mechanisms. All policy lives in runtime/ (Lua). */
 #include "teia.h"
-#include "embed.h"
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,15 +111,20 @@ static int l_cwd(lua_State *L) {
   lua_pushlstring(L, buf, n);
   return 1;
 }
+/* Found once, at startup: after a rebuild the system would give "... (deleted)". */
+static char exe_path[4096];
+static int exe_error;
+static void find_exe(void) {
+  size_t n = sizeof exe_path;
+  exe_error = uv_exepath(exe_path, &n);
+}
 static int l_exepath(lua_State *L) {
-  char buf[4096]; size_t n = sizeof buf;
-  int r = uv_exepath(buf, &n);
-  if (r) {
+  if (exe_error) {
     lua_pushnil(L);
-    lua_pushstring(L, uv_strerror(r));
+    lua_pushstring(L, uv_strerror(exe_error));
     return 2;
   }
-  lua_pushlstring(L, buf, n);
+  lua_pushstring(L, exe_path);
   return 1;
 }
 static int l_random(lua_State *L) {
@@ -181,13 +186,15 @@ static int find_runtime(void) {
   static const char *const beside[] = {"runtime", "../share/teia/runtime"};
   const char *env = runtime_dir();
   if (env) {
-    if (has_boot(env)) return canonical_root(env);
+    /* The processes teia starts run in other directories. */
+    if (has_boot(env)) return canonical_root(env) && uv_os_setenv("TEIA_RUNTIME", runtime_root) == 0;
     fprintf(stderr, "teia: no teia/boot.lua in the runtime directory set by the environment: %s\n", env);
     return 0;
   }
-  char exe[4096], root[4160];
-  size_t n = sizeof exe;
-  if (uv_exepath(exe, &n)) return fputs("teia: cannot find the path of the binary\n", stderr), 0;
+  char exe[sizeof exe_path], root[sizeof exe_path + 64];
+  if (exe_error) return fputs("teia: cannot find the path of the binary\n", stderr), 0;
+  strcpy(exe, exe_path);
+  size_t n = strlen(exe);
   while (n && exe[n - 1] != '/' && exe[n - 1] != '\\') n--;
   exe[n ? n - 1 : 0] = 0;
   for (int i = 0; i < 2; i++) {
@@ -205,36 +212,10 @@ void teia_push_runtime(lua_State *L) {
   lua_setfield(L, -2, "runtime");
 }
 
-/* core.asset(name): an embedded file, or its copy under $TEIA_RUNTIME (or $MICO_RUNTIME). */
-static int l_asset(lua_State *L) {
-  const char *name = luaL_checkstring(L, 1), *dir = runtime_dir();
-  for (const teia_embed *e = teia_assets; e->mod; e++) {
-    if (strcmp(e->mod, name)) continue;
-    if (!dir) {
-      lua_pushlstring(L, (const char *)e->data, e->len);
-      return 1;
-    }
-    lua_pushfstring(L, "%s/%s", dir, e->path);
-    FILE *f = fopen(lua_tostring(L, -1), "rb");
-    if (!f) return 0;
-    luaL_Buffer b;
-    luaL_buffinit(L, &b);
-    size_t n;
-    do {
-      n = fread(luaL_prepbuffer(&b), 1, LUAL_BUFFERSIZE, f);
-      luaL_addsize(&b, n);
-    } while (n);
-    fclose(f);
-    luaL_pushresult(&b);
-    return 1;
-  }
-  return 0;
-}
-
 static const luaL_Reg core[] = {
   {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping}, {"now", l_now},
   {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd}, {"exepath", l_exepath},
-  {"random", l_random}, {"asset", l_asset}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
+  {"random", l_random}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);
@@ -245,34 +226,70 @@ static int open_core(lua_State *L) {
   teia_http_init(L);
   teia_fs_init(L);
   teia_serve_init(L);
-  lua_newtable(L); /* embedded modules, used to discover providers and agents */
-  for (int i = 0; teia_embedded[i].mod; i++) {
-    lua_pushstring(L, teia_embedded[i].mod);
-    lua_rawseti(L, -2, i + 1);
-  }
-  lua_setfield(L, -2, "modules");
   lua_pushinteger(L, teia.depth); lua_setfield(L, -2, "depth");
   lua_pushliteral(L, TEIA_VERSION); lua_setfield(L, -2, "version");
   teia_push_runtime(L);
   return 1;
 }
 
-/* Embedded module, or its counterpart in $TEIA_RUNTIME during development. */
-static int load_embedded(lua_State *L) {
-  const teia_embed *e = lua_touserdata(L, lua_upvalueindex(1));
-  const char *dir = runtime_dir();
-  int rc;
-  if (dir) {
-    lua_pushfstring(L, "%s/%s", dir, e->path);
-    rc = luaL_loadfile(L, lua_tostring(L, -1));
-  } else {
-    lua_pushfstring(L, "@teia:%s", e->path);
-    rc = luaL_loadbuffer(L, (const char *)e->data, e->len, lua_tostring(L, -1));
+/* Reads a whole file: pushes its contents and returns 1, or returns 0 with errno set. */
+static int push_file(lua_State *L, const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return 0;
+  luaL_Buffer b;
+  luaL_buffinit(L, &b);
+  size_t n;
+  do {
+    n = fread(luaL_prepbuffer(&b), 1, LUAL_BUFFERSIZE, f);
+    luaL_addsize(&b, n);
+  } while (n);
+  int err = ferror(f) ? errno : 0;
+  fclose(f);
+  luaL_pushresult(&b);
+  if (!err) return 1;
+  lua_pop(L, 1);
+  errno = err;
+  return 0;
+}
+
+/* "teia" or "teia.a.b", of plain names only: it becomes a path. */
+static int is_teia_module(const char *name) {
+  if (strncmp(name, "teia", 4)) return 0;
+  for (name += 4; *name == '.';) {
+    size_t n = strspn(++name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+    if (!n) return 0;
+    name += n;
   }
-  if (rc) return lua_error(L);
-  lua_pushstring(L, e->mod);
-  lua_call(L, 1, 1);
-  return 1;
+  return !*name;
+}
+
+/* package.loaders: teia.* comes from the runtime tree and from nowhere else. What is there and does not
+ * load, or is not there, is an error, not a reason to go on looking. */
+static int load_runtime(lua_State *L) {
+  static const char *const forms[] = {"%s.lua", "%s/init.lua"};
+  const char *name = luaL_checkstring(L, 1);
+  if (!is_teia_module(name)) return 0;
+  luaL_checkstack(L, 2 * LUA_MINSTACK, NULL); /* for the buffer */
+  const char *base = luaL_gsub(L, name, ".", "/");
+  lua_pushliteral(L, "");
+  for (int i = 0; i < 2; i++) {
+    const char *rel = lua_pushfstring(L, forms[i], base);
+    const char *path = lua_pushfstring(L, "%s/%s", runtime_root, rel);
+    if (push_file(L, path)) {
+      size_t n;
+      const char *code = lua_tolstring(L, -1, &n);
+      if (luaL_loadbuffer(L, code, n, lua_pushfstring(L, "@teia:%s", rel)))
+        return luaL_error(L, "error loading module '%s' from file '%s':\n\t%s", name, path, lua_tostring(L, -1));
+      return 1;
+    }
+    if (errno != ENOENT && errno != ENOTDIR)
+      return luaL_error(L, "cannot read module '%s' from file '%s': %s", name, path, strerror(errno));
+    lua_pushfstring(L, "\n\tno file '%s'", path);
+    lua_remove(L, -2); /* path */
+    lua_remove(L, -2); /* rel */
+    lua_concat(L, 2);
+  }
+  return luaL_error(L, "module '%s' not found:%s", name, lua_tostring(L, -1));
 }
 
 void teia_preload(lua_State *L, lua_CFunction open_core) {
@@ -280,11 +297,18 @@ void teia_preload(lua_State *L, lua_CFunction open_core) {
   lua_getfield(L, -1, "preload");
   lua_pushcfunction(L, open_core);
   lua_setfield(L, -2, "teia.core");
-  for (const teia_embed *e = teia_embedded; e->mod; e++) {
-    lua_pushlightuserdata(L, (void *)e);
-    lua_pushcclosure(L, load_embedded, 1);
-    lua_setfield(L, -2, e->mod);
+  lua_pop(L, 1);
+  /* Nothing from the current directory, LUA_PATH or LUA_CPATH. boot.lua sets the path of a script. */
+  lua_pushliteral(L, ""); lua_setfield(L, -2, "path");
+  lua_pushliteral(L, ""); lua_setfield(L, -2, "cpath");
+  /* After preload, before the paths. */
+  lua_getfield(L, -1, "loaders");
+  for (int i = (int)lua_objlen(L, -1); i >= 2; i--) {
+    lua_rawgeti(L, -1, i);
+    lua_rawseti(L, -2, i + 1);
   }
+  lua_pushcfunction(L, load_runtime);
+  lua_rawseti(L, -2, 2);
   lua_pop(L, 2);
 }
 
@@ -317,6 +341,15 @@ int main(int argc, char **argv) {
 #endif
   };
   static uv_signal_t sigs[sizeof signums / sizeof *signums];
+  find_exe();
+  /* Answered here, to say what is wrong with an install that lacks its runtime. */
+  if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+    puts("teia " TEIA_VERSION);
+    fflush(stdout);
+    if (!find_runtime()) return 1;
+    printf("runtime %s\n", runtime_root);
+    return 0;
+  }
   if (!find_runtime()) return 1;
   if (argc == 2 && strcmp(argv[1], "--sandbox") == 0) return teia_sandbox_main();
   argv = uv_setup_args(argc, argv);

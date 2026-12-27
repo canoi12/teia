@@ -10,7 +10,7 @@ Read [AGENTS.md](../../../AGENTS.md) first. Then decide where the change belongs
 - **Only for this user:** a file in `~/.config/teia/providers/` or `~/.config/teia/agents/`. No rebuild.
   Ask before writing there.
 - **For everyone:** the same kind of file in `runtime/teia/providers/` or `runtime/teia/agents/`. The
-  build embeds it and teia finds it by file name.
+  build copies it beside the binary and teia finds it by file name.
 
 ## Provider
 

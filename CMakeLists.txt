@@ -8,33 +8,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_subdirectory(third_party)
 
-file(GLOB_RECURSE TEIA_LUA RELATIVE "${CMAKE_SOURCE_DIR}/runtime" CONFIGURE_DEPENDS "runtime/*.lua")
-list(TRANSFORM TEIA_LUA PREPEND "${CMAKE_SOURCE_DIR}/runtime/" OUTPUT_VARIABLE TEIA_LUA_ABS)
-string(REPLACE ";" "|" TEIA_LUA_ARG "${TEIA_LUA}")
-# Data files kept in the binary, as name=path relative to runtime/.
-set(TEIA_ASSETS
-  "preact.js=../third_party/htm/standalone.module.js"
-  "pi_approval.js=teia/agents/pi_approval.js"
-  "extensions.md=../docs/extensions.md")
-set(TEIA_ASSET_ABS ${TEIA_ASSETS})
-list(TRANSFORM TEIA_ASSET_ABS REPLACE "^[^=]*=" "${CMAKE_SOURCE_DIR}/runtime/")
-string(REPLACE ";" "|" TEIA_ASSET_ARG "${TEIA_ASSETS}")
-add_custom_command(
-  OUTPUT "${CMAKE_BINARY_DIR}/embedded.c"
-  COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_BINARY_DIR}/embedded.c"
-          "-DROOT=${CMAKE_SOURCE_DIR}/runtime" "-DFILES=${TEIA_LUA_ARG}" "-DASSETS=${TEIA_ASSET_ARG}"
-          -P "${CMAKE_SOURCE_DIR}/cmake/embed.cmake"
-  DEPENDS ${TEIA_LUA_ABS} ${TEIA_ASSET_ABS} cmake/embed.cmake
-  COMMENT "Embedding Lua runtime" VERBATIM)
-
 # The runtime tree goes beside the binary, where it looks for it. Kept in step on every build
 # without removing it first: a running daemon reads it.
-add_custom_target(teia_ui
+add_custom_target(teia_runtime
   COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_SOURCE_DIR}" "-DDEST=${CMAKE_BINARY_DIR}/runtime"
           -P "${CMAKE_SOURCE_DIR}/cmake/runtime.cmake"
   COMMENT "Copying the runtime tree" VERBATIM)
 
-add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c src/tls.c "${CMAKE_BINARY_DIR}/embedded.c")
+add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c src/tls.c)
 target_include_directories(teia PRIVATE src)
 target_compile_definitions(teia PRIVATE _GNU_SOURCE TEIA_VERSION="${PROJECT_VERSION}-alpha.1")
 set_target_properties(teia PROPERTIES C_STANDARD 11 C_EXTENSIONS ON
@@ -49,7 +30,7 @@ if(WIN32)
     target_sources(teia PRIVATE cmake/teia.rc)
   endif()
 endif()
-add_dependencies(teia luajit_build teia_ui)
+add_dependencies(teia luajit_build teia_runtime)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   target_link_options(teia PRIVATE -static-libgcc)
 endif()
