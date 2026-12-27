@@ -332,8 +332,10 @@ the canvas.
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
   **Allow**/**Deny** approvals. Each message and answer shows when it was sent, which the model does
-  not see. Native conversations have a step limit per turn (Settings, or per
-  conversation in the approval menu); teia asks before going on past it. Their **Tools** menu chooses the
+  not see. The options button beside the model holds the approval level, the step limit, the tools and
+  **Compact context**. It shows the approval level when the conversation has its own, or when the one
+  from Settings approves anything by itself. Native conversations have a step limit per turn (Settings, or per
+  conversation in the options); teia asks before going on past it. Their **Tools** section chooses the
   tool groups and shows about what each costs in context: presets on top (bot chats also have
   **Interface**, for widgets, sketches and blocks) and single groups in the sections **Code**,
   **Orchestration**, **Interface** and **Extras** below. **Auto** follows the default set in Settings
@@ -362,7 +364,8 @@ the canvas.
   counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
   limits are suspended while a permission question is open: a slow human is not a stuck agent.
 - **Tasks & Git Diffs:** the canvas shows up to 100 tasks, those still working first (script tasks
-  hang from their project). Click a card for prompt, answer, diff, and raw output. A card turns yellow when
+  hang from their project). A card shows the prompt, and says so when the task failed, was cancelled or
+  was interrupted. Click it for prompt, answer, diff, and raw output. A card turns yellow when
   its agent has been silent for a minute. You can cancel a running task, repeat it, continue its
   session with new instructions, or remove a finished task. Edit-mode tasks in a git repository
   show the repository diff while the task ran (excluding ignored files; no diff outside git or if

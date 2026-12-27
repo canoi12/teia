@@ -481,6 +481,9 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
 .pill.active { color:var(--fg); border-color:var(--running); background:var(--accent-14); }
 .pill.locked { cursor:default; opacity:.9; }
 .options-pill { position:relative; padding:4px 8px; }
+.options-pill.perm-ask { color:var(--fg); border-color:var(--dim-56); }
+.options-pill.perm-edits { color:var(--accent-text-60); border-color:var(--running); background:var(--accent-14); }
+.options-pill.perm-elevated { color:var(--warn-text-85); border-color:var(--warn-47); background:var(--warn-8); }
 .options-dot { width:6px; height:6px; border-radius:50%; background:var(--running); flex:none; }
 .acp-tag, .cli-tag { font-size:11px; text-transform:uppercase; letter-spacing:.04em; padding:0 5px; line-height:1.4; border-radius:999px; flex:none; }
 .acp-tag { border:1px solid var(--accent-48); color:var(--running); background:var(--accent-10); }
@@ -1453,7 +1456,7 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
 .g-task-meta { display:flex; align-items:center; gap:5px; min-width:0; }
 .g-task-who { min-width:0; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.g-task-fail { flex:none; padding:0 5px; border-radius:999px; font-size:10.5px; font-weight:600; line-height:1.45;
+.g-task-end { flex:none; padding:0 5px; border-radius:999px; font-size:10.5px; font-weight:600; line-height:1.45;
   color:var(--fg); background:color-mix(in srgb, var(--contrast) 8%, transparent); border:1px solid var(--edge); }
 .g-task-time { margin-left:auto; flex:none; display:inline-flex; align-items:center; gap:4px; font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .countdown { display:inline-flex; align-items:center; gap:3px; color:var(--muted); font-variant-numeric:tabular-nums; }

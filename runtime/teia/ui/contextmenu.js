@@ -32,7 +32,8 @@ function cleanItems(items) {
 
 export function openContextMenu(event, items) {
   if (!event || event.shiftKey) return;
-  if (event.target && event.target.closest && event.target.closest("input, textarea, select, [contenteditable='true']")) return;
+  // Fields and links keep the menu of the browser: paste, spelling, copy the address.
+  if (event.target && event.target.closest && event.target.closest("input, textarea, select, a[href], [contenteditable='true']")) return;
   if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
 
   const cleaned = cleanItems(items);
@@ -85,7 +86,8 @@ export function taskMenuItems(task, actions = {}) {
   items.push({ sep: true });
   if (task.prompt) items.push({ label: "Copy prompt", icon: "file", onSelect: () => copyText(task.prompt) });
   items.push({ label: `Copy ID (#${task.id})`, icon: "action", onSelect: () => copyText("#" + task.id) });
-  if (actions.onDelete) {
+  // The server refuses to delete a worker before it stops.
+  if (!working && actions.onDelete) {
     items.push({ sep: true });
     items.push({ label: "Delete worker", icon: "trash", danger: true, confirm: true, onSelect: actions.onDelete });
   }

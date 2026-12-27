@@ -272,6 +272,8 @@ const APPROVAL_OPTIONS = [
   { value: "full", label: "Full", title: "Full", desc: "Auto-approve edits, commands & reads" },
 ];
 
+const APPROVAL_TONES = { edits: " perm-edits", commands: " perm-elevated", full: " perm-elevated" };
+
 const OptionsIcon = () => html`<${Svg} name="sliders" size=${14} />`;
 
 // Custom CLI agents with approvals = false cannot ask mid-turn: the server runs them read-only instead.
@@ -341,7 +343,7 @@ function toolTokens(costs, groups, isBot) {
 }
 
 function ComposerMenu({
-  approvalMode, noAsk, onSelectApproval,
+  approvalMode, globalApproval, noAsk, onSelectApproval,
   maxSteps, onSteps,
   native, toolGroups, activeToolGroups, context, isBot, onChangeTools,
   canCompact, sending, onCompact,
@@ -390,18 +392,23 @@ function ComposerMenu({
     : p.id === "auto" && inUse ? `${p.desc} · in use: ${names(inUse)}` : p.desc;
   const shown = presets.find(p => p.id === hint) || (selected.length === 0 ? TOOL_PRESETS[0] : preset);
 
-  const customized = !!approvalMode || (native && maxSteps !== "") || (native && selected.length > 0);
+  // What runs without asking stays in sight, also when it comes from Settings.
+  const fromSettings = !approvalMode && !!APPROVAL_TONES[globalApproval];
+  const perm = fromSettings ? permOptions.find(o => o.value === globalApproval) : approvalMode ? curPerm : null;
+  const tone = perm ? APPROVAL_TONES[perm.value] || " perm-ask" : "";
+  const customized = (native && maxSteps !== "") || (native && selected.length > 0);
   const summaryParts = [];
-  if (approvalMode) summaryParts.push(`Approval: ${curPerm.title}${noAsk && approvalMode === "ask" ? " (read-only)" : ""}`);
+  if (perm) summaryParts.push(`Approval: ${perm.title}${fromSettings ? " (from Settings)" : noAsk && approvalMode === "ask" ? " (read-only)" : ""}`);
   if (native && maxSteps !== "") summaryParts.push(`Steps: ${maxSteps === 0 ? "No limit" : maxSteps}`);
   if (native && selected.length > 0) summaryParts.push(`Tools: ${toolLabel}`);
   const title = summaryParts.length ? "Options — " + summaryParts.join(" · ") : "Conversation options";
 
   return html`<div class="picker" ref=${rootRef}>
-    <button type="button" class=${"pill options-pill" + (customized ? " active" : "")}
-      aria-label="Conversation options" aria-expanded=${open} title=${title}
+    <button type="button" class=${"pill options-pill" + (tone || (customized ? " active" : ""))}
+      aria-label=${perm ? "Conversation options, approval level " + perm.title : "Conversation options"} aria-expanded=${open} title=${title}
       onClick=${openPopover}>
       <${OptionsIcon} />
+      ${perm && html`<span class="pill-text">${perm.label}</span>`}
       ${customized && html`<span class="options-dot" aria-hidden="true" />`}
     </button>
     ${open && html`<div ref=${popRef} class=${"popover popover-options" + (effectiveDown ? " down" : "")} role="dialog" aria-label="Conversation options">
@@ -921,6 +928,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
                 onSelect=${m => { setSwitchDismissed(false); delegateDirty.current = true; setDelegateModel(m); }} />`}
           <${ComposerMenu}
             approvalMode=${approvalMode}
+            globalApproval=${defaults && defaults.approval_mode}
             noAsk=${!!(directEngine && selectedAgentObj && !selectedAgentObj.asks)}
             onSelectApproval=${chooseApproval}
             maxSteps=${maxSteps}

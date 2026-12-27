@@ -12,7 +12,7 @@ teia ask "..."                           # a single question; --edit approves de
 
 - `/model provider/model` — switches models mid-conversation while keeping history.
 - `/compact [focus]` — summarizes the conversation to free context (also available via the
-  **Compact** button next to the context badge in the web chat). When the context window is known
+  **Compact context** button in the conversation options of the web chat). When the context window is known
   (see `context` in [CONFIGURATION.md](CONFIGURATION.md)), teia also compacts on its own near the limit, and keeps the
   stored history.
 - `/usage` — inspects token and cache-hit counts.

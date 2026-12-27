@@ -1154,7 +1154,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     </div>`;
   }
   const prompt = (t.prompt || "").trim().replace(/\s+/g, " ");
-  const failed = t.status === "failed";
+  const ended = !live && t.status !== "succeeded"; // failed, cancelled or interrupted: not told by color alone
   return html`<div class=${"g-node g-task" + (selected ? " selected" : "") + (isLeaving(t) ? " leaving" : "")} data-gnode=${node.key}
       style=${{ ...style, "--state": stColor }}
       onContextMenu=${onCtx}
@@ -1164,7 +1164,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       <div class="g-task-prompt">${prompt || `${t.agent} #${t.id}`}</div>
       <div class="g-task-meta">
         <span class="g-task-who">${t.agent} #${t.id}</span>
-        ${failed && html`<span class="g-task-fail">failed</span>`}
+        ${ended && html`<span class="g-task-end">${t.status}</span>`}
         <span class="g-task-time">${live && html`<i class="dot" />`}${t.quiet ? silent(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
       </div>
     </div>
