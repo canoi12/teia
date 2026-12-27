@@ -38,12 +38,13 @@ tools.register({
     if a.id then
       local b = own(a.id, ctx)
       local run = store.query("SELECT status, error FROM workflow_runs WHERE block_id = ? ORDER BY id DESC LIMIT 1", b.id)[1]
-      return ("%s\nlast run: %s\n\n%s"):format(describe(b.title, b.settings),
+      return ("%s%s\nlast run: %s\n\n%s"):format(describe(b.title, b.settings), b.off and "\nturned off by the user" or "",
         run and run.status .. (run.error and ": " .. util.oneline(run.error, 500) or "") or "never", b.body or "")
     end
     local out = {}
     for _, r in ipairs(store.extensions_of("bot:" .. ctx.bot.id)) do
-      if extensions.get(r.id, NAME) then out[#out + 1] = ("- #%d %s"):format(r.id, util.utf8(r.title)) end
+      local b = extensions.get(r.id, NAME)
+      if b then out[#out + 1] = ("- #%d %s%s"):format(r.id, util.utf8(r.title), b.off and " (off)" or "") end
     end
     return #out > 0 and table.concat(out, "\n") or "(no workflows yet)"
   end,
@@ -78,8 +79,9 @@ tools.register({
     change.title = title
     if old then
       own(old.id, ctx) -- it may have been removed or disconnected meanwhile
-      call(extensions.update, old.id, change)
-      return ("workflow #%d was replaced; the user runs it from its block"):format(old.id)
+      call(extensions.update, old.id, change, old)
+      return ("workflow #%d was replaced; %s"):format(old.id,
+        old.off and "it is off, and only the user turns it on" or "the user runs it from its block")
     end
     change.type, change.parent_key = NAME, "bot:" .. ctx.bot.id
     return ("workflow #%d was saved; the user runs it from its block on the canvas"):format(call(extensions.create, ctx.bot.workspace, change).id)

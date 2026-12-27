@@ -425,9 +425,11 @@ Write each "when" by what the worker delivers ("changes few files", "delivers a 
 The kinds are yours: "Planning", "Implementation" and "QA" in a workspace of code, "Cataloguing" in one for a library.
 Connected to **The whole workspace** it applies to every conversation there that has no filter of its own nor of its bot.
 Connected to a bot it applies to all its conversations, old ones too; connected to a conversation, only there. With
-both, the options are those of the conversation that the bot also lists. "Nothing (off)" keeps the settings
-without using them. The usual approval to edit files is still asked, and only you change a filter: bots, tools
-and widgets cannot.
+both, the options are those of the conversation that the bot also lists. The **On**/**Off** button at the top of
+its block, or **Turn off** in its right-click menu, stops it without losing its settings nor its place: what applies then is
+what would without it, such as the filter of the workspace. Only one can be on in each place, but others can wait there
+turned off. The usual approval to edit files is still asked. A bot can propose a change to a filter, which you approve;
+it cannot turn one on or off, and widgets cannot change one.
 
 It does not reach what Claude, Codex and other agents start by themselves, agents started with a shell command,
 `teia chat`, or a worker you repeat or continue on the page. A worker started through a filter cannot start others when it is Aranha.
@@ -440,6 +442,8 @@ canvas and choose **New workflow**, or ask a bot to write one: it shows you the 
 - **Run** and **Stop**, the steps of each run (the last 20) with what they gave, and the question it is waiting on, which is
   also in the inbox. A waiting run survives closing teia. **Go on from there** repeats only from the step that failed;
 - **Works with**: the bot whose projects it reaches and that `flow.bot` talks to. "Nothing (off)" stops it from running;
+- **On**/**Off**, at the top of the block: off, it runs neither by its schedule nor by hand, and keeps the bot, the code and
+  the time. A run already under way goes on until it ends or you stop it. A time that passed while it was off does not count;
 - **Sites it may read**: one per line, with their subdomains. It has no other access to the network;
 - **Runs by itself at**: a time every day or on weekdays, while teia is open. If it was closed at that time, it runs once
   when teia opens. The conversations of the bot use the approval level of Settings, also then: with **Full**, the bot acts

@@ -1,6 +1,6 @@
 -- Extensions: a type says what it does and which settings it takes; each use of it is a block of the canvas
 -- with settings of its own, connected to a bot (all its conversations), to one conversation, to a workspace, or to nothing,
--- which turns it off. Only the page writes them, or a chat tool when the type opts in via tool_write; widgets and save_block never do.
+-- which turns it off. The user can also turn one off where it is: meta.off, which keeps its settings and its place. Only the page writes them, or a chat tool when the type opts in via tool_write; widgets and save_block never do.
 local core = require("teia.core")
 local blocks = require("teia.service.blocks")
 local store = require("teia.store")
@@ -52,11 +52,11 @@ local function read_meta(r)
   return meta
 end
 
--- The one of a type connected to "bot:N", "chat:N" or "all:N", read on every use: { id, title, settings } or nil.
+-- The one of a type that is on at "bot:N", "chat:N" or "all:N", read on every use: { id, title, settings } or nil.
 -- One that cannot be read is an error: a rule that broke must not look like no rule.
 function M.of(parent_key, type_name)
   for _, r in ipairs(store.extensions_of(parent_key)) do
-    local meta = read_meta(r)
+    local meta = settings_of(r).off == true and {} or read_meta(r)
     if meta.type == type_name then return { id = r.id, title = r.title, settings = meta.settings } end
   end
 end
@@ -70,7 +70,8 @@ local function target_hint(t)
   return ("a %s can be connected %s"):format(t.title:lower(), where)
 end
 
-local function check_parent(workspace_id, pk, t, id)
+-- off: one that is off takes nobody's place.
+local function check_parent(workspace_id, pk, t, id, off)
   if pk == nil or pk == core.null or pk == "" then return "workspace:" .. workspace_id end
   local kind, n = tostring(pk):match("^(%a+):(%d+)$")
   n = tonumber(n)
@@ -103,17 +104,18 @@ local function check_parent(workspace_id, pk, t, id)
   end
   if why then refuse(400, ("%s; %s"):format(target_hint(t), why)) end
   local norm = kind .. ":" .. n
-  for _, r in ipairs(t.many and {} or store.extensions_of(norm)) do
-    if r.id ~= id and settings_of(r).type == t.name then
-      refuse(409, ('"%s" (#%d) is already connected to %s; update it instead or move it to workspace:%d to turn it off'):format(
-        util.utf8(r.title), r.id, norm, workspace_id))
+  for _, r in ipairs((t.many or off) and {} or store.extensions_of(norm)) do
+    local other = settings_of(r)
+    if r.id ~= id and other.type == t.name and other.off ~= true then
+      refuse(409, ('"%s" (#%d) is already connected to %s; update it instead, or turn it off first'):format(
+        util.utf8(r.title), r.id, norm))
     end
   end
   return norm
 end
 
-function M.check_target(workspace_id, pk, type_name, id)
-  return check_parent(workspace_id, pk, get_type(type_name), id)
+function M.check_target(workspace_id, pk, type_name, id, off)
+  return check_parent(workspace_id, pk, get_type(type_name), id, off)
 end
 
 -- The text of the types that have one.
@@ -139,12 +141,24 @@ function M.create(workspace_id, b)
   return out
 end
 
-function M.update(id, b)
+-- b = { title?, body?, settings?, parent_key?, off = boolean? }. seen: what get or get_any gave before the user was
+-- asked; if it changed since then nothing is written, so that an answer never undoes an edit made meanwhile.
+function M.update(id, b, seen)
   local r = store.block(id)
   local meta = r and r.kind == "extension" and settings_of(r) or {}
   local t = types[meta.type] or refuse(404, "extension not found")
-  local parent = b.parent_key ~= nil and check_parent(r.workspace_id, b.parent_key, t, id) or r.parent_key
-  local new = b.settings ~= nil and { type = t.name, settings = t.check(b.settings) } or nil
+  for _, k in ipairs(seen and { "title", "body", "meta", "parent_key" } or {}) do
+    if seen[k] ~= r[k] then refuse(409, ('"%s" changed while waiting for approval; nothing was saved. Read it again and redo the change on what it is now'):format(util.utf8(r.title))) end
+  end
+  if b.off ~= nil and type(b.off) ~= "boolean" then refuse(400, "off must be true or false") end
+  local was_off, off = meta.off == true, b.off
+  if off == nil then off = was_off end
+  local parent = r.parent_key
+  if b.parent_key ~= nil or was_off and not off then
+    parent = check_parent(r.workspace_id, b.parent_key == nil and parent or b.parent_key, t, id, off)
+  end
+  local new = (b.settings ~= nil or off ~= was_off) and
+    { type = t.name, settings = b.settings ~= nil and t.check(b.settings) or meta.settings, off = off or nil } or nil
   local out = blocks.update(id, { title = b.title, meta = new, body = body_of(t, b.body) }, true)
   if parent ~= r.parent_key then
     store.move_block(id, parent)
@@ -154,16 +168,16 @@ function M.update(id, b)
   return out
 end
 
--- One block of a type: { id, title, body, workspace_id, parent_key, settings }, or nil.
+-- One block of a type: { id, title, body, workspace_id, parent_key, settings, off, meta }, or nil.
 function M.get(id, type_name)
   local r = store.block(id)
   local meta = r and r.kind == "extension" and settings_of(r) or {}
   if meta.type ~= type_name or type(meta.settings) ~= "table" then return nil end
-  r.settings = meta.settings
+  r.settings, r.off = meta.settings, meta.off == true
   return r
 end
 
--- One extension instance by id, whatever its type: { id, title, body, workspace_id, parent_key, type, settings }, or nil.
+-- One extension instance by id, whatever its type: { id, title, body, workspace_id, parent_key, type, settings, off, meta }, or nil.
 -- One whose meta/settings cannot be read errors: a rule that broke must not look like no rule.
 function M.get_any(id, type_name)
   local r = store.block(id)
@@ -171,7 +185,7 @@ function M.get_any(id, type_name)
   local meta = read_meta(r)
   if type_name ~= nil and meta.type ~= type_name then return nil end
   return { id = r.id, title = r.title, body = r.body, workspace_id = r.workspace_id, parent_key = r.parent_key,
-    type = meta.type, settings = meta.settings }
+    type = meta.type, settings = meta.settings, off = meta.off == true, meta = r.meta }
 end
 
 return M

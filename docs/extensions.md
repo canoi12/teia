@@ -9,7 +9,12 @@ and whether a chat may write it. Each *instance* is a canvas block of kind `exte
 - `bot:<id>` — every conversation of that bot;
 - `chat:<id>` — one conversation;
 - `all:<workspace>` — every conversation of the workspace;
-- `workspace:<n>` (or empty) — turned off: the settings are kept but never used.
+- `workspace:<n>` (or empty) — connected to nothing: the settings are kept but never used.
+
+The user can also turn one **off where it is**, with the button in its block (`off: true` in `meta`). It keeps its settings
+and its place and does nothing: a filter that is off does not count as the filter of that bot or conversation, and a
+workflow does not run, by hand or by its schedule. `read_extension` and `read_workflow` say which are off. A chat may edit
+one, with approval, and it stays off: there is no tool to turn one on or off, so tell the user to do it.
 
 Two types exist. A type declares what it allows with `many` (several per place), `bots` (only to bots) and `workspace`
 (it can be `all:<workspace>`):
@@ -116,11 +121,12 @@ The invariants, in code:
 - Widgets, `save_block` and the blocks API never write an extension: `blocks.update` refuses an extension unless
   `extensions.lua` calls it, and `save_block` cannot create a block of kind `extension`.
 - Nothing is saved without the user's approval. Both tools validate before asking, ask with an options table, so no
-  approval level can answer silently, and re-check after the answer, in case the block moved or was removed.
+  approval level can answer silently, and re-check after the answer, in case the block moved or was
+  removed. If the user edited it meanwhile, nothing is saved and the tool says so: read it again and redo the change.
 - The approval shows what the extension was and what it will be (Before / After), and says the whole workspace when the
   target is `all:<workspace>`.
 - Chat never sets `always`, and replacing the settings of a model filter clears it.
-- Disconnecting (off) and deleting are canvas-only; there is no delete tool.
+- Turning on or off, disconnecting and deleting are canvas-only; there is no delete tool.
 
 ## Examples
 

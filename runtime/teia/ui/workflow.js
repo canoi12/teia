@@ -3,6 +3,7 @@ import { html, useEffect, useState } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { Svg } from "./theme.js";
 import { ApprovalButtons } from "./task.js";
+import { isPaused } from "./extensions.js";
 
 const STATES = { running: "Running", waiting: "Waiting for you", done: "Done", failed: "Failed", cancelled: "Stopped" };
 const COLORS = { running: "var(--accent)", waiting: "var(--other)", done: "var(--ok)", failed: "var(--failed)", cancelled: "var(--muted)" };
@@ -17,6 +18,7 @@ const scheduleText = s => s ? `${s.days === "weekdays" ? "Weekdays" : "Every day
 export function workflowSummary(block, flow) {
   if (flow && flow.status === "failed") return "The last run failed";
   if (flow) return flow.status === "waiting" || flow.asks.length ? "Needs your answer" : flow.step ? `Running: ${flow.step}` : "Running";
+  if (isPaused(block)) return "Off: does not run until you turn it on";
   if (!botOf(block)) return "Off: connect it to a bot";
   if (!(block.body || "").trim()) return "Write its code to turn it on";
   return scheduleText(settingsOf(block).schedule) || "Runs when you ask";
@@ -109,15 +111,15 @@ export function WorkflowPanel({ block, bots, flow, act }) {
     try { await fn(act); return true; } catch (e) { setProblem(e.message); return false; } finally { setBusy(false); }
   };
   const post = (path, then) => run(async () => { await api(path, {}); if (then) then(); await load(); });
-  const bot = botOf(block), ready = bot && (block.body || "").trim();
+  const bot = botOf(block), paused = isPaused(block), ready = bot && !paused && (block.body || "").trim();
   const anyLive = isLive(flow) || live, runs = view ? view.runs : [];
   const answering = { ...act, answerFlow: async (...args) => { const ok = await act.answerFlow(...args); await load(); return ok; } };
   return html`<div class="flow">
     <div class="approval-actions">
       ${anyLive ? html`<button type="button" disabled=${busy} onClick=${() => post(`/api/workflows/runs/${isLive(flow) ? flow.id : last.id}/cancel`)}><${Svg} name="stop" size=${12} /> Stop</button>`
-        : html`<button type="button" class="allow" disabled=${busy || !ready} title=${ready ? "" : bot ? "Write its code first" : "Connect it to a bot first"}
+        : html`<button type="button" class="allow" disabled=${busy || !ready} title=${ready ? "" : paused ? "Turn it on first" : bot ? "Write its code first" : "Connect it to a bot first"}
             onClick=${() => post(`/api/workflows/${block.id}/run`, () => setShown(null))}><${Svg} name="play" size=${12} /> Run</button>`}
-      ${!anyLive && last && (last.status === "failed" || last.status === "cancelled") && html`<button type="button" disabled=${busy}
+      ${!anyLive && last && (last.status === "failed" || last.status === "cancelled") && html`<button type="button" disabled=${busy || paused}
         title="Goes on from the step that failed, with the code of that run" onClick=${() => post(`/api/workflows/runs/${last.id}/resume`)}>Go on from there</button>`}
       ${runs.length > 1 && html`<select class="flow-runs" aria-label="Run" value=${String(last ? last.id : "")} onChange=${e => { const id = +e.currentTarget.value; setShown(id === runs[0].id ? null : id); }}>
         ${runs.map(r => html`<option key=${r.id} value=${String(r.id)}>${clock(r.started_at)} · ${STATES[r.status]}</option>`)}

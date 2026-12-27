@@ -24,6 +24,7 @@ import { Sidebar } from "./sidebar.js";
 import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
 import { Inbox, inboxOf } from "./inbox.js";
+import { isPaused } from "./extensions.js";
 import { useHiddenInbox, useNotifications } from "./notify.js";
 import { pair } from "./pair.js";
 import { PhoneIcon, PhonePanel } from "./phone.js";
@@ -406,7 +407,8 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     },
     // Opens the one connected to parentKey, or makes one there; without parentKey, a new one that is off.
     openExtension: async (type, parentKey = "") => {
-      const there = parentKey && type !== "workflow" && blocks.find(b => b.kind === "extension" && b.parent_key === parentKey && b.meta && b.meta.type === type);
+      const here = parentKey && type !== "workflow" ? blocks.filter(b => b.kind === "extension" && b.parent_key === parentKey && b.meta && b.meta.type === type) : [];
+      const there = here.find(b => !isPaused(b)) || here[0];
       const block = there || await act.createExtension({ type, parent_key: parentKey });
       if (!block) return;
       expandBlock("block:" + block.id);
@@ -426,6 +428,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     updateExtension: async (blockId, patch) => { // whoever calls it shows what went wrong
       const updated = await api(`/api/extensions/${blockId}`, patch);
       setBlocks(prev => prev.map(b => b.id === blockId ? updated : b));
+    },
+    toggleExtension: async block => {
+      try { await act.updateExtension(block.id, { off: !isPaused(block) }); } catch (e) { onProblem(e.message); }
     },
     startChatFromBlock: block => {
       const pk = block && typeof block.parent_key === "string" ? block.parent_key : "";

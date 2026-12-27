@@ -22,7 +22,7 @@ import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { ClosedButton, Countdown, isLeaving, working } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
-import { ModelFilterForm, extensionSummary } from "./extensions.js";
+import { ModelFilterForm, extensionSummary, isConnected, isPaused } from "./extensions.js";
 import { WorkflowPanel, workflowSummary } from "./workflow.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
@@ -691,6 +691,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
       ];
     case "block": {
       const items = [];
+      if (node.block.kind === "extension" && isConnected(node.block)) items.push({ label: isPaused(node.block) ? "Turn on" : "Turn off", icon: isPaused(node.block) ? "play" : "stop", onSelect: () => act.toggleExtension(node.block) });
       if (node.block.kind === "extension") items.push({ label: "Duplicate", icon: "copy", onSelect: () => act.duplicateExtension(node.block) });
       else if (act.startChatFromBlock) items.push({ label: "Start chat from block", icon: "chat-new", onSelect: () => act.startChatFromBlock(node.block) });
       if (act.removeBlock) items.push({ label: "Delete block", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeBlock(node.block.id) });
@@ -1034,6 +1035,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const pillText = meta.tag || meta.source || null;
     const blockStyle = accentColor ? { ...style, "--block-accent": accentColor } : style;
 
+    const paused = kind === "extension" && isPaused(bl);
+
     if (expanded) {
       const toggleItem = idx => {
         const nextItems = items.map((it, i) => i === idx
@@ -1052,6 +1055,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             <span class="g-block-inline-icon"><${BlockKindIcon} kind=${kind} workflow=${workflow} /></span>
             <span class="g-block-inline-title" title=${bl.title || "Untitled"}>${bl.title || "Untitled"}</span>
             <div class="g-block-inline-actions">
+              ${extension && isConnected(bl) && html`<button type="button" class=${"ext-switch" + (paused ? "" : " on")} role="switch" aria-checked=${!paused} aria-label="Turned on"
+                title=${paused ? "Turn on" : "Turn off, without losing its settings"} onClick=${e => { e.stopPropagation(); act.toggleExtension(bl); }}>${paused ? "Off" : "On"}</button>`}
               <${ConfirmDelete} cls="icon head-btn" label="Delete block" resetKey=${bl.id}
                 onConfirm=${() => act.removeBlock(bl.id)} />
               <button type="button" class="icon head-btn" title="Collapse" aria-label="Collapse"
@@ -1087,7 +1092,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       </div>`;
     }
 
-    return html`<div class=${"g-node g-block" + (selected ? " selected" : "") + (accentColor ? " accented" : "")}
+    return html`<div class=${"g-node g-block" + (selected ? " selected" : "") + (accentColor ? " accented" : "") + (paused ? " paused" : "")}
         data-gnode=${node.key} style=${blockStyle} title=${bl.title || "Block"} onContextMenu=${onCtx}>
       <div class="g-body g-block-card">
         <${Seal}><${BlockKindIcon} kind=${kind} workflow=${workflow} /><//>

@@ -10155,6 +10155,11 @@ test("workflows: schedule and pages", function()
     extensions.update(b.id, { parent_key = "" })
     clock = at(12, 12, 0); eq(runs(), 2) -- off
     extensions.update(b.id, { parent_key = "bot:" .. bot }); eq(runs(), 2)
+    extensions.update(b.id, { off = true }) -- by the user, keeping its bot
+    clock = at(13, 12, 0); eq(runs(), 2)
+    throws("turn the workflow on first", workflows.start, b.id)
+    eq(extensions.get(b.id, "workflow").parent_key, "bot:" .. bot)
+    extensions.update(b.id, { off = false }); eq(runs(), 2) -- what passed while it was off does not count
     for path, why in pairs({ big = "larger than 1 MB", moved = "final address" }) do
       extensions.update(b.id, { body = ('flow.step("s", function() return flow.fetch("https://example.com/%s") end)'):format(path) })
       workflows.start(b.id)
@@ -10421,6 +10426,89 @@ test("extension tools: always and TOCTOU", function()
     eq(store.block(f.id), nil)
   end, debug.traceback)
 
+  store.remove_bot(bot); store.delete_chat(chat)
+  worker.reload(saved)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("extensions: turned off where they are, and edits made while a bot waits for approval", function()
+  require("teia.service.extension_tools")
+  require("teia.service.model_filter")
+  require("teia.service.workflow_tools")
+  local blocks, extensions = require("teia.service.blocks"), require("teia.service.extensions")
+  local delegation, tools, Turn = require("teia.delegation"), require("teia.tools"), require("teia.turn")
+  local worker = require("teia.worker")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("ext-agent", { command = function() return { argv = { "true" } } end })
+  local ws = store.create_workspace("ext-off-" .. util.random_hex())
+  local bot = store.create_bot(ws, "ExtOffBot", "ext-off-" .. util.random_hex())
+  local chat = store.create_chat(core.cwd(), "m", ws)
+  local function rule(name) return { types = { { name = name, when = "w", options = { { agent = "ext-agent", model = "m" } } } } } end
+  local during, question
+  local ctx = { bot = store.bot(bot), chat = chat, turn = Turn.new(), notify = function() end, approve = function(q)
+    question = q
+    if during then during() end
+    return "save"
+  end }
+  local function call(name, args) return tools.call(name, core.json_encode(args), ctx) end
+  local function kinds()
+    local k = delegation.kinds(ctx)
+    return k and core.json_encode(k) or ""
+  end
+  local ok, err = xpcall(function()
+    local all = extensions.create(ws, { type = "model-filter", parent_key = "all:" .. ws, settings = rule("Everywhere") })
+    local own = extensions.create(ws, { type = "model-filter", parent_key = "bot:" .. bot, settings = rule("Mine") })
+    assert(kinds():find("Mine", 1, true), kinds())
+    extensions.update(own.id, { off = true })
+    local got = extensions.get(own.id, "model-filter")
+    eq(got.off, true); eq(got.parent_key, "bot:" .. bot); eq(got.settings.types[1].name, "Mine")
+    assert(kinds():find("Everywhere", 1, true) and not kinds():find("Mine", 1, true), kinds()) -- it is no longer the bot's own
+    extensions.update(all.id, { off = true }); eq(kinds(), "")
+
+    -- Only one is on in each place; the others wait there.
+    local second = extensions.create(ws, { type = "model-filter", parent_key = "bot:" .. bot, settings = rule("Second") })
+    throws("already connected", extensions.update, own.id, { off = false })
+    extensions.update(second.id, { off = true }); extensions.update(own.id, { off = false })
+    throws("true or false", extensions.update, own.id, { off = "no" })
+    assert(kinds():find("Mine", 1, true), kinds())
+    blocks.remove(second.id)
+
+    -- One that broke stops everything, until it is turned off.
+    local meta = store.block(own.id).meta
+    store.update_block(own.id, "extension", "Mine", nil, '{"type":"model-filter"}')
+    throws("cannot be read", extensions.of, "bot:" .. bot, "model-filter")
+    extensions.update(own.id, { off = true }); eq(extensions.of("bot:" .. bot, "model-filter"), nil)
+    store.update_block(own.id, "extension", "Mine", nil, meta)
+
+    -- A bot sees which are off and edits them, but does not turn them on.
+    extensions.update(own.id, { off = true })
+    assert(call("read_extension", {}):find("[read/write] (off)", 1, true))
+    assert(call("read_extension", { id = own.id }):find("turned off by the user", 1, true))
+    local r, done = call("save_extension", { id = own.id, settings = rule("Edited"), off = false })
+    if not done then r, done = call("save_extension", { id = own.id, settings = rule("Edited") }) end
+    eq(done, true); assert(r:find("only the user turns it on", 1, true), r)
+    assert(question:find("stays off", 1, true), question)
+    got = extensions.get(own.id, "model-filter"); eq(got.off, true); eq(got.settings.types[1].name, "Edited")
+    extensions.update(own.id, { off = false })
+
+    -- What the user saved while the question was open stays.
+    for _, change in ipairs({ { settings = rule("By the user") }, { title = "Renamed" }, { off = true } }) do
+      during = function() extensions.update(own.id, change) end
+      r, done = call("save_extension", { id = own.id, settings = rule("By the bot") })
+      eq(done, false); assert(r:find("changed while waiting", 1, true), r)
+    end
+    got = extensions.get(own.id, "model-filter")
+    eq(got.settings.types[1].name, "By the user"); eq(got.title, "Renamed"); eq(got.off, true)
+    local flow = extensions.create(ws, { type = "workflow", parent_key = "bot:" .. bot, title = "Flow", body = "return 1" })
+    during = function() extensions.update(flow.id, { body = "return 2" }) end
+    r, done = call("save_workflow", { id = flow.id, title = "Flow", code = "return 3" })
+    eq(done, false); assert(r:find("changed while waiting", 1, true), r)
+    eq(extensions.get(flow.id, "workflow").body, "return 2")
+    during = nil
+    extensions.update(flow.id, { off = true })
+    assert(call("read_workflow", {}):find("Flow (off)", 1, true))
+  end, debug.traceback)
   store.remove_bot(bot); store.delete_chat(chat)
   worker.reload(saved)
   if not ok then error(type(err) == "table" and err.message or err, 0) end

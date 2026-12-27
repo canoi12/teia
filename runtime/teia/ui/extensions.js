@@ -9,13 +9,16 @@ const optionLabel = o => `${agentLabel(o.agent)} · ${o.model ? shortModel(o.mod
 const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 const typesOf = block => (block.meta && block.meta.settings && Array.isArray(block.meta.settings.types)) ? block.meta.settings.types : [];
-const isOff = block => (block.parent_key || "").startsWith("workspace:");
+// Off where it is, by the user: it keeps its settings and its place.
+export const isPaused = block => !!block.meta && block.meta.off === true;
+export const isConnected = block => !(block.parent_key || "").startsWith("workspace:");
 
 // What the closed block says.
 export function extensionSummary(block) {
+  if (isPaused(block)) return "Off: does nothing until you turn it on";
   const ready = typesOf(block).filter(t => t.options.length);
   if (!ready.length) return "Choose the models to turn it on";
-  return (isOff(block) ? "Off: choose where it works" : `Asks before each worker: ${plural(ready.length, "kind")} of task`);
+  return (!isConnected(block) ? "Off: choose where it works" : `Asks before each worker: ${plural(ready.length, "kind")} of task`);
 }
 
 function OptionRow({ option, catalog, refreshModels, onChange, onRemove }) {
@@ -48,7 +51,7 @@ export function ModelFilterForm({ block, bots, chats = {}, catalog, refreshModel
     e.preventDefault();
     if (!busy && await run({ settings: { types } })) setDraft(null);
   };
-  const parent = isOff(block) ? "" : block.parent_key;
+  const parent = !isConnected(block) ? "" : block.parent_key;
   const places = [
     ...bots.map(b => [`bot:${b.id}`, `Every conversation of ${b.name}`]),
     ...Object.entries(chats).filter(([key]) => /^chat:\d+$/.test(key)).map(([key, c]) => [key, `Conversation: ${(c && c.title) || key.slice(5)}`]),

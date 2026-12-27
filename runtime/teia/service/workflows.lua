@@ -339,6 +339,7 @@ function M.start(block_id, by)
   local b = extensions.get(block_id, NAME) or refuse(404, "workflow not found")
   local bot_id = tonumber(b.parent_key:match("^bot:(%d+)$"))
   if not bot_id then refuse(409, "connect the workflow to a bot first") end
+  if b.off then refuse(409, "turn the workflow on first") end
   if not (b.body or ""):match("%S") then refuse(409, "the workflow has no code yet") end
   local new = store.query([[INSERT INTO workflow_runs (block_id, bot_id, title, code, started_by, status, owner, started_at)
     SELECT ?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7
@@ -357,6 +358,8 @@ end
 function M.resume(id)
   local run = get_run(id)
   if run.status ~= "failed" and run.status ~= "cancelled" then refuse(409, "only a run that failed or was stopped can go on") end
+  local b = extensions.get(run.block_id, NAME)
+  if b and b.off then refuse(409, "turn the workflow on first") end
   if store.query("SELECT 1 FROM workflow_runs WHERE block_id = ? AND status IN ('running', 'waiting')", run.block_id)[1] then refuse(409, "this workflow is already running") end
   store.query("DELETE FROM workflow_steps WHERE run_id = ? AND status = 'failed'", id)
   if not claim(id, run.status) then refuse(409, "this run already went on") end
@@ -437,7 +440,7 @@ end
 local function fire_schedules()
   for _, r in ipairs(store.query("SELECT id FROM blocks WHERE kind = 'extension' AND parent_key LIKE 'bot:%'")) do
     local b = extensions.get(r.id, NAME)
-    local slot = b and b.settings.schedule and last_slot(b.settings.schedule)
+    local slot = b and not b.off and b.settings.schedule and last_slot(b.settings.schedule)
     -- Whoever moves the slot is who starts it. Many that passed while teia was closed count as one.
     if slot and store.query("UPDATE workflow_state SET slot = ? WHERE block_id = ? AND slot < ? RETURNING block_id", slot, r.id, slot)[1] then
       local ok, err = pcall(M.start, r.id, "schedule")

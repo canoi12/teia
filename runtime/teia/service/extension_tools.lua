@@ -112,7 +112,7 @@ local function describe_instance(spec, settings, body)
   return "this extension type cannot be shown here; open its block on the canvas"
 end
 
-local function check_write_target(scope, pk, ext_type, id)
+local function check_write_target(scope, pk, ext_type, id, off)
   if pk == nil or pk == core.null then
     error(("parent_key is required (%s); to create an off extension or turn one off, use its form on the canvas"):format(
       allowed_targets_text(scope)), 0)
@@ -146,7 +146,7 @@ local function check_write_target(scope, pk, ext_type, id)
     error(('"%s" cannot hold an extension here; use one of: %s'):format(
       util.oneline(tostring(pk), 60), allowed_targets_text(scope)), 0)
   end
-  return call(extensions.check_target, scope.workspace_id, pk, ext_type, id)
+  return call(extensions.check_target, scope.workspace_id, pk, ext_type, id, off)
 end
 
 local function load_visible(id, scope, verb_msg)
@@ -182,8 +182,9 @@ tools.register({
       end
       local spec = extensions.spec(b.type)
       local writable = spec and spec.tool_write and can_write and "yes" or "no"
-      local header = ("#%d [%s] %q\ntarget: %s\nwritable here: %s"):format(
-        b.id, util.utf8(b.type), util.oneline(util.utf8(b.title), 160), target_label(b.parent_key), writable)
+      local header = ("#%d [%s] %q\ntarget: %s%s\nwritable here: %s"):format(
+        b.id, util.utf8(b.type), util.oneline(util.utf8(b.title), 160), target_label(b.parent_key),
+        b.off and "\nturned off by the user: it does nothing until they turn it on in its block" or "", writable)
       return header .. "\n\n" .. describe_instance(spec, b.settings, b.body)
     end
 
@@ -198,8 +199,8 @@ tools.register({
         elseif not filter_type or meta.type == filter_type then
           local spec = extensions.spec(meta.type)
           local perm = (spec and spec.tool_write and can_write) and "read/write" or "read-only"
-          lines[#lines + 1] = ("- #%d [%s] %q -> %s [%s]"):format(
-            r.id, util.oneline(util.utf8(meta.type), 60), title, target, perm)
+          lines[#lines + 1] = ("- #%d [%s] %q -> %s [%s]%s"):format(
+            r.id, util.oneline(util.utf8(meta.type), 60), title, target, perm, meta.off == true and " (off)" or "")
         end
       end
     end
@@ -264,7 +265,7 @@ tools.register({
 
     local target
     if old then
-      target = a.parent_key ~= nil and check_write_target(scope, a.parent_key, ext_type, old.id) or old.parent_key
+      target = a.parent_key ~= nil and check_write_target(scope, a.parent_key, ext_type, old.id, old.off) or old.parent_key
     else
       target = check_write_target(scope, a.parent_key, ext_type, nil)
     end
@@ -295,6 +296,7 @@ tools.register({
         and (": %s -> %s"):format(target_label(old.parent_key, true), target_label(target, true))
         or (" on %s"):format(target_label(target, true))
       local q = { ("Replace %s #%d %s%s."):format(ext_type, old.id, title_part, where_part) }
+      if old.off then q[#q + 1] = "It is off and stays off." end
       if a.settings ~= nil and type(spec.change_note) == "function" then
         local note = spec.change_note(old.settings, new_settings)
         if type(note) == "string" and note ~= "" then q[#q + 1] = util.utf8(note) end
@@ -327,8 +329,9 @@ tools.register({
         title = title,
         parent_key = target ~= old.parent_key and target or nil,
         settings = a.settings ~= nil and new_settings or nil,
-      })
-      return ("extension #%d (%s) updated on %s"):format(out.id, ext_type, out.parent_key)
+      }, old)
+      return ("extension #%d (%s) updated on %s%s"):format(out.id, ext_type, out.parent_key,
+        old.off and "; it is off, and only the user turns it on" or "")
     end
 
     local out = call(extensions.create, scope.workspace_id, {
