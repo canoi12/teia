@@ -347,7 +347,7 @@ tools.register({
   required = { "action" },
   run = function(a, ctx)
     if a.action ~= "list" then
-      if policy.decide_for(ctx, "write_prompt_state", "allow") == "deny" then
+      if policy.decide_for(ctx, "write_prompt_state", "ask") == "deny" then
         error("policy denies write_prompt_state: cannot modify agents", 0)
       end
     end

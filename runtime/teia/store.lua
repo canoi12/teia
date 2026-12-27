@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 18
+local VERSION = 20
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
   workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER,
   delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER, context_size INTEGER,
-  engine TEXT, ext_session_id TEXT, tool_groups TEXT, effort TEXT);
+  engine TEXT, ext_session_id TEXT, tool_groups TEXT, effort TEXT, policy TEXT);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS canvas (
   PRIMARY KEY (workspace_id, key));
 CREATE TABLE IF NOT EXISTS bots (
   id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, created_at INTEGER NOT NULL);
+  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, policy TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_projects (
   bot_id INTEGER NOT NULL REFERENCES bots(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   PRIMARY KEY (bot_id, project_id));
@@ -151,6 +151,20 @@ local function upgrade(h)
         if col.name == "effort" then has_effort = true; break end
       end
       if not has_effort then h:exec("ALTER TABLE chats ADD COLUMN effort TEXT") end
+    end
+    if version > 0 and version < 19 then
+      local has_policy = false
+      for _, col in ipairs(h:query("PRAGMA table_info(bots)")) do
+        if col.name == "policy" then has_policy = true; break end
+      end
+      if not has_policy then h:exec("ALTER TABLE bots ADD COLUMN policy TEXT") end
+    end
+    if version > 0 and version < 20 then
+      local has_policy = false
+      for _, col in ipairs(h:query("PRAGMA table_info(chats)")) do
+        if col.name == "policy" then has_policy = true; break end
+      end
+      if not has_policy then h:exec("ALTER TABLE chats ADD COLUMN policy TEXT") end
     end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
@@ -330,15 +344,15 @@ function M.unplace_project(project, workspace)
 end
 
 -- A bot lives in one workspace. dir names the directory with its soul and memory; see bots.lua.
-function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style FROM bots ORDER BY id") end
-function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style FROM bots WHERE id = ?", id)[1] end
+function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style, policy FROM bots ORDER BY id") end
+function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style, policy FROM bots WHERE id = ?", id)[1] end
 function M.bot_dir_used(dir) return conn():query("SELECT 1 FROM bots WHERE dir = ?", dir)[1] ~= nil end
-function M.create_bot(workspace, name, dir)
-  conn():query("INSERT INTO bots (workspace_id, name, dir, created_at) VALUES (?, ?, ?, ?)", workspace, name, dir, core.now())
+function M.create_bot(workspace, name, dir, policy)
+  conn():query("INSERT INTO bots (workspace_id, name, dir, policy, created_at) VALUES (?, ?, ?, ?, ?)", workspace, name, dir, policy, core.now())
   return db:last_id()
 end
-function M.update_bot(id, name, model, color, avatar, style)
-  conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ? WHERE id = ?", name, model, color, avatar, style, id)
+function M.update_bot(id, name, model, color, avatar, style, policy)
+  conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ?, policy = ? WHERE id = ?", name, model, color, avatar, style, policy, id)
 end
 -- Its conversations keep the id, which is never used again, so nothing else can continue them.
 function M.remove_bot(id)
@@ -438,7 +452,7 @@ end
 function M.chat(id)
   return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project,
     c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached, c.context_size, c.engine, c.ext_session_id,
-    c.tool_groups, c.effort FROM chats c
+    c.tool_groups, c.effort, c.policy FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
@@ -490,6 +504,7 @@ function M.set_chat_ext_session(id, ext_session_id) conn():query("UPDATE chats S
 function M.set_chat_delegate(id, agent, model) conn():query("UPDATE chats SET delegate_agent = ?, delegate_model = ? WHERE id = ?", agent, model, id) end
 function M.set_chat_effort(id, effort) conn():query("UPDATE chats SET effort = ? WHERE id = ?", effort, id) end
 function M.set_chat_tool_groups(id, tool_groups) conn():query("UPDATE chats SET tool_groups = ? WHERE id = ?", tool_groups, id) end
+function M.set_chat_policy(id, policy_json) conn():query("UPDATE chats SET policy = ? WHERE id = ?", policy_json, id) end
 -- What is in the context after the last call, not what the turn spent. size: of the context, when an
 -- agent of its own says it; nil keeps the last one.
 function M.set_chat_usage(id, tokens_in, tokens_out, tokens_cached, size)

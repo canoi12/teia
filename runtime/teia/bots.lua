@@ -48,7 +48,7 @@ function M.write(bot, what, text)
   util.write_file(path, text)
 end
 
-function M.create(workspace, name)
+function M.create(workspace, name, policy_json)
   local base = name:lower():gsub("[^a-z0-9]+", "-"):gsub("^%-", ""):sub(1, 40):gsub("%-$", "")
   if base == "" then base = "bot" end
   local dir, n = base, 1
@@ -57,7 +57,7 @@ function M.create(workspace, name)
     dir = base .. "-" .. n
   end
   assert(core.mkdir(M.dir({ dir = dir })))
-  return store.create_bot(workspace, name, dir)
+  return store.create_bot(workspace, name, dir, policy_json)
 end
 
 -- Files of its directory besides soul and memory, as { path, size } with relative paths. Links are not followed.

@@ -140,14 +140,34 @@ function M.unregister(name)
   return true
 end
 
+local function is_visible(ctx, t, allowed)
+  local cap = tool_capability(t)
+  return (not t.bot or (ctx and ctx.bot)) and M.allowed(t, allowed)
+    and (not cap or policy.decide_for(ctx, cap) ~= "deny")
+end
+
+-- Returns allowed narrowed to tools not denied by ctx's policy, or allowed unchanged when no policy is set.
+function M.visible(ctx, allowed)
+  if not policy.for_ctx(ctx) then return allowed end
+  local names = {}
+  for _, name in ipairs(order) do
+    if is_visible(ctx, tools[name], allowed) then
+      names[name] = true
+    end
+  end
+  return {
+    names = names,
+    user = allowed == nil or allowed.user == true,
+    list = allowed and allowed.list or nil,
+  }
+end
+
 function M.specs(ctx)
   ctx = ctx or {}
   local out = {}
   for _, name in ipairs(order) do
     local t = tools[name]
-    local cap = tool_capability(t)
-    if (not t.bot or ctx.bot) and M.allowed(t, ctx.allowed_tools)
-      and (not cap or policy.decide_for(ctx, cap) ~= "deny") then
+    if is_visible(ctx, t, ctx.allowed_tools) then
       out[#out + 1] = { type = "function", ["function"] = {
         name = name, description = t.description,
         parameters = { type = "object", properties = t.parameters or {}, required = core.json_array(t.required or {}) },
@@ -255,12 +275,12 @@ function M.call(name, raw, ctx)
   if not t or t.bot and not ctx.bot then
     return "error: unknown tool: " .. brief(tostring(name)) .. available(ctx), false
   end
-  if ctx.allowed_tools and not M.allowed(t, ctx.allowed_tools) then
-    return "error: tool not allowed in this conversation: " .. tostring(name) .. available(ctx), false
-  end
   local cap = tool_capability(t)
   if cap and policy.decide_for(ctx, cap) == "deny" then
     return ("error: policy denies %s: tool %s is not allowed"):format(cap, tostring(name)) .. available(ctx), false
+  end
+  if ctx.allowed_tools and not M.allowed(t, ctx.allowed_tools) then
+    return "error: tool not allowed in this conversation: " .. tostring(name) .. available(ctx), false
   end
   local args = raw:match("%S") and core.json_decode(raw) or not raw:match("%S") and {} or nil
   if type(args) ~= "table" then

@@ -182,18 +182,24 @@ function M.new(deps)
     return (base.read_existing(bot_id, slug))
   end
 
-  local function resolve_widget_policy(b)
+  local function resolve_widget_policy(b, bot_row)
+    local req_pol
     local raw = b and b.policy
     if raw ~= nil and raw ~= core.null then
       if type(raw) ~= "table" then util.raise(400, "policy must be an object") end
-      local ok, merged = pcall(policy.merge, nil, raw)
-      if not ok then util.raise(400, tostring(merged)) end
-      return merged
+      req_pol = raw
     end
-    if b and b.chat_id ~= nil and b.chat_id ~= core.null and deps and deps.chat_policy then
-      return deps.chat_policy(b.chat_id)
-    end
-    return nil
+    local cid = b and b.chat_id ~= nil and b.chat_id ~= core.null and tonumber(b.chat_id) or nil
+    local chat_row = cid and store.chat(cid) or nil
+    local chat_pol = chat_row and chat_row.policy or nil
+    local ok, pol = pcall(policy.resolve, {
+      request = req_pol,
+      chat = chat_pol,
+      bot = bot_row and bot_row.policy or nil,
+      bot_name = bot_row and bot_row.name,
+    })
+    if not ok then util.raise(400, tostring(pol)) end
+    return pol
   end
 
   local function resolve_widget_project(bot_row, proj_sel)
@@ -218,12 +224,22 @@ function M.new(deps)
     return bot_projs[1]
   end
 
+  local function check_widget_read_policy(b, bot_row)
+    local pol = resolve_widget_policy(b, bot_row)
+    if pol ~= nil then
+      local decision = policy.decide(pol, "read_project")
+      if decision == "deny" then util.raise(403, "policy denies read_project") end
+      if decision == "ask" and b.confirmed ~= true then util.raise(403, "confirmation required") end
+    end
+  end
+
   function W.widget_fs_tree(bot_id, slug, b)
     b = type(b) == "table" and b or {}
     local bot_row = existing_widget(bot_id, slug)
     local proj = resolve_widget_project(bot_row, b.project)
     local rel = (b.path ~= nil and b.path ~= core.null) and b.path or nil
     if rel ~= nil and type(rel) ~= "string" then util.raise(400, "path must be a string") end
+    check_widget_read_policy(b, bot_row)
     local res = files_api.tree("project", proj.id, proj.path, rel)
     res.project = { id = proj.id, path = util.utf8(proj.path) }
     return res
@@ -234,6 +250,7 @@ function M.new(deps)
     local bot_row = existing_widget(bot_id, slug)
     local proj = resolve_widget_project(bot_row, b.project)
     if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
+    check_widget_read_policy(b, bot_row)
     return files_api.read("project", proj.id, proj.path, b.path)
   end
 
@@ -243,7 +260,7 @@ function M.new(deps)
     local proj = resolve_widget_project(bot_row, b.project)
     if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
     if type(b.text) ~= "string" then util.raise(400, "text must be a string") end
-    local pol = resolve_widget_policy(b)
+    local pol = resolve_widget_policy(b, bot_row)
     if pol ~= nil then
       local decision = policy.decide(pol, "write_project")
       if decision == "deny" then util.raise(403, "policy denies write_project") end
@@ -421,7 +438,7 @@ function M.new(deps)
       end
     end
 
-    local pol = resolve_widget_policy(b)
+    local pol = resolve_widget_policy(b, bot_row)
     if pol ~= nil then
       local decision = policy.decide(pol, "run_command")
       if decision == "deny" then util.raise(403, "policy denies run_command") end

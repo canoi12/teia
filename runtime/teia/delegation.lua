@@ -88,12 +88,16 @@ end
 function M.authorize(o, ctx)
   local pol = policy.for_ctx(ctx)
   local is_edit = o.mode == "edit"
-  local non_sep = is_edit and (o.acp or not separates_shell(worker.profile(o.agent)))
+  local prof = worker.profile(o.agent)
+  local non_sep = is_edit and (o.acp or not separates_shell(prof))
   if pol ~= nil then
     local cap = is_edit and "delegate_edit" or "delegate_read"
     local decision = policy.decide(pol, cap)
     if decision == "deny" then
       error(("policy denies %s: cannot delegate to %s in %s mode"):format(cap, o.agent, o.mode), 0)
+    end
+    if not is_edit and prof and prof.no_read_only and policy.decide(pol, "write_project") == "deny" then
+      error(("policy denies write_project: cannot delegate in read mode to %s, which has no read-only mode (use another agent or allow write_project)"):format(o.agent), 0)
     end
     local cmd_decision = non_sep and policy.decide(pol, "delegate_command") or nil
     if cmd_decision == "deny" then

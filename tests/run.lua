@@ -6897,7 +6897,7 @@ test("webchat.home: mtime cache avoids re-reading unchanged bot files and invali
     bots.write(bot, "soul", "Be concise.")
     bots.write(bot, "memory", "Remember tests.")
     bot_assets.write_avatar(bot, png)
-    store.update_bot(bid, bot.name, bot.model, bot.color, "image", bot.style)
+    store.update_bot(bid, bot.name, bot.model, bot.color, "image", bot.style, bot.policy)
     bots.save_plan(bot, "p1", "# Initial Plan\n- [ ] step 1\n")
     bot_assets.save_sketch(bot, "s1", {
       title = "Arch Diagram",
@@ -7341,6 +7341,67 @@ test("policy: merge tightens without mutating base", function()
   throws("invalid decision", policy.merge, { write_project = "nope" }, nil)
 end)
 
+test("policy: resolve precedence, normalization, and stored bot policy validation", function()
+  local policy = require("teia.policy")
+  eq(policy.resolve(nil), nil)
+  eq(policy.resolve({}), nil)
+  eq(policy.resolve({ bot = "" }), nil)
+  eq(policy.resolve({ bot = core.null }), nil)
+
+  local req_pol = { write_project = "allow" }
+  local chat_pol = { write_project = "ask", run_command = "deny" }
+  local bot_json = core.json_encode({ write_project = "deny", read_project = "allow" })
+
+  -- Precedence: request > chat > bot
+  local r1 = policy.resolve({ request = req_pol, chat = chat_pol, bot = bot_json, bot_name = "Orch" })
+  eq(r1.write_project, "allow")
+  eq(r1.run_command, nil)
+  assert(r1 ~= req_pol)
+
+  local r2 = policy.resolve({ chat = chat_pol, bot = bot_json, bot_name = "Orch" })
+  eq(r2.write_project, "ask")
+  eq(r2.run_command, "deny")
+  assert(r2 ~= chat_pol)
+
+  local r3 = policy.resolve({ bot = bot_json, bot_name = "Orch" })
+  eq(r3.write_project, "deny")
+  eq(r3.read_project, "allow")
+
+  -- Corrupt stored bot policies refuse with an error naming the bot
+  throws("Orch.*invalid stored policy", policy.resolve, { bot = "{not json", bot_name = "Orch" })
+  throws("Orch.*invalid stored policy", policy.resolve, { bot = "123", bot_name = "Orch" })
+  throws("Orch.*invalid stored policy", policy.resolve, { bot = '{"bogus":"deny"}', bot_name = "Orch" })
+  throws("Orch.*invalid stored policy", policy.resolve, { bot = '{"write_project":"maybe"}', bot_name = "Orch" })
+  throws("invalid stored policy", policy.resolve, { bot = "[\"allow\"]" })
+
+  -- write_prompt_state = "allow" is refused everywhere (memory and skills always ask)
+  throws("memory and skills always ask", policy.merge, nil, { write_prompt_state = "allow" })
+  throws("memory and skills always ask", policy.resolve, { request = { write_prompt_state = "allow" } })
+  throws("memory and skills always ask", policy.decide, { write_prompt_state = "allow" }, "write_prompt_state")
+  throws("memory and skills always ask", policy.resolve, { bot = '{"write_prompt_state":"allow"}', bot_name = "Orch" })
+end)
+
+test("tools.visible narrows allowed_tools by policy", function()
+  local tools = require("teia.tools")
+  local orig = { names = { read_file = true, edit_file = true }, user = false, list = { "extra" } }
+  -- No policy -> identity
+  eq(tools.visible({}, orig), orig)
+  eq(tools.visible({ policy = nil }, orig), orig)
+  -- With policy denying write_project -> edit_file removed, user/list preserved
+  local v1 = tools.visible({ policy = { read_project = "allow", write_project = "deny" } }, orig)
+  assert(v1 ~= orig)
+  eq(v1.names.read_file, true)
+  eq(v1.names.edit_file, nil)
+  eq(v1.user, false)
+  eq(v1.list[1], "extra")
+  -- nil allowed -> user defaults to true, list is nil
+  local v2 = tools.visible({ policy = { write_project = "deny" } }, nil)
+  eq(v2.names.read_file, true)
+  eq(v2.names.edit_file, nil)
+  eq(v2.user, true)
+  eq(v2.list, nil)
+end)
+
 local function with_policy_tmp(fn)
   local tmp = tmp_root .. "/teia-test-pol-" .. util.random_hex()
   local proj = tmp .. "/proj"
@@ -7530,6 +7591,44 @@ test("policy: tools.specs hides denied tools and keeps allowed ones", function()
   eq(ok, false); assert(res:find("read_project", 1, true), res)
 end)
 
+test("policy: agent system prompt omits denied tools and keeps reading", function()
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local Turn = require("teia.turn")
+  local policy = require("teia.policy")
+  local saved_complete = llm.complete
+  local captured = {}
+  llm.complete = function(_, messages, specs)
+    captured[#captured + 1] = { messages = messages, specs = specs }
+    return { role = "assistant", content = "ok" }, { finish = "stop" }
+  end
+  local ui = {
+    text = function() end, tool = function() end, tool_error = function() end,
+    notify = function() end, retry = function() end, approve = function() return false end,
+  }
+  local provider = { name = "fake", ref = "fake/m1" }
+  local s = agent.new({ provider = provider, cwd = core.cwd() })
+
+  local turn_pol = Turn.new()
+  turn_pol.policy = { read_project = "allow", write_project = "deny", run_command = "deny" }
+  local ans1, e1 = s:run("read only", turn_pol, ui)
+  eq(e1, nil); eq(ans1, "ok")
+  local sys_pol = captured[1].messages[1].content
+  assert(sys_pol:find("You read files", 1, true), sys_pol)
+  eq(sys_pol:find("edit_file", 1, true), nil)
+  eq(sys_pol:find("write_file", 1, true), nil)
+  eq(sys_pol:find("run_command", 1, true), nil)
+
+  local ans2, e2 = s:run("unrestricted", Turn.new(), ui)
+  eq(e2, nil); eq(ans2, "ok")
+  local sys_none = captured[2].messages[1].content
+  assert(sys_none:find("You read files", 1, true), sys_none)
+  assert(sys_none:find("edit_file", 1, true), sys_none)
+  assert(sys_none:find("run_command", 1, true), sys_none)
+
+  llm.complete = saved_complete
+end)
+
 if not util.is_macos and not util.is_windows then
 test("policy: run_lua enforces caller policy on read, outside read, and spawn", function()
   with_policy_tmp(function(proj, outside)
@@ -7584,7 +7683,7 @@ test("policy: run_lua enforces caller policy on read, outside read, and spawn", 
 end)
 end
 
-test("policy: BOT_ORCHESTRATOR preset matches spec and stays unattached", function()
+test("policy: BOT_ORCHESTRATOR preset matches spec and is a selectable preset", function()
   local policy = require("teia.policy")
   local o = policy.BOT_ORCHESTRATOR
   assert(type(o) == "table", "BOT_ORCHESTRATOR must be exported")
@@ -7597,8 +7696,16 @@ test("policy: BOT_ORCHESTRATOR preset matches spec and stays unattached", functi
   eq(o.delegate_edit, "ask")
   eq(o.delegate_command, "ask")
   eq(o.read_outside, "deny")
-  eq(policy.LEVELS.BOT_ORCHESTRATOR, nil)
-  eq(policy.LEVELS.bot_orchestrator, nil)
+  local found
+  for _, p in ipairs(policy.presets()) do
+    if p.id == "orchestrator" then found = p end
+  end
+  assert(found, "orchestrator must appear in presets()")
+  for cap, decision in pairs(o) do eq(found.policy[cap], decision) end
+  found.policy.read_project = "deny"
+  eq(policy.BOT_ORCHESTRATOR.read_project, "allow") -- presets() hands out copies
+  eq(#policy.presets(), 5)
+  eq(policy.LEVELS.orchestrator, nil) -- not an approval level
 end)
 
 test("policy: bots.lua preserves nil-policy behaviour and enforces orchestrator/explicit policies", function()
@@ -7953,6 +8060,39 @@ test("policy: delegation capability ceiling, separates_shell, and worker event w
       }), edit_only_ctx)
       eq(d_ok, false)
       assert(d_res:find("the user did not authorize task 1 (edit); none were started", 1, true), d_res)
+
+      -- Read delegation to no_read_only agent is refused when policy denies write_project,
+      -- allowed (with warning on start) when write_project is not denied, or when no policy is in force.
+      -- Note: hermes itself already refuses mode="read" in worker.validate/hermes.command during plan().
+      worker.configure("noread-cli", {
+        no_read_only = true,
+        command = function(o) return { argv = { "/bin/sh", "-c", "printf 'ok\\n'" } } end,
+        on_line = function(line, r) r.text = (r.text or "") .. line end,
+      })
+      local o_nr_deny = delegation.plan({ agent = "noread-cli", prompt = "inspect", mode = "read" }, orch_ctx)
+      local ok_nrd, err_nrd = pcall(delegation.authorize, o_nr_deny, orch_ctx)
+      eq(ok_nrd, false)
+      assert(tostring(err_nrd):find("write_project", 1, true), tostring(err_nrd))
+      assert(tostring(err_nrd):find("noread-cli", 1, true), tostring(err_nrd))
+
+      local hermes_ask_ctx = make_ctx(policy.merge(policy.BOT_ORCHESTRATOR, { write_project = "ask" }))
+      local o_nr_ask = delegation.plan({ agent = "noread-cli", prompt = "inspect", mode = "read" }, hermes_ask_ctx)
+      eq(delegation.authorize(o_nr_ask, hermes_ask_ctx), true)
+      local w_nr = delegation.start(o_nr_ask, hermes_ask_ctx)
+      local r_nr = w_nr:wait()
+      eq(r_nr.status, "succeeded")
+      local evs_nr = store.query("SELECT line FROM events WHERE task_id = ? AND stream = 'stderr' AND line LIKE '%policy warning%'", w_nr.id)
+      eq(#evs_nr, 1)
+      assert(evs_nr[1].line:find("write_project", 1, true), evs_nr[1].line)
+
+      local o_nr_nil = delegation.plan({ agent = "noread-cli", prompt = "inspect", mode = "read" }, nil_ctx)
+      eq(delegation.authorize(o_nr_nil, nil_ctx), true)
+
+      worker.configure("hermes", require("teia.agents.hermes"))
+      local ok_hd, err_hd = pcall(delegation.authorize, { agent = "hermes", prompt = "inspect", mode = "read", cwd = proj }, orch_ctx)
+      eq(ok_hd, false)
+      assert(tostring(err_hd):find("write_project", 1, true), tostring(err_hd))
+      assert(tostring(err_hd):find("hermes", 1, true), tostring(err_hd))
 
       -- Separating agent still asks with kind "edit"
       local sep_ctx = make_ctx(policy.BOT_ORCHESTRATOR)
