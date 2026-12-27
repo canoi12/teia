@@ -4086,6 +4086,89 @@ try:
             for i in made: req("/api/blocks/%d/remove" % i, {})
 
     @test
+    def extension_tools():
+        bid = req("/api/workspaces/1/bots", {"name": "Ext Tools Bot"})[1]["id"]
+        req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})
+        other = req("/api/workspaces/1/bots", {"name": "Other Ext Bot"})[1]["id"]
+        def bot_chat(text, **kw): return req("/api/bots/%d/chats" % bid, {"text": text, **kw})[1]["id"]
+        def result(id): return next(i for i in reversed(finish(id)["items"]) if i["role"] == "tool")["result"]
+        def ask(id): return until(id, lambda v: v.get("approval") or not v["busy"], "approval").get("approval")
+        made = []
+        try:
+            # Bot chat with approval_mode="full" still pauses for save_extension on all:1.
+            s_all = {"types": [{"name": "Plan", "when": "planning tasks", "options": [{"agent": "opencode", "model": "mid"}]}]}
+            c = bot_chat(tool("save_extension", type="model-filter", parent_key="all:1", title="WS Filter", settings=s_all), approval_mode="full")
+            q = ask(c)
+            check(q and "the whole workspace" in q["question"] and "Plan" in q["question"]
+                  and "planning tasks" in q["question"] and "opencode" in q["question"] and "mid" in q["question"], q)
+            req("/api/chats/%d/approve" % c, {"approval": q["id"], "allow": False, "option": "no"})
+            check("did not authorize" in result(c)
+                  and not any(b["kind"] == "extension" and b["parent_key"] == "all:1" for b in req("/api/workspaces/1/blocks")[1]["blocks"]),
+                  "denied all:1")
+
+            c = bot_chat(tool("save_extension", type="model-filter", parent_key="all:1", title="WS Filter", settings=s_all), approval_mode="full")
+            q = ask(c)
+            req("/api/chats/%d/approve" % c, {"approval": q["id"], "allow": True, "option": "save"})
+            check("saved" in result(c), "saved all:1")
+            blk = next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["kind"] == "extension" and b["parent_key"] == "all:1")
+            made.append(blk["id"])
+            check(blk["meta"]["settings"]["types"][0]["when"] == "planning tasks", blk)
+
+            # read_extension and update with Before/After.
+            r = result(bot_chat(tool("read_extension", id=blk["id"])))
+            check("Kinds (1)" in r and "planning tasks" in r, r)
+            s_all2 = {"types": [{"name": "Plan", "when": "updated when", "options": [{"agent": "opencode", "model": "mid"}]}]}
+            c2 = bot_chat(tool("save_extension", id=blk["id"], settings=s_all2), approval_mode="full")
+            q2 = ask(c2)
+            check(q2 and "Before:" in q2["question"] and "After:" in q2["question"], q2)
+            req("/api/chats/%d/approve" % c2, {"approval": q2["id"], "allow": True, "option": "save"})
+            check("updated" in result(c2), "updated all:1")
+            blk2 = next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["id"] == blk["id"])
+            check(blk2["meta"]["settings"]["types"][0]["when"] == "updated when", blk2)
+
+            # Page-created filter with always=1: refused if always is kept, cleared when omitted.
+            s_always = {"types": [{"name": "Plan", "when": "w", "options": [{"agent": "opencode", "model": "mid"}], "always": 1}]}
+            st, fb = req("/api/workspaces/1/extensions", {"type": "model-filter", "parent_key": "bot:%d" % bid, "settings": s_always})
+            check(st == 200, fb); made.append(fb["id"])
+            c3 = bot_chat(tool("save_extension", id=fb["id"], settings=s_always), approval_mode="full")
+            check(ask(c3) is None and "skips the question" in result(c3), "always refused before asking")
+
+            s_no_always = {"types": [{"name": "Plan", "when": "w", "options": [{"agent": "opencode", "model": "mid"}]}]}
+            c4 = bot_chat(tool("save_extension", id=fb["id"], settings=s_no_always), approval_mode="full")
+            q4 = ask(c4)
+            check(q4 and 'clears "always" on:' in q4["question"], q4)
+            req("/api/chats/%d/approve" % c4, {"approval": q4["id"], "allow": True, "option": "save"})
+            check("updated" in result(c4), "cleared always saved")
+            fb2 = next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["id"] == fb["id"])
+            check("always" not in fb2["meta"]["settings"]["types"][0], fb2)
+
+            # Another bot's filter cannot be read or changed.
+            st, fo = req("/api/workspaces/1/extensions", {"type": "model-filter", "parent_key": "bot:%d" % other, "settings": s_no_always})
+            check(st == 200, fo); made.append(fo["id"])
+            check("belongs to another bot" in result(bot_chat(tool("read_extension", id=fo["id"]))), "other read refused")
+            c5 = bot_chat(tool("save_extension", id=fo["id"], title="Hijack", settings=s_all2), approval_mode="full")
+            check(ask(c5) is None and "belongs to another bot" in result(c5), "other write refused")
+            fo2 = next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["id"] == fo["id"])
+            check(fo2["title"] == fo["title"] and fo2["meta"]["settings"]["types"][0]["when"] == "w", fo2)
+
+            # Project chat can save on its own chat:<id>, refused on bot:1 and all:2.
+            pc = send("hi"); finish(pc)
+            c6 = send(tool("save_extension", type="model-filter", parent_key="chat:%d" % pc, title="Proj Filter", settings=s_no_always), id=pc, approval_mode="full")
+            q6 = ask(c6)
+            check(q6 and "Proj Filter" in q6["question"], q6)
+            req("/api/chats/%d/approve" % c6, {"approval": q6["id"], "allow": True, "option": "save"})
+            check("saved" in result(c6), "project chat saved")
+            pblk = next(b for b in req("/api/workspaces/1/blocks")[1]["blocks"] if b["kind"] == "extension" and b["parent_key"] == "chat:%d" % pc)
+            made.append(pblk["id"])
+            for bad_pk in ("bot:1", "all:2"):
+                cb = send(tool("save_extension", type="model-filter", parent_key=bad_pk, settings=s_no_always), id=pc, approval_mode="full")
+                r_bad = result(cb)
+                check(ask(cb) is None and ("project conversation" in r_bad or "another workspace" in r_bad), (bad_pk, r_bad))
+        finally:
+            for b in (bid, other): req("/api/bots/%d/remove" % b, {})
+            for i in made: req("/api/blocks/%d/remove" % i, {})
+
+    @test
     def workflow():
         bid = req("/api/workspaces/1/bots", {"name": "Flow Bot"})[1]["id"]
         req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})

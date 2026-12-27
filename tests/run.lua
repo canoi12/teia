@@ -9388,9 +9388,9 @@ test("agent: the prompt names only the families whose tools are offered", functi
     assert(widgets:find("edit_widget", 1, true) and widgets:find("save_widget", 1, true), widgets)
     lacks(widgets, "save_sketch", "save_block")
     local all = prompt({ "all" }, bot)
-    assert(all:find("a file, plan, widget, sketch, block, or workflow", 1, true), all)
+    assert(all:find("a file, plan, widget, sketch, block, extension, or workflow", 1, true), all)
     local project = prompt({ "all" })
-    assert(project:find("creating or updating a file, call", 1, true), project)
+    assert(project:find("creating or updating a file or extension, call", 1, true), project)
     lacks(project, "widget, sketch")
     lacks(prompt({ "search", "widgets" }), "When a task requires")
   end)
@@ -10144,6 +10144,248 @@ test("workflows: schedule and pages", function()
   end)
   core.http, core.now = http, now
   store.remove_bot(bot)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("extension tools: visibility, refusals and approval", function()
+  require("teia.service.extension_tools")
+  require("teia.service.extensions_guide")
+  require("teia.service.model_filter")
+  require("teia.service.workflow_tools")
+  local blocks = require("teia.service.blocks")
+  local extensions = require("teia.service.extensions")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local worker = require("teia.worker")
+
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("ext-agent", { command = function() return { argv = { "true" } } end })
+
+  local ws1 = store.create_workspace("ext-ws1-" .. util.random_hex())
+  local ws2 = store.create_workspace("ext-ws2-" .. util.random_hex())
+  local bot1 = store.create_bot(ws1, "ExtBot1", "ext-bot1-" .. util.random_hex())
+  local bot2 = store.create_bot(ws1, "ExtBot2", "ext-bot2-" .. util.random_hex())
+  local bot_chat1 = store.create_chat(core.cwd(), "m", ws1)
+  local other_chat = store.create_chat(core.cwd(), "m", ws1)
+  local proj_chat1 = store.create_chat(core.cwd(), "m", ws1)
+  local ws2_chat = store.create_chat(core.cwd(), "m", ws2)
+
+  local asked, answer, last_question, last_options = 0, "save", nil, nil
+  local function make_ctx(extra)
+    local c = { turn = Turn.new(), notify = function() end, approve = function(q, opts)
+      asked = asked + 1
+      last_question, last_options = q, opts
+      return answer
+    end }
+    for k, v in pairs(extra or {}) do c[k] = v end
+    return c
+  end
+  local bot_ctx = make_ctx({ bot = store.bot(bot1), chat = bot_chat1 })
+  local proj_ctx = make_ctx({ chat = proj_chat1 })
+
+  local function call(name, args, c)
+    return tools.call(name, core.json_encode(args or {}), c or bot_ctx)
+  end
+
+  local ok, err = xpcall(function()
+    local s_min = { types = { { name = "Plan", when = "when planning", options = {
+      { agent = "ext-agent", model = "" },
+      { agent = "ext-agent", model = "m1" },
+    }, always = 2 } } }
+    local f_bot1 = extensions.create(ws1, { type = "model-filter", parent_key = "bot:" .. bot1, title = "Bot1 Filter", settings = s_min })
+    local f_bot2 = extensions.create(ws1, { type = "model-filter", parent_key = "bot:" .. bot2, title = "SECRET_BOT2_TITLE", settings = s_min })
+    local f_other_chat = extensions.create(ws1, { type = "model-filter", parent_key = "chat:" .. other_chat, title = "SECRET_OTHER_CHAT_TITLE", settings = s_min })
+    local f_off = extensions.create(ws1, { type = "model-filter", parent_key = "workspace:" .. ws1, title = "SECRET_OFF_TITLE", settings = s_min })
+    local f_ws2 = extensions.create(ws2, { type = "model-filter", parent_key = "all:" .. ws2, title = "SECRET_WS2_TITLE", settings = s_min })
+
+    -- 1. Visibility in bot chat and project chat
+    local res, done = call("read_extension", {}, bot_ctx)
+    eq(done, true)
+    assert(res:find("#" .. f_bot1.id, 1, true) and res:find("Bot1 Filter", 1, true), res)
+    for _, secret in ipairs({ "SECRET_BOT2_TITLE", "SECRET_OTHER_CHAT_TITLE", "SECRET_OFF_TITLE", "SECRET_WS2_TITLE" }) do
+      eq(res:find(secret, 1, true), nil)
+    end
+    for _, hidden in ipairs({ f_bot2, f_other_chat, f_off, f_ws2 }) do
+      local r, ok_r = call("read_extension", { id = hidden.id }, bot_ctx)
+      eq(ok_r, false)
+      assert(r:find("bot:" .. bot1, 1, true) and r:find("chat:" .. bot_chat1, 1, true) and r:find("all:" .. ws1, 1, true), r)
+      eq(r:find("SECRET_", 1, true), nil)
+    end
+
+    local pres, pdone = call("read_extension", {}, proj_ctx)
+    eq(pdone, true)
+    eq(pres:find("Bot1 Filter", 1, true), nil)
+    local pr_bot1, ok_pb1 = call("read_extension", { id = f_bot1.id }, proj_ctx)
+    eq(ok_pb1, false)
+    assert(pr_bot1:find("chat:" .. proj_chat1, 1, true) and pr_bot1:find("all:" .. ws1, 1, true), pr_bot1)
+    eq(pr_bot1:find("Bot1 Filter", 1, true), nil)
+
+    -- 2. Rendering of read_extension and corrupt meta
+    local detail, dok = call("read_extension", { id = f_bot1.id }, bot_ctx)
+    eq(dok, true)
+    assert(detail:find("Kinds (1):", 1, true) and detail:find("when: when planning", 1, true), detail)
+    assert(detail:find("ext-agent · default model", 1, true) and detail:find("ext-agent · m1", 1, true), detail)
+    assert(detail:find("start: ALWAYS ext-agent · m1", 1, true), detail)
+
+    local corrupt = extensions.create(ws1, { type = "model-filter", parent_key = "chat:" .. bot_chat1, title = "Corrupt" })
+    store.update_block(corrupt.id, "extension", "Corrupt", nil, "{broken")
+    local list_with_bad = call("read_extension", {}, bot_ctx)
+    assert(list_with_bad:find("#" .. corrupt.id .. " [unreadable]", 1, true), list_with_bad)
+    blocks.remove(corrupt.id)
+
+    -- 3. save_extension creates on chat:<own> and all:<workspace>, updates, and renames/moves without settings
+    local s_chat = { types = { { name = "Quick", when = "fast tasks", options = { { agent = "ext-agent", model = "" } } } } }
+    res, done = call("save_extension", { type = "model-filter", parent_key = "chat:" .. bot_chat1, title = "Chat Filter", settings = s_chat }, bot_ctx)
+    eq(done, true); eq(asked, 1)
+    local chat_ext_id = tonumber(res:match("^extension #(%d+) %(model%-filter%) saved on chat:" .. bot_chat1 .. "$"))
+    assert(chat_ext_id, res)
+    eq(extensions.get(chat_ext_id, "model-filter").settings.types[1].when, "fast tasks")
+
+    -- 5. Approval for all:<workspace>, Before/After, deny vs allow
+    local s_all = { types = { { name = "AllKind", when = "old when", options = { { agent = "ext-agent", model = "m1" } } } } }
+    answer = "no"
+    res, done = call("save_extension", { type = "model-filter", parent_key = "all:" .. ws1, title = "All Filter", settings = s_all }, bot_ctx)
+    eq(done, false); eq(asked, 2); assert(res:find("did not authorize", 1, true), res)
+    assert(last_question:find("the whole workspace", 1, true), last_question)
+    eq(last_options[1].id, "save"); eq(last_options[1].kind, "allow_once")
+    eq(last_options[2].id, "no"); eq(last_options[2].kind, "reject_once")
+    eq(extensions.of("all:" .. ws1, "model-filter"), nil)
+
+    answer = "save"
+    res, done = call("save_extension", { type = "model-filter", parent_key = "all:" .. ws1, title = "All Filter", settings = s_all }, bot_ctx)
+    eq(done, true); eq(asked, 3)
+    local all_ext_id = tonumber(res:match("^extension #(%d+) %(model%-filter%) saved on all:" .. ws1 .. "$"))
+    assert(all_ext_id, res)
+
+    local s_all2 = { types = { { name = "AllKind", when = "new when", options = { { agent = "ext-agent", model = "m1" } } } } }
+    res, done = call("save_extension", { id = all_ext_id, settings = s_all2 }, bot_ctx)
+    eq(done, true); eq(asked, 4)
+    assert(last_question:find("Before:", 1, true) and last_question:find("After:", 1, true), last_question)
+    assert(last_question:find("old when", 1, true) and last_question:find("new when", 1, true), last_question)
+    eq(extensions.get(all_ext_id, "model-filter").settings.types[1].when, "new when")
+
+    -- Rename and move without settings
+    res, done = call("save_extension", { id = chat_ext_id, title = "Renamed Chat Filter" }, bot_ctx)
+    eq(done, true); eq(asked, 5)
+    eq(extensions.get(chat_ext_id, "model-filter").title, "Renamed Chat Filter")
+    eq(extensions.get(chat_ext_id, "model-filter").settings.types[1].when, "fast tasks")
+
+    -- 4. Every refusal BEFORE asking (asked must not increment)
+    local before_asked = asked
+    local function expect_refused(args, pat, c)
+      local r, ok_call = call("save_extension", args, c or bot_ctx)
+      eq(ok_call, false)
+      eq(asked, before_asked)
+      assert(r:find(pat, 1, true), r)
+    end
+    local nine_kinds = {}
+    for i = 1, 9 do nine_kinds[i] = { name = "K" .. i, options = {} } end
+    expect_refused({ type = "nope", parent_key = "chat:" .. bot_chat1 }, "unknown extension type")
+    expect_refused({ type = "workflow", parent_key = "bot:" .. bot1 }, "save_workflow")
+    expect_refused({ parent_key = "chat:" .. bot_chat1 }, "type is required")
+    expect_refused({ type = "model-filter" }, "parent_key is required")
+    expect_refused({ type = "model-filter", parent_key = "" }, "turned off")
+    expect_refused({ type = "model-filter", parent_key = "workspace:" .. ws1 }, "turned off")
+    expect_refused({ type = "model-filter", parent_key = "bot:" .. bot2 }, "another bot")
+    expect_refused({ type = "model-filter", parent_key = "chat:" .. other_chat }, "another conversation")
+    expect_refused({ type = "model-filter", parent_key = "bot:" .. bot1 }, "project conversation", proj_ctx)
+    expect_refused({ type = "model-filter", parent_key = "all:" .. ws2 }, "another workspace")
+    expect_refused({ type = "model-filter", parent_key = "all:" .. ws1, settings = s_all }, "already connected")
+    expect_refused({ id = chat_ext_id, settings = s_min }, "skips the question")
+    expect_refused({ id = chat_ext_id, settings = { types = nine_kinds } }, "up to 8 kinds")
+    expect_refused({ id = chat_ext_id, settings = { types = { { name = ("n"):rep(41), options = {} } } } }, "up to 40 bytes")
+    expect_refused({ id = chat_ext_id, title = "Renamed Chat Filter" }, "nothing would change")
+    expect_refused({ id = chat_ext_id, type = "workflow" }, "cannot change extension")
+    expect_refused({ id = chat_ext_id, title = ("t"):rep(161) }, "up to 160 bytes")
+
+    -- 6. Policy write_prompt_state = "deny"
+    local deny_ctx = make_ctx({ bot = store.bot(bot1), chat = bot_chat1, policy = { write_prompt_state = "deny" } })
+    expect_refused({ id = chat_ext_id, title = "Blocked" }, "write_prompt_state", deny_ctx)
+    eq(extensions.get(chat_ext_id, "model-filter").title, "Renamed Chat Filter")
+    local deny_list = call("read_extension", {}, deny_ctx)
+    assert(deny_list:find("[read-only]", 1, true) and deny_list:find("Nothing here can be written from chat.", 1, true), deny_list)
+    local deny_one = call("read_extension", { id = chat_ext_id }, deny_ctx)
+    assert(deny_one:find("writable here: no", 1, true), deny_one)
+
+    -- 9. list_blocks hides extension blocks while store.blocks still has them
+    local blist, bok = call("list_blocks", { parent_key = "bot:" .. bot1 }, bot_ctx)
+    eq(bok, true); eq(blist, "(no blocks yet)")
+    local has_ext_row = false
+    for _, row in ipairs(store.blocks(ws1)) do
+      if row.id == f_bot1.id and row.kind == "extension" then has_ext_row = true end
+    end
+    eq(has_ext_row, true)
+
+    -- 10. Embedded guide skill
+    local guide = skills.read("extensions/SKILL.md")
+    assert(guide and guide:find("# Extensions", 1, true), guide)
+  end, debug.traceback)
+
+  store.remove_bot(bot1); store.remove_bot(bot2)
+  store.delete_chat(bot_chat1); store.delete_chat(other_chat); store.delete_chat(proj_chat1); store.delete_chat(ws2_chat)
+  worker.reload(saved)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("extension tools: always and TOCTOU", function()
+  require("teia.service.extension_tools")
+  require("teia.service.model_filter")
+  local blocks = require("teia.service.blocks")
+  local extensions = require("teia.service.extensions")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local worker = require("teia.worker")
+
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("ext-agent", { command = function() return { argv = { "true" } } end })
+
+  local ws = store.create_workspace("ext-toctou-" .. util.random_hex())
+  local bot = store.create_bot(ws, "ExtAlwaysBot", "ext-always-" .. util.random_hex())
+  local chat = store.create_chat(core.cwd(), "m", ws)
+
+  local ok, err = xpcall(function()
+    local s_always = { types = { { name = "Plan", when = "when planning", options = { { agent = "ext-agent", model = "m1" } }, always = 1 } } }
+    local s_no_always = { types = { { name = "Plan", when = "when planning", options = { { agent = "ext-agent", model = "m1" } } } } }
+    local f = extensions.create(ws, { type = "model-filter", parent_key = "bot:" .. bot, settings = s_always })
+
+    -- 7. always: refused before asking if settings still carry always; allowed without it and shows change_note
+    local asked, last_q = 0, nil
+    local ctx = { bot = store.bot(bot), chat = chat, turn = Turn.new(), notify = function() end, approve = function(q)
+      asked = asked + 1; last_q = q; return "save"
+    end }
+    local r1, ok1 = tools.call("save_extension", core.json_encode({ id = f.id, settings = s_always }), ctx)
+    eq(ok1, false); eq(asked, 0); assert(r1:find("skips the question", 1, true), r1)
+
+    local r2, ok2 = tools.call("save_extension", core.json_encode({ id = f.id, settings = s_no_always }), ctx)
+    eq(ok2, true); eq(asked, 1)
+    assert(last_q:find('clears "always" on: Plan (ext-agent · m1)', 1, true), last_q)
+    eq(extensions.get(f.id, "model-filter").settings.types[1].always, nil)
+
+    -- 8. TOCTOU: moving out of reach or deleting during approval aborts the write
+    local s_new = { types = { { name = "Plan", when = "changed", options = { { agent = "ext-agent", model = "m1" } } } } }
+    local toctou_move_ctx = { bot = store.bot(bot), chat = chat, turn = Turn.new(), notify = function() end, approve = function()
+      extensions.update(f.id, { parent_key = "workspace:" .. ws })
+      return "save"
+    end }
+    local r3, ok3 = tools.call("save_extension", core.json_encode({ id = f.id, settings = s_new }), toctou_move_ctx)
+    eq(ok3, false); assert(r3:find("removed or moved out of reach", 1, true), r3)
+    eq(extensions.get(f.id, "model-filter").settings.types[1].when, "when planning")
+
+    extensions.update(f.id, { parent_key = "bot:" .. bot })
+    local toctou_del_ctx = { bot = store.bot(bot), chat = chat, turn = Turn.new(), notify = function() end, approve = function()
+      blocks.remove(f.id)
+      return "save"
+    end }
+    local r4, ok4 = tools.call("save_extension", core.json_encode({ id = f.id, settings = s_new }), toctou_del_ctx)
+    eq(ok4, false); assert(r4:find("removed or moved out of reach", 1, true), r4)
+    eq(store.block(f.id), nil)
+  end, debug.traceback)
+
+  store.remove_bot(bot); store.delete_chat(chat)
+  worker.reload(saved)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
