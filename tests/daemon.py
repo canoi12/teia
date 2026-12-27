@@ -180,6 +180,11 @@ try:
             check(status == 200 and json.loads(body)["token"] == stored["token"], "code")
             rc, out, err = run("open", "--safe", D + "/proj")
             check(rc == 0 and "/safe/#code=" in out and calls() == ["xdg-open " + out.split()[0]], (rc, out, err))
+            rc, out, err = run("open", "--link", "--safe", D + "/proj")
+            check(rc == 0 and calls() == [] and len(out.split()) == 1 and "/safe/#code=" in out and "10 minutes" in err, (rc, out, err))
+            code = {"X-Teia-Code": out.strip().split("code=")[1].split("&")[0]}
+            check([req("POST", "/api/token", code)[0] for _ in range(2)] == [200, 403], "a link works once")
+            check("usage" in run("open", "--lnk")[2], "unknown option")
             h = {"X-Teia-Token": stored["token"]}
             ps = {p["path"]: p["id"] for p in json.loads(req("GET", "/api/home", h)[1])["projects"]}
             check(ps == {"/usr": 1, D + "/proj": int(fragment["project"])}, ps)

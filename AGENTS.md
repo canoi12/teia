@@ -116,7 +116,7 @@ Changes that touch these need a test that tries to break them.
   (Phone access), always over TLS. C refuses any other address and any peer outside private networks. It checks `Host` and `Origin`. Without the token it gives nothing
   from the database and starts nothing. Only `POST` with a JSON body acts. The token of the
   daemon never goes to its log or to a command line: `teia open` passes a code that works once, for one
-  minute. The installed app keeps a key (`app_key` in `settings`) that only gets the token and can be removed.
+  minute (10 with `--link`, which opens no browser). The installed app keeps a key (`app_key` in `settings`) that only gets the token and can be removed.
   The page builds elements from text, never markup, `markdown.js` included.
 - Besides those, `teia ui` answers only to the name Tailscale Serve forwards, for the account of this computer
   (`Tailscale-User-Login`, never Funnel), over https. In both ways of a phone the token is refused: each phone has its own key, given

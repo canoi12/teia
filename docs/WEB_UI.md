@@ -8,6 +8,7 @@ running with the terminal and browser closed. Install it once (Linux with system
 ```sh
 teia daemon install     # writes ~/.config/systemd/user/teia.service and starts it
 teia open               # in the directory of a project
+teia open --link        # only print the address, to paste in the browser you want
 ```
 
 Without systemd, or for a single sitting, `teia ui [port]` serves the same page until `Ctrl-C` or
@@ -35,7 +36,7 @@ the session. `teia chat`, `teia ask`, and scripts never need the daemon.
 ### Security Model & Asset Reloading
 
 The server listens on `127.0.0.1` only (default port `7878`; see [phones](#using-it-from-a-phone) for the one exception), validates `Host` and `Origin`, and
-requires a token. The URL printed by `teia open` works once, for one minute; `teia ui`'s URL works
+requires a token. The URL printed by `teia open` works once, for one minute (10 with `--link`); `teia ui`'s URL works
 while it runs. Treat both as secrets: whoever has them can read your conversations, start agents,
 and approve edits. The daemon's token lives in teia's database, so programs running as your user
 (including agents with a shell) can reach it.
@@ -56,7 +57,7 @@ to the address it was installed from (`127.0.0.1` and the port).
   profile and exchanges it for the token. Treat the profile as you treat `teia.db`: whoever reads the key can
   use teia from this computer. **Settings > Install > Disconnect installed apps** makes the key useless.
   Windows already open keep their access until they close.
-- **An app without access** says so. Run `teia open` once and open its address in the same browser: the app then
+- **An app without access** says so. Run `teia open --link` and open the address in the same browser: the app then
   connects on its own.
 - **Icon:** the files of `ui/app/`. `icon.svg` is the source, and the PNG files are drawn from it. The browser may
   take a while to replace the icon of an app that is already installed.

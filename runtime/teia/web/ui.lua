@@ -21,7 +21,7 @@ local worker = require("teia.worker")
 
 local DEFAULT_PORT = 7878
 local MAX_HEAD = 16 * 1024
-local CODE_MS = 60000
+local CODE_MS, LINK_MS = 60000, 600000 -- a link is pasted by hand
 local MAX_TASKS, MAX_EVENTS = 100, 40
 local MAX_SUMMARY, MAX_TEXT, MAX_LINE = 300, 20000, 500
 
@@ -424,7 +424,7 @@ local function app_key()
 end
 
 local POST = {
-  { "^/api/codes$", function() return { code = new_code() } end },
+  { "^/api/codes$", function(b) return { code = new_code(b.link and LINK_MS or CODE_MS) } end },
   { "^/api/app%-key$", app_key },
   { "^/api/app%-key/remove$", function() store.set_setting("app_key", ""); return {} end },
   { "^/api/phones/invite$", function(b) return phones.invite(b.way) end },
@@ -649,10 +649,10 @@ function M.start(arg, lasting)
   store.reap() -- fail now, not on the first request, if the database cannot be opened
   local saved = lasting and core.json_decode(store.setting("daemon") or "")
   local token, hosts, codes = type(saved) == "table" and saved.token or util.random_hex(), {}, {}
-  function new_code()
+  function new_code(ms)
     for c, expires in pairs(codes) do if core.hrtime() > expires then codes[c] = nil end end
     local c = util.random_hex()
-    codes[c] = core.hrtime() + CODE_MS
+    codes[c] = core.hrtime() + ms
     return c
   end
   local function answer(request, lan_host)

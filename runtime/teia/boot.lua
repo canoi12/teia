@@ -25,8 +25,9 @@ usage: teia chat [-c] [-m provider/model] [--effort level]
                                    MCP JSON-RPC 2.0 stdio server
        teia daemon install [port]  keep that page running in the background (systemd)
        teia daemon uninstall       stop doing it
-       teia open [--safe] [dir]    open the page of the daemon in this project; --safe ignores
-                                   your changes to the interface
+       teia open [--safe] [--link] [dir]
+                                   open the page of the daemon in this project; --safe ignores your
+                                   changes to the interface, --link only prints the address
        teia phone [lan]            connect a phone to the daemon, through Tailscale or the local network
        teia tasks [n]              list the latest tasks
        teia show <id>              show a task and its answer
@@ -178,8 +179,13 @@ return function(args)
     future.go(function()
       local daemon = require("teia.web.daemon")
       if first == "open" then
-        local safe = args[2] == "--safe"
-        return daemon.open(args[safe and 3 or 2], safe)
+        local options, dir = {}, nil
+        for i = 2, #args do
+          if args[i] == "--safe" or args[i] == "--link" then options[args[i]:sub(3)] = true
+          elseif dir or args[i]:sub(1, 1) == "-" then error("usage: teia open [--safe] [--link] [dir]", 0)
+          else dir = args[i] end
+        end
+        return daemon.open(dir, options)
       end
       if first == "phone" then return daemon.phone(args[2]) end
       return daemon.command({ args[2], args[3] })

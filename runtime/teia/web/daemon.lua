@@ -119,7 +119,8 @@ local function post(d, path, body)
 end
 
 -- safe: the page as teia ships it, without the changes of the user.
-function M.open(dir, safe)
+-- link: only print the address, for the browser the user wants; it lasts longer, to be pasted by hand.
+function M.open(dir, options)
   local d = M.running()
   if not d then error("the daemon is not running; use `teia daemon install`, or `teia ui` for a page that lasts while the terminal does", 0) end
   local fragment = ""
@@ -129,8 +130,11 @@ function M.open(dir, safe)
     fragment = "&project=" .. post(d, "/api/projects", { path = path }).id
   end
   -- Command lines are visible to other programs, so the address carries a code that works once.
-  local url = ("http://127.0.0.1:%d/%s#code=%s%s"):format(d.port, safe and "safe/" or "", post(d, "/api/codes", {}).code, fragment)
-  print(url .. "\n(works once, for one minute)")
+  local url = ("http://127.0.0.1:%d/%s#code=%s%s"):format(d.port, options.safe and "safe/" or "", post(d, "/api/codes", { link = options.link }).code, fragment)
+  print(url)
+  -- Apart from the address, so `teia open --link | wl-copy` copies only that.
+  io.stderr:write(options.link and "(works once, for 10 minutes)\n" or "(works once, for one minute)\n")
+  if options.link then return end
   local open_cmd = util.is_macos and { "open", url }
     or util.is_windows and { "rundll32.exe", "url.dll,FileProtocolHandler", url }
     or { "xdg-open", url }

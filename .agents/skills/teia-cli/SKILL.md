@@ -46,6 +46,7 @@ teia tasks 20      # latest tasks: id, status, agent, model, time, cost
 teia show <id>     # prompt, answer, error and session of one task
 teia events <id>   # the agent's raw output; look here when the error is not clear
 teia open          # web page for the user, with chat and tasks (needs `teia daemon install`, once)
+teia open --link   # only print its address, which works once, for 10 minutes
 teia ui            # the same page without the daemon; blocks until Ctrl-C, so do not run it yourself
 ```
 

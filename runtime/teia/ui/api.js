@@ -92,7 +92,7 @@ export async function api(path, body, again = true) {
       location.reload();
     }
     if (again && await enterApp()) return api(path, body, false); // teia ui has a new token on every start
-    throw new Error(inApp() ? "access denied: run teia open once and open its address in this browser; this window then connects on its own"
+    throw new Error(inApp() ? "access denied: run teia open --link and open the address in this browser; this window then connects on its own"
       : "access denied: use teia open, or the address printed by teia ui");
   }
   if (res.status === 413) throw new Error("the message is too long");
