@@ -2,7 +2,25 @@
 // of what to do with the workers of a conversation.
 import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { Svg } from "./theme.js";
 import { CloseIcon, agentClass, color, seconds, shortModel } from "./canvas.js";
+
+const FADE = 15; // the last seconds, when the card fades
+
+const left = at => Math.max(0, Math.ceil((at - Date.now()) / 1000)); // the page and teia share the clock of the machine
+export const isLeaving = t => !!t.closes_at && left(t.closes_at) <= FADE;
+
+// The time until a finished worker leaves the canvas.
+export function Countdown({ at }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const s = left(at), pad = n => String(n).padStart(2, "0");
+  const text = s >= 3600 ? `${Math.floor(s / 3600)}h ${pad(Math.floor(s / 60) % 60)}m` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+  return html`<span class="countdown" role="timer" aria-label=${"Closes in " + text}><${Svg} name="clock" size=${12} />${text}</span>`;
+}
 
 const working = t => t.status === "running" || t.status === "queued";
 const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;

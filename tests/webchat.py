@@ -3328,18 +3328,23 @@ try:
         now = shown(f)
         check(a not in now and b not in now and {d, e, f} <= set(now), now.keys())
         check(f in shown(), "the time starts when the page stops having it open")
+        now, left = shown(e), lambda t: t["closes_at"] - time.time() * 1000
+        check("closes_at" not in now[e] and "closes_at" not in now[d], "no clock while it is open, nor for a failure")
+        now = shown()
+        check(100000 < left(now[e]) <= 120500 and 100000 < left(now[f]) <= 120500, "the clock starts again once it is not open")
         check(count(c) == 2 and closed(c) == {a, b}, "counted and listed")
         check(shown(a)[a]["closed"] == 1 and a not in shown(), "a closed one can still be opened")
         check(req("/api/tasks/%d" % a)[1]["text"] and "done by the worker" in finish(send(tool("read_task", id=a), c))["items"][-2]["result"], "kept")
 
         # Brought back it stays; the user can close any that ended.
-        check(act(a, "reopen") == 200 and a in shown() and a in shown(), "back, although old")
+        check(act(a, "reopen") == 200 and a in shown() and "closes_at" not in shown()[a], "back, although old, and without a clock")
         check(act(a, "close") == 200 and act(d, "close") == 200 and closed(c) == {a, b, d}, "closed by hand")
         check(act(a, "close", headers={"X-Teia-Token": None}) == 403 and act(999999, "close") == 404, "token, unknown")
         check(req("/api/closed-tasks?x=1")[0] == 400 and req("/api/closed-tasks?chat=%d" % c, headers={"X-Teia-Token": None})[0] == 403, "list")
 
         # Past the limit the oldest go, whatever their status; never closing by time keeps the limit.
         check(settings(close_minutes=0, max_finished=2)[0] == 200, "save")
+        check("closes_at" not in shown()[e], "no clock")
         c2 = send("limit"); finish(c2)
         g = workers(c2, "1", "2", "3", "4")
         age(g[0], 9, "failed"); age(g[3], 9)

@@ -89,7 +89,7 @@ local function state(list)
     id = tonumber(id)
     if #ids < MAX_OPEN and id < 2 ^ 53 and not open[id] then open[id] = true; ids[#ids + 1] = id end
   end
-  closing.sweep(open)
+  local closes_at = closing.sweep(open)
   -- A task belongs to the project of its conversation, even when it works in a subdirectory or worktree.
   local rows = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt, (SELECT p.id FROM projects p
       WHERE p.path = ifnull((SELECT c.cwd FROM chats c WHERE c.id = tasks.chat_id), tasks.cwd)) AS project,
@@ -110,6 +110,7 @@ local function state(list)
     if w then limit = w.opts.quiet end
     if t.heard_at and limit and now - t.heard_at >= limit * 1000 then t.quiet = now - t.heard_at end
     t.heard_at = nil
+    t.closes_at = closes_at(t)
     tasks[#tasks + 1] = t
   end
   local closed = core.json_array()

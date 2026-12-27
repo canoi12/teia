@@ -1,6 +1,7 @@
 // The place of the canvas when the active scene has a scene.js, which draws and moves the elements. This
 // keeps what is common: labels, open windows, connecting and errors.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
+import { Countdown } from "./closed.js";
 import { describeNode, edgeHue, isEdgeActive } from "./elements.js";
 import { ActionPill, GraphNode, PlanPopover, buildGraph, openNode } from "./graph.js";
 import { dropPart } from "./parts.js";
@@ -181,6 +182,7 @@ export function SceneView(props) {
     document.body.classList.add("dragging");
   };
 
+  const closesAt = id => (byKey.get(id).task || {}).closes_at;
   const open = nodes.filter(n => n.expanded);
   const spot = key => ({ ...(places.current.get(key) || { x: 200, y: 200 }) });
   const actionNode = actionKey && byKey.get(actionKey), planNode = planPopoverBot && byKey.get("bot:" + planPopoverBot);
@@ -192,6 +194,7 @@ export function SceneView(props) {
           onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}>
         <b>${el.name}</b>
         ${(el.activity || el.status) && html`<small>${el.activity || el.status}</small>`}
+        ${closesAt(el.id) && html`<small><${Countdown} at=${closesAt(el.id)} /></small>`}
       </button>`)}
       ${open.map(n => html`<div key=${"window " + n.key} data-at=${n.key} class="scene-window" style=${{ zIndex: 20 + (order[n.key] || 0) }}>
         <${GraphNode} node=${n} pos=${{ x: 0, y: 0, r: n.r }} now=${now} selected=${n.key === selected} actionActive=${false}

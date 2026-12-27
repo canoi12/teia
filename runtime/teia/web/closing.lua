@@ -14,7 +14,14 @@ function M.settings()
   return { close_minutes = p.close_minutes or MINUTES, max_finished = p.max_finished or MAX_FINISHED }
 end
 
--- open: set of the ids that the page asking has open. Runs only when a page asks, so nothing closes
+-- When the time of a task ends, or nil if time does not close it. The limit may close it sooner.
+local function closes_at(t, s)
+  if t.closed or s.close_minutes == 0 or not BY_TIME[t.status] then return nil end
+  return math.max(t.ended_at or 0, seen[t.id] or 0) + s.close_minutes * 60000
+end
+
+-- open: set of the ids that the page asking has open. Returns a function that gives the time when
+-- a task will close, for those that are not open. Runs only when a page asks, so nothing closes
 -- while a hidden page, which does not ask, still has it open.
 function M.sweep(open)
   local now, s = core.now(), M.settings()
@@ -27,9 +34,8 @@ function M.sweep(open)
   for _, t in ipairs(rows) do
     if not open[t.id] then
       local o = owner(t)
-      local since = math.max(t.ended_at or 0, seen[t.id] or 0)
-      local late = s.close_minutes > 0 and BY_TIME[t.status] and now - since >= s.close_minutes * 60000
-      if late or (kept[o] or 0) >= s.max_finished then
+      local at = closes_at(t, s)
+      if at and now >= at or (kept[o] or 0) >= s.max_finished then
         seen[t.id] = nil
         store.set_closed(t.id, 1)
       else
@@ -37,6 +43,7 @@ function M.sweep(open)
       end
     end
   end
+  return function(t) return not open[t.id] and closes_at(t, s) or nil end
 end
 
 return M

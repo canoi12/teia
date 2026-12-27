@@ -15,7 +15,7 @@ import {
   agentClass, botHue, color, nameOf, seconds, shortModel, silent, summary, wtLabel, wtTitle, zoomAt,
 } from "./canvas.js";
 import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
-import { ClosedButton } from "./closed.js";
+import { ClosedButton, Countdown, isLeaving } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
@@ -1048,14 +1048,15 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
       </div>
     </div>`;
   }
-  return html`<div class=${"g-node g-task" + (selected ? " selected" : "")} data-gnode=${node.key}
-      style=${{ ...style, "--state": stColor }} title=${t.prompt}>
+  return html`<div class=${"g-node g-task" + (selected ? " selected" : "") + (isLeaving(t) ? " leaving" : "")} data-gnode=${node.key}
+      style=${{ ...style, "--state": stColor }}
+      title=${t.closes_at ? `${t.prompt}\n\nWorked for ${seconds(t, now)}. Leaves the canvas when the time ends; opening it stops the clock.` : t.prompt}>
     <div class="g-body g-task-card">
       <${Seal}><${AgentIcon} agent=${t.agent} size=${13} /><//>
       <div class="g-task-top">
         <span class=${agentClass(t.agent)}>${t.agent}</span>
         <span class="task-id">#${t.id}</span>
-        <span class="g-task-time">${live && html`<i class="dot" />`}${t.quiet ? silent(t) : seconds(t, now)}</span>
+        <span class="g-task-time">${live && html`<i class="dot" />`}${t.quiet ? silent(t) : t.closes_at ? html`<${Countdown} at=${t.closes_at} />` : seconds(t, now)}</span>
       </div>
       <div class="g-task-sub">${model || t.status}</div>
     </div>

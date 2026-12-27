@@ -368,7 +368,8 @@ the canvas.
   show the repository diff while the task ran (excluding ignored files; no diff outside git or if
   comparison times out).
 - **Finished workers close:** one that ended well or was cancelled leaves the canvas after 2 minutes,
-  counted from when you stop having it open; one that failed waits for you. Each conversation (or
+  counted from when you stop having it open: a clock on the card shows the time left, and the card
+  fades in the last 15 seconds. One that failed waits for you and has no clock. Each conversation (or
   directory, for script tasks) keeps at most 10 finished ones, the oldest leaving first, and those
   still working never leave. Settings → Workers changes both numbers and can turn the time off
   (`workers.close_minutes`, 0 for never, and `workers.max_finished` in `prefs.json`). Closing only
