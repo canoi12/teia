@@ -464,7 +464,7 @@ function ComposerMenu({
               </label>`)}
             </div>`}
           </div>`;
-        })}
+        })}`}
         ${context && tokens(current) != null && html`<div class="popover-note options-ctx-note">
           ~${formatTokens(tokens(current))} of ${formatTokens(context)} context tokens (${Math.round(tokens(current) * 100 / context)}%)
         </div>`}
