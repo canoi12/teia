@@ -146,7 +146,7 @@ tools.register({
     local res = call_or_error(M.list, ctx.bot.workspace)
     local out = {}
     for _, blk in ipairs(res.blocks or {}) do
-      if not filter or blk.parent_key == filter then
+      if blk.kind ~= EXTENSION and (not filter or blk.parent_key == filter) then
         local extra = {}
         if type(blk.meta) == "table" then
           if type(blk.meta.url) == "string" and blk.meta.url ~= "" then extra[#extra + 1] = "url=" .. blk.meta.url end
