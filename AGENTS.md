@@ -80,6 +80,7 @@ the real CLI and say so in your report.
 | `runtime/teia/tuning.lua` | Context limit, compaction point and temperature saved for each provider and model |
 | `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | Shared icons and helpers, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/conversation.js`, `drafts.js`, `copy.js` | Whose conversation it is, and its header and workers in Focus mode and over the canvas; messages not sent yet, kept in the browser; copying |
+| `runtime/teia/commands.lua`, `web/webchat_suggest.lua`, `ui/suggest.js` | What `/name` calls (skills and tools in teia, the own commands of an external agent); what the page offers after `@` and `/`; the list over the message |
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/teia/ui/inbox.js`, `notify.js` | What waits for the user, answered there; the count in the title and the notifications. A hidden page asks only `/api/inbox`, which must not close workers |
 | `runtime/teia/ui/installed.js`, `sw.js`, `app/` | The page as an installed app: install tab, service worker (only says that teia is stopped and takes the click on a notification to the page), manifest and icons |

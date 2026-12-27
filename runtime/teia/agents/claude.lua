@@ -1,5 +1,6 @@
 -- Claude Code: claude -p --output-format stream-json
 local core = require("teia.core")
+local exec = require("teia.exec")
 local util = require("teia.util")
 
 local function parse_models(text)
@@ -459,8 +460,40 @@ local function read_subagent(entry, opts)
   }
 end
 
+-- Commands of its terminal that do nothing here, or that change what teia already keeps (model, effort, session).
+local NOT_HERE = {}
+for _, name in ipairs({ "agents", "autocompact", "clear", "color", "config", "effort", "fast", "focus", "heapdump", "list-agents",
+  "mcp", "model", "output-style", "reload-plugins", "reload-skills", "rename", "workflow-launch-exec" }) do NOT_HERE[name] = true end
+
+local function parse_commands(text)
+  for line in ((text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local d = line:find('"control_response"', 1, true) and core.json_decode(line)
+    local r = type(d) == "table" and type(d.response) == "table" and d.response.response
+    if type(r) == "table" and type(r.commands) == "table" then
+      local out = {}
+      for _, c in ipairs(r.commands) do
+        if type(c) == "table" and type(c.name) == "string" and not (c.builtin == true and (NOT_HERE[c.name] or c.name:sub(1, 2) == "__")) then
+          out[#out + 1] = { name = c.name, description = non_empty(c.menuDescription) or c.description, hint = non_empty(c.argumentHint) }
+        end
+      end
+      return out
+    end
+  end
+end
+
+-- It answers this before any call to a model, and leaves no session behind.
+local function commands(cwd)
+  local r = exec({ "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose" }, { cwd = cwd, timeout = 30,
+    stdin = core.json_encode({ type = "control_request", request_id = "teia-commands", request = { subtype = "initialize" } }) .. "\n" })
+  local list = parse_commands(r.stdout)
+  if list then return list end
+  return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or "claude did not list its commands", 200)
+end
+
 return {
   bin = "claude",
+  parse_commands = parse_commands,
+  commands = commands,
   description = "Claude Code; good at complex code, review and investigation",
   parse_models = parse_models,
   models = models,

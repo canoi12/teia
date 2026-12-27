@@ -96,7 +96,7 @@ function M.new(deps)
     local level, unavailable = effort.resolve(engine, prof, chosen_model, chat_effort)
     local sid = c and c.ext_session_id or nil
     local fresh_session = sid == nil
-    local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
+    local prompt_text = (b and fresh_session) and bots.first_prompt(b, text) or text
     local function command(mode, ask)
       local ok_cmd, cmd = pcall(prof.command, {
         prompt = prompt_text,

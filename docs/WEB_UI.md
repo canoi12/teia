@@ -414,7 +414,8 @@ the canvas.
   **Allow**/**Deny** approvals. Each message and answer shows when it was sent, which the model does
   not see. A button copies an answer, as it was written in Markdown, or a block of code. Scrolling up stops
   following the text, and a button goes back to the end and tells of new messages. What you typed and did not send
-  stays in the browser, for the last 40 conversations, and survives a reload. The options button beside the model holds the approval level, that of the workers it starts, the step limit, the tools and
+  stays in the browser, for the last 40 conversations, and survives a reload. `@` opens a list of the files to
+  cite and `/`, at the start of a message, one of what can be called (see [below](#citing-files-and-calling-commands)). The options button beside the model holds the approval level, that of the workers it starts, the step limit, the tools and
   **Compact context**. It shows the approval level when the conversation has its own, or when the one
   from Settings approves anything by itself. Native conversations have a step limit per turn (Settings, or per
   conversation in the options); teia asks before going on past it. Their **Tools** section chooses the
@@ -498,6 +499,22 @@ the canvas.
   (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local usage
   tracked in `teia.db` across `5h`, `24h`, `7d`, and `All` windows (3-minute cache with manual
   refresh).
+
+### Citing files and calling commands
+
+The arrows move in the list, `Enter` or `Tab` picks and `Esc` closes it; on a phone, tap.
+
+- **`@`** finds files and directories of the project by name. Only the path goes in the message: whoever answers reads
+  the file, under the same access rules as always. Files that look like secrets and the directories that searches skip
+  (`node_modules`, `build`, ...) are not offered. In a bot chat with several projects, paths start with the name of one.
+- **`/` with Aranha** lists the skills (those of the bot first, then the global ones) and the tools of the conversation. The
+  text of a skill goes to the model along with the message, which the page shows as you typed it. A tool is a request to the model, which
+  may still decide otherwise.
+- **`/` with another agent** lists only what that agent says it has. The first time in a directory it may take a few seconds,
+  as the agent has to start. Commands of Claude Code that only make sense in its terminal, or that change what teia keeps
+  (model, effort, session), are left out, as are those that come with Pi. Codex has only skills here, which it calls `$name`: teia translates.
+
+The first request to a sketch or a widget takes `@` but not `/`.
 
 ## Dictation
 

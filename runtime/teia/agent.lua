@@ -1,5 +1,6 @@
 -- The agent loop: model -> tools -> model, until the final answer.
 local bots = require("teia.bots")
+local commands = require("teia.commands")
 local context = require("teia.context")
 local core = require("teia.core")
 local future = require("teia.future")
@@ -277,11 +278,14 @@ function M.new(opts)
   return self
 end
 
+-- What the user wrote, and after it what a command in it brought (commands.lua), which only the model sees.
+local function with_extra(m) return m.teia_extra and m.content .. "\n\n" .. m.teia_extra or m.content end
+
 -- Strip internal teia (and legacy mico) keys; reasoning only goes back to the provider that produced it.
 -- bare: a request that takes none. What llm would leave out goes here too, so sizes count what is sent.
 local function outgoing(m, provider, bare)
   local drop = m.role == "assistant" and llm.has_reasoning(m) and (bare or llm.omits_reasoning(provider, m))
-  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms) then
+  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms or m.teia_extra) then
     return m
   end
   local out = {}
@@ -292,6 +296,7 @@ local function outgoing(m, provider, bare)
   out.teia_compacted_ack = nil
   out.teia_auto = nil
   out.teia_duration_ms = nil
+  out.content, out.teia_extra = with_extra(m), nil
   out.mico_provider = nil
   out.mico_compacted = nil
   out.mico_compacted_ack = nil
@@ -426,7 +431,7 @@ local function auto_compact(self, window, turn, ui)
   for i = #self.messages, 1, -1 do
     local m = self.messages[i]
     if m.role == "user" and not is_summary(m) and type(m.content) == "string" then
-      local text, was_cut = util.cut(m.content, math.floor(window * 0.1) * 3)
+      local text, was_cut = util.cut(with_extra(m), math.floor(window * 0.1) * 3)
       request = text .. (was_cut and " [cut]" or "")
       break
     end
@@ -658,7 +663,9 @@ end
 function Session:run(input, turn, ui, sent_at)
   local before = #self.messages
   self.added = {}
-  append(self, { role = "user", content = util.utf8(input) }, sent_at)
+  local question = { role = "user", content = util.utf8(input) }
+  append(self, question, sent_at)
+  local question_row = self.last_row
   local fresh = true
   local bot = self.bot
   local ctx = { cwd = not bot and self.cwd or nil, bot = bot, home = bot and bots.dir(bot), roots = bot and function() return bots.roots(bot) end or nil,
@@ -668,6 +675,8 @@ function Session:run(input, turn, ui, sent_at)
   local allowed = choose_tools(self, ctx, turn)
   ctx.allowed_tools = allowed
   ctx.max_output = context.budget(self.window)
+  question.teia_extra = commands.extra(question.content, ctx)
+  if question.teia_extra then store.update_message(question_row, assert(core.json_encode(question))) end
   -- A model that is not loaded will often have a small window: the least there is.
   local project = instructions.project(ctx, self.unloaded and context.budget(0) or ctx.max_output,
     allowed == nil or allowed.names.read_file)

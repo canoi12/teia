@@ -223,6 +223,31 @@ local function learn_efforts(turn)
   if known then effort.remember("pi", known) end
 end
 
+local function parse_commands(text)
+  for line in ((text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local d = line:find('"get_commands"', 1, true) and core.json_decode(line)
+    if type(d) == "table" and type(d.data) == "table" and type(d.data.commands) == "table" then
+      local out = {}
+      for _, c in ipairs(d.data.commands) do
+        -- The ones that come with pi open dialogs of its terminal.
+        local shipped = type(c) == "table" and type(c.sourceInfo) == "table" and c.sourceInfo.source == "builtin"
+        if type(c) == "table" and type(c.name) == "string" and not shipped then
+          out[#out + 1] = { name = c.name, description = c.description }
+        end
+      end
+      return out
+    end
+  end
+end
+
+local function commands(cwd)
+  local r = exec({ "pi", "--offline", "--mode", "rpc", "--no-session" },
+    { cwd = cwd, timeout = 20, stdin = core.json_encode({ id = "teia-commands", type = "get_commands" }) .. "\n" })
+  local list = parse_commands(r.stdout)
+  if list then return list end
+  return nil, util.oneline(r.stderr ~= "" and r.stderr or r.error or "pi did not list its commands", 200)
+end
+
 -- What pi uses when nothing is asked for.
 local function default_effort()
   local dir = os.getenv("PI_CODING_AGENT_DIR")
@@ -305,6 +330,8 @@ end
 
 return {
   bin = "pi",
+  parse_commands = parse_commands,
+  commands = commands,
   description = "Pi; good at implementation, investigation and general coding tasks",
   parse_models = parse_models,
   models = models,

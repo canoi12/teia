@@ -1,5 +1,6 @@
 -- Codex direct-chat turns for `teia ui` via `codex app-server --stdio`.
 local bots = require("teia.bots")
+local codex_profile = require("teia.agents.codex")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local files = require("teia.files")
@@ -688,8 +689,6 @@ function M.new(deps)
       end
 
       local fresh_session = sid == nil
-      local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
-
       local th_res, th_err
       if fresh_session then
         th_res, th_err = request("thread/start", {
@@ -729,9 +728,22 @@ function M.new(deps)
         store.set_chat_model(id, seen_model)
       end
 
+      -- Codex calls a skill by "$name" and its path; here it is "/name", as for the other agents.
+      local message, skill = text, nil
+      local name, rest = text:match("^/([%w_:.-]+)(.*)$")
+      if name and (rest == "" or rest:match("^%s")) then
+        for _, s in ipairs(codex_profile.parse_skills(request("skills/list", { cwds = { cwd } }))) do
+          if s.name == name then
+            message, skill = "$" .. name .. rest, { type = "skill", name = name, path = s.path }
+            break
+          end
+        end
+      end
+      local prompt_text = (b and fresh_session) and bots.first_prompt(b, message) or message
+
       local ts_res, ts_err = request("turn/start", {
         threadId = thread_id,
-        input = { { type = "text", text = util.utf8(prompt_text) } },
+        input = { { type = "text", text = util.utf8(prompt_text) }, skill },
         cwd = cwd,
         model = chosen_model,
         effort = level, -- stays in the thread, but resuming it with a model puts the default back

@@ -2779,6 +2779,10 @@ test("bots: ensure_default_skills and acp_context", function()
     local ctx0 = bots.acp_context(bot)
     assert(ctx0:find('HelperBot', 1, true))
     assert(ctx0:find('(none connected yet)', 1, true))
+    -- A command stays at the start of the first message; anything else comes after what the bot is.
+    eq(bots.first_prompt(bot, "/greet all"):sub(1, 10), "/greet all")
+    assert(bots.first_prompt(bot, "/greet"):find(ctx0, 1, true))
+    eq(bots.first_prompt(bot, "/tmp/x is wrong"):sub(-15), "/tmp/x is wrong")
 
     -- Default skills are created and user edits are preserved.
     bots.ensure_default_skills(bot)
@@ -4057,6 +4061,25 @@ test("tools_code: calls on one file take turns", function()
   local res, ok = result(y)
   eq(ok, false); assert(res:find("cancelled", 1, true), res); eq(#asked, 6)
   os.remove(dir .. "/a"); os.remove(dir .. "/b"); util.rmdir(dir)
+end)
+
+test("commands: what claude, pi and codex answer", function()
+  local function names(list)
+    local out = {}
+    for i, c in ipairs(list or {}) do out[i] = c.name .. "=" .. tostring(c.description) end
+    return table.concat(out, ",")
+  end
+  local claude, pi, codex = require("teia.agents.claude"), require("teia.agents.pi"), require("teia.agents.codex")
+  eq(names(claude.parse_commands('noise\n{"type":"control_response","response":{"response":{"commands":[{"name":"greet","description":"Hi","source":"project"},'
+    .. '{"name":"clear","description":"New","builtin":true},{"name":"model","description":"Mine"},{"name":"__x","builtin":true},7,'
+    .. '{"name":"review","description":"Long","menuDescription":"Short","builtin":true}]}}}\n')), "greet=Hi,model=Mine,review=Short")
+  eq(claude.parse_commands("{}"), nil)
+  eq(names(pi.parse_commands('{"command":"get_commands","data":{"commands":[{"name":"skill:hi","description":"Hi","sourceInfo":{"source":"auto"}},'
+    .. '{"name":"mcp","sourceInfo":{"source":"builtin"}}]}}')), "skill:hi=Hi")
+  eq(pi.parse_commands(""), nil)
+  eq(names(codex.parse_skills({ data = { { skills = { { name = "a", path = "/1", description = "A" }, { name = "a", path = "/2" },
+    { name = "b", path = "/3", description = "B", interface = { shortDescription = "S" } }, { name = "c", path = "/4", enabled = false }, { name = "d" } } } } })), "a=A,b=S")
+  eq(#codex.parse_skills(nil), 0)
 end)
 
 test("files_api: tree, read, write, scopes and confinement", function()

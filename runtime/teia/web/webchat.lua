@@ -29,6 +29,7 @@ local webchat_cli = require("teia.web.webchat_cli")
 local webchat_codex = require("teia.web.webchat_codex")
 local webchat_plans = require("teia.web.webchat_plans")
 local webchat_sketches = require("teia.web.webchat_sketches")
+local webchat_suggest = require("teia.web.webchat_suggest")
 local webchat_subagents = require("teia.web.webchat_subagents")
 local webchat_widgets = require("teia.web.webchat_widgets")
 local worker = require("teia.worker")
@@ -1110,6 +1111,8 @@ local function resolve_send_target(id, place, req)
     project_cwd = project_cwd,
   }
 end
+
+M.suggest = webchat_suggest(resolve_send_target)
 
 local function enqueue_send(id, place, text, req)
   if not req.mode then refuse(409, "this conversation is still working") end

@@ -134,8 +134,40 @@ local function non_empty(v)
   return v
 end
 
+-- The enabled ones of an answer to skills/list, each name once.
+local function parse_skills(res)
+  local out, seen = {}, {}
+  for _, place in ipairs(type(res) == "table" and type(res.data) == "table" and res.data or {}) do
+    for _, s in ipairs(type(place) == "table" and type(place.skills) == "table" and place.skills or {}) do
+      if type(s) == "table" and type(s.name) == "string" and type(s.path) == "string" and s.enabled ~= false and not seen[s.name] then
+        seen[s.name] = true
+        local short = type(s.interface) == "table" and s.interface.shortDescription
+        out[#out + 1] = { name = s.name, path = s.path, description = type(short) == "string" and short or s.description }
+      end
+    end
+  end
+  return out
+end
+
+-- Its skills. The commands of its terminal, such as /review, do not exist in the app-server.
+local function commands(cwd)
+  local client, err = require("teia.acp").connect({ "codex", "app-server", "--stdio" }, { cwd = cwd, timeout_ms = 20000 })
+  if not client then return nil, err end
+  local res
+  res, err = client:request("initialize", { clientInfo = { name = "teia", version = core.version } })
+  if res then
+    client:notify("initialized")
+    res, err = client:request("skills/list", { cwds = { cwd } })
+  end
+  client:close()
+  if not res then return nil, err end
+  return parse_skills(res)
+end
+
 return {
   bin = "codex",
+  parse_skills = parse_skills,
+  commands = commands,
   description = "Codex; good at implementation, debugging and review",
   parse_models = parse_models,
   models = models,

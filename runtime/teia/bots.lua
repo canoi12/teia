@@ -295,16 +295,23 @@ function M.remove_plan(bot, slug)
 end
 
 -- Name and description of each skill: skills/<name>.md or skills/<name>/SKILL.md.
-local function skills(bot, prefix)
-  prefix = prefix or "@me/"
+function M.skills(bot)
   local out = {}
   for _, f in ipairs(M.files(bot)) do
     if f.path:match("^skills/[^/]+%.md$") or f.path:match("^skills/[^/]+/SKILL%.md$") then
       local text = util.utf8(util.read_file(M.dir(bot) .. "/" .. f.path, MAX_FILE) or "")
       local about = text:match("\ndescription:%s*([^\n]+)") or text:match("%S[^\n]*") or ""
-      out[#out + 1] = ("- %s%s: %s"):format(prefix, util.oneline(f.path, 100), util.oneline(about:gsub("^#+%s*", ""), 200))
+      out[#out + 1] = { path = f.path, description = util.oneline(about:gsub("^#+%s*", ""), 200) }
       if #out == 50 then break end
     end
+  end
+  return out
+end
+
+local function skills(bot, prefix)
+  local out = {}
+  for i, s in ipairs(M.skills(bot)) do
+    out[i] = ("- %s%s: %s"):format(prefix or "@me/", util.oneline(s.path, 100), s.description)
   end
   return out
 end
@@ -492,6 +499,14 @@ function M.acp_context(bot)
     out[#out + 1] = table.concat(global_lines, "\n")
   end
   return table.concat(out, "\n")
+end
+
+-- The first message of a bot to an external agent, which knows nothing of the bot. A command ("/name ...")
+-- only works at the start.
+function M.first_prompt(bot, text)
+  local context = M.acp_context(bot)
+  if text:match("^/[%w_:.-]+%f[%s%z]") then return text .. "\n\n---\n\n" .. context end
+  return context .. "\n\n---\n\n" .. text
 end
 
 tools.register({

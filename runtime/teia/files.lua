@@ -157,8 +157,16 @@ end
 
 local suggest -- defined after walk
 
+-- The user cites a file as "@path" and the model may repeat it so: without the "@" when only that exists.
+local function without_at(path, ctx)
+  if type(path) ~= "string" or path:sub(1, 1) ~= "@" or path:match("^@me%f[/%z]") or path:match("^@skills%f[/%z]") then return path end
+  local ok, full = pcall(M.absolute, path, ctx)
+  return ok and core.stat(full) and path or path:sub(2)
+end
+
 -- Real path (links resolved), with approval when it leaves the project or looks secret.
 function M.resolve(path, ctx, verb)
+  path = without_at(path, ctx)
   local cap, ask_in_project = resolve_action(verb)
   if cap and not ask_in_project and policy.decide_for(ctx, cap, "ask") == "deny" then
     error(("policy denies %s: cannot %s %s"):format(cap, verb:lower(), tostring(path)), 0)
@@ -347,6 +355,66 @@ function M.find(name, root, ctx, limit)
     return #out >= limit
   end)
   return out, partial or #out >= limit
+end
+
+-- What the page offers after "@". The walk is kept for a while, as it is asked for on every key.
+local INDEX_MS, FORGET_MS = 10000, 300000
+local indexes = {} -- root -> { list, at, busy }
+
+local function index_of(root)
+  local now = core.hrtime()
+  for path, x in pairs(indexes) do
+    if path ~= root and not x.busy and now - x.at > FORGET_MS then indexes[path] = nil end
+  end
+  local x = indexes[root]
+  if not x then x = { at = 0 }; indexes[root] = x end
+  if not x.busy and (not x.list or now - x.at > INDEX_MS) then
+    x.busy = true
+    future.go(function()
+      local list = {}
+      local function add(rel, dir)
+        if not is_secret_path("/" .. rel) then list[#list + 1] = { path = rel .. (dir and "/" or ""), low = rel:lower(), dir = dir } end
+      end
+      walk(root, {}, function(_, rel) add(rel) end, function(_, rel) add(rel, true) end)
+      return list
+    end):on_done(function(f)
+      x.busy, x.at, x.list = false, core.hrtime(), f.value[1] and f.value[2] or x.list or {}
+    end)
+  end
+  return x.list
+end
+
+-- roots = { { path, prefix } }, prefix being what goes before the paths of that root. Does not wait: returns
+-- { { path, dir } }, the best first, and true while a root is still being read for the first time.
+-- Files that look secret are left out.
+function M.mentions(query, roots, limit)
+  local want, found, loading = query:lower(), {}, false
+  for _, root in ipairs(roots) do
+    local list = index_of(root.path)
+    loading = loading or not list
+    local before = root.prefix:lower()
+    for _, e in ipairs(list or {}) do
+      local low, rank = before .. e.low, nil
+      if want == "" then rank = not e.low:find("/", 1, true) and 1 or nil
+      else
+        local at = low:find(want, 1, true)
+        if at then
+          local base = low:match("[^/]*$")
+          local in_base = base:find(want, 1, true)
+          rank = (at == 1 or in_base == 1) and 1 or in_base and 2 or 3
+        end
+      end
+      if rank then found[#found + 1] = { path = root.prefix .. e.path, dir = e.dir, rank = rank } end
+    end
+  end
+  table.sort(found, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    if want ~= "" and #a.path ~= #b.path then return #a.path < #b.path end
+    return a.path < b.path
+  end)
+  local out = {}
+  for i = 1, math.min(limit, #found) do out[i] = { path = found[i].path, dir = found[i].dir } end
+  return out, loading
 end
 
 -- o = { root, name?, ignore_case?, limit, max_bytes }

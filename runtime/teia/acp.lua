@@ -12,6 +12,8 @@ local CANCEL_GRACE = 5 -- seconds
 local GRACE_STEP_MS = 100
 local LEVELS_WAIT, LEVELS_STEP = 1, 0.02 -- seconds, for the effort levels of a new model
 
+local COMMANDS_WAIT = 3 -- seconds, after a session was opened
+
 local M = {}
 local Client = {}
 Client.__index = Client
@@ -135,6 +137,16 @@ local function keep_effort(client, session_id, res)
   client.session_effort[session_id] = found
 end
 
+local function parse_commands(list)
+  local out = {}
+  for _, c in ipairs(type(list) == "table" and list or {}) do
+    if type(c) == "table" and type(c.name) == "string" and c.name ~= "" then
+      out[#out + 1] = { name = c.name, description = c.description, hint = type(c.input) == "table" and c.input.hint or nil }
+    end
+  end
+  return out
+end
+
 local function handle_line(client, line)
   if line == "" then return end
   local msg = core.json_decode(line)
@@ -162,6 +174,7 @@ local function handle_line(client, line)
         local ok, err = pcall(hook or function() end, seen)
         if not ok then io.stderr:write("teia: acp on_context: ", tostring(err), "\n") end
       end
+      if u.sessionUpdate == "available_commands_update" then client.commands = parse_commands(u.availableCommands) end
       if u.sessionUpdate == "config_option_update" then keep_effort(client, msg.params.sessionId, u) end
       local h = find_handler(client, msg.params.sessionId)
       if h and h.on_update then
@@ -231,6 +244,8 @@ function M.connect(argv, opts)
     model_set = {}, -- session id -> { effort = what session_effort had } once the model changed, until set_effort
     effort_set = {}, -- session id -> true while it runs at a level that teia chose
     session_modes = {}, -- session id -> { ids, current }, as reported when it was opened
+    commands = nil, -- { { name, description, hint } }, as last told by any session
+    spare = nil, -- { id, res, cwd }: a session opened only to learn the commands, for the next conversation
     dead = false,
     initialized = false,
     capabilities = nil,
@@ -364,6 +379,11 @@ local function keep_modes(client, session_id, res)
 end
 
 function Client:new_session(cwd, mcp_servers)
+  local spare = self.spare
+  if spare and not mcp_servers and spare.cwd == cwd then
+    self.spare = nil
+    return spare.id, spare.res
+  end
   local res, err = self:request("session/new", {
     cwd = cwd or self.cwd or core.cwd(),
     mcpServers = type(mcp_servers) == "table" and core.json_array(mcp_servers) or core.json_array(),
@@ -649,6 +669,20 @@ function M.acquire(agent_name, cwd)
   inflight[key] = nil
   f:resolve({ client, nil })
   return client, nil
+end
+
+-- What a message to this agent can start with. Agents tell it only once a session is open.
+function M.commands(agent_name, cwd)
+  local client, err = M.acquire(agent_name, cwd)
+  if not client then return nil, err end
+  if not client.commands and not client.spare then
+    local id, res = client:new_session(cwd)
+    if not id then return nil, res end
+    client.spare = { id = id, res = res, cwd = cwd }
+  end
+  local deadline = core.hrtime() + COMMANDS_WAIT * 1000
+  while not client.commands and not client.dead and core.hrtime() < deadline do future.sleep(LEVELS_STEP) end
+  return client.commands or {}
 end
 
 -- Closes every client, pooled or retired. Runtime shutdown does not need it (teia_stop signals the

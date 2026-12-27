@@ -284,7 +284,7 @@ return function(deps)
         client.effort_set[sid] = nil
         if chat_effort then ui.notify(("! effort %s not used: the name of the model sets it"):format(chat_effort)) end
       end
-      local prompt_text = (b and fresh_session) and (bots.acp_context(b) .. "\n\n---\n\n" .. text) or text
+      local prompt_text = (b and fresh_session) and bots.first_prompt(b, text) or text
       local defaults = prof and prof.defaults or {}
       watch = watch_silence(defaults)
       local function decide(params)

@@ -443,6 +443,13 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
   display:inline-flex; align-items:center; justify-content:center; }
 .model-switch-dismiss:hover { opacity:1; background:color-mix(in srgb, var(--warn) 18%, transparent); }
 .composer { margin:6px 10px 10px; padding:8px 10px 8px 12px; background:var(--card); border:1px solid var(--edge); border-radius:14px; display:flex; flex-direction:column; gap:6px; transition:border-color .15s; }
+.composer { position:relative; }
+.popover.popover-suggest { right:0; width:auto; padding:6px; }
+.popover-suggest .popover-list { max-height:min(260px, 38vh); min-height:0; }
+.suggest-item { display:flex; align-items:baseline; gap:8px; }
+.suggest-item b { flex:none; max-width:70%; font-weight:500; overflow:hidden; text-overflow:ellipsis; }
+.suggest-item small { min-width:0; font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; }
+.suggest-item .suggest-kind { margin-left:auto; flex:none; }
 .composer:focus-within { border-color:var(--running); }
 .composer textarea { width:100%; background:transparent; color:var(--fg); border:0; outline:none; padding:2px 0; font:inherit; resize:none; min-height:40px; max-height:160px; line-height:1.4; }
 .composer-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }

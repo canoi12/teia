@@ -108,6 +108,9 @@ while True:
         sid = "acp-s%d" % next_sid
         sessions[sid] = {"model": None}
         send({"jsonrpc": "2.0", "id": rid, "result": opened(sid)})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "available_commands_update", "availableCommands": [
+                {"name": "init", "description": "Guided\\nsetup", "input": {"hint": "[path]"}}, {"name": 7}]}}})
     elif method == "session/load":
         sid = params.get("sessionId")
         sessions.setdefault(sid, {"model": None})
@@ -693,6 +696,10 @@ if args[:2] == ["app-server", "--stdio"]:
             emit({"id": msg["id"], "result": {"userAgent": "codex-fake/0.180.0"}})
         elif method == "initialized":
             initialized = True
+        elif method == "skills/list":
+            emit({"id": msg["id"], "result": {"data": [{"cwd": params["cwds"][0], "skills": [
+                {"name": "greet", "description": "Says hello", "path": "/skills/greet/SKILL.md", "enabled": True},
+                {"name": "off", "description": "Disabled", "path": "/skills/off/SKILL.md", "enabled": False}]}]}})
         elif method == "thread/start":
             assert initialized, "thread/start before initialized"
             emit({
@@ -921,6 +928,7 @@ for name, base, offer in (("modes-option", "opencode", "option"), ("modes-list",
     put(conf + "/agents/%s.lua" % name, 'return { base = "%s", acp = { "%s", "acp", "%s" } }' % (base, base, offer))
 for name, base, how in (("effort-late", "agy", "late"), ("effort-reset", "opencode", "reset")):
     put(conf + "/agents/%s.lua" % name, 'return { base = "%s", modes = false, acp = { "%s", "acp", "%s" } }' % (base, base, how))
+put(conf + "/agents/suggests.lua", 'return { base = "opencode" }')
 put(conf + "/agents/claude-mute.lua",'return { base = "claude", approvals = false }')
 put(conf + "/agents/codex-mute.lua", 'return { base = "codex", approvals = false }')
 put(conf + "/agents/pi-mute.lua", 'return { base = "pi", approvals = false }')
@@ -4211,6 +4219,72 @@ try:
             check(v["active_tool_groups"] == ["lua"] and sent() == {"run_lua"}, (v, sent()))
         finally:
             check(req("/api/settings", {"agent": {"tool_groups": "auto"}})[1]["agent"] == {"tool_groups": "auto"}, "restore")
+
+    @test
+    def files_and_commands_to_pick():
+        def suggest(what, at="/api/workspaces/1/projects/1/chats", **kw):
+            for _ in range(200):
+                status, r = req(at + "/suggest", {"what": what, **kw})
+                if status != 200 or not r["loading"]: return status, r
+                time.sleep(0.03)
+            raise AssertionError("still loading")
+        def names(r): return [i["name"] for i in r[1]["items"]]
+        os.makedirs(P + "/cited/deep"); os.makedirs(P + "/cited/.aws")
+        for f in ("notes one.txt", "deep/xnotes.txt", "notes.pem", ".env", ".aws/notes"): put(P + "/cited/" + f, "cited text\n")
+        time.sleep(0.1)
+        r = suggest("files", query="NOTES")
+        paths = [i["path"] for i in r[1]["items"]]
+        check(paths == ["cited/notes one.txt", "cited/deep/xnotes.txt"], r)
+        check({"path": "cited/deep/", "dir": True} in suggest("files", query="cited/d")[1]["items"], "directories")
+        check(all("/" not in i["path"].rstrip("/") for i in suggest("files")[1]["items"]), "only the first level without a query")
+        for bad in ({"what": "x"}, {"what": "files", "query": 1}, {"what": "files", "query": "a" * 300}, {"what": "files", "cwd": "/etc"},
+                    {"what": "commands", "tool_groups": ["nope"]}):
+            check(req("/api/workspaces/1/projects/1/chats/suggest", bad)[0] == 400, bad)
+        check(req("/api/chats/99999/suggest", {"what": "files"})[0] == 404, "no such conversation")
+        check(req("/api/workspaces/1/projects/1/chats/suggest", {"what": "files"}, {"X-Teia-Token": "no"})[0] == 403, "token")
+        # The model may repeat the "@"; what is outside or secret is still asked.
+        check("cited text" in finish(send(tool("read_file", path="@cited/notes one.txt")))["items"][-1]["text"], "read with the @")
+        for path in ("@/etc/hostname", "@../outside", "@cited/.env"):
+            id = send(tool("read_file", path=path))
+            v = until(id, lambda v: v.get("approval") or not v["busy"], "answer")
+            check(v.get("approval") or "error:" in v["items"][-1]["text"], v)
+            if v.get("approval"): req("/api/chats/%d/approve" % id, {"approval": v["approval"]["id"], "allow": False}); finish(id)
+
+        # teia itself: skills, bot ones first, and the tools of the conversation.
+        os.makedirs(conf + "/skills/shout"); put(conf + "/skills/shout/SKILL.md", "---\nname: shout\ndescription: Loud.\n---\nWRITE IN CAPITALS\n")
+        r = suggest("commands")
+        by = {i["name"]: i for i in r[1]["items"]}
+        check(by["shout"]["kind"] == "skill" and by["shout"]["description"] == "Loud." and by["read_file"]["kind"] == "tool" and "save_plan" not in by, r)
+        few = names(suggest("commands", tool_groups=["search"]))
+        check("shout" in few and "read_file" in few and "run_command" not in few, few)
+        id = send("/shout hello")
+        v = finish(id)
+        said = requests[-1]["messages"][-1]["content"]
+        check(v["items"][0]["text"] == "/shout hello" and said.startswith("/shout hello\n\n[The user called the skill shout") and "WRITE IN CAPITALS" in said, said)
+        check("teia_extra" not in json.dumps(requests[-1]), "internal field")
+        send("and now", id); finish(id)
+        check(requests[-1]["messages"][1]["content"] == said, "the same text in the history")
+        finish(send("/read_file a.txt")); check("[The user asks you to use the tool read_file" in requests[-1]["messages"][-1]["content"], "tool")
+        finish(send("/etc/hosts is wrong")); check(requests[-1]["messages"][-1]["content"] == "/etc/hosts is wrong", "a path is no command")
+        v = finish(send("/run_command ls", tool_groups=["search"]))
+        check(requests[-1]["messages"][-1]["content"] == "/run_command ls" and any("not offered" in l for l in v["log"]), v)
+
+        # External agents: only what they have. The session opened to learn it serves the next conversation.
+        r = suggest("commands", engine="suggests")
+        check(r[1]["items"] == [{"name": "init", "kind": "command", "description": "Guided setup", "hint": "[path]"}], r)
+        v = finish(send("/init here", engine="suggests"))
+        check(v["ext_session_id"] == "acp-s1" and v["items"][-1]["text"].endswith(": /init here"), v)
+        r = suggest("commands", engine="codex")
+        check(names(r) == ["greet"], r)
+        id = send("/greet me", engine="codex"); v = finish(id)
+        with open(P + "/bin/codex_rpc.json") as f: sent = json.load(f)[-1]["params"]["input"]
+        check(sent == [{"type": "text", "text": "$greet me"}, {"type": "skill", "name": "greet", "path": "/skills/greet/SKILL.md"}], sent)
+        check(v["items"][0]["text"] == "/greet me", v)
+        finish(send("/off me", id))
+        with open(P + "/bin/codex_rpc.json") as f: sent = json.load(f)[-1]["params"]["input"]
+        check(sent == [{"type": "text", "text": "/off me"}], sent)
+        check(req("/api/workspaces/1/projects/1/chats/suggest", {"what": "commands", "engine": "nobody"})[0] == 200
+              and "nobody" in suggest("commands", engine="nobody")[1]["problem"], "unknown agent")
 
     @test
     def changing_the_interface_always_asks():

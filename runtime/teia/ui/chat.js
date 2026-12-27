@@ -8,6 +8,7 @@ import { isTouch } from "./screen.js";
 import { Markdown } from "./markdown.js";
 import { AgentSelect, EffortPicker, ModelPicker, ChevronIcon, useAgentModels, usePopoverClose, usePopoverPos, shortModel } from "./picker.js";
 import { ApprovalButtons } from "./task.js";
+import { useSuggest } from "./suggest.js";
 import { VoiceButton } from "./voice.js";
 
 const BUSY_MS = 250, SUBAGENT_MS = 1000, IDLE_MS = 3000;
@@ -672,6 +673,13 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     }
   }
 
+  // What a sketch or a widget is asked at first goes inside a longer text, where no command works.
+  const suggest = useSuggest({
+    input, draft, setDraft, commands: !!id || !(widgetContext || sketchContext),
+    url: (id ? `/api/chats/${id}` : botId ? `/api/bots/${botId}/chats` : start) + "/suggest",
+    where: { engine: directEngine || undefined, cwd: id || isBot ? undefined : cwd || undefined, tool_groups: directEngine ? undefined : toolGroups },
+  });
+
   const syncActiveTurn = () => {
     const el = log.current;
     if (!focus || !el || turns.length < 2) return;
@@ -928,7 +936,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         syncActiveTurn();
       }}>
         <div class="log-inner">
-          ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents.</p>`}
+          ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents. @ cites a file${!id && (widgetContext || sketchContext) ? "" : ", / calls a command"}.</p>`}
           ${renderSegment(chat.items.slice(0, cut), "", 0)}
           ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
           ${renderSegment(chat.items.slice(cut), "", cut)}
@@ -991,13 +999,15 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ? html`${heard.settled} <span class="voice-live-partial">${heard.partial}</span>`
           : html`<span class="voice-live-partial">Listening...</span>`}
       </div>`}
-      <textarea ref=${input} aria-label="Message" rows="2"
+      ${suggest.popup}
+      <textarea ref=${input} aria-label="Message" rows="2" ...${suggest.props}
         placeholder=${chat.busy
           ? isTouch() ? "Queue a follow-up..." : "Queue a follow-up (Enter) or interrupt & send now (Ctrl+Enter)..."
           : isTouch() ? "Message" : "Message (Enter sends, Shift+Enter breaks line)"}
         value=${draft}
-        onInput=${e => setDraft(e.target.value)}
+        onInput=${e => { setDraft(e.target.value); suggest.look(); }}
         onKeyDown=${e => {
+          if (suggest.onKey(e)) return;
           if (isTouch() && !e.ctrlKey && !e.metaKey) return; // that keyboard has no Shift+Enter: the button sends
           if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
