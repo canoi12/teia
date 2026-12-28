@@ -100,16 +100,33 @@ export function ModelFilterForm({ block, bots, chats = {}, catalog, refreshModel
   </form>`;
 }
 
+// One choice among the options of a kind, for one task or for all of a group. Outside WorkersForm: defined
+// there it would be remounted on every render and lose the focus.
+function WorkerPicker({ kind, scope, options, selected, isSuggested, always, busy, onSelect, onAlways }) {
+  return html`<div class="ext-ask-options" role="radiogroup" aria-label=${`Agent, model and effort for ${kind}, ${scope}`}>
+      ${options.map((o, j) => html`<button type="button" key=${j} role="radio" aria-checked=${j === selected} disabled=${busy}
+        class=${"pill" + (j === selected ? " active" : "")} title=${o.model || "Its default model"} onClick=${() => onSelect(j)}>
+        <${AgentIcon} agent=${o.agent} /><span class="pill-text">${optionLabel(o)}</span>${isSuggested(o) && html`<small>suggested</small>`}
+      </button>`)}
+    </div>
+    <label class="ext-always"><input type="checkbox" aria-label=${`Always use it for ${kind}, ${scope}`} checked=${always} disabled=${busy}
+      onChange=${e => onAlways(e.currentTarget.checked)} /><span>Always use it for ${kind}</span></label>`;
+}
+
 // The question before workers start. form: the view of service/model_filter.lua. onAnswer(allow, picks).
 export function WorkersForm({ form, busy, onAnswer }) {
   const [kinds, setKinds] = useState(() => form.tasks.map(t => t.kind)); // of each task: it can be moved to another
-  const [chosen, setChosen] = useState({}); // group -> { option, always }
+  const [chosen, setChosen] = useState({}); // task -> option
+  const [sameFor, setSameFor] = useState({}); // group -> one choice for all its tasks
+  const [shared, setShared] = useState({}); // group -> option
+  // kind -> who ticked "Always": a task or a group. One owner, as a kind keeps only one.
+  const [alwaysByKind, setAlwaysByKind] = useState({});
   const optionsOf = (kind, only) => {
     const found = form.kinds.find(k => k.name === kind);
     return found ? found.options.filter(o => !only || o.agent === only) : [];
   };
   const isAsked = (task, o) => o.agent === (task.agent || "") && o.model === (task.model || "") && (!task.effort || o.effort === task.effort);
-  // One choice for all the tasks of a kind. Those that go on with a session keep its agent, so they are apart.
+  // Tasks of a kind are shown together. Those that go on with a session keep its agent, so they are apart.
   const groups = [];
   form.tasks.forEach((task, i) => {
     const key = kinds[i] + "\n" + (task.only || "");
@@ -119,32 +136,49 @@ export function WorkersForm({ form, busy, onAnswer }) {
   });
   for (const g of groups) {
     const suggested = g.options.findIndex(o => g.tasks.some(({ task }) => isAsked(task, o)));
-    Object.assign(g, { option: Math.max(0, suggested), always: false, ...chosen[g.key] });
+    Object.assign(g, { same: !!sameFor[g.key], option: shared[g.key] ?? Math.max(0, suggested) });
   }
-  const choose = (g, change) => setChosen(all => ({ ...all, [g.key]: { option: g.option, always: g.always, ...change } }));
+  const optionOf = (g, i) => g.same ? g.option : chosen[i] ?? Math.max(0, g.options.findIndex(o => isAsked(form.tasks[i], o)));
+  const setAlways = (kind, owner, on) => setAlwaysByKind(all => ({ ...all, [kind]: on ? owner : undefined }));
+  // "Always" was ticked for what the user saw then, so it does not pass to the other way of choosing.
+  const toggleSame = (g, on) => {
+    setSameFor(all => ({ ...all, [g.key]: on }));
+    if (on) setShared(all => ({ ...all, [g.key]: g.option })); // stays if tasks leave the group
+    const owner = alwaysByKind[g.kind];
+    if (owner === g.key || g.tasks.some(t => t.i === owner)) setAlways(g.kind, owner, false);
+  };
+  // In another kind the options are others.
+  const move = (i, kind) => {
+    if (alwaysByKind[kinds[i]] === i) setAlways(kinds[i], i, false);
+    setChosen(all => ({ ...all, [i]: undefined }));
+    setKinds(list => list.map((k, n) => n === i ? kind : k));
+  };
   const start = () => onAnswer(true, form.tasks.map((_, i) => {
-    const g = groups.find(g => g.tasks.some(t => t.i === i)), o = g.options[g.option];
-    return { kind: g.kind, agent: o.agent, model: o.model, ...(o.effort ? { effort: o.effort } : {}), always: g.always };
+    const g = groups.find(g => g.tasks.some(t => t.i === i)), o = g.options[optionOf(g, i)];
+    return { kind: g.kind, agent: o.agent, model: o.model, ...(o.effort ? { effort: o.effort } : {}), always: alwaysByKind[g.kind] === (g.same ? g.key : i) };
   }));
   return html`<div class="ext-ask">
     ${groups.map(g => html`<div key=${g.key} class="ext-ask-task" role="group" aria-label=${g.kind}>
-      <div class="ext-ask-kind"><b>${g.kind}</b><small class="muted">${plural(g.tasks.length, "task")}${g.only ? `, goes on with ${agentLabel(g.only)}` : ""}</small></div>
-      <div class="ext-ask-options" role="radiogroup" aria-label=${"Agent, model and effort for " + g.kind}>
-        ${g.options.map((o, j) => html`<button type="button" key=${g.key + j} role="radio" aria-checked=${j === g.option} disabled=${busy}
-          class=${"pill" + (j === g.option ? " active" : "")} title=${o.model || "Its default model"} onClick=${() => choose(g, { option: j })}>
-          <${AgentIcon} agent=${o.agent} /><span class="pill-text">${optionLabel(o)}</span>${g.tasks.some(({ task }) => isAsked(task, o)) && html`<small>suggested</small>`}
-        </button>`)}
+      <div class="ext-ask-kind"><b>${g.kind}</b><small class="muted">${plural(g.tasks.length, "task")}${g.only ? `, goes on with ${agentLabel(g.only)}` : ""}</small>
+        ${g.tasks.length > 1 && html`<label class="ext-always"><input type="checkbox" checked=${g.same} disabled=${busy}
+          onChange=${e => toggleSame(g, e.currentTarget.checked)} /><span>Use the same for all ${g.tasks.length} tasks</span></label>`}
       </div>
-      <label class="ext-always"><input type="checkbox" checked=${g.always} disabled=${busy}
-        onChange=${e => choose(g, { always: e.currentTarget.checked })} /><span>Always use it for ${g.kind}</span></label>
-      ${g.tasks.map(({ task: t, i }) => html`<details key=${i} class="ext-ask-prompt" open=${form.tasks.length === 1}>
-        <summary>${t.mode === "edit" && html`<small class="muted">edits files · </small>`}${t.prompt.trim().split("\n")[0]}</summary>
-        <pre tabindex="0">${t.prompt}${t.cut ? "\n[cut]" : ""}</pre>
-        ${form.kinds.length > 1 && html`<label class="ext-field"><span>Not of this kind?</span>
-          <select value=${kinds[i]} disabled=${busy} onChange=${e => { const kind = e.currentTarget.value; setKinds(list => list.map((k, n) => n === i ? kind : k)); }}>
-            ${form.kinds.map(k => html`<option key=${k.name} value=${k.name} disabled=${!optionsOf(k.name, t.only).length}>${k.name}</option>`)}
-          </select></label>`}
-      </details>`)}
+      ${g.same && html`<${WorkerPicker} kind=${g.kind} scope="all tasks" options=${g.options} selected=${g.option} busy=${busy}
+        isSuggested=${o => g.tasks.some(({ task }) => isAsked(task, o))} onSelect=${j => setShared(all => ({ ...all, [g.key]: j }))}
+        always=${alwaysByKind[g.kind] === g.key} onAlways=${on => setAlways(g.kind, g.key, on)} />`}
+      ${g.tasks.map(({ task: t, i }) => html`<div key=${i} class="ext-ask-one">
+        <details class="ext-ask-prompt" open=${form.tasks.length === 1}>
+          <summary>${t.mode === "edit" && html`<small class="muted">edits files · </small>`}${t.prompt.trim().split("\n")[0]}</summary>
+          <pre tabindex="0">${t.prompt}${t.cut ? "\n[cut]" : ""}</pre>
+          ${form.kinds.length > 1 && html`<label class="ext-field"><span>Not of this kind?</span>
+            <select value=${kinds[i]} disabled=${busy} onChange=${e => move(i, e.currentTarget.value)}>
+              ${form.kinds.map(k => html`<option key=${k.name} value=${k.name} disabled=${!optionsOf(k.name, t.only).length}>${k.name}</option>`)}
+            </select></label>`}
+        </details>
+        ${!g.same && html`<${WorkerPicker} kind=${g.kind} scope=${"task " + (i + 1)} options=${g.options} selected=${optionOf(g, i)} busy=${busy}
+          isSuggested=${o => isAsked(t, o)} onSelect=${j => setChosen(all => ({ ...all, [i]: j }))}
+          always=${alwaysByKind[g.kind] === i} onAlways=${on => setAlways(g.kind, i, on)} />`}
+      </div>`)}
     </div>`)}
     <div class="approval-actions">
       <button type="button" class="allow" disabled=${busy || groups.some(g => !g.options.length)} onClick=${start}>Start</button>

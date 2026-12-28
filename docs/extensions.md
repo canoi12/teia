@@ -30,8 +30,8 @@ today only the model filter, through `read_extension` / `save_extension`. Workfl
 
 ## Model filter
 
-Before a worker starts, the user says who does it, agent, model and effort, per *kind of task*. The model that delegates only
-says the kind; it cannot choose the agent. When no filter reached by the conversation has options, nothing changes.
+Before a worker starts, the user says who does it, agent, model and effort, for each task, among the options of its
+*kind*. The model that delegates only says the kind; it cannot choose the agent. When no filter reached by the conversation has options, nothing changes.
 
 ### Settings
 

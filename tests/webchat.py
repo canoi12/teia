@@ -4069,6 +4069,23 @@ try:
             id = ask(kind="Plan"); check(question(id)["form"], "the other still asks")
             req("/api/chats/%d/cancel" % id, {}); finish(id)
 
+            # Each task of a kind has its own pick.
+            def two_plans(*picks):
+                before = newest()["id"]
+                id = ask_many([{"prompt": "first", "kind": "Plan"}, {"prompt": "second", "kind": "Plan"}])
+                check(answer(id, question(id), *picks)[0] == 200, "picked")
+                check(result(id).count("succeeded") == 2, "both ran")
+                return {t["prompt"]: t["model"] for t in req("/api/state")[1]["tasks"] if t["id"] > before}
+            got = two_plans(pick("Plan", "opencode", "big"), pick("Plan", "opencode", "mid"))
+            check(got == {"first": "big", "second": "mid"}, got)
+
+            # With "always" in two picks of a kind, the last one is kept.
+            got = two_plans(pick("Plan", "opencode", "big", always=True), pick("Plan", "opencode", "mid", always=True))
+            check(got == {"first": "big", "second": "mid"}, got)
+            id = ask(kind="Plan"); check(question(id) is None and "succeeded" in result(id), "always")
+            check(newest()["model"] == "mid", newest())
+            check(edit(f["id"], settings=full)[0] == 200, "ask about Plan again")
+
             # A request that is wrong is told before asking; scripts go through it as well.
             for wrong in ({"mode": "bogus"}, {"continue_task": 99999}):
                 id = ask(kind="Plan", **wrong); check(question(id) is None, "told first")

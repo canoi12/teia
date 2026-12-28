@@ -426,8 +426,8 @@ options of agent, model and effort as you like for each. From then on, before Ar
 - it has to say the kind of each task, by the "when" that you wrote. Without a kind that exists nothing starts and
   nobody asks you: it gets the list and tries again;
 - you get one question for all the workers it asked for, in the conversation and in the inbox, with the
-  tasks grouped by kind. You pick one option for each kind, or refuse. What Aranha suggested is marked, and a
-  task in the wrong kind can be moved;
+  tasks grouped by kind. By default you pick who runs each task, with an option to use the same for all tasks of
+  a kind, or you refuse. What Aranha suggested is marked, and a task in the wrong kind can be moved;
 - **Always use it** stops the question for that kind, and can be undone in the block.
 
 The effort is optional, with the levels that the model has. Without one the worker follows Settings, so the same model
