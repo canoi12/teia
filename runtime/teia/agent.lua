@@ -72,6 +72,7 @@ local function system_prompt(self, allowed, ctx, project)
   }
   if has("read_file") then
     lines[#lines + 1] = "You read files and search text yourself; do that for simple questions and to understand the project."
+    lines[#lines + 1] = "Make every read and search you already know you need in the same response; they run in parallel."
   end
   if has("edit_file") or has("write_file") or has("run_command") then
     lines[#lines + 1] = has("delegate")
