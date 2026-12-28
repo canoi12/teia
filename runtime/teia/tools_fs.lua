@@ -8,6 +8,7 @@ local util = require("teia.util")
 
 local MAX_BYTES = 24000 -- a result of these tools, unless the model's context asks for less
 local MAX_OUTLINE_BYTES = 512 * 1024
+local MAX_CONTEXT = 8
 local MORE = "[search stopped at the limit; narrow it down]"
 
 local function is_skills_path(p)
@@ -86,14 +87,14 @@ tools.register({
 
 tools.register({
   name = "search_text", access = "read",
-  description = "Searches file contents for literal text (one query or several queries at once). Returns file:line: content, or file: N with count=true. With context (1..5), also returns surrounding lines as file-line- content separated by -- between non-adjacent hunks.",
+  description = ("Searches file contents for literal text (one query or several queries at once). Returns file:line: content, or file: N with count=true. With context (1..%d), also returns surrounding lines as file-line- content separated by -- between non-adjacent hunks."):format(MAX_CONTEXT),
   parameters = {
     query = { type = "string", description = "Literal text (not a regex); pass query or queries, not both" },
     queries = { type = "array", items = { type = "string" }, description = "Up to 16 literal strings to match any of in one pass; pass query or queries, not both" },
     path = { type = "string", description = "Directory or file (default: project root)" },
     name = { type = "string", description = "Only files whose path contains this, e.g. .lua" },
     ignore_case = { type = "boolean", description = "Case-insensitive" },
-    context = { type = "integer", description = "Context lines before and after each match (0..5); cannot be combined with count" },
+    context = { type = "integer", description = ("Context lines before and after each match (0..%d); cannot be combined with count"):format(MAX_CONTEXT) },
     count = { type = "boolean", description = "Return matching line count per file (file: N); cannot be combined with context" },
   },
   run = function(a, ctx)
@@ -116,8 +117,8 @@ tools.register({
       if kcount ~= n then error("queries must be an array of non-empty strings", 0) end
     end
     local context = a.context or 0
-    if a.context ~= nil and (type(a.context) ~= "number" or a.context ~= math.floor(a.context) or a.context < 0 or a.context > 5) then
-      error("context must be an integer from 0 to 5", 0)
+    if a.context ~= nil and (type(a.context) ~= "number" or a.context ~= math.floor(a.context) or a.context < 0 or a.context > MAX_CONTEXT) then
+      error(("context must be an integer from 0 to %d"):format(MAX_CONTEXT), 0)
     end
     if a.count and context > 0 then error("count and context cannot be used together", 0) end
 

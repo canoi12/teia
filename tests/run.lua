@@ -5487,12 +5487,14 @@ test("search_text: queries, context, count, and single-file secret handling", fu
     eq(ok, false); assert(res:find("required", 1, true), res)
     res, ok = call("search_text", { queries = { "a", "" } })
     eq(ok, false); assert(res:find("non-empty strings", 1, true), res)
-    res, ok = call("search_text", { query = "x", context = 6 })
-    eq(ok, false); assert(res:find("0 to 5", 1, true), res)
+    res, ok = call("search_text", { query = "x", context = 9 })
+    eq(ok, false); assert(res:find("0 to 8", 1, true), res)
     res, ok = call("search_text", { query = "x", context = 1.5 })
-    eq(ok, false); assert(res:find("0 to 5", 1, true), res)
+    eq(ok, false); assert(res:find("0 to 8", 1, true), res)
     res, ok = call("search_text", { query = "x", count = true, context = 1 })
     eq(ok, false); assert(res:find("cannot be used together", 1, true), res)
+    res, ok = call("search_text", { query = "NEEDLE_A", context = 8, path = "a.txt" })
+    eq(ok, true); assert(res:find("a.txt:4: line 04 NEEDLE_A", 1, true), res)
 
     -- context = 2 merges overlapping hunks (lines 4 and 6 -> 2..8 with no duplicates) and separates non-adjacent with --
     res, ok = call("search_text", { queries = { "NEEDLE_A", "NEEDLE_B" }, context = 2, path = "a.txt" })

@@ -6,6 +6,7 @@ local util = require("teia.util")
 
 local M = {}
 local MAX_FILE, MAX_VISIT = 2 * 1024 * 1024, 50000
+local MAX_CONTEXT = 8
 local SKIP = {}
 for _, d in ipairs({ ".git", ".hg", ".svn", "node_modules", "target", "build", "dist", "__pycache__", ".venv", "venv", ".cache" }) do SKIP[d] = true end
 
@@ -419,7 +420,7 @@ end
 
 -- o = { root, name?, ignore_case?, limit, max_bytes, queries?, context?, count? }
 -- Plain mode (default): returns { { file, line, text } }, hit_limit, secrets_skipped.
--- Context mode (context = 1..5): returns { { file, line, text, context? } }, hit_limit, secrets_skipped
+-- Context mode (context = 1..8): returns { { file, line, text, context? } }, hit_limit, secrets_skipped
 -- (limit caps matching lines; max_bytes caps all emitted lines).
 -- Count mode (count = true): returns { { file, count } }, hit_limit, secrets_skipped
 -- (limit caps matching files).
@@ -439,8 +440,8 @@ function M.search(query, o, ctx)
   end
 
   local context = o.context or 0
-  if type(context) ~= "number" or context ~= math.floor(context) or context < 0 or context > 5 then
-    error("context must be an integer from 0 to 5", 0)
+  if type(context) ~= "number" or context ~= math.floor(context) or context < 0 or context > MAX_CONTEXT then
+    error(("context must be an integer from 0 to %d"):format(MAX_CONTEXT), 0)
   end
   local count_mode = o.count == true
   if count_mode then context = 0 end
