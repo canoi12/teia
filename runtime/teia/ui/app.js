@@ -756,6 +756,25 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       setSelected(s => s === "task:" + task ? null : s);
       return true;
     },
+    removeClosed: async group => {
+      if (!group) return false;
+      const body = group.chat ? { chat: group.chat } : { cwds: (group.dirs || []).filter(d => d && d.trim()) };
+      if (!body.chat && !body.cwds.length) return false;
+      try {
+        const res = await api("/api/closed-tasks/remove", body);
+        onProblem("");
+        for (const tid of res.deleted || []) {
+          collapseTask("task:" + tid);
+          setSelected(s => s === "task:" + tid ? null : s);
+        }
+        await reload();
+        return true;
+      } catch (e) {
+        onProblem(e.message);
+        return false;
+      }
+    },
+    removeClosedKey: key => act.removeClosed(closed.get(key)),
     closeTask: async task => {
       if (!await ask(`/api/tasks/${task}/close`, {})) return false;
       collapseTask("task:" + task);
@@ -885,7 +904,8 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
       onChat=${openTaskChat} />`}
     ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
-      onOpen=${modal ? act.openTaskSide : act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask} onClose=${() => setSelected(null)} />`}`;
+      onOpen=${modal ? act.openTaskSide : act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask}
+      onDeleteAll=${act.removeClosed} onClose=${() => setSelected(null)} />`}`;
 }
 
 // Tasks that no conversation started and whose directory is in no workspace show in the first one.
@@ -1256,7 +1276,7 @@ function App() {
           }}
           onTitle=${updateChatTitle}
           onRemoveChat=${act.removeChat}
-          ask=${act.ask} reload=${act.reload} />`}
+          ask=${act.ask} reload=${act.reload} onProblem=${setProblem} />`}
       ${workspace && mode === "canvas" && html`
         <${Workspace} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
           closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}

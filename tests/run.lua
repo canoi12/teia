@@ -6054,6 +6054,92 @@ test("tools_agents: batch delete_task validation, deduplication, and single appr
   assert(approvals[2]:find("Delete task #" .. t_live .. " (opencode, cancelled)?", 1, true), approvals[2])
 end)
 
+test("store.delete_tasks and tasks.remove_closed: only the closed ones of the owner", function()
+  local store = require("teia.store")
+  local tasks = require("teia.service.tasks")
+  local worker = require("teia.worker")
+  local dir, other = "/teia-remove-closed-a", "/teia-remove-closed-b"
+  local ws = store.create_workspace("remove closed")
+  local function add(cwd, closed, status, chat)
+    local id = store.create_task({ agent = "codex", mode = "read", cwd = cwd, prompt = "p", chat = chat })
+    if status ~= "queued" then store.start_task(id) end
+    if status ~= "queued" and status ~= "running" then store.end_task(id, { status = status or "succeeded" }) end
+    store.set_closed(id, closed)
+    store.event(id, "stdout", "line")
+    store.query("INSERT INTO canvas (workspace_id, key, json) VALUES (?, ?, '{}')", ws, "task:" .. id)
+    return id
+  end
+  local function left(id)
+    local n = store.query([[SELECT (SELECT count(*) FROM tasks WHERE id = ?) + (SELECT count(*) FROM events WHERE task_id = ?)
+      + (SELECT count(*) FROM canvas WHERE key = 'task:' || ?) AS n]], id, id, id)[1].n
+    assert(n == 0 or n == 3, "partly deleted: " .. n)
+    return n == 3
+  end
+  local function refused(body)
+    local ok, err = pcall(tasks.remove_closed, body)
+    assert(not ok and type(err) == "table" and err.status == 400, tostring(ok) .. " " .. tostring(err))
+  end
+  local a, b, c, d = add(dir, 1), add(dir, 1), add(dir, 1), add(dir, 1)
+  store.delete_tasks({})
+  store.delete_tasks(nil)
+  store.delete_tasks({ a, b })
+  assert(not left(a) and not left(b) and left(c) and left(d))
+  store.delete_task(c)
+  assert(not left(c) and left(d))
+
+  refused(nil)
+  refused("x")
+  refused({})
+  refused({ chat = 1, cwds = { dir } })
+  refused({ chat = core.null, cwds = { dir } })
+  refused({ chat = core.null })
+  refused({ chat = "5" })
+  refused({ cwd = dir })
+  refused({ cwds = core.null })
+  refused({ cwds = dir })
+  refused({ cwds = {} })
+  refused({ cwds = { core.null } })
+  refused({ cwds = { 123 } })
+  refused({ cwds = { "" } })
+  refused({ cwds = { "  " } })
+  refused({ cwds = { dir, core.null } })
+  assert(left(d))
+
+  local function new_chat()
+    store.query("INSERT INTO chats (cwd, created_at) VALUES (?, ?)", dir, core.now())
+    return store.query("SELECT max(id) AS id FROM chats")[1].id
+  end
+  local chat, neighbor = new_chat(), new_chat()
+  local back, fresh, mine = add(dir, 0), add(dir, nil), add(dir, 1, "succeeded", chat)
+  local kept, theirs = add(dir, 0, "succeeded", chat), add(dir, 1, "succeeded", neighbor)
+  local elsewhere, running, queued = add(other, 1), add(dir, 1, "running"), add(dir, 1, "queued")
+  local live = add(dir, 1, "failed")
+
+  local res = tasks.remove_closed({ chat = chat })
+  eq(res.skipped, 0)
+  eq(core.json_encode(res.deleted), "[" .. mine .. "]")
+  assert(not left(mine) and left(kept) and left(theirs) and left(d))
+
+  worker.live[live] = {}
+  local ok, got = pcall(tasks.remove_closed, core.json_decode(core.json_encode({ cwds = { dir } })))
+  worker.live[live] = nil
+  assert(ok, tostring(got))
+  eq(got.skipped, 3)
+  eq(core.json_encode(got.deleted), "[" .. d .. "]")
+  assert(not left(d) and left(running) and left(queued) and left(live))
+  assert(left(back) and left(fresh) and left(elsewhere) and left(theirs) and left(kept))
+
+  local both = tasks.remove_closed({ cwds = { dir, other } })
+  eq(both.skipped, 2)
+  table.sort(both.deleted)
+  eq(table.concat(both.deleted, ","), elsewhere .. "," .. live)
+  eq(core.json_encode(tasks.remove_closed({ cwds = { other } }).deleted), "[]")
+  store.delete_tasks({ back, fresh, kept, theirs, running, queued })
+  store.delete_chat(chat)
+  store.delete_chat(neighbor)
+  store.remove_workspace(ws)
+end)
+
 test("util: same_path and inside path checks", function()
   eq(util.same_path(nil, nil), false)
   eq(util.same_path("a", nil), false)

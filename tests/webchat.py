@@ -3836,6 +3836,24 @@ try:
         gone = {x["id"] for x in req("/api/closed-tasks?cwd=" + urllib.parse.quote(req("/api/tasks/%d" % a)[1]["cwd"]))[1]["tasks"]}
         check({a, b, d, e, f, t} <= gone, "listed in the project")
         check(act(w, "cancel") == 200, "cancel")
+
+        # All the closed ones of a conversation, or of a project, are deleted in one request.
+        def remove(body, **kw): return req("/api/closed-tasks/remove", body, **kw)
+        settings(close_minutes=0, max_finished=10)
+        c3 = send("remove closed"); finish(c3)
+        x, y, z = workers(c3, "1", "2", "3")
+        check(act(x, "close") == 200 and act(y, "close") == 200 and count(c3) == 2, "two closed")
+        check(remove({"chat": c3}, headers={"X-Teia-Token": None})[0] == 403 and count(c3) == 2, "remove needs the token")
+        for bad in ({}, {"cwds": []}, {"cwds": None}, {"cwds": [None]}, {"chat": str(c3)}):
+            check(remove(bad)[0] == 400, bad)
+        status, r = remove({"chat": c3})
+        check(status == 200 and sorted(r["deleted"]) == [x, y] and r["skipped"] == 0, r)
+        check(count(c3) == 0 and ids(c3) == [z] and z in shown() and req("/api/tasks/%d" % x)[0] == 404, "the open one stays")
+        cwd = req("/api/tasks/%d" % a)[1]["cwd"]
+        status, r = remove({"cwds": [cwd]})
+        check(status == 200 and gone <= set(r["deleted"]) and r["skipped"] == 0, r)
+        check(req("/api/closed-tasks?cwd=" + urllib.parse.quote(cwd))[1]["tasks"] == [] and req("/api/tasks/%d" % a)[0] == 404, "none left in the project")
+        check(z in shown(), "another owner's stays")
         settings(close_minutes=None, max_finished=None)
 
     @test

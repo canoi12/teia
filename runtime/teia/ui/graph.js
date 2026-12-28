@@ -633,7 +633,10 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
     case "project": {
       if (!(node.id > 0)) {
         return node.closed > 0
-          ? [{ label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) }]
+          ? [
+              { label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) },
+              { label: `Delete closed (${node.closed})`, icon: "trash", danger: true, confirm: true, onSelect: () => act.removeClosedKey(node.key) },
+            ]
           : [];
       }
       const items = [
@@ -642,7 +645,10 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
         { label: "Copy path", icon: "file", onSelect: () => copyText(node.path) },
       ];
       if (node.closed > 0) {
-        items.push({ label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) });
+        items.push(
+          { label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) },
+          { label: `Delete closed (${node.closed})`, icon: "trash", danger: true, confirm: true, onSelect: () => act.removeClosedKey(node.key) },
+        );
       }
       items.push(
         { sep: true },
@@ -659,7 +665,10 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
     case "chat": {
       const items = [];
       if (act.expandToModal) items.push({ label: "Open in modal", icon: "expand", onSelect: () => act.expandToModal(node) });
-      if (node.closed > 0) items.push({ label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) });
+      if (node.closed > 0) items.push(
+        { label: `Closed workers (${node.closed})`, icon: "clock", onSelect: () => act.showClosed(node.key) },
+        { label: `Delete closed (${node.closed})`, icon: "trash", danger: true, confirm: true, onSelect: () => act.removeClosedKey(node.key) },
+      );
       items.push({ label: "Close window", icon: "close", onSelect: () => act.closeChat(node.key) });
       if (node.chatId) {
         items.push(

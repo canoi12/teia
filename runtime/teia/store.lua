@@ -638,13 +638,17 @@ function M.image(id) return conn():query("SELECT id, mime, data FROM images WHER
 function M.claim_image(id, chat) conn():query("UPDATE images SET chat_id = ? WHERE id = ? AND chat_id IS NULL", chat, id) end
 function M.delete_message(id) conn():query("DELETE FROM messages WHERE id = ?", id) end
 
-function M.delete_task(id)
+function M.delete_tasks(ids)
+  if not ids or #ids == 0 then return end
+  local list = core.json_encode(ids)
   transaction(function()
-    db:query("DELETE FROM events WHERE task_id = ?", id)
-    db:query("DELETE FROM canvas WHERE key = ?", "task:" .. id)
-    db:query("DELETE FROM tasks WHERE id = ?", id)
+    db:query("DELETE FROM events WHERE task_id IN (SELECT value FROM json_each(?))", list)
+    db:query("DELETE FROM canvas WHERE key IN (SELECT 'task:' || value FROM json_each(?))", list)
+    db:query("DELETE FROM tasks WHERE id IN (SELECT value FROM json_each(?))", list)
   end)
 end
+
+function M.delete_task(id) M.delete_tasks({ id }) end
 
 function M.delete_chat(id)
   transaction(function()

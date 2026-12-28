@@ -98,6 +98,39 @@ function M.closed(q)
   return { tasks = out }
 end
 
+-- Deletes every closed task of one owner: {chat = id}, or {cwds = {dir, ...}} for those without a conversation.
+function M.remove_closed(b)
+  local key, value
+  if type(b) == "table" then
+    key, value = next(b)
+    if key ~= nil and next(b, key) ~= nil then key = nil end
+  end
+  local where, arg
+  if key == "chat" and type(value) == "number" then
+    where, arg = "chat_id = ?", value
+  elseif key == "cwds" and type(value) == "table" and #value > 0 then
+    -- JSON null is a truthy sentinel, and it would bind as SQL NULL: check the type of each one.
+    for _, cwd in ipairs(value) do
+      if type(cwd) ~= "string" or not cwd:match("%S") then util.raise(400, "cwds must be non-blank strings") end
+    end
+    where, arg = "chat_id IS NULL AND cwd IN (SELECT value FROM json_each(?))", core.json_encode(value)
+  else
+    util.raise(400, "give either chat (a number) or cwds (a non-empty list)")
+  end
+  local ids, skipped = core.json_array(), 0
+  for _, t in ipairs(store.query("SELECT id, status FROM tasks WHERE closed = 1 AND " .. where, arg)) do
+    -- A closed one may still work, or be computing its diff: it stays.
+    if t.status == "queued" or t.status == "running" or worker.live[t.id] then
+      skipped = skipped + 1
+    else
+      ids[#ids + 1] = t.id
+    end
+  end
+  store.delete_tasks(ids)
+  for _, id in ipairs(ids) do worker.forget(id) end
+  return { deleted = ids, skipped = skipped }
+end
+
 function M.view(id)
   local t = store.query("SELECT " .. COLUMNS .. [[, substr(prompt, 1, ?) AS prompt,
     substr(text, 1, ?) AS text, substr(error, 1, ?) AS error, diff FROM tasks WHERE id = ?]],

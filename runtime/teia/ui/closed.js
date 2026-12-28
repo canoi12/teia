@@ -4,7 +4,7 @@ import { html, useEffect, useRef, useState } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { openContextMenu, taskMenuItems } from "./contextmenu.js";
 import { Svg } from "./theme.js";
-import { CloseIcon, agentClass, color, measures, shortModel } from "./canvas.js";
+import { CloseIcon, ConfirmDelete, agentClass, color, measures, shortModel } from "./canvas.js";
 
 const FADE = 15; // the last seconds, when the card fades
 
@@ -43,7 +43,7 @@ export const ClosedButton = ({ n, cls = "", onClick }) => n > 0 && html`<button 
   title=${`${many(n, "closed worker")}: see or bring back`}
   onClick=${e => { e.stopPropagation(); onClick(); }}>${n} closed</button>`;
 
-export function ClosedPanel({ group, now, onOpen, onReopen, onDelete, onClose }) {
+export function ClosedPanel({ group, now, onOpen, onReopen, onDelete, onDeleteAll, onClose }) {
   const [list, setList] = useState(null), [problem, setProblem] = useState("");
   const { n, chat, dirs } = group || { n: 0, chat: null, dirs: [] };
   useEffect(() => {
@@ -57,7 +57,11 @@ export function ClosedPanel({ group, now, onOpen, onReopen, onDelete, onClose })
     return () => { gone = true; };
   }, [n, chat, dirs.join("\n")]);
   return html`<aside class="closed-panel">
-    <h2>Closed workers<button class="icon" aria-label="Close the list" onClick=${onClose}><${CloseIcon} /></button></h2>
+    <h2>Closed workers<span class="focus-actions">
+      ${n > 0 && onDeleteAll && html`<${ConfirmDelete} cls="head-btn" label=${`Delete all ${n} closed workers`}
+        resetKey=${(chat || dirs.join("\n")) + ":" + n} onConfirm=${() => onDeleteAll(group)} />`}
+      <button class="icon head-btn" aria-label="Close the list" onClick=${onClose}><${CloseIcon} /></button>
+    </span></h2>
     <p class="hint">Their answers and changes are kept. One that you bring back stays until you close it.</p>
     ${problem && html`<p class="problem">${problem}</p>`}
     ${list && !list.length && html`<p class="hint">No closed workers here.</p>`}

@@ -108,7 +108,7 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
 
 export function FocusView({
   workspace, home, tasks, closed, onWatch, now, catalog, refreshModels,
-  activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, onRemoveChat, ask, reload,
+  activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, onRemoveChat, ask, reload, onProblem,
 }) {
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
@@ -200,6 +200,23 @@ export function FocusView({
       setSelected(s => s === "task:" + taskId ? null : s);
       return true;
     },
+    removeClosed: async group => {
+      if (!group) return false;
+      const body = group.chat ? { chat: group.chat } : { cwds: (group.dirs || []).filter(d => d && d.trim()) };
+      if (!body.chat && !body.cwds.length) return false;
+      try {
+        const res = await api("/api/closed-tasks/remove", body);
+        if (onProblem) onProblem("");
+        await reload();
+        for (const tid of res.deleted || []) {
+          setSelected(s => s === "task:" + tid ? null : s);
+        }
+        return true;
+      } catch (e) {
+        if (onProblem) onProblem(e.message);
+        return false;
+      }
+    },
     closeTask: async task => {
       if (!await ask(`/api/tasks/${task}/close`, {})) return false;
       setSelected(s => s === "task:" + task ? null : s);
@@ -238,7 +255,8 @@ export function FocusView({
 
   return html`${body}
     ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
-      onOpen=${id => selectPanel("task:" + id)} onReopen=${act.reopenTask} onDelete=${act.removeTask} onClose=${() => setSelected(null)} />`}
+      onOpen=${id => selectPanel("task:" + id)} onReopen=${act.reopenTask} onDelete=${act.removeTask}
+      onDeleteAll=${act.removeClosed} onClose=${() => setSelected(null)} />`}
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd}
       title=${explorer.title} onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home}

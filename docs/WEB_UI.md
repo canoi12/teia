@@ -561,7 +561,9 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   still working never leave. Settings → Workers changes both numbers and can turn the time off
   (`workers.close_minutes`, 0 for never, and `workers.max_finished` in `prefs.json`). Closing, with the
   X on the card or in its menu, only hides: the button **N closed** on the conversation or project lists
-  them, to read or bring back, and one brought back stays until you close it. Closing a conversation asks
+  them, to read, bring back, or delete all at once (also from the node's context menu), and one brought back stays
+  until you close it. Deleting all closed workers removes their answers and changes for good, leaves the files they
+  changed as they are, and takes them out of the usage statistics. Closing a conversation asks
   what to do with workers that are still running; deleting it asks whether to delete its workers or keep them, closed, in the
   project.
 - **Questions of the workers:** a worker of `aranha`, `claude` or `pi` that needs a permission beyond its
