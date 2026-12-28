@@ -173,7 +173,7 @@ function M.new(deps)
     parts[#parts + 1] = "User instruction:"
     parts[#parts + 1] = b.instruction
     parts[#parts + 1] = ""
-    parts[#parts + 1] = ("To update the widget, use `edit_widget(slug=%q, old_text=..., new_text=...)` for a change, or save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` for a rewrite, to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.openPdf(path | { path, project })` -> opens the file in the editor's native PDF window (display only, same read policy as `teia.fs.read`, 0 LLM tokens, the widget itself cannot read binary), `teia.tasks()` -> bot tasks array (no approval), `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`, `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`, `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, slug, me_path, real_path)
+    parts[#parts + 1] = ("To update the widget, use `edit_widget(slug=%q, old_text=..., new_text=...)` for a change, or save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` for a rewrite, to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.openPdf(path | { path, project })` -> opens the file in the editor's native PDF window (display only, same read policy as `teia.fs.read`, 0 LLM tokens, the widget itself cannot read binary; the path may be in a connected project or in the bot's own `@me/` directory), `teia.tasks()` -> bot tasks array (no approval), `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`, `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`, `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, slug, me_path, real_path)
 
     local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"), true)
     return { slug = slug, chat_id = res.id, id = res.id }
@@ -258,15 +258,28 @@ function M.new(deps)
   function W.widget_pdf(bot_id, slug, b)
     b = type(b) == "table" and b or {}
     local bot_row = existing_widget(bot_id, slug)
-    local proj = resolve_widget_project(bot_row, b.project)
+    -- "@me/" is the bot's own directory, the same place show_pdf reaches. The path is decided before the
+    -- scope so a @me/ PDF needs no connected project; pdf_api validates it against the bot root.
+    local own = type(b.path) == "string" and (b.path == "@me" or b.path:sub(1, 4) == "@me/")
+    local scope, id, cwd, rel
+    if own then
+      local sel = b.project
+      if sel ~= nil and sel ~= core.null and sel ~= "" then
+        util.raise(400, "@me/ is the bot's own directory; a project cannot be given with it")
+      end
+      scope, id, cwd, rel = "bot", bot_row.id, nil, (b.path:gsub("^@me/?", ""))
+    else
+      local proj = resolve_widget_project(bot_row, b.project)
+      scope, id, cwd, rel = "project", proj.id, proj.path, b.path
+    end
     if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
     check_widget_read_policy(b, bot_row)
-    local res = pdf_api.open("project", proj.id, proj.path, b.path)
+    local res = pdf_api.open(scope, id, cwd, rel)
     return {
       ok = true,
-      scope = "project",
-      id = proj.id,
-      cwd = proj.path,
+      scope = scope,
+      id = id,
+      cwd = cwd,
       path = res.path,
       name = res.name,
       size = res.size,

@@ -3195,6 +3195,33 @@ try:
             st_c, r_c = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug),
                             {"path": "widget-doc.pdf", "policy": {"read_project": "ask"}, "confirmed": True})
             check(st_c == 200 and r_c.get("ok") is True, (st_c, r_c))
+
+            # 8. A PDF in the bot's own directory (@me/) opens with scope "bot", like show_pdf finds it.
+            own = req("/api/bots/%d" % bid)[1]["dir"]
+            os.makedirs(own, exist_ok=True)
+            own_doc, own_fake = own + "/own-doc.pdf", own + "/own-fake.pdf"
+            paths += [own_doc, own_fake]
+            with open(own_doc, "wb") as f: f.write(doc)
+            with open(own_fake, "wb") as f: f.write(b"this is not a pdf\n")
+            st_own, r_own = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "@me/own-doc.pdf"})
+            check(st_own == 200 and r_own.get("ok") is True and r_own.get("scope") == "bot" and r_own.get("id") == bid
+                  and r_own.get("cwd") is None and r_own.get("path") == "own-doc.pdf"
+                  and r_own.get("name") == "own-doc.pdf" and r_own.get("size") == len(doc), (st_own, r_own))
+            st_ou, r_ou = req("/api/pdf", {"scope": r_own["scope"], "id": r_own["id"], "path": r_own["path"]})
+            check(st_ou == 200 and r_ou.get("url", "").startswith("/pdf/"), (st_ou, r_ou))
+            st_ob, raw_ob = fetch(r_ou["url"] + "?t=" + token)
+            check(st_ob == 200 and raw_ob == doc, (st_ob, raw_ob))
+
+            # 9. Outside both, a bare directory, a project with @me/, and the read policy are refused.
+            for bad in ("@me/../widget-doc.pdf", "@me//etc/widget-doc.pdf"):
+                check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": bad})[0] in (400, 403), bad)
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "@me/"})[0] == 400, "own directory is not a file")
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "@me/own-fake.pdf"})[0] == 400, "own wrong magic")
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "@me/own-doc.pdf", "project": 1})[0] == 400,
+                  "project with @me/")
+            st_od, r_od = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug),
+                              {"path": "@me/own-doc.pdf", "policy": {"read_project": "deny"}})
+            check(st_od == 403 and "read_project" in r_od.get("error", ""), (st_od, r_od))
         finally:
             for p in paths:
                 if os.path.exists(p) or os.path.islink(p):

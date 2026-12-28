@@ -408,7 +408,8 @@ any conversation, bot, project, worktree, workspace, or action.
   - `teia.fs.tree(path?, opts?)`, `teia.fs.read(path, opts?)`, `teia.fs.write(path, text, opts?)`
     (write confirms in `ask` mode)
   - `teia.openPdf(path | { path, project })` (opens a PDF in the editor's native PDF window;
-    display only, same read policy as `teia.fs.read`)
+    display only, same read policy as `teia.fs.read`; the path may be in a connected project or
+    in the bot's own `@me/` directory)
   - `teia.tasks()`
   - `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`,
     `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`
