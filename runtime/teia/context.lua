@@ -167,6 +167,18 @@ local function parse_efforts(body)
   return next(out) and out or nil
 end
 
+-- Resolves the model's window from a parsed catalog, falling back to an optional provider hook.
+local function catalog_window(provider, models)
+  if type(models) ~= "table" then return nil end
+  local n = models[provider.model]
+  if n ~= nil then return n end
+  if type(provider.context_lookup) == "function" then
+    local ok, found = pcall(provider.context_lookup, provider.model, models)
+    if ok then return tokens(found) end
+  end
+  return nil
+end
+
 -- One request serves all the models. A failure keeps what was known.
 local function from_catalog(provider, turn)
   local url = provider.context_url
@@ -188,7 +200,7 @@ local function from_catalog(provider, turn)
       catalogs[url] = entry
     end
   end
-  return entry and entry.models[provider.model] or nil
+  return entry and catalog_window(provider, entry.models) or nil
 end
 
 -- Reads the catalog, if the provider has one and it is old.
@@ -223,7 +235,7 @@ function M.known(provider)
   if provider.context then return provider.context end
   if provider.context_url then
     local entry = catalogs[provider.context_url]
-    return entry and entry.models[provider.model] or nil
+    return entry and catalog_window(provider, entry.models) or nil
   end
   local root = root_of(provider)
   local entry = root and cache[key_of(root, provider)]

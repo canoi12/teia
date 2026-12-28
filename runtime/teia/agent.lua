@@ -24,7 +24,8 @@ local REPEAT_NOTE, REPEAT_ASK, REPEAT_WINDOW = 3, 6, 12
 local STREAK = 3
 local ADVICE = "this tool failed 3 times in a row: read the errors and its arguments again, or take another approach"
 -- Big tool outputs become a preview, all but the newest KEEP_RECENT, once the request passes
--- their share of the context window (or, with an unknown window, once they add up to PRUNE_BYTES).
+-- their share of the context window (or, with an unknown window, once they add up to PRUNE_BYTES
+-- locally/unloaded or a multiple of the output budget remotely).
 local KEEP_RECENT, KEEP_LEAST, PRUNE_OVER, PRUNE_BYTES = 6, 2, 1200, 64 * 1024
 -- PRUNE_SHARE is of what may be used before compacting. A summary is asked for with SUMMARY_SHARE at most.
 local PRUNE_SHARE, SUMMARY_SHARE, PRUNE_GAIN = 0.8, 0.75, 0.2
@@ -468,6 +469,13 @@ local function auto_compact(self, window, turn, ui)
   return true
 end
 
+-- Minimum prunable bytes before moving the watermark when the context window is unknown.
+function M.unknown_prune_bytes(provider, unloaded)
+  if unloaded or context.is_local(provider and provider.base_url) then return PRUNE_BYTES end
+  -- Bound unpruned tool output to a few outputs' worth when the real window is unknown.
+  return context.budget(nil) * 6
+end
+
 -- Messages for the next step: the watermark moves or the history is compacted as the window asks.
 -- force: the server refused the request as too large. Returns nil when cancelled, or when forced
 -- and nothing could be made smaller.
@@ -511,7 +519,9 @@ local function fit(self, system, specs, turn, ui, force)
       -- A move that gains little would be repeated at every step: wait for more, unless the other
       -- choice is to compact.
       move = est > full * PRUNE_SHARE and (gain / 3 >= window * PRUNE_GAIN or est > full)
-    else move = gain > PRUNE_BYTES end
+    else
+      move = gain > M.unknown_prune_bytes(self.provider, self.unloaded)
+    end
   end
   if move then
     state.mark, state.basis, changed = target, nil, true

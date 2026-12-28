@@ -8838,7 +8838,7 @@ local function with_session(opts, fn)
   for i = 1, 4000 do lines[i] = ("%05d "):format(i) .. ("y"):rep(93) end
   util.write_file(tmp .. "/big.txt", table.concat(lines, "\n") .. "\n")
   local fake = { requests = {}, compactions = {}, notes = {}, streamed = {}, raw = {} }
-  local provider = { name = "fake", ref = "fake/m", model = "m", base_url = "http://example.invalid/v1",
+  local provider = { name = "fake", ref = "fake/m", model = "m", base_url = opts.base_url or "http://example.invalid/v1",
     context = opts.window }
   local summary = function() return { role = "assistant", content = "SUMMARY" }, { usage = { input = 500, output = 20 } } end
   llm.complete = function(_, messages, _, o)
@@ -8921,7 +8921,7 @@ local function broken_prefixes(requests)
 end
 
 test("agent: the prefix stays identical and pruning moves all at once", function()
-  with_session({}, function(s, fake)
+  with_session({ base_url = "http://127.0.0.1:11434/v1" }, function(s, fake)
     fake.reply = function(n) if n <= 13 then return fake.read(n, 200) end return fake.done() end
     eq(fake.run(s), "done")
     eq(broken_prefixes(fake.requests), 1)
@@ -8931,6 +8931,34 @@ test("agent: the prefix stays identical and pruning moves all at once", function
     local last = fake.raw[#fake.raw]
     eq(fake.run(fake.session(s.chat_id), "and now?"), "done")
     for i, m in ipairs(last) do eq(canonical(fake.raw[#fake.raw][i]), canonical(m)) end
+  end)
+end)
+
+test("agent: unknown-window pruning scales by output budget for remote providers", function()
+  local agent, context = require("teia.agent"), require("teia.context")
+  local remote = { base_url = "https://api.example.com/v1" }
+  local local_p = { base_url = "http://127.0.0.1:11434/v1" }
+  eq(agent.unknown_prune_bytes(local_p, false), 64 * 1024)
+  eq(agent.unknown_prune_bytes(remote, true), 64 * 1024)
+  eq(agent.unknown_prune_bytes(remote, false), context.budget(nil) * 6)
+
+  -- Remote with window == nil: 12 reads (6 old < 144 KB) do not prune;
+  -- 13 reads (7 old > 144 KB) prune on the 14th request.
+  with_session({}, function(s, fake)
+    fake.reply = function(n) if n <= 13 then return fake.read(n, 200) end return fake.done() end
+    eq(fake.run(s), "done")
+    for i, r in ipairs(fake.raw) do eq(pruned_in(r), i <= 13 and 0 or 7) end
+  end)
+
+  -- Remote with unloaded = true still prunes at PRUNE_BYTES (64 KB).
+  with_session({}, function(s, fake)
+    fake.reply = function(n)
+      if n == 1 then s.unloaded = true end
+      if n <= 10 then return fake.read(n, 200) end
+      return fake.done()
+    end
+    eq(fake.run(s), "done")
+    eq(pruned_in(fake.raw[#fake.raw]), 4)
   end)
 end)
 
@@ -9070,6 +9098,61 @@ test("context: the limit of the user", function()
     eq(tuning.compact_share(p("big")), 0.6); eq(tuning.of(p("m")).temperature, nil)
     eq(context.window({ name = "q", ref = "q/m", model = "m", base_url = "https://api.example.com/v1" }), nil)
   end)
+end)
+
+test("context: provider context_lookup hook for cline-pass", function()
+  local context = require("teia.context")
+  local cline = require("teia.providers.cline")
+  local url = "https://api.example.com/v1/cline-models"
+  local function p(model, lookup)
+    return {
+      name = "cline", ref = "cline/" .. model, model = model,
+      base_url = "https://api.example.com/v1", context_url = url,
+      context_lookup = lookup or cline.context_lookup,
+    }
+  end
+  local list = { data = {
+    { id = "deepseek/deepseek-v4.1-flash-1017", context_length = 1048576 },
+    { id = "deepseek/deepseek-v4.1-flash", context_length = 1048576 },
+    { id = "vendor-a/same-slug", context_length = 128000 },
+    { id = "vendor-b/same-slug", context_length = 128000 },
+    { id = "vendor-a/ambig-slug", context_length = 100000 },
+    { id = "vendor-b/ambig-slug", context_length = 200000 },
+    { id = "vendor-a/literal-dot.v1", context_length = 64000 },
+    { id = "vendor-b/literalXdotYv1", context_length = 32000 },
+  } }
+
+  context.forget()
+  with_http({ ["/v1/cline-models"] = list }, function()
+    -- Direct cline-pass/<slug> match, including M.known and M.cached.
+    eq(context.window(p("cline-pass/deepseek-v4.1-flash-1017")), 1048576)
+    eq(context.known(p("cline-pass/deepseek-v4.1-flash-1017")), 1048576)
+    eq(context.cached(p("cline-pass/deepseek-v4.1-flash-1017")), 1048576)
+    -- Literal suffix match (dots and hyphens are not treated as Lua patterns).
+    eq(context.window(p("cline-pass/literal-dot.v1")), 64000)
+    -- Trailing date suffix stripped when exact slug is absent.
+    eq(context.window(p("cline-pass/deepseek-v4.1-flash-20251214")), 1048576)
+    eq(context.window(p("cline-pass/same-slug-1017")), 128000)
+    -- Multiple matching entries with identical windows resolve; differing windows return nil.
+    eq(context.window(p("cline-pass/same-slug")), 128000)
+    eq(context.window(p("cline-pass/ambig-slug")), nil)
+    eq(context.known(p("cline-pass/ambig-slug")), nil)
+    eq(context.window(p("cline-pass/unknown-model")), nil)
+    eq(context.window(p("other-prefix/deepseek-v4.1-flash")), nil)
+    -- Bad hook returns (string, 0, negative, absurd, raising) are ignored.
+    for _, bad in ipairs({ "100000", 0, -4096, 1e12, 123.5 }) do
+      eq(context.window(p("cline-pass/missing", function() return bad end)), nil)
+      eq(context.known(p("cline-pass/missing", function() return bad end)), nil)
+    end
+    eq(context.window(p("cline-pass/missing", function() error("boom") end)), nil)
+    -- User pin still caps through limited().
+    with_models({ ["cline/cline-pass/deepseek-v4.1-flash-1017"] = { context = 200000 } }, function()
+      eq(context.window(p("cline-pass/deepseek-v4.1-flash-1017")), 200000)
+      eq(context.cached(p("cline-pass/deepseek-v4.1-flash-1017")), 200000)
+      eq(context.known(p("cline-pass/deepseek-v4.1-flash-1017")), 1048576)
+    end)
+  end)
+  context.forget()
 end)
 
 test("agent: the user chooses when to compact", function()
