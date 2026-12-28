@@ -2705,6 +2705,19 @@ for line in sys.stdin:
     eq(r.status, "succeeded")
     acp.close_all()
   end)
+
+  -- The same as the client-level test, but through a worker and its turn: cancelling the task must
+  -- close what the cancelled prompt was using, not leave the process for the 10-minute idle eviction.
+  test("acp: a cancelled worker drops the client it was using", function()
+    local name = agent("grace-drop-acp", 0.2)
+    local w = spawn(name)
+    local client = assert(acp.acquire(name, w.opts.cwd))
+    assert(cancel(w) >= 150, "the client's grace was not honoured")
+    eq(client.dead, true)
+    eq(next(client.handlers), nil)
+    eq(next(client.pending), nil)
+    acp.close_all()
+  end)
 end
 
 do
