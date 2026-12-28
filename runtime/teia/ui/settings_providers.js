@@ -1,23 +1,45 @@
 // Providers tab of Settings: what is configured, and how teia's own agent uses their models.
-import { html, useState } from "./vendor/preact.js";
+import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { useAgentModels } from "./picker.js";
 import { AddModel, useSave } from "./settings_fields.js";
 
 const COMPACT_AT = [50, 55, 60, 65, 70, 75, 80, 85, 90];
 
+// What is being typed for a number field, kept apart from what is saved: only blur or Enter commits it, so a
+// partial number is never sent. A failed save leaves the text in place for the user to fix.
+function useDraft(value, onCommit, onError) {
+  const shown = value == null ? "" : String(value);
+  const [text, setText] = useState(shown);
+  const typed = useRef(shown); // the freshest text, so a commit never reads a stale closure
+  useEffect(() => { typed.current = shown; setText(shown); }, [shown]);
+  const update = next => { typed.current = next; setText(next); };
+  const commit = () => {
+    const trimmed = typed.current.trim();
+    if (trimmed === "") { if (value != null) onCommit(null); return; }
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) { onError(`Expected a number, got "${trimmed}"`); return; }
+    if (n !== value) onCommit(n);
+  };
+  return [text, update, commit];
+}
+
 // One line of settings: of a model, or of all those of a provider. usual: for each field, what counts when it
 // is empty, as [value, where it comes from].
-function TuningRow({ name, own, usual, window: size, busy, onSave, onReset }) {
+function TuningRow({ name, own, usual, window: size, busy, onSave, onReset, onError }) {
   const set = (key, text) => onSave({ ...own, [key]: text.trim() === "" ? null : Number(text) });
+  const [context, setContext, saveContext] = useDraft(own.context, v => onSave({ ...own, context: v }), onError);
+  const [temperature, setTemperature, saveTemperature] = useDraft(own.temperature, v => onSave({ ...own, temperature: v }), onError);
   const told = ([value, from], unit = "") => value == null ? from : `${value}${unit} (${from})`;
   const compact = own.compact_at ?? "";
+  const enter = commit => e => { if (e.key === "Enter") { e.preventDefault(); commit(); } };
   return html`<div class="tuning-row">
     <div class="tuning-head"><b title=${name}>${name}</b>
       ${onReset && html`<button type="button" class="link" disabled=${busy} aria-label=${"Reset " + name} onClick=${onReset}>Reset</button>`}
     </div>
     <label><span>Context limit</span>
-      <input type="number" min="1024" step="1" value=${own.context ?? ""} placeholder=${told(usual.context)} disabled=${busy}
-        aria-label=${"Context limit of " + name} onChange=${e => set("context", e.currentTarget.value)} />
+      <input type="number" min="1024" step="1" value=${context} placeholder=${told(usual.context)}
+        aria-label=${"Context limit of " + name} onInput=${e => setContext(e.currentTarget.value)}
+        onBlur=${saveContext} onKeyDown=${enter(saveContext)} />
     </label>
     <label><span>Compact at</span>
       <select value=${String(compact)} disabled=${busy} aria-label=${"Compact at, " + name} onChange=${e => set("compact_at", e.currentTarget.value)}>
@@ -27,8 +49,9 @@ function TuningRow({ name, own, usual, window: size, busy, onSave, onReset }) {
       </select>
     </label>
     <label><span>Temperature</span>
-      <input type="number" min="0" max="2" step="any" value=${own.temperature ?? ""} placeholder=${told(usual.temperature)} disabled=${busy}
-        aria-label=${"Temperature of " + name} onChange=${e => set("temperature", e.currentTarget.value)} />
+      <input type="number" min="0" max="2" step="any" value=${temperature} placeholder=${told(usual.temperature)}
+        aria-label=${"Temperature of " + name} onInput=${e => setTemperature(e.currentTarget.value)}
+        onBlur=${saveTemperature} onKeyDown=${enter(saveTemperature)} />
     </label>
     ${size && html`<small class="settings-hint">This model has ${size.toLocaleString("en")} tokens${own.context > size ? ", so the limit changes nothing" : ""}.</small>`}
   </div>`;
@@ -52,12 +75,12 @@ function Tuning({ provider, data, models, onError, onSaved }) {
     <summary>Context, compaction and temperature</summary>
     <div class="effort-fields">
       <${TuningRow} name="All models" own=${own} usual=${base} busy=${busy} onSave=${next => save(all, next)}
-        onReset=${saved[all] && (() => save(all, null))} />
+        onError=${onError} onReset=${saved[all] && (() => save(all, null))} />
       ${rows.map(ref => html`<${TuningRow} key=${ref} name=${ref.slice(prefix.length)} own=${saved[ref] || {}} usual=${ofModel}
-        window=${(data.model_windows || {})[ref]} busy=${busy} onSave=${next => { setAdded(a => [...a, ref]); save(ref, next); }}
+        window=${(data.model_windows || {})[ref]} busy=${busy} onError=${onError} onSave=${next => { setAdded(a => a.includes(ref) ? a : [...a, ref]); save(ref, next); }}
         onReset=${() => { setAdded(a => a.filter(r => r !== ref)); if (saved[ref]) save(ref, null); }} />`)}
       <${AddModel} name=${provider.name} what="context" ids=${free} label=${ref => ref.slice(prefix.length)} busy=${busy}
-        onAdd=${ref => setAdded(a => [...a, ref])} />
+        onAdd=${ref => setAdded(a => a.includes(ref) ? a : [...a, ref])} />
     </div>
   </details>`;
 }
