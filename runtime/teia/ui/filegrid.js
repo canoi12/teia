@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { formatSize } from "./canvas.js";
 import { highlightText, langFromPath } from "./highlight.js";
 
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
@@ -25,13 +26,6 @@ const SketchTileIcon = () => html`<${Svg} name="tile-sketch" size=${36} />`;
 const WidgetTileIcon = () => html`<${Svg} name="tile-widget" size=${36} />`;
 
 const DocTileIcon = ({ skill }) => html`<${Svg} name=${skill ? "tile-skill" : "tile-doc"} size=${36} />`;
-
-function formatSize(bytes) {
-  if (bytes == null) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function folderTint(name) {
   if (name === "skills" || name === "sketches") return "purple";

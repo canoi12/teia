@@ -64,9 +64,9 @@ function renderBadges(badge) {
   `;
 }
 
-export function FileTree({ files, scope, id, cwd, badges, refreshKey = 0, selectedPath, onSelect, allLabel, emptyText }) {
+export function FileTree({ files, scope, id, cwd, badges, refreshKey = 0, selectedPath, onSelect, allLabel, emptyText, startFolded }) {
   const isStatic = Array.isArray(files);
-  const [collapsed, setCollapsed] = useState({});
+  const [toggled, setToggled] = useState({}); // static tree: folders the user opened or closed
   const [expanded, setExpanded] = useState({});
   const [cache, setCache] = useState({});
   const rootKey = `${scope || ""}:${id ?? ""}:${cwd || ""}`;
@@ -113,7 +113,7 @@ export function FileTree({ files, scope, id, cwd, badges, refreshKey = 0, select
 
   const toggleDir = dirPath => {
     if (isStatic) {
-      setCollapsed(prev => ({ ...prev, [dirPath]: !prev[dirPath] }));
+      setToggled(prev => ({ ...prev, [dirPath]: !prev[dirPath] }));
       return;
     }
     const nextOpen = !expanded[dirPath];
@@ -127,7 +127,7 @@ export function FileTree({ files, scope, id, cwd, badges, refreshKey = 0, select
   const renderNodes = (list, depth) => list.map(node => {
     const indent = `${depth * 14 + 8}px`;
     if (node.type === "dir") {
-      const isOpen = isStatic ? !collapsed[node.path] : !!expanded[node.path];
+      const isOpen = isStatic ? !!toggled[node.path] === !!startFolded : !!expanded[node.path];
       const state = isStatic ? null : cache[`${targetKey}\0${node.path}`];
       const children = isStatic ? node.children : (state && state.entries) || [];
       return html`<div key=${node.path} class="ft-branch">

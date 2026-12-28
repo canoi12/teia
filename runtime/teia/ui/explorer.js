@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
+import { formatSize } from "./canvas.js";
 import { FileGrid } from "./filegrid.js";
 import { FileTree, FilesIcon } from "./filetree.js";
 import { highlightText, langFromPath } from "./highlight.js";
@@ -15,13 +16,6 @@ const RefreshIcon = () => html`<${Svg} name="refresh" size=${14} />`;
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
 const WIDGET_RE = /^docs\/widgets\/([a-zA-Z0-9_-]+)\.html$/;
-
-function formatSize(bytes) {
-  if (bytes == null) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function planTitle(text, slug) {
   const m = typeof text === "string" && text.match(/^#\s+(.+)$/m);

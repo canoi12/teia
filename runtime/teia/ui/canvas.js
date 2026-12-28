@@ -8,6 +8,12 @@ export const color = s => `var(--${STATES.includes(s) ? s : "other"})`;
 export const seconds = (t, now) => t.started_at ? (((t.ended_at || now) - t.started_at) / 1000).toFixed(1) + " s" : "-";
 export const formatTokens = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
   : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(n));
+export function formatSize(bytes) {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 // What tells one worker from another when comparing: its effort, its time, its calls to the model and its cost. What
 // is not known is said, never guessed: effort is "" for the one of the agent itself, and missing in old workers.
 export const effortText = t => t.effort || (t.effort === "" ? "default effort" : "effort unknown");

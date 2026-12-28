@@ -1,28 +1,13 @@
 // The panel of a bot: name, model, soul, memory and the projects it reaches.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
-import { BOT_COLORS, BOT_ICONS, BotAvatar, BotIconSvg, ConfirmDelete, botHue, nameOf } from "./canvas.js";
+import { BOT_COLORS, BOT_ICONS, BotAvatar, BotIconSvg, ConfirmDelete, botHue, formatSize, nameOf } from "./canvas.js";
+import { CopyButton } from "./copy.js";
+import { FileTree } from "./filetree.js";
+import { Markdown } from "./markdown.js";
 import { botStyles, defaultBotStyle, dropBotStyle } from "./bot_styles.js";
 import { ModelPicker } from "./picker.js";
 import { isLight, loadTheme, tint, useTheme } from "./theme.js";
-
-// One file of the directory of the bot: opens to show its text, and can be deleted.
-function File({ path, file }) {
-  const [text, setText] = useState(null);
-  const [asking, setAsking] = useState(false);
-  const [gone, setGone] = useState(false);
-  const attempt = fn => fn().catch(e => setText(e.message));
-  const toggle = () => text !== null ? setText(null)
-    : attempt(async () => setText((await api(path + "/files", { path: file.path })).text));
-  const remove = () => attempt(async () => { await api(path + "/files/remove", { path: file.path }); setGone(true); });
-  if (gone) return null;
-  return html`<div class="file">
-    <button class="link" aria-expanded=${text !== null} onClick=${toggle}>${file.path}</button>
-    ${asking ? html`<button class="danger" onClick=${remove}>Delete for good</button><button onClick=${() => setAsking(false)}>Cancel</button>`
-      : html`<button class="icon" aria-label=${"Delete " + file.path} onClick=${() => setAsking(true)}>×</button>`}
-    ${text !== null && html`<pre>${text}</pre>`}
-  </div>`;
-}
 
 const FIELDS = ["name", "color", "avatar", "avatar_url", "style", "model", "soul", "memory"];
 
@@ -37,6 +22,49 @@ function AssetList({ kind, items, empty, onOpen, onRemove }) {
       onConfirm=${() => onRemove(item.slug)} />`}
   </div>`)}
   ${!items.length && html`<p>${empty}</p>`}`;
+}
+
+// The other files of the directory of the bot: a tree, or what matches the filter, and the chosen one.
+function BotFiles({ path, files, attempt, refreshLists }) {
+  const [query, setQuery] = useState("");
+  const [shown, setShown] = useState({}); // { path, text, error } of the chosen file
+  const wanted = useRef(); // an answer for another file comes too late
+  const file = files.find(f => f.path === shown.path);
+  const show = chosen => { wanted.current = chosen; setShown({ path: chosen }); };
+  const open = async f => {
+    show(f.path);
+    let answer;
+    try {
+      answer = { text: (await api(path + "/files", { path: f.path })).text };
+    } catch (e) {
+      answer = { error: e.message };
+    }
+    if (wanted.current === f.path) setShown({ path: f.path, ...answer });
+  };
+  const remove = gone => attempt(async () => {
+    await api(path + "/files/remove", { path: gone });
+    if (wanted.current === gone) show();
+    await refreshLists();
+  });
+  const needle = query.trim().toLowerCase();
+  const matches = files.filter(f => f.path.toLowerCase().includes(needle));
+  return html`<input class="bot-files-filter" type="search" placeholder="filter files" aria-label="Filter files"
+      value=${query} onInput=${e => setQuery(e.currentTarget.value)} />
+    <div hidden=${!!needle}><${FileTree} files=${files} startFolded selectedPath=${shown.path} onSelect=${open} /></div>
+    ${needle && html`<div class="ft-tree bot-matches">
+        ${matches.map(f => html`<button key=${f.path} type="button" class=${"ft-row ft-file" + (f.path === shown.path ? " active" : "")}
+          onClick=${() => open(f)}><span class="ft-name">${f.path}</span></button>`)}
+        ${!matches.length && html`<div class="ft-msg">No matching files.</div>`}
+      </div>`}
+    ${file && html`<div key=${file.path} class="bot-preview">
+      <div class="bot-preview-head"><span>${file.path}</span><small>${formatSize(file.size)}</small>
+        ${shown.text !== undefined && html`<${CopyButton} text=${shown.text} label="Copy content" cls="copy-btn" />`}
+        <${ConfirmDelete} label="Delete file" resetKey=${file.path} onConfirm=${() => remove(file.path)} /></div>
+      ${shown.error ? html`<p class="problem">${shown.error}</p>`
+        : shown.text === undefined ? html`<p>Loading...</p>`
+        : html`<div class="bot-preview-body">${/\.md$/i.test(file.path)
+          ? html`<${Markdown} text=${shown.text} />` : html`<pre>${shown.text}</pre>`}</div>`}
+    </div>`}`;
 }
 
 // A canvas style as it looks at rest, in the color of the bot.
@@ -206,6 +234,9 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const plans = was.plans || bot.plans || [];
   const sketches = was.sketches || bot.sketches || [];
   const widgets = was.widgets || bot.widgets || [];
+  // Plans, sketches and widgets have their own lists, with Open and Delete.
+  const listed = new Set([...plans, ...sketches, ...widgets].map(item => item.path));
+  const files = was.files.filter(f => !listed.has(f.path));
   const formId = "bot-form-" + bot.id; // Save sits outside the form, at the end of the panel
   return html`<aside>
     <h2 class="bot-panel-head">
@@ -306,17 +337,18 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
         onOpen=${act.openWidget && ((slug, title) => act.openWidget(bot.id, slug, title))}
         onRemove=${act.removeWidget && (slug => attempt(() => act.removeWidget(bot.id, slug).then(refreshLists)))} />
     </details>
-    <details class="bot-section"><summary>files · ${was.files.length}</summary>
+    <details class="bot-section"><summary>files · ${files.length}</summary>
       <pre>${was.dir}</pre>
-      ${was.files.map(f => html`<${File} key=${f.path} path=${path} file=${f} />`)}
-      ${!was.files.length && html`<p>Documents, skills and old notes of the bot show up here.</p>`}
+      ${files.length > 0 ? html`<${BotFiles} path=${path} files=${files} attempt=${attempt} refreshLists=${refreshLists} />`
+        : html`<p>${was.files.length ? "Plans, sketches and widgets are listed above; nothing else here yet."
+          : "Documents, skills and old notes of the bot show up here."}</p>`}
     </details>
     <p>${removing
       ? html`<button class="danger" onClick=${remove}>Remove ${bot.name}</button> <button onClick=${() => setRemoving(false)}>Cancel</button><br />
         <small>Its conversations leave the page. Its files stay in its directory.</small>`
       : html`<button class="danger" onClick=${() => setRemoving(true)}>Remove bot...</button>`}</p>
-    <div class=${"row" + (changed.length ? " bot-savebar" : "")}><button form=${formId} disabled=${!changed.length}>Save</button>
+    ${(changed.length > 0 || note) && html`<div class=${"row" + (changed.length ? " bot-savebar" : "")}><button form=${formId} disabled=${!changed.length}>Save</button>
       ${changed.length > 0 && html`<button type="button" onClick=${() => { setForm({}); setNote(""); }}>Discard changes</button>`}
-      <small class=${note === "saved" ? "" : "problem"} title=${note}>${note}</small></div>
+      <small class=${note === "saved" ? "" : "problem"} title=${note}>${note}</small></div>`}
   </aside>`;
 }
