@@ -3916,7 +3916,11 @@ test("web: show_pdf puts a pdf block on the canvas", function()
     util.write_file(proj .. "/notes.txt", "not a pdf")
     util.write_file(proj .. "/fake.pdf", "not really a pdf")
     util.write_file(tmp .. "/outside.pdf", "%PDF-1.4\n%%EOF\n")
-    util.write_file(proj .. "/big.pdf", "%PDF-" .. string.rep("x", 16 * 1024 * 1024))
+    local bigf = assert(io.open(proj .. "/big.pdf", "wb"))
+    bigf:write("%PDF-\n")
+    bigf:seek("set", 512 * 1024 * 1024 + 1) -- sparse: past the policy cap of pdf_api, not written
+    bigf:write("x")
+    bigf:close()
 
     local asked, questions, kinds, allow = 0, {}, {}, true
     local function ctx(pol)

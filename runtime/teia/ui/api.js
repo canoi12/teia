@@ -4,6 +4,8 @@
 export const REMOTE = location.protocol === "https:";
 const keep = REMOTE ? localStorage : sessionStorage;
 export const hasToken = () => !!keep.getItem("token");
+// The token travels in the query for the PDF viewer: its iframe and new tabs are plain GETs without headers.
+export const withToken = (path) => path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(keep.getItem("token") || "");
 
 // The fragment, which the browser never sends to a server, brings the token (teia ui) or a code
 // that gets it once (teia open), and the project to show.

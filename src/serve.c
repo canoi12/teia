@@ -10,7 +10,7 @@ typedef struct conn conn;
 typedef struct {
   uv_tcp_t tcp;
   tls_server *tls; /* NULL on loopback */
-  int serving, closing, nconns, handler_ref; /* each has its own slots: the network cannot take those of loopback */
+  int serving, closing, nconns, nstreams, handler_ref; /* each has its own slots: the network cannot take those of loopback */
   int waiting; /* connections libuv told of and nobody took: it does not tell again. One at most on Unix, up to 32 on Windows */
   conn *conns;
 } listener;
@@ -25,6 +25,15 @@ struct conn {
   int discarding, written, ended; /* answered before the request arrived whole: see on_discard */
   uv_shutdown_t shutdown;
   char in[TEIA_MAX_REQUEST];
+  /* A file body streamed in chunks: nothing is read ahead, so a slot costs ~TEIA_STREAM_CHUNK. An fs
+     request may still be on the libuv threadpool when the connection drops, so the memory waits for it. */
+  int pending_fs, handles_closed, stream_counted, streaming, stream_fd_open;
+  uv_file stream_fd;
+  uv_fs_t fs;
+  char *stream_head, *stream_path, *chunk;
+  size_t stream_head_len;
+  uint64_t stream_off, stream_len, stream_size, stream_read, stream_left, stream_started;
+  int stream_has_size;
 };
 typedef struct {
   uv_write_t req;
@@ -33,10 +42,38 @@ typedef struct {
   char *data;
 } out_write;
 
+static void on_stream_open(uv_fs_t *req);
+static void on_stream_stat(uv_fs_t *req);
+static void on_stream_read(uv_fs_t *req);
+static void send_answer(conn *c, const char *res, size_t len);
+static void start_stream(conn *c, lua_State *L);
+static void free_conn(conn *c);
+
 static listener loopback, lan;
 
 static void on_connection(uv_stream_t *s, int status);
 
+static void release_stream(conn *c) {
+  if (c->stream_counted) {
+    c->stream_counted = 0;
+    if (c->on->nstreams > 0) c->on->nstreams--;
+  }
+}
+static void free_conn(conn *c) {
+  if (c->stream_fd_open) {
+    uv_fs_t q;
+    if (uv_fs_close(NULL, &q, c->stream_fd, NULL) == 0) uv_fs_req_cleanup(&q);
+    c->stream_fd_open = 0;
+  }
+  free(c->stream_head);
+  free(c->stream_path);
+  free(c->chunk);
+  tls_conn_free(c->tls);
+  free(c);
+}
+static void maybe_free(conn *c) {
+  if (c->handles_closed && c->pending_fs == 0) free_conn(c);
+}
 static void on_close(uv_handle_t *h) {
   conn *c = h->data;
   if (--c->nhandles) return;
@@ -44,8 +81,8 @@ static void on_close(uv_handle_t *h) {
   if (c->prev) c->prev->next = c->next; else l->conns = c->next;
   if (c->next) c->next->prev = c->prev;
   l->nconns--;
-  tls_conn_free(c->tls);
-  free(c);
+  c->handles_closed = 1;
+  if (!c->pending_fs) free_conn(c); /* an fs callback on the threadpool keeps it alive otherwise */
   if (l->waiting && l->serving) {
     l->waiting--;
     on_connection((uv_stream_t *)&l->tcp, 0);
@@ -54,6 +91,7 @@ static void on_close(uv_handle_t *h) {
 static void drop(conn *c) {
   if (c->closing) return;
   c->closing = 1;
+  release_stream(c);
   uv_close((uv_handle_t *)&c->tcp, on_close);
   uv_close((uv_handle_t *)&c->timer, on_close);
 }
@@ -61,17 +99,21 @@ static void on_timeout(uv_timer_t *t) { drop(t->data); }
 static void on_shutdown(uv_shutdown_t *r, int status) {
   if (status < 0) drop(r->data); /* nothing to do when it is closing already */
 }
+static void stream_written(conn *c, int status, int last);
+
 static void on_written(uv_write_t *w, int status) {
   out_write *o = w->data;
   conn *c = o->c;
-  if (status < 0 || (o->last && (!c->discarding || c->ended))) drop(c);
-  else if (o->last) {
+  int last = o->last;
+  free(o->data);
+  free(o);
+  if (c->streaming) { stream_written(c, status, last); return; }
+  if (status < 0 || (last && (!c->discarding || c->ended))) drop(c);
+  else if (last) {
     c->written = 1;
     c->shutdown.data = c;
     if (uv_shutdown(&c->shutdown, (uv_stream_t *)&c->tcp, on_shutdown)) drop(c);
   }
-  free(o->data);
-  free(o);
 }
 
 /* Takes data, malloc'ed. The connection closes after the last one. */
@@ -94,6 +136,220 @@ static void flush_tls(conn *c, int last) {
   char *data = tls_take(c->tls, &len);
   if (data) write_out(c, data, len, last);
   else if (last) drop(c);
+}
+
+/* Answers a stream that cannot be honoured with a small body of its own, before any header was sent. */
+static const char STREAM_BAD[] =
+  "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n"
+  "Content-Length: 15\r\nConnection: close\r\n\r\ninvalid stream\n";
+static const char STREAM_BUSY[] =
+  "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Type: text/plain; charset=utf-8\r\n"
+  "Content-Length: 5\r\nConnection: close\r\n\r\nbusy\n";
+static const char STREAM_404[] =
+  "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\n"
+  "Content-Length: 10\r\nConnection: close\r\n\r\nnot found\n";
+static const char STREAM_500[] =
+  "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n"
+  "Content-Length: 21\r\nConnection: close\r\n\r\ncannot read the file\n";
+
+/* The whole answer: a string, encrypted or not. The connection closes after it. */
+static void send_answer(conn *c, const char *res, size_t len) {
+  if (c->closing) return;
+  if (c->tls) {
+    if (tls_send(c->tls, res, len)) drop(c);
+    else flush_tls(c, 1);
+  } else {
+    char *out = malloc(len ? len : 1);
+    if (out) {
+      memcpy(out, res, len);
+      write_out(c, out, len, 1);
+    } else drop(c);
+  }
+}
+static void stream_fail(conn *c, const char *res) {
+  release_stream(c);
+  send_answer(c, res, strlen(res));
+}
+static void close_stream_fd(conn *c) {
+  if (c->stream_fd_open) {
+    uv_fs_t q;
+    if (uv_fs_close(NULL, &q, c->stream_fd, NULL) == 0) uv_fs_req_cleanup(&q);
+    c->stream_fd_open = 0;
+  }
+}
+
+/* One piece of the body. data is malloc'ed and passes to the network (or is freed here for TLS). */
+static void stream_send(conn *c, char *data, size_t len, int last) {
+  if (c->closing) { free(data); return; }
+  if (c->tls) {
+    int bad = tls_write(c->tls, data, len);
+    free(data);
+    if (bad || (last && tls_finish(c->tls))) { drop(c); return; }
+    flush_tls(c, last);
+  } else {
+    write_out(c, data, len, last);
+  }
+}
+/* One chunk, when the last write completed: nothing is read ahead, so a slow client slows itself. */
+static void stream_next(conn *c) {
+  if (c->closing || teia.stopping) return;
+  if (uv_now(&teia.loop) - c->stream_started > TEIA_STREAM_MAX_MS) { drop(c); return; }
+  size_t want = c->stream_left < TEIA_STREAM_CHUNK ? (size_t)c->stream_left : TEIA_STREAM_CHUNK;
+  char *buf = malloc(want ? want : 1);
+  if (!buf) { drop(c); return; }
+  c->chunk = buf;
+  uv_buf_t b = uv_buf_init(buf, (unsigned)want);
+  c->pending_fs++;
+  if (uv_fs_read(&teia.loop, &c->fs, c->stream_fd, &b, 1, (int64_t)c->stream_read, on_stream_read) < 0) {
+    c->pending_fs--;
+    c->chunk = NULL;
+    free(buf);
+    drop(c);
+  }
+}
+static void stream_written(conn *c, int status, int last) {
+  if (c->closing) return;
+  if (status < 0) { drop(c); return; } /* a viewer that aborts its first GET is normal here */
+  uv_timer_start(&c->timer, on_timeout, TEIA_STREAM_IDLE_MS, 0);
+  if (last) { drop(c); return; }
+  stream_next(c);
+}
+
+/* A non-negative whole number within [0, limit]. */
+static int whole_number(lua_State *L, int idx, uint64_t limit, uint64_t *out) {
+  if (lua_type(L, idx) != LUA_TNUMBER) return 0;
+  lua_Number n = lua_tonumber(L, idx);
+  if (!(n >= 0) || n > (lua_Number)limit) return 0;
+  uint64_t v = (uint64_t)n;
+  if ((lua_Number)v != n) return 0;
+  *out = v;
+  return 1;
+}
+
+/* The handler returned { head, path, offset, length, size? }: check it here, then open the file without
+   following a link and stat it before promising a Content-Length. */
+static void start_stream(conn *c, lua_State *L) {
+  int t = lua_gettop(L) - 1; /* the response table, below the unread flag */
+  lua_getfield(L, t, "head");
+  lua_getfield(L, t, "path");
+  lua_getfield(L, t, "offset");
+  lua_getfield(L, t, "length");
+  lua_getfield(L, t, "size");
+  size_t head_len = 0;
+  const char *head = lua_type(L, -5) == LUA_TSTRING ? lua_tolstring(L, -5, &head_len) : NULL;
+  const char *path = lua_type(L, -4) == LUA_TSTRING ? lua_tostring(L, -4) : NULL;
+  uint64_t off = 0, length = 0, size = 0;
+  int has_size = lua_type(L, -1) == LUA_TNUMBER;
+  int ok = head && path && whole_number(L, -3, TEIA_MAX_STREAM, &off) &&
+           whole_number(L, -2, TEIA_MAX_STREAM, &length) && (!has_size || whole_number(L, -1, TEIA_MAX_STREAM, &size)) &&
+           off + length <= TEIA_MAX_STREAM;
+  if (!ok) {
+    lua_pop(L, 5);
+    send_answer(c, STREAM_BAD, sizeof STREAM_BAD - 1);
+    return;
+  }
+  char *spath = strdup(path);
+  char *shead = malloc(head_len ? head_len : 1);
+  if (!spath || !shead) { free(spath); free(shead); lua_pop(L, 5); drop(c); return; }
+  if (head_len) memcpy(shead, head, head_len);
+  lua_pop(L, 5);
+  if (c->on->nstreams >= TEIA_MAX_STREAMS) {
+    free(spath);
+    free(shead);
+    send_answer(c, STREAM_BUSY, sizeof STREAM_BUSY - 1);
+    return;
+  }
+  uv_read_stop((uv_stream_t *)&c->tcp);
+  c->stream_path = spath;
+  c->stream_head = shead;
+  c->stream_head_len = head_len;
+  c->stream_off = off;
+  c->stream_len = length;
+  c->stream_has_size = has_size;
+  c->stream_size = size;
+  c->stream_counted = 1;
+  c->on->nstreams++;
+  c->fs.data = c;
+  int flags = UV_FS_O_RDONLY;
+#ifdef UV_FS_O_NOFOLLOW
+  flags |= UV_FS_O_NOFOLLOW;
+#endif
+  c->pending_fs++;
+  if (uv_fs_open(&teia.loop, &c->fs, c->stream_path, flags, 0, on_stream_open) < 0) {
+    c->pending_fs--;
+    stream_fail(c, STREAM_500);
+  }
+}
+
+static void on_stream_open(uv_fs_t *req) {
+  conn *c = req->data;
+  ssize_t res = req->result;
+  uv_fs_req_cleanup(req);
+  c->pending_fs--;
+  if (c->closing || teia.stopping) {
+    if (res >= 0) {
+      uv_fs_t q;
+      if (uv_fs_close(NULL, &q, (uv_file)res, NULL) == 0) uv_fs_req_cleanup(&q);
+    }
+    if (teia.stopping && !c->closing) drop(c);
+    maybe_free(c);
+    return;
+  }
+  if (res < 0) { stream_fail(c, STREAM_404); return; }
+  c->stream_fd = (uv_file)res;
+  c->stream_fd_open = 1;
+  c->pending_fs++;
+  if (uv_fs_fstat(&teia.loop, &c->fs, c->stream_fd, on_stream_stat) < 0) {
+    c->pending_fs--;
+    stream_fail(c, STREAM_500);
+  }
+}
+static void on_stream_stat(uv_fs_t *req) {
+  conn *c = req->data;
+  ssize_t res = req->result;
+  uv_stat_t st = req->statbuf;
+  uv_fs_req_cleanup(req);
+  c->pending_fs--;
+  if (c->closing || teia.stopping) {
+    close_stream_fd(c);
+    if (teia.stopping && !c->closing) drop(c);
+    maybe_free(c);
+    return;
+  }
+  if (res < 0 || (st.st_mode & S_IFMT) != S_IFREG || c->stream_off + c->stream_len > (uint64_t)st.st_size ||
+      (c->stream_has_size && c->stream_size != (uint64_t)st.st_size)) {
+    close_stream_fd(c);
+    stream_fail(c, STREAM_404);
+    return;
+  }
+  c->stream_read = c->stream_off;
+  c->stream_left = c->stream_len;
+  c->stream_started = uv_now(&teia.loop);
+  c->streaming = 1;
+  uv_timer_start(&c->timer, on_timeout, TEIA_STREAM_IDLE_MS, 0);
+  char *head = c->stream_head;
+  c->stream_head = NULL;
+  stream_send(c, head, c->stream_head_len, c->stream_left == 0);
+}
+static void on_stream_read(uv_fs_t *req) {
+  conn *c = req->data;
+  ssize_t n = req->result;
+  char *buf = c->chunk;
+  c->chunk = NULL;
+  uv_fs_req_cleanup(req);
+  c->pending_fs--;
+  if (c->closing || teia.stopping) {
+    free(buf);
+    if (teia.stopping && !c->closing) drop(c);
+    maybe_free(c);
+    return;
+  }
+  if (n <= 0) { free(buf); drop(c); return; }
+  size_t got = (size_t)n;
+  if ((uint64_t)got > c->stream_left) got = (size_t)c->stream_left;
+  c->stream_read += got;
+  c->stream_left -= got;
+  stream_send(c, buf, got, c->stream_left == 0);
 }
 
 static void alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
@@ -141,23 +397,18 @@ static void on_read(uv_stream_t *s, ssize_t n, const uv_buf_t *b) {
     teia_stop(70);
     return;
   }
-  size_t len;
-  const char *res = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &len) : NULL;
-  if (res && !c->closing) {
-    if (lua_toboolean(L, -1)) c->discarding = 1;
-    else uv_read_stop(s);
-    if (c->tls) {
-      if (tls_send(c->tls, res, len)) drop(c);
-      else flush_tls(c, 1);
-    } else {
-      char *out = malloc(len ? len : 1);
-      if (out) {
-        memcpy(out, res, len);
-        write_out(c, out, len, 1);
-      } else drop(c);
+  if (!c->closing) {
+    if (lua_type(L, -2) == LUA_TSTRING) {
+      size_t len;
+      const char *res = lua_tolstring(L, -2, &len);
+      if (lua_toboolean(L, -1)) c->discarding = 1;
+      else uv_read_stop(s);
+      send_answer(c, res, len);
+    } else if (lua_type(L, -2) == LUA_TTABLE) {
+      start_stream(c, L);
+    } else if (c->len == sizeof c->in) {
+      drop(c);
     }
-  } else if (c->len == sizeof c->in) {
-    drop(c);
   }
   lua_pop(L, 2);
 }
@@ -313,5 +564,7 @@ void teia_serve_init(lua_State *L) {
   luaL_setfuncs(L, fns, 0);
   lua_pushinteger(L, TEIA_MAX_REQUEST);
   lua_setfield(L, -2, "max_request");
+  lua_pushnumber(L, (lua_Number)TEIA_MAX_STREAM);
+  lua_setfield(L, -2, "max_stream");
   teia_tls_init(L);
 }

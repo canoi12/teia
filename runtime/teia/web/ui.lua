@@ -25,9 +25,9 @@ local MAX_HEAD = 16 * 1024
 local CODE_MS, LINK_MS = 60000, 600000 -- a link is pasted by hand
 
 local TYPES = { html = "text/html; charset=utf-8", json = "application/json; charset=utf-8", txt = "text/plain; charset=utf-8" }
-local REASONS = { [200] = "OK", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
+local REASONS = { [200] = "OK", [206] = "Partial Content", [400] = "Bad Request", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [409] = "Conflict", [411] = "Length Required", [413] = "Content Too Large",
-  [415] = "Unsupported Media Type", [500] = "Internal Server Error" }
+  [415] = "Unsupported Media Type", [416] = "Range Not Satisfiable", [500] = "Internal Server Error" }
 local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
   .. "manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 -- A widget is a blob-less document served by us: a blob: iframe inherits the policy above, which
@@ -57,22 +57,79 @@ local function response(status, kind, body, csp)
 end
 local function fail(status) return response(status, "txt", REASONS[status] .. "\n") end
 
--- A PDF goes to the iframe as it is, with a name the browser may show and its own framing policy.
-local function pdf_response(name, bytes)
+-- The PDF viewer asks for pieces of the file with Range; serve.c streams the body. The name the browser may
+-- show is sanitized here, and the ETag is quoted with the size and mtime so a rewritten file changes it.
+local function pdf_name(name)
   local clean = (name or ""):gsub("[^%w._-]", "_"):sub(1, 120)
   if clean == "" then clean = "document.pdf" end
-  return table.concat({
-    "HTTP/1.1 200 OK",
+  return clean
+end
+local function pdf_head(status, lines)
+  local out = { ("HTTP/1.1 %d %s"):format(status, REASONS[status]) }
+  for _, l in ipairs(lines) do out[#out + 1] = l end
+  out[#out + 1] = "Connection: close"
+  out[#out + 1] = "Cache-Control: no-store"
+  out[#out + 1] = "X-Content-Type-Options: nosniff"
+  out[#out + 1] = "Referrer-Policy: no-referrer"
+  out[#out + 1] = "Content-Security-Policy: " .. PDF_CSP
+  out[#out + 1] = ""
+  out[#out + 1] = ""
+  return table.concat(out, "\r\n")
+end
+local function pdf_common(name, length, tag)
+  return {
     "Content-Type: application/pdf",
-    ('Content-Disposition: inline; filename="%s"'):format(clean),
-    "Content-Length: " .. #bytes,
-    "Connection: close",
-    "Cache-Control: no-store",
-    "X-Content-Type-Options: nosniff",
-    "Referrer-Policy: no-referrer",
-    "Content-Security-Policy: " .. PDF_CSP,
-    "", bytes,
-  }, "\r\n")
+    ('Content-Disposition: inline; filename="%s"'):format(name),
+    "Content-Length: " .. length,
+    "Accept-Ranges: bytes",
+    "ETag: " .. tag,
+  }
+end
+-- RFC 9110 single range: { start, length }, false when unsatisfiable, nil when the header is ignored.
+local function parse_range(value, size)
+  local spec = value:match("^%s*bytes%s*=%s*(.-)%s*$")
+  if not spec or spec == "" or spec:find(",") then return nil end
+  local a, b = spec:match("^(%d*)%-(%d*)$")
+  if not a or (a == "" and b == "") then return nil end
+  if a == "" then
+    local n = tonumber(b)
+    if not n or n == 0 or size == 0 then return false end
+    local start = size - n
+    if start < 0 then start = 0 end
+    return start, size - start
+  end
+  local start = tonumber(a)
+  if not start or start >= size then return false end
+  local last
+  if b == "" then last = size - 1
+  else
+    last = tonumber(b)
+    if not last then return nil end
+    if last >= size then last = size - 1 end
+  end
+  if last < start then return nil end
+  return start, last - start + 1
+end
+-- A stream table for serve.c, or a whole answer for HEAD and 416.
+local function pdf_answer(method, headers, doc)
+  local size = doc.size
+  local name = pdf_name(doc.name)
+  local tag = '"' .. size .. "-" .. ("%.0f"):format(doc.mtime) .. '"'
+  if method == "HEAD" then return pdf_head(200, pdf_common(name, size, tag)) end
+  local range = headers.range
+  if range and headers["if-range"] and headers["if-range"] ~= tag then range = nil end
+  if range then
+    local start, length = parse_range(range, size)
+    if start == false then
+      return pdf_head(416, { "Content-Type: text/plain; charset=utf-8", "Content-Length: 0", "Content-Range: bytes */" .. size })
+    end
+    if start then
+      local lines = pdf_common(name, length, tag)
+      lines[#lines + 1] = ("Content-Range: bytes %d-%d/%d"):format(start, start + length - 1, size)
+      return { head = pdf_head(206, lines), path = doc.full, offset = start, length = length, size = size }
+    end
+  end
+  return { head = pdf_head(200, pdf_common(name, size, tag)), path = doc.full, offset = 0, length = size, size = size }
 end
 
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
@@ -425,7 +482,9 @@ local function handle(request, hosts, token, codes, lan_host)
     return fail(403)
   end
   if headers.origin and headers.origin ~= (remote and "https://" or "http://") .. headers.host then return fail(403) end
-  if method ~= "GET" and method ~= "POST" then return fail(405) end
+  if method ~= "GET" and method ~= "POST" and method ~= "HEAD" then return fail(405) end
+  local pdf_id, pdf_qs = path:match("^/pdf/(%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x)%??(.*)$")
+  if method == "HEAD" and not pdf_id then return fail(405) end
 
   if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" and path:sub(1, 5) ~= "/pdf/" then
     local safe = path:sub(1, 6) == "/safe/" -- the page as teia ships it
@@ -452,14 +511,22 @@ local function handle(request, hosts, token, codes, lan_host)
     if not f then return fail(404) end
     return response(200, "html", f.html, FRAME_CSP)
   end
-  local pdf = method == "GET" and path:match("^/pdf/(%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x)$")
-  if pdf then
-    local ok, doc = pcall(pdf_api.read, pdf)
+  if pdf_id and (method == "GET" or method == "HEAD") then
+    -- Every range request carries the page token, or the key of the phone, in the query: the URL is no
+    -- longer a capability, so a phone that was removed loses the PDF on its very next request.
+    local t = parse_query(pdf_qs or "").t
+    if not t or t == "" then return fail(403) end
+    if remote then
+      if not phones.known(remote, t) then return fail(403) end
+    elseif t ~= token then
+      return fail(403)
+    end
+    local ok, doc = pcall(pdf_api.resolve, pdf_id)
     if not ok then
       if util.is_status_error(doc) then return fail(doc.status) end
       error(doc, 0) -- a bug, not a refusal
     end
-    return pdf_response(doc.name, doc.bytes)
+    return pdf_answer(method, headers, doc)
   end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
   -- The files above are public; everything else needs the token, or a code or key to get it.

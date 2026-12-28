@@ -3170,7 +3170,7 @@ try:
             # 4. What the widget got opens through POST /api/pdf and the URL serves the bytes.
             st_o, r_o = req("/api/pdf", {"scope": r["scope"], "id": r["id"], "cwd": r["cwd"], "path": r["path"]})
             check(st_o == 200 and r_o.get("url", "").startswith("/pdf/"), (st_o, r_o))
-            st_b, raw = fetch(r_o["url"])
+            st_b, raw = fetch(r_o["url"] + "?t=" + token)
             check(st_b == 200 and raw == doc, (st_b, raw))
 
             # 5. Only a real .pdf inside the project: extension, magic and traversal are refused.
@@ -3281,15 +3281,16 @@ try:
             check(len(url) == 37 and url.startswith("/pdf/") and all(c in "0123456789abcdef" for c in url[5:]), url)
             check(r.get("name") == "doc.pdf" and r.get("size") == len(doc), r)
 
-            # The document is served without a token, as itself, and framed by this page only.
-            st, h, raw = fetch(url)
+            # The document is served as itself, framed by this page only, with the page token in the query.
+            check(fetch(url)[0] == 403 and fetch(url + "?t=" + "0" * 32)[0] == 403, "the pdf needs the token")
+            st, h, raw = fetch(url + "?t=" + token)
             check(st == 200 and raw == doc, (st, raw))
             check(h.get("content-type") == "application/pdf", h)
             check(h.get("content-disposition", "").startswith("inline;") and "doc.pdf" in h["content-disposition"], h)
             check("frame-ancestors 'self'" in h.get("content-security-policy", ""), h)
             check(h.get("x-content-type-options") == "nosniff" and h.get("cache-control") == "no-store", h)
 
-            check(fetch("/pdf/" + "0" * 32)[0] == 404, "unknown id")
+            check(fetch("/pdf/" + "0" * 32 + "?t=" + token)[0] == 404, "unknown id")
             check(fetch("/pdf/not-a-real-id")[0] in (400, 404), "malformed id")
 
             # Uppercase extension is a PDF too.
@@ -3311,7 +3312,7 @@ try:
             # The size is checked before anything is read, so a sparse file is enough.
             with open(P + "/big.pdf", "wb") as f:
                 f.write(b"%PDF-1.4\n")
-                f.seek(16 * 1024 * 1024 + 1)
+                f.seek(512 * 1024 * 1024 + 1)
                 f.write(b"\0")
             check(req("/api/pdf", {"scope": "project", "id": 1, "path": "big.pdf"})[0] == 400, "too large")
 
@@ -3319,7 +3320,7 @@ try:
             st, r_del = req("/api/pdf", {"scope": "project", "id": 1, "path": "doc.pdf"})
             check(st == 200, r_del)
             os.remove(P + "/doc.pdf")
-            check(fetch(r_del["url"])[0] in (400, 404), "deleted file refused")
+            check(fetch(r_del["url"] + "?t=" + token)[0] in (400, 404), "deleted file refused")
         finally:
             for p in paths:
                 if os.path.exists(p) or os.path.islink(p):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`teia ui` seen from outside: what it serves, what it refuses and how it stops."""
-import http.client, json, os, shutil, signal, socket, subprocess, sys, tempfile, time
+import http.client, json, os, select, shutil, signal, socket, subprocess, sys, tempfile, time
 
 TEIA = os.path.abspath(sys.argv[1])
 tmp = tempfile.TemporaryDirectory()
@@ -296,6 +296,106 @@ try:
     check(get("/frame/" + "0" * 32, auth=False)[0] == 404, "unknown widget frame")
     check(get("/frame/xyz", auth=False)[0] == 404, "malformed widget frame")
     check(get(url, {"Host": "evil.example"}, auth=False)[0] == 403, "foreign host on a widget frame")
+
+    # The PDF viewer: a file body streamed with Range, and the page token in the query.
+    pdfdir = os.path.join(tmp.name, "pdfs")
+    os.makedirs(pdfdir, exist_ok=True)
+    st, _, body = get("/api/projects", js, "POST", body=json.dumps({"path": pdfdir}).encode())
+    check(st == 200, "add a project for the PDFs")
+    pdf_project = json.loads(body)["id"]
+
+    def put_pdf(name, data):
+        with open(os.path.join(pdfdir, name), "wb") as f: f.write(data)
+
+    def mint(name):
+        st, _, body = get("/api/pdf", js, "POST", body=json.dumps({"scope": "project", "id": pdf_project, "path": name}).encode())
+        check(st == 200, "mint " + name)
+        return json.loads(body)["url"] + "?t=" + token
+
+    doc = b"%PDF-1.4\n" + bytes(range(256)) * 40 + b"\n%%EOF\n"
+    put_pdf("doc.pdf", doc)
+    pdf_url = mint("doc.pdf")
+    check(get(pdf_url, auth=False)[0] == 200 and get(pdf_url.replace("?t=" + token, ""), auth=False)[0] == 403
+          and get(pdf_url.replace("?t=" + token, "?t=" + "0" * 32), auth=False)[0] == 403, "the pdf needs the token")
+    st, h, body = get(pdf_url, auth=False)
+    check(st == 200 and body == doc and h.get("Accept-Ranges") == "bytes", (st, h))
+    etag = h.get("ETag", "")
+    check(etag.startswith('"') and not etag.startswith("W/") and h.get("Content-Length") == str(len(doc)) and "Content-Range" not in h, h)
+
+    def ranged(value): return get(pdf_url, {"Range": value}, auth=False)
+
+    st, h, body = ranged("bytes=0-9")
+    check(st == 206 and body == doc[:10] and h.get("Content-Range") == "bytes 0-9/%d" % len(doc) and h.get("Content-Length") == "10", (st, h, body))
+    st, h, body = ranged("bytes=10-")
+    check(st == 206 and body == doc[10:] and h.get("Content-Range") == "bytes 10-%d/%d" % (len(doc) - 1, len(doc)), (st, h))
+    st, h, body = ranged("bytes=-16")
+    check(st == 206 and body == doc[-16:] and h.get("Content-Range") == "bytes %d-%d/%d" % (len(doc) - 16, len(doc) - 1, len(doc)), (st, h))
+    st, h, body = ranged("bytes=0-999999")
+    check(st == 206 and body == doc and h.get("Content-Range") == "bytes 0-%d/%d" % (len(doc) - 1, len(doc)), (st, h))
+    for bad in ("bytes=999999-", "bytes=-0"):
+        st, h, body = ranged(bad)
+        check(st == 416 and body == b"" and h.get("Content-Range") == "bytes */%d" % len(doc), (bad, st, h))
+    for ignore in ("bytes=0-4,10-14", "bytes=hello", "bytes=5-2"):
+        st, h, body = ranged(ignore)
+        check(st == 200 and body == doc, (ignore, st))
+    st, h, body = get(pdf_url, {"Range": "bytes=0-9", "If-Range": etag}, auth=False)
+    check(st == 206 and len(body) == 10, (st, h))
+    st, h, body = get(pdf_url, {"Range": "bytes=0-9", "If-Range": '"other"'}, auth=False)
+    check(st == 200 and body == doc, (st, h))
+
+    st, h, body = get(pdf_url, method="HEAD", auth=False)
+    check(st == 200 and body == b"" and h.get("Content-Length") == str(len(doc)) and h.get("Accept-Ranges") == "bytes", (st, h))
+    check(get(pdf_url.replace("?t=" + token, ""), method="HEAD", auth=False)[0] == 403, "HEAD without the token")
+    check(get("/api/state", method="HEAD")[0] == 405, "HEAD elsewhere")
+
+    # A rewritten file changes the ETag, so an If-Range from the old one gets the new whole file.
+    put_pdf("doc.pdf", doc + b"more")
+    st, h, body = get(pdf_url, {"Range": "bytes=0-9", "If-Range": etag}, auth=False)
+    check(st == 200 and body == doc + b"more", (st, body))
+
+    # A 64 MB sparse file: the suffix (where the xref is) comes at once, and the whole body arrives.
+    with open(os.path.join(pdfdir, "big.pdf"), "wb") as f:
+        f.write(b"%PDF-1.4\n")
+        f.truncate(64 * 1024 * 1024)
+    big_url = mint("big.pdf")
+    began = time.time()
+    st, h, body = get(big_url, {"Range": "bytes=-16"}, auth=False)
+    check(st == 206 and len(body) == 16 and time.time() - began < 5, "the suffix of a big file comes at once")
+    st, h, body = get(big_url, auth=False)
+    check(st == 200 and len(body) == 64 * 1024 * 1024, (st, None if body is None else len(body)))
+
+    # A reader that stops taking the body does not take a slot from /api/state, and is dropped.
+    stalled = socket.create_connection(("127.0.0.1", port), timeout=20)
+    stalled.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (big_url, host)).encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        head += stalled.recv(1)
+    check(b"HTTP/1.1 200" in head, "the big body starts")
+    began = time.time()
+    check(get("/api/state")[0] == 200 and time.time() - began < 3, "a stalled body does not block the server")
+    time.sleep(11) # TEIA_STREAM_IDLE_MS
+    stalled.settimeout(10)
+    got = len(head)
+    try:
+        while chunk := stalled.recv(65536): got += len(chunk)
+    except ConnectionError:
+        pass
+    stalled.close()
+    check(got < 64 * 1024 * 1024, "a stalled reader does not get the whole file")
+
+    # A client that leaves in the middle of the body leaves the server alive, with nothing on stderr.
+    leaving = socket.create_connection(("127.0.0.1", port), timeout=20)
+    leaving.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (big_url, host)).encode())
+    leaving.recv(1024)
+    leaving.close()
+    time.sleep(0.5)
+    check(get("/api/state")[0] == 200, "the server is alive after a client left")
+    noise = []
+    while select.select([ui.stderr], [], [], 0)[0]:
+        data = os.read(ui.stderr.fileno(), 65536)
+        if not data: break
+        noise.append(data)
+    check(not b"".join(noise), "nothing on stderr after a client left: " + repr(b"".join(noise)))
 
     # A proxy opens many connections at once: past the limit they wait.
     many = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(100)]

@@ -76,6 +76,11 @@ loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `te
 - `reload.lua` — the daemon side of `teia reload`: checks the new version, waits for who works, starts again
 - `phones.lua`, `lan.lua`, `qr.lua` — phones: who is let in, codes and keys, certificates, QR codes
 
+A handler answers with one response string. It may instead return a table `{ head, path, offset, length, size }`,
+and `serve.c` streams that file body in `TEIA_STREAM_CHUNK` pieces with HTTP Range; those streams are bounded
+by `TEIA_STREAM_IDLE_MS`, `TEIA_STREAM_MAX_MS`, `TEIA_MAX_STREAMS` and `TEIA_MAX_STREAM` (`core.max_stream`
+for Lua, which may tighten it, never raise it).
+
 ### 4. Page (`runtime/teia/ui/`)
 
 Browser UI served from files outside the binary (no build step): `web/ui_files.lua` looks in the

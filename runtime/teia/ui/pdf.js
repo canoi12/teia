@@ -1,7 +1,7 @@
 // Native PDF window: the browser's own viewer in a same-origin iframe. Display only.
 import { html, useState, useEffect } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
-import { api } from "./api.js";
+import { api, withToken } from "./api.js";
 import { CloseIcon } from "./botdoc.js";
 import { ReloadIcon } from "./widget.js";
 import { formatSize } from "./canvas.js";
@@ -42,6 +42,7 @@ export function PdfWindow({ scope, id, cwd, path, title, onBack, onClose }) {
   }, [scope, id, cwd, path, reloadSeq]);
 
   const reload = () => setReloadSeq(n => n + 1);
+  const src = url ? withToken(url) : "";
 
   return html`<div class="widget-shell">
     <div class="widget-topbar">
@@ -52,8 +53,8 @@ export function PdfWindow({ scope, id, cwd, path, title, onBack, onClose }) {
       <div class="widget-top-actions">
         <button type="button" class="widget-btn" title="Open again: a rewritten file or an expired link is fixed here"
           onClick=${reload}><${ReloadIcon} /><span>Reload</span></button>
-        <button type="button" class="widget-btn" disabled=${!url}
-          onClick=${() => window.open(url, "_blank", "noopener")}>Open in new tab</button>
+        <button type="button" class="widget-btn" disabled=${!src}
+          onClick=${() => window.open(src, "_blank", "noopener")}>Open in new tab</button>
         ${onClose && html`<button type="button" class="icon head-btn danger-hover" aria-label="Close" title="Close"
           onClick=${onClose}><${CloseIcon} /></button>`}
       </div>
@@ -61,7 +62,7 @@ export function PdfWindow({ scope, id, cwd, path, title, onBack, onClose }) {
     <div class="widget-main-pane">
       ${problem ? html`<div class="fg-empty fg-err">${problem}</div>`
         : loading ? html`<div class="fg-empty">Loading PDF...</div>`
-        : html`<iframe class="pdf-frame" src=${url} title=${name || title || "PDF"} />`}
+        : html`<iframe class="pdf-frame" src=${src} title=${name || title || "PDF"} />`}
     </div>
   </div>`;
 }

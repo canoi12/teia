@@ -109,14 +109,21 @@ long tls_receive(tls_conn *c, const char *data, size_t len, char *plain, size_t 
   return (long)got;
 }
 
-int tls_send(tls_conn *c, const char *data, size_t len) {
+int tls_write(tls_conn *c, const char *data, size_t len) {
   while (len) {
     int rc = mbedtls_ssl_write(&c->ssl, (const unsigned char *)data, len);
     if (rc <= 0) return -1; /* on_send never asks to wait */
     data += rc;
     len -= (size_t)rc;
   }
-  return mbedtls_ssl_close_notify(&c->ssl) ? -1 : 0;
+  return 0;
+}
+
+int tls_finish(tls_conn *c) { return mbedtls_ssl_close_notify(&c->ssl) ? -1 : 0; }
+
+int tls_send(tls_conn *c, const char *data, size_t len) {
+  if (tls_write(c, data, len)) return -1;
+  return tls_finish(c);
 }
 
 char *tls_take(tls_conn *c, size_t *len) {

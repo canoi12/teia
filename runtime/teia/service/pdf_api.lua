@@ -3,10 +3,9 @@ local core = require("teia.core")
 local files_api = require("teia.service.files_api")
 local util = require("teia.util")
 
--- Lua policy, not a hard limit: it can be raised. What really limits a big file is that serve.c sends
--- the whole exchange inside TEIA_REQUEST_MS (src/serve.c), so until streaming with Range exists this is
--- what a viewer can read.
-local MAX_BYTES = 16 * 1024 * 1024
+-- Lua policy, not a hard limit: it can be raised up to core.max_stream. It was 16 MB while serve.c sent the
+-- whole exchange inside one string and one timeout; the body now streams with Range, so memory no longer grows.
+local MAX_BYTES = 512 * 1024 * 1024
 local MAX_ENTRIES, TTL_MS = 32, 60000
 local MAGIC = "%PDF-"
 
@@ -54,7 +53,7 @@ function M.open(scope, id, cwd, rel)
   return { url = "/pdf/" .. pid, name = util.basename(clean_rel), size = st.size, path = clean_rel }
 end
 
-function M.read(hex)
+function M.resolve(hex)
   purge()
   local e = open[hex] or util.raise(404, "no such PDF")
   local real = core.realpath(e.full)
@@ -62,10 +61,9 @@ function M.read(hex)
   if not files_api.inside(e.root, real) then util.raise(403, "path escapes root") end
   local st = core.stat(e.full)
   if not st or st.type ~= "file" or st.size > MAX_BYTES then util.raise(400, "the PDF is no longer available") end
-  local raw = util.read_file(e.full, MAX_BYTES)
-  if not raw then util.raise(400, "cannot read file") end
-  if raw:sub(1, #MAGIC) ~= MAGIC then util.raise(400, "the file is no longer a PDF") end
-  return { bytes = raw, name = util.basename(e.rel) }
+  if head(e.full, #MAGIC) ~= MAGIC then util.raise(400, "the file is no longer a PDF") end
+  e.expires = core.hrtime() + TTL_MS -- used again: the window slides while the viewer reads it
+  return { full = real, size = st.size, mtime = st.mtime, name = util.basename(e.rel) }
 end
 
 return M

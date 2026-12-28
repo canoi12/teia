@@ -14,7 +14,11 @@ tls_conn *tls_conn_new(tls_server *s);
 void tls_conn_free(tls_conn *c);
 /* Bytes from the network. Decrypts at most cap bytes into plain. Returns how many, or -1 to close. */
 long tls_receive(tls_conn *c, const char *data, size_t len, char *plain, size_t cap);
-/* The whole answer and the goodbye. Returns 0, or -1 to close. */
+/* Encrypts one piece of the answer into the buffer tls_take reads. Returns 0, or -1 to close. */
+int tls_write(tls_conn *c, const char *data, size_t len);
+/* Says goodbye: appends the close_notify to the same buffer. Returns 0, or -1 to close. */
+int tls_finish(tls_conn *c);
+/* The whole answer and the goodbye, in one call. Returns 0, or -1 to close. */
 int tls_send(tls_conn *c, const char *data, size_t len);
 /* Takes what has to go to the network: malloc'ed, or NULL when there is nothing. */
 char *tls_take(tls_conn *c, size_t *len);

@@ -93,7 +93,9 @@ try:
     check(phone("/api/token", {"X-Teia-Phone-Code": code}, "POST")[0] == 403 and phone("/", ts)[0] == 403, "nor a code of Tailscale here")
     for path in ("/api/phones", "/api/phones/lan", "/api/phones/lan/code", "/api/phones/invite", "/api/reload", "/api/codes", "/api/app-key"):
         check(phone(path, mine, "POST", {"way": "lan", "on": False})[0] == 403, "a phone gives no access: " + path)
-    check(phone("/api/projects", mine, "POST", {"path": tmp.name})[0] == 200, "a phone can work")
+    st_p, body_p, _ = phone("/api/projects", mine, "POST", {"path": tmp.name})
+    check(st_p == 200, "a phone can work")
+    lan_project = json.loads(body_p)["id"]
     big = "x" * 200000 # more than one TLS record each way
     check(phone("/api/widget-frames", mine, "POST", {"html": big[:150000]})[0] == 200, "a long request")
     check(len(phone("/app.css")[1]) == len(open(os.path.join(os.path.dirname(TEIA), "runtime/teia/ui/app.css"), "rb").read()), "a long answer")
@@ -119,7 +121,23 @@ try:
     check(local("/api/phones/lan", {"on": False})[1]["lan"] == {"on": False} and closed(), "off")
     check(held.recv(1) == b"", "off closes what was open")
     check(local("/api/phones/lan", {"on": True})[1]["lan"]["host"] == host and phone("/api/state", mine)[0] == 200, "on again")
+
+    # A PDF over TLS: several chunks, the viewer's ranges, and a removed key loses it at once.
+    doc = b"%PDF-1.4\n" + bytes(range(256)) * 1200 + b"\n%%EOF\n"
+    with open(os.path.join(tmp.name, "lan-doc.pdf"), "wb") as f: f.write(doc)
+    s, got = local("/api/pdf", {"scope": "project", "id": lan_project, "path": "lan-doc.pdf"})
+    check(s == 200 and got.get("size") == len(doc), (s, got))
+    pdf_url = got["url"] + "?t=" + mine["X-Teia-Token"]
+    st_pdf, raw, headers = phone(pdf_url, mine)
+    check(st_pdf == 200 and raw == doc and headers["Accept-Ranges"] == "bytes", (st_pdf, len(raw)))
+    st_pdf, raw, headers = phone(pdf_url, {**mine, "Range": "bytes=0-99"})
+    check(st_pdf == 206 and len(raw) == 100 and headers["Content-Range"] == "bytes 0-99/%d" % len(doc), (st_pdf, headers))
+    st_pdf, raw, headers = phone(pdf_url, {**mine, "Range": "bytes=-16"})
+    check(st_pdf == 206 and raw == doc[-16:], "suffix over TLS")
+
     check(local("/api/phones/1/remove", {})[0] == 200 and phone("/api/state", mine)[0] == 403, "a removed phone")
+    st_pdf, raw, _ = phone(pdf_url, mine)
+    check(st_pdf == 403, "a removed phone loses the PDF")
     stop()
     check(closed(), "stopped")
     print("lan ok")
