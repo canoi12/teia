@@ -829,6 +829,7 @@ button.danger-outline:hover { background:var(--err-7); border-color:var(--failed
 .usage-btn svg { display:block; flex:none; }
 .usage-btn:hover { color:var(--fg); background:var(--steel-16); border-color:var(--dim-56); }
 .usage-btn.active { color:var(--running); border-color:var(--running); background:var(--accent-14); }
+.narrow-only { display:none; } /* shown on a phone, below */
 .usage-panel { display:flex; flex-direction:column; gap:8px; }
 .usage-head-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .usage-head-meta small { color:var(--muted); }
@@ -1912,7 +1913,16 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
   header { gap:5px; padding:6px 8px; }
   header .brand strong, header .wide-only, .cmd-btn kbd, .mode-switch button span, .spread-ctrl, .chat-rail, .focus-owner, .focus-sep { display:none; }
   header .problem { order:1; flex-basis:100%; }
-  .ws-btn-name { max-width:26vw; }
+  /* One row: the workspace takes what the buttons leave, and its name is cut to fit. */
+  .ws-switch { flex:1 1 0; min-width:80px; max-width:max-content; }
+  .ws-btn { max-width:min(200px, 100%); }
+  header .narrow-only { display:inline-flex; }
+  header .header-menu { display:block; } /* a block, so that the menu starts under the button */
+  .header-menu > .usage-btn { display:flex; }
+  .header-menu-pop { position:fixed; left:12px; right:12px; top:auto; margin-top:6px; max-width:none; }
+  .ws-menu, .inbox-menu { z-index:50; } /* over a panel */
+  .side-shade { z-index:46; } /* the list opens over a panel too */
+  .side { z-index:47; }
   aside, aside.wide { position:absolute; inset:0; z-index:45; width:auto; height:auto; border:0; background:var(--panel); }
   .bot-savebar { background:var(--panel); }
   .focus-head { padding:6px 8px; }
@@ -1924,7 +1934,7 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
   .composer .pill svg:last-child:not(:first-child), .voice-btn:disabled { display:none; }
   .g-chat-inline, .g-task-inline, .g-widget-inline, .g-block-inline, .g-bot-inline, .g-proj-inline { max-width:calc(100vw - 16px); max-height:calc(100dvh - 130px); }
 }
-@media (max-width: 400px) { header .brand { display:none; } }
+@media (max-width: 400px) { header .brand, header .ws-btn svg { display:none; } }
 /* A finger needs more room than a pointer, and shows nothing by hovering. */
 @media (pointer: coarse) {
   input, textarea, select { font-size:16px !important; } /* below this an iPhone zooms the page when writing */

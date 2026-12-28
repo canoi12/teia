@@ -4,7 +4,7 @@ import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme, useTheme } from "./theme.js";
 import { REMOTE, api } from "./api.js";
 import { drag } from "./drag.js";
-import { fitKeyboard, isNarrow } from "./screen.js";
+import { fitKeyboard, isNarrow, isPhone } from "./screen.js";
 import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
 import { ChevronIcon, usePopoverClose } from "./picker.js";
 import { GraphCanvas } from "./graph.js";
@@ -220,7 +220,10 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
   const selectPanel = val => {
     setSelected(prev => {
       const next = typeof val === "function" ? val(prev) : val;
-      if (next) setExplorer(null);
+      if (next) {
+        setExplorer(null);
+        if (isPhone()) setModal(null); // the panel would cover it
+      }
       return next;
     });
   };
@@ -251,6 +254,13 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
   useEffect(() => onWatch(watched), [watched]);
   const [planPopoverBot, setPlanPopoverBot] = useState(null);
   const [modal, setModal] = useState(null);
+  const openModal = m => {
+    if (isPhone()) { // a panel would stay over it
+      setSelected(null);
+      setExplorer(null);
+    }
+    setModal(m);
+  };
   const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
   const cameraRef = useRef(camera), pendingFocusRef = useRef(null);
   cameraRef.current = camera;
@@ -310,7 +320,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
   const [expandBlock, collapseBlock] = cards(setExpandedBlocks, inFront);
   // On a small screen a conversation takes the whole of it.
   const showChat = (key, chatId, board, title, cwd) => {
-    if (isNarrow()) return setModal({ kind: "chat", key, id: chatId, board, title, cwd });
+    if (isNarrow()) return openModal({ kind: "chat", key, id: chatId, board, title, cwd });
     setModal(null);
     expandChat(key);
     focusChatNode(key);
@@ -492,7 +502,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     expandToModal: node => {
       collapseChat(node.key);
       raise(node.key);
-      setModal({
+      openModal({
         kind: "chat",
         key: node.key,
         id: node.chatId ?? null,
@@ -503,6 +513,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     },
     openExplorer: target => {
       setSelected(null);
+      if (isPhone()) setModal(null);
       setExplorer(cur => cur && cur.scope === target.scope && cur.id === target.id && (cur.cwd || null) === (target.cwd || null)
         ? null : target);
     },
@@ -600,7 +611,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     },
     openBotFiles: (botId, title) => {
       const b = workspace.bots.find(x => x.id === botId);
-      setModal({ kind: "files", scope: "bot", id: botId, title: title || (b && b.name) || "Files" });
+      openModal({ kind: "files", scope: "bot", id: botId, title: title || (b && b.name) || "Files" });
     },
     openPlan: (botId, slug, title, chatId, back = null) => {
       const key = `plan:${botId}-${slug}`;
@@ -624,7 +635,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
         ...(current.current[board] || {}).min && { [board]: { min: false } },
       });
       raise(key);
-      setModal({ kind: "plan", key, botId, slug, title: finalTitle, chatId: finalChat, back });
+      openModal({ kind: "plan", key, botId, slug, title: finalTitle, chatId: finalChat, back });
     },
     createPlan: async (botId, goal, opts = {}, back = null) => {
       const body = { goal };
@@ -651,7 +662,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       setModal(m => m && m.key === key ? null : m);
     },
     openSketch: (botId, slug, title, back = null) => {
-      setModal({
+      openModal({
         kind: "sketch",
         key: `sketch:${botId}-${slug}`,
         botId,
@@ -670,7 +681,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     },
     openWidget: (botId, slug, title, back = null) => {
       collapseWidget(`widget:${botId}:${slug}`);
-      setModal({
+      openModal({
         kind: "widget",
         key: `widget:${botId}-${slug}`,
         botId,
@@ -700,7 +711,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
         ...(current.current[board] || {}).min && { [board]: { min: false } },
       });
       raise(key);
-      setModal({ kind: "doc", key, botId, what, back });
+      openModal({ kind: "doc", key, botId, what, back });
     },
     closeDoc: key => {
       change({ [key]: { open: false } });
@@ -891,7 +902,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       </div>
       <${GraphOverlay} modal=${modal} workspace=${workspace} home=${home} tasks=${tasks} closed=${closed} now=${now} selected=${selected}
         catalog=${catalog} refreshModels=${refreshModels} chats=${chats} plans=${plans} docs=${docs}
-        planRuns=${home.plan_runs || []} act=${act} onNavigate=${setModal} onClose=${() => setModal(null)} />
+        planRuns=${home.plan_runs || []} act=${act} onNavigate=${openModal} onClose=${() => setModal(null)} />
     </div>
     ${(explorer || bot || task || closedOwner) && html`<${AsideResizeHandle} onResize=${onAsideResize} onReset=${onAsideReset} />`}
     ${explorer && html`<${ExplorerPanel} scope=${explorer.scope} id=${explorer.id} cwd=${explorer.cwd || null}
@@ -904,7 +915,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}
       onChat=${openTaskChat} />`}
     ${closedOwner && html`<${ClosedPanel} key=${closedOwner} group=${closed.get(closedOwner)} now=${now}
-      onOpen=${modal ? act.openTaskSide : act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask}
+      onOpen=${modal || isPhone() ? act.openTaskSide : act.showTask} onReopen=${act.reopenTask} onDelete=${act.removeTask}
       onDeleteAll=${act.removeClosed} onClose=${() => setSelected(null)} />`}`;
 }
 
@@ -982,6 +993,30 @@ function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) 
   </div>`;
 }
 
+// On a phone the header has no room for a button for each panel.
+function MoreMenu({ panel, onPick }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef();
+  usePopoverClose(open, setOpen, rootRef);
+  const rows = [
+    ["usage", "Usage & Quotas", UsageIcon],
+    ["skills", "Skills & Tools", SkillsIcon],
+    !REMOTE && ["phone", "Phone access", PhoneIcon],
+    ["settings", "Settings", SettingsIcon],
+  ].filter(Boolean);
+  return html`<div class="header-menu narrow-only" ref=${rootRef}>
+    <button type="button" class=${"usage-btn narrow-only" + (open ? " active" : "")} aria-haspopup="menu" aria-expanded=${open}
+      aria-label="More" title="More" onClick=${() => setOpen(o => !o)}><${Svg} name="more" size=${16} /></button>
+    ${open && html`<div class="ws-menu header-menu-pop" role="menu" aria-label="More">
+      <div class="ws-menu-list">
+        ${rows.map(([key, label, RowIcon]) => html`<button key=${key} type="button" role="menuitem"
+          class=${"ws-menu-item" + (panel === key ? " active" : "")}
+          onClick=${() => { setOpen(false); onPick(key); }}><${RowIcon} /><span class="ws-menu-name">${label}</span></button>`)}
+      </div>
+    </div>`}
+  </div>`;
+}
+
 function App() {
   const watched = useRef(""); // the tasks open on the page: the server neither closes them nor leaves them out
   const statePath = () => "/api/state" + (watched.current && "?open=" + watched.current);
@@ -1026,7 +1061,15 @@ function App() {
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
   const focusChat = workspace ? focusByWs[workspace.id] || null : null;
 
+  // On a small screen, what lies over a conversation goes away when one is asked for.
+  const uncover = () => {
+    if (isPhone()) setSidePanel(null);
+    if (isNarrow()) setListOpen(false);
+  };
+  useEffect(() => { if (sidePanel && isNarrow()) setListOpen(false); }, [sidePanel]);
+
   const setFocusChat = (wsId, chatObj, onlyIfEmpty = false) => {
+    if (chatObj && !onlyIfEmpty) uncover();
     setFocusByWs(prev => {
       if (onlyIfEmpty && prev[wsId]) return prev;
       if (chatObj === null) {
@@ -1170,6 +1213,7 @@ function App() {
     go: (id, what) => {
       localStorage.setItem("workspace", id);
       setChosen(id);
+      if (what) uncover();
       if (mode === "chat" && what) {
         if (what.plan || what.newPlan || what.sketch || what.newSketch || what.widget || what.newWidget || what.block) {
           localStorage.setItem("teia view", "canvas");
@@ -1179,12 +1223,12 @@ function App() {
         }
         if (what.chat) {
           setFocusChat(id, { key: "chat:" + what.chat, id: what.chat, board: what.board, title: what.title || "", cwd: what.cwd });
-          setRequest(what.details || what.task ? { ...what, workspace: id } : null);
+          setRequest(what.details || what.task || isPhone() ? { ...what, workspace: id } : null);
           return;
         }
         if (what.create) {
           setFocusChat(id, { key: "new:" + ++windows, id: null, board: what.board, title: "", cwd: what.cwd });
-          setRequest(what.details ? { ...what, workspace: id } : null);
+          setRequest(what.details || isPhone() ? { ...what, workspace: id } : null);
           return;
         }
       }
@@ -1251,9 +1295,10 @@ function App() {
       ${!REMOTE && html`<button type="button" class=${"usage-btn wide-only" + (sidePanel === "phone" ? " active" : "")}
         aria-label="Phone access" title="Phone access"
         onClick=${() => setSidePanel(v => v === "phone" ? null : "phone")}><${PhoneIcon} /></button>`}
-      <button type="button" class=${sidePanel === "settings" ? "usage-btn active" : "usage-btn"}
+      <button type="button" class=${"usage-btn wide-only" + (sidePanel === "settings" ? " active" : "")}
         aria-label="Settings" title="Settings"
         onClick=${() => setSidePanel(v => v === "settings" ? null : "settings")}><${SettingsIcon} /></button>
+      <${MoreMenu} panel=${sidePanel} onPick=${key => setSidePanel(v => v === key ? null : key)} />
     </header>
     <main style=${asideWidth ? { "--aside-w": asideWidth + "px" } : undefined}>
       ${workspace && mode === "chat" && html`

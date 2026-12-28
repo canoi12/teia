@@ -13,6 +13,7 @@ import {
   BotAvatar, BranchIcon, FolderIcon, Icon, SlidersIcon,
   nameOf, shortModel, wtLabel, wtTitle,
 } from "./canvas.js";
+import { isPhone } from "./screen.js";
 
 const PlusIcon = () => html`<${Svg} name="plus" size=${15} />`;
 
@@ -134,8 +135,15 @@ export function FocusView({
     setAgain(null);
   }, [workspace.id]);
 
+  // A panel takes the whole screen of a phone: it goes away for what was asked for.
+  const uncover = () => {
+    setSelected(null);
+    setExplorer(null);
+  };
+
   useEffect(() => {
     setAgain(null);
+    if (isPhone()) return uncover();
     setSelected(s => {
       if (!s) return null;
       if (s.startsWith("bot:") && activeChat?.board === s) return s;
@@ -159,6 +167,7 @@ export function FocusView({
   useEffect(() => {
     if (!request) return;
     onDone();
+    if (isPhone()) uncover();
     if (request.task) {
       selectPanel("task:" + request.task);
       return;
@@ -265,6 +274,7 @@ export function FocusView({
       what=${again && again.id === task.id && again.what}
       onClose=${() => setSelected(null)}
       onChat=${t => {
+        if (isPhone()) setSelected(null); // it may be the conversation already under this panel
         const b = activeChat?.board || (t.project ? "project:" + t.project : null);
         if (b) onFocusChat({ key: "chat:" + t.chat_id, id: t.chat_id, board: b, title: activeChat?.id === t.chat_id ? activeChat.title : "", cwd: t.cwd });
       }} />`}`;

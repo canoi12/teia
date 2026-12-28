@@ -1,5 +1,6 @@
 // What changes on a small screen or with a finger. The widths are those of app.css.
-export const isNarrow = () => matchMedia("(max-width: 800px)").matches;
+export const isNarrow = () => matchMedia("(max-width: 800px)").matches; // the sidebar lies over the conversation
+export const isPhone = () => matchMedia("(max-width: 660px)").matches; // a panel takes the whole screen
 export const isTouch = () => matchMedia("(pointer: coarse)").matches;
 
 // The keyboard of an iPhone covers the page instead of shrinking it, as index.html asks others to do: the page

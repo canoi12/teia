@@ -91,8 +91,10 @@ A phone can do everything the page does, agents that run commands included, but 
 **Phone access** lists them and removes one at once.
 
 On a small screen the page starts in Chat, the list of conversations opens over it with the menu button, and panels
-and conversations take the whole screen. Enter breaks the line there, and the button sends. Two fingers zoom the
-canvas; a scene with its own `scene.js` decides what they do in it. Usage, Skills and Tools are in the command palette.
+and conversations take the whole screen; opening a conversation closes the panels over it. Enter breaks the line
+there, and the button sends. Two fingers zoom the canvas; a scene with its own `scene.js` decides what they do in it.
+Usage, Skills and Tools, Phone access and Settings are in the `...` (more) menu of the top bar; all but Phone access
+are in the command palette too.
 
 #### Local Network
 
