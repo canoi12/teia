@@ -9,6 +9,40 @@ import { SketchWindow } from "./sketch.js";
 import { WidgetWindow } from "./widget.js";
 import { PdfWindow } from "./pdf.js";
 
+// The artifact windows behind one modal kind each: a new type is one entry, not another branch.
+const ARTIFACT_MODALS = {
+  sketch: ({ modal, workspace, home, catalog, refreshModels, act, onClose, onNavigate }) => {
+    const botObj = workspace.bots.find(b => b.id === modal.botId);
+    return html`<div class="graph-modal graph-modal-sketch" role="dialog" aria-modal="true"
+        aria-label=${modal.title || modal.slug || "Sketch"}>
+      <${SketchWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
+        workspaceId=${workspace.id}
+        botModel=${botObj && botObj.model} defaults=${home}
+        catalog=${catalog} refreshModels=${refreshModels}
+        onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} act=${act} />
+    </div>`;
+  },
+  widget: ({ modal, workspace, home, catalog, refreshModels, act, onClose, onNavigate }) => {
+    const botObj = workspace.bots.find(b => b.id === modal.botId);
+    const botProjects = (botObj && botObj.projects || [])
+      .map(pid => home.projects.find(p => p.id === pid))
+      .filter(Boolean)
+      .map(p => ({ id: p.id, name: nameOf(p.path), path: p.path }));
+    const approvalMode = (home && home.approval_mode) || "ask";
+    return html`<div class="graph-modal graph-modal-widget" role="dialog" aria-modal="true"
+        aria-label=${modal.title || modal.slug || "Widget"}>
+      <${WidgetWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
+        workspaceId=${workspace.id}
+        botModel=${botObj && botObj.model} defaults=${home}
+        catalog=${catalog} refreshModels=${refreshModels}
+        projects=${botProjects} approvalMode=${approvalMode}
+        onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} act=${act} />
+    </div>`;
+  },
+};
+
 function ChatModal({ modal, workspace, home, tasks, closed, now, selected, catalog, refreshModels, chats, act, onClose }) {
   const live = (chats && chats[modal.key]) || {};
   const board = live.board || modal.board;
@@ -223,34 +257,8 @@ export function GraphOverlay({
         onClose=${onClose} focused=${true} plan=${plan} botModel=${botObj && botObj.model}
         defaults=${home} planRuns=${planRuns} catalog=${catalog} refreshModels=${refreshModels} act=${act} />
     </div>`;
-  } else if (modal.kind === "sketch") {
-    const botObj = workspace.bots.find(b => b.id === modal.botId);
-    content = html`<div class="graph-modal graph-modal-sketch" role="dialog" aria-modal="true"
-        aria-label=${modal.title || modal.slug || "Sketch"}>
-      <${SketchWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
-        workspaceId=${workspace.id}
-        botModel=${botObj && botObj.model} defaults=${home}
-        catalog=${catalog} refreshModels=${refreshModels}
-        onBack=${modal.back ? () => onNavigate(modal.back) : null}
-        onClose=${onClose} act=${act} />
-    </div>`;
-  } else if (modal.kind === "widget") {
-    const botObj = workspace.bots.find(b => b.id === modal.botId);
-    const botProjects = (botObj && botObj.projects || [])
-      .map(pid => home.projects.find(p => p.id === pid))
-      .filter(Boolean)
-      .map(p => ({ id: p.id, name: nameOf(p.path), path: p.path }));
-    const approvalMode = (home && home.approval_mode) || "ask";
-    content = html`<div class="graph-modal graph-modal-widget" role="dialog" aria-modal="true"
-        aria-label=${modal.title || modal.slug || "Widget"}>
-      <${WidgetWindow} key=${modal.key} botId=${modal.botId} slug=${modal.slug}
-        workspaceId=${workspace.id}
-        botModel=${botObj && botObj.model} defaults=${home}
-        catalog=${catalog} refreshModels=${refreshModels}
-        projects=${botProjects} approvalMode=${approvalMode}
-        onBack=${modal.back ? () => onNavigate(modal.back) : null}
-        onClose=${onClose} act=${act} />
-    </div>`;
+  } else if (ARTIFACT_MODALS[modal.kind]) {
+    content = ARTIFACT_MODALS[modal.kind]({ modal, workspace, home, catalog, refreshModels, act, onClose, onNavigate });
   } else if (modal.kind === "pdf") {
     content = html`<div class="graph-modal graph-modal-pdf" role="dialog" aria-modal="true"
         aria-label=${modal.title || modal.path || "PDF"}>

@@ -1,6 +1,7 @@
 -- Bot assets that only the editor has: avatar, sketches and widgets.
 -- Core modules must never require this module.
 local bots = require("teia.bots")
+local block_types = require("teia.service.block_types")
 local core = require("teia.core")
 local edit = require("teia.edit")
 local files = require("teia.files")
@@ -13,6 +14,20 @@ M.max_avatar = 128 * 1024
 local MAX_SKETCH_ELEMENTS = 200
 local MAX_READ = 24000 -- a read_widget result, unless the model's context asks for less
 local SKETCH_TYPES = { box = true, text = true, arrow = true }
+
+-- The artifact types this module owns, listed for the page: the doc pattern and the tools are here.
+block_types.register({
+  id = "widget", title = "Widget", modal = "widget",
+  doc = "docs/widgets/<slug>.html",
+  tools = { "list_widgets", "read_widget", "save_widget", "edit_widget" },
+  max_bytes = bots.max_file, builtin = true,
+})
+block_types.register({
+  id = "sketch", title = "Sketch", modal = "sketch",
+  doc = "docs/sketches/<slug>.sketch.json",
+  tools = { "list_sketches", "read_sketch", "save_sketch" },
+  max_bytes = bots.max_file, builtin = true,
+})
 
 function M.valid_avatar_url(url)
   if type(url) ~= "string" or #url > M.max_avatar then return false end

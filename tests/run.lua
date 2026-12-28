@@ -3658,6 +3658,37 @@ test("bots: widgets CRUD, title extraction, symlink refusal, and prompt isolatio
   if not ok then error(err, 0) end
 end)
 
+test("block_types: the artifact types the editor can show", function()
+  local block_types = require("teia.service.block_types")
+  local bots = require("teia.bots")
+  require("teia.service.bot_assets") -- registers the built-ins
+
+  local list = block_types.list()
+  local ids = {}
+  for i, t in ipairs(list) do ids[i] = t.id end
+  eq(table.concat(ids, ","), "sketch,widget")
+
+  local w = block_types.get("widget")
+  eq(w.title, "Widget"); eq(w.modal, "widget"); eq(w.doc, "docs/widgets/<slug>.html")
+  eq(w.builtin, true); eq(w.max_bytes, bots.max_file)
+  eq(#w.tools, 4); eq(w.tools[1], "list_widgets"); eq(w.tools[4], "edit_widget")
+
+  local s = block_types.get("sketch")
+  eq(s.title, "Sketch"); eq(s.modal, "sketch"); eq(s.doc, "docs/sketches/<slug>.sketch.json")
+  eq(s.builtin, true); eq(s.max_bytes, bots.max_file)
+  eq(#s.tools, 3); eq(s.tools[3], "save_sketch")
+
+  eq(block_types.get("nope"), nil)
+  throws("already registered", block_types.register, { id = "widget" })
+  throws("needs an id", block_types.register, { title = "No id" })
+
+  local added = { id = "zzz-test", title = "Test", modal = "test", doc = "docs/tests/<slug>", tools = {}, max_bytes = 1, builtin = true }
+  eq(block_types.register(added), added)
+  eq(block_types.get("zzz-test"), added)
+  local after = block_types.list()
+  eq(#after, 3); eq(after[1].id, "sketch"); eq(after[2].id, "widget"); eq(after[3].id, "zzz-test")
+end)
+
 test("bots: save_widget tool registration, execution, and prompt isolation", function()
   local bot_assets = require("teia.service.bot_assets")
   local bots = require("teia.bots")

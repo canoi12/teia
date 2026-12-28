@@ -3,6 +3,7 @@
 local acp = require("teia.acp")
 local agent = require("teia.agent")
 local blocks_mod = require("teia.service.blocks")
+local block_types = require("teia.service.block_types")
 local extensions = require("teia.service.extensions")
 local bot_assets = require("teia.service.bot_assets")
 local bots = require("teia.bots")
@@ -367,7 +368,11 @@ function M.home()
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
   local approval_mode = (prefs.get("permissions").approval_mode) or "ask"
-  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts") }
+  local types = core.json_array()
+  for i, t in ipairs(block_types.list()) do
+    types[i] = { id = t.id, title = t.title, modal = t.modal, doc = t.doc, tools = core.json_array(t.tools) }
+  end
+  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts"), block_types = types }
 end
 
 local function name_of(name)

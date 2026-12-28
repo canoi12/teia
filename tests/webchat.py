@@ -1023,6 +1023,18 @@ def test(fn): fn(); print("ok ", fn.__name__); return fn
 
 try:
     @test
+    def block_types():
+        bt = req("/api/home")[1]["block_types"]
+        check([t["id"] for t in bt] == ["sketch", "widget"], bt)
+        by = {t["id"]: t for t in bt}
+        check(by["widget"] == {"id": "widget", "title": "Widget", "modal": "widget", "doc": "docs/widgets/<slug>.html",
+                            "tools": ["list_widgets", "read_widget", "save_widget", "edit_widget"]}, by["widget"])
+        check(by["sketch"] == {"id": "sketch", "title": "Sketch", "modal": "sketch", "doc": "docs/sketches/<slug>.sketch.json",
+                            "tools": ["list_sketches", "read_sketch", "save_sketch"]}, by["sketch"])
+        # Only data, no function and nothing of the registry internals: json.loads above would have failed otherwise.
+        check("builtin" not in json.dumps(bt) and "max_bytes" not in json.dumps(bt), bt)
+
+    @test
     def conversation():
         began = int(time.time() * 1000) - 1000
         id = send("hi \u00e7 <img>")

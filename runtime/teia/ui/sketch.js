@@ -6,6 +6,7 @@ import { CloseIcon } from "./botdoc.js";
 import { ConfirmDelete } from "./canvas.js";
 import { Chat } from "./chat.js";
 import { drag } from "./drag.js";
+import { useArtifactChat, ArtifactChatPane } from "./artifact_shell.js";
 
 const COLORS = [
   { id: "slate", label: "Slate", hex: "#94a3b8" },
@@ -31,45 +32,6 @@ const TrashIcon = () => html`<${Svg} name="trash" size=${14} />`;
 const ChatIcon = () => html`<${Svg} name="ask" size=${13} />`;
 
 const uid = p => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-const DEFAULT_TABS = () => [{ tabId: "t1", chatId: null, title: "Chat 1" }];
-const sketchChatKey = (botId, slug) => `teia sketch chat:${botId}:${slug}`;
-
-function maxTabSeq(tabs) {
-  let max = 1;
-  for (const t of tabs) {
-    const m = typeof t.tabId === "string" && t.tabId.match(/^t(\d+)$/);
-    if (m) max = Math.max(max, Number(m[1]));
-  }
-  return max;
-}
-
-function loadChatState(botId, slug) {
-  const key = botId && slug ? sketchChatKey(botId, slug) : "";
-  const fallback = { key, open: false, activeTabId: "t1", tabs: DEFAULT_TABS(), nextSeq: 1 };
-  if (!key) return fallback;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return fallback;
-    const seen = new Set();
-    const tabs = [];
-    for (const t of Array.isArray(parsed.tabs) ? parsed.tabs : []) {
-      if (!t || typeof t !== "object" || typeof t.tabId !== "string" || !t.tabId || seen.has(t.tabId)) continue;
-      seen.add(t.tabId);
-      const chatId = typeof t.chatId === "number" && Number.isFinite(t.chatId) ? t.chatId : null;
-      const title = typeof t.title === "string" && t.title ? t.title : "Chat";
-      tabs.push({ tabId: t.tabId, chatId, title });
-    }
-    if (!tabs.length) return fallback;
-    const activeTabId = typeof parsed.activeTabId === "string" && seen.has(parsed.activeTabId)
-      ? parsed.activeTabId
-      : tabs[0].tabId;
-    return { key, open: Boolean(parsed.open), activeTabId, tabs, nextSeq: maxTabSeq(tabs) };
-  } catch {
-    return fallback;
-  }
-}
 
 const nodeBox = el => el.type === "box"
   ? { x: el.x, y: el.y, w: el.w || 180, h: el.h || 96 }
@@ -97,11 +59,8 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
   const [editingId, setEditingId] = useState(null);
   const [editVal, setEditVal] = useState("");
   const [dragBox, setDragBox] = useState(null);
-  const [chatState, setChatState] = useState(() => loadChatState(botId, slug));
-  const chatOpen = chatState.open;
-  const tabs = chatState.tabs;
-  const activeTabId = chatState.activeTabId;
-  const nextTabSeq = useRef(chatState.nextSeq);
+  const { setChat, tabs, activeTab, chatOpen, addTab, closeTab, selectTab, toggleChat } =
+    useArtifactChat({ kind: "sketch", botId, slug });
   const lastRemoteRef = useRef("");
   const boardRef = useRef();
   const editInputRef = useRef();
@@ -110,27 +69,6 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
   useEffect(() => () => {
     if (dragRef.current) dragRef.current();
   }, []);
-
-  useEffect(() => {
-    const key = botId && slug ? sketchChatKey(botId, slug) : "";
-    if (chatState.key !== key) {
-      const restored = loadChatState(botId, slug);
-      nextTabSeq.current = restored.nextSeq;
-      setChatState(restored);
-    }
-  }, [botId, slug]);
-
-  useEffect(() => {
-    const key = botId && slug ? sketchChatKey(botId, slug) : "";
-    if (!key || chatState.key !== key) return;
-    try {
-      localStorage.setItem(key, JSON.stringify({
-        open: Boolean(chatState.open),
-        activeTabId: chatState.activeTabId,
-        tabs: chatState.tabs.map(t => ({ tabId: t.tabId, chatId: t.chatId ?? null, title: t.title })),
-      }));
-    } catch {}
-  }, [botId, slug, chatState]);
 
   useEffect(() => {
     if (!botId || !slug) return;
@@ -353,32 +291,6 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
     }
   };
 
-  const addTab = () => {
-    const n = ++nextTabSeq.current;
-    const tabId = "t" + n;
-    setChatState(prev => ({
-      ...prev,
-      tabs: [...prev.tabs, { tabId, chatId: null, title: "Chat " + n }],
-      activeTabId: tabId,
-    }));
-  };
-
-  const closeTab = (e, tabId) => {
-    e.stopPropagation();
-    setChatState(prev => {
-      if (prev.tabs.length <= 1) return prev;
-      const idx = prev.tabs.findIndex(t => t.tabId === tabId);
-      const next = prev.tabs.filter(t => t.tabId !== tabId);
-      let nextActive = prev.activeTabId;
-      if (nextActive === tabId) {
-        const fallback = next[Math.min(idx, next.length - 1)];
-        if (fallback) nextActive = fallback.tabId;
-      }
-      return { ...prev, tabs: next, activeTabId: nextActive };
-    });
-  };
-
-  const activeTab = tabs.find(t => t.tabId === activeTabId) || tabs[0];
   const selectedEl = elements.find(el => el.id === selectedId) || null;
   const activeColor = (selectedEl && selectedEl.color) || color;
   const byId = new Map(elements.map(el => [el.id, el]));
@@ -399,7 +311,7 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
           title="Save sketch (Ctrl+S)" onClick=${save}>${saving ? "Saving..." : "Save"}</button>
         <button type="button" class=${"sketch-ask-btn" + (chatOpen ? " active" : "")}
           aria-pressed=${chatOpen} title="Toggle sketch side-chat"
-          onClick=${() => setChatState(prev => ({ ...prev, open: !prev.open }))}>
+          onClick=${toggleChat}>
           <${ChatIcon} /><span>Chat</span>
         </button>
         ${act && act.removeSketch && html`<${ConfirmDelete} cls="head-btn" label="Delete sketch" resetKey=${slug}
@@ -513,23 +425,8 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
       </div>
 
       ${chatOpen && activeTab && html`<div class="sketch-side-chat" role="complementary" aria-label="Sketch chat">
-        <div class="sketch-chat-tabs" role="tablist" aria-label="Sketch chat tabs">
-          ${tabs.map(tab => {
-            const active = tab.tabId === activeTab.tabId;
-            return html`<div key=${tab.tabId} role="tab" aria-selected=${active} tabindex="0"
-              class=${"sketch-chat-tab" + (active ? " active" : "")}
-              onClick=${() => setChatState(prev => ({ ...prev, activeTabId: tab.tabId }))}
-              onKeyDown=${e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setChatState(prev => ({ ...prev, activeTabId: tab.tabId })); } }}>
-              <span class="sketch-chat-tab-title" title=${tab.title}>${tab.title}</span>
-              ${tabs.length > 1 && html`<button type="button" class="sketch-chat-tab-close"
-                aria-label=${"Close " + tab.title} title="Close tab"
-                onClick=${e => closeTab(e, tab.tabId)}>×</button>`}
-            </div>`;
-          })}
-          <button type="button" class="sketch-chat-tab-add" aria-label="New chat tab" title="New chat tab"
-            onClick=${addTab}>+</button>
-        </div>
-        <div class="sketch-chat-body">
+        <${ArtifactChatPane} prefix="sketch" label="Sketch" tabs=${tabs} activeTab=${activeTab}
+          onSelect=${selectTab} onAdd=${addTab} onCloseTab=${closeTab}>
           <${Chat} key=${activeTab.tabId} window=${"sketch:" + slug + ":" + activeTab.tabId}
             id=${activeTab.chatId} isBot=${true} workspace=${workspaceId}
             start=${"/api/bots/" + botId + "/chats"}
@@ -537,7 +434,7 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
             defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
             onCreated=${newId => {
               const tid = activeTab.tabId;
-              setChatState(prev => ({
+              setChat(prev => ({
                 ...prev,
                 tabs: prev.tabs.map(t => t.tabId === tid ? { ...t, chatId: newId } : t),
               }));
@@ -545,13 +442,13 @@ export function SketchWindow({ botId, slug, workspaceId, botModel, defaults, cat
               if (act && act.reload) act.reload();
             }}
             onTitle=${(cid, t) => {
-              if (t) setChatState(prev => ({
+              if (t) setChat(prev => ({
                 ...prev,
                 tabs: prev.tabs.map(tab => tab.chatId === cid ? { ...tab, title: t } : tab),
               }));
             }}
             onTask=${act && act.showTask} />
-        </div>
+        </${ArtifactChatPane}>
       </div>`}
     </div>
   </div>`;
