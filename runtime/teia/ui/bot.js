@@ -26,6 +26,19 @@ function File({ path, file }) {
 
 const FIELDS = ["name", "color", "avatar", "avatar_url", "style", "model", "soul", "memory"];
 
+// The plans, sketches or widgets of the bot. Without onOpen or onRemove the row does not offer it.
+function AssetList({ kind, items, empty, onOpen, onRemove }) {
+  return html`${items.map(item => html`<div key=${item.slug} class="bot-plan-row">
+    ${onOpen ? html`<button type="button" class="link bot-plan-open" title=${item.path}
+        onClick=${() => onOpen(item.slug, item.title)}>${item.title || item.slug}</button>
+      <button type="button" class="bot-plan-btn" onClick=${() => onOpen(item.slug, item.title)}>Open</button>`
+      : html`<span class="bot-plan-open" title=${item.path}>${item.title || item.slug}</span>`}
+    ${onRemove && html`<${ConfirmDelete} label=${"Delete " + kind} resetKey=${item.slug}
+      onConfirm=${() => onRemove(item.slug)} />`}
+  </div>`)}
+  ${!items.length && html`<p>${empty}</p>`}`;
+}
+
 // A canvas style as it looks at rest, in the color of the bot.
 const PREVIEW = 72;
 function StylePreview({ style, name, hue }) {
@@ -130,6 +143,11 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
     } catch (e) {
       setNote(e.message);
     }
+  };
+  // Only the lists: a newer soul or memory in `was` would let Save overwrite what the bot wrote meanwhile.
+  const refreshLists = async () => {
+    const r = await api(path);
+    setWas(prev => prev ? { ...prev, plans: r.plans, sketches: r.sketches, widgets: r.widgets, files: r.files } : r);
   };
   // The bot may write to its memory while this is open: show it, unless there are edits to lose.
   useEffect(() => {
@@ -269,32 +287,17 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
       onChange=${e => act.connect(bot.id, p.id, e.currentTarget.checked)} />${nameOf(p.path)}</label>`)}
     ${!projects.length && html`<p>This workspace has no projects yet.</p>`}
     <h3>plans</h3>
-    ${(was.plans || bot.plans || []).map(p => html`<div key=${p.slug} class="bot-plan-row">
-      <button type="button" class="link bot-plan-open" title=${p.path}
-        onClick=${() => act.openPlan(bot.id, p.slug, p.title)}>${p.title || p.slug}</button>
-      <button type="button" class="bot-plan-btn" onClick=${() => act.openPlan(bot.id, p.slug, p.title)}>Open</button>
-      ${act.removePlan && html`<${ConfirmDelete} label="Delete plan" resetKey=${p.slug}
-        onConfirm=${() => act.removePlan(bot.id, p.slug).then(() => api(path).then(setWas).catch(() => {}))} />`}
-    </div>`)}
-    ${!(was.plans || bot.plans || []).length && html`<p>No plans yet. Use + Plan on the bot card.</p>`}
+    <${AssetList} kind="plan" items=${was.plans || bot.plans || []} empty="No plans yet. Use + Plan on the bot card."
+      onOpen=${act.openPlan && ((slug, title) => act.openPlan(bot.id, slug, title))}
+      onRemove=${act.removePlan && (slug => attempt(() => act.removePlan(bot.id, slug).then(refreshLists)))} />
     <h3>sketches</h3>
-    ${(was.sketches || bot.sketches || []).map(sk => html`<div key=${sk.slug} class="bot-plan-row">
-      <button type="button" class="link bot-plan-open" title=${sk.path}
-        onClick=${() => act.openSketch(bot.id, sk.slug, sk.title)}>${sk.title || sk.slug}</button>
-      <button type="button" class="bot-plan-btn" onClick=${() => act.openSketch(bot.id, sk.slug, sk.title)}>Open</button>
-      ${act.removeSketch && html`<${ConfirmDelete} label="Delete sketch" resetKey=${sk.slug}
-        onConfirm=${() => act.removeSketch(bot.id, sk.slug).then(() => api(path).then(setWas).catch(() => {}))} />`}
-    </div>`)}
-    ${!(was.sketches || bot.sketches || []).length && html`<p>No sketches yet. Use + Sketch on the bot card.</p>`}
+    <${AssetList} kind="sketch" items=${was.sketches || bot.sketches || []} empty="No sketches yet. Use + Sketch on the bot card."
+      onOpen=${act.openSketch && ((slug, title) => act.openSketch(bot.id, slug, title))}
+      onRemove=${act.removeSketch && (slug => attempt(() => act.removeSketch(bot.id, slug).then(refreshLists)))} />
     <h3>widgets</h3>
-    ${(was.widgets || bot.widgets || []).map(wg => html`<div key=${wg.slug} class="bot-plan-row">
-      <button type="button" class="link bot-plan-open" title=${wg.path}
-        onClick=${() => act.openWidget(bot.id, wg.slug, wg.title)}>${wg.title || wg.slug}</button>
-      <button type="button" class="bot-plan-btn" onClick=${() => act.openWidget(bot.id, wg.slug, wg.title)}>Open</button>
-      ${act.removeWidget && html`<${ConfirmDelete} label="Delete widget" resetKey=${wg.slug}
-        onConfirm=${() => act.removeWidget(bot.id, wg.slug).then(() => api(path).then(setWas).catch(() => {}))} />`}
-    </div>`)}
-    ${!(was.widgets || bot.widgets || []).length && html`<p>No widgets yet. Use + Widget on the bot card.</p>`}
+    <${AssetList} kind="widget" items=${was.widgets || bot.widgets || []} empty="No widgets yet. Use + Widget on the bot card."
+      onOpen=${act.openWidget && ((slug, title) => act.openWidget(bot.id, slug, title))}
+      onRemove=${act.removeWidget && (slug => attempt(() => act.removeWidget(bot.id, slug).then(refreshLists)))} />
     <h3>files</h3><pre>${was.dir}</pre>
     ${was.files.map(f => html`<${File} key=${f.path} path=${path} file=${f} />`)}
     ${!was.files.length && html`<p>Documents, skills and old notes of the bot show up here.</p>`}
