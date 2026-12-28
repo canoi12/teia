@@ -87,15 +87,15 @@ tools.register({
 
 tools.register({
   name = "search_text", access = "read",
-  description = ("Searches file contents for literal text (one query or several queries at once). Returns file:line: content, or file: N with count=true. With context (1..%d), also returns surrounding lines as file-line- content separated by -- between non-adjacent hunks."):format(MAX_CONTEXT),
+  description = "Searches file contents for literal text. Returns file:line: content; lines of context come as file-line- content. To look for several things, put them all in queries and search their directory once, not one term or one file at a time.",
   parameters = {
     query = { type = "string", description = "Literal text (not a regex); pass query or queries, not both" },
-    queries = { type = "array", items = { type = "string" }, description = "Up to 16 literal strings to match any of in one pass; pass query or queries, not both" },
+    queries = { type = "array", items = { type = "string" }, description = "Up to 16 literal texts, any of which matches; pass query or queries, not both" },
     path = { type = "string", description = "Directory or file (default: project root)" },
     name = { type = "string", description = "Only files whose path contains this, e.g. .lua" },
     ignore_case = { type = "boolean", description = "Case-insensitive" },
-    context = { type = "integer", description = ("Context lines before and after each match (0..%d); cannot be combined with count"):format(MAX_CONTEXT) },
-    count = { type = "boolean", description = "Return matching line count per file (file: N); cannot be combined with context" },
+    context = { type = "integer", description = ("Lines of context before and after each match (max %d); not with count"):format(MAX_CONTEXT) },
+    count = { type = "boolean", description = "Only how many lines match in each file (file: N); not with context" },
   },
   run = function(a, ctx)
     if a.query ~= nil and a.queries ~= nil then error("pass either query or queries, not both", 0) end
@@ -117,9 +117,12 @@ tools.register({
       if kcount ~= n then error("queries must be an array of non-empty strings", 0) end
     end
     local context = a.context or 0
-    if a.context ~= nil and (type(a.context) ~= "number" or a.context ~= math.floor(a.context) or a.context < 0 or a.context > MAX_CONTEXT) then
+    if type(context) ~= "number" or context ~= math.floor(context) or context < 0 then
       error(("context must be an integer from 0 to %d"):format(MAX_CONTEXT), 0)
     end
+    -- Refusing more would cost the model another call for what it gets here anyway.
+    local too_much = context > MAX_CONTEXT
+    if too_much then context = MAX_CONTEXT end
     if a.count and context > 0 then error("count and context cannot be used together", 0) end
 
     local found, partial, skipped = files.search(a.query, {
@@ -141,6 +144,7 @@ tools.register({
     end
     partial = fit(out, ctx.max_output or MAX_BYTES) or partial
     if partial then out[#out + 1] = MORE end
+    if too_much then out[#out + 1] = ("[context cut to %d lines, the most there is]"):format(MAX_CONTEXT) end
     if skipped > 0 then out[#out + 1] = ("[%d files that look secret were skipped]"):format(skipped) end
     if #found == 0 then
       table.insert(out, 1, "nothing found (literal text" .. (a.ignore_case and "" or ", case-sensitive unless ignore_case")
