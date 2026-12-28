@@ -5448,6 +5448,87 @@ test("tools: argument errors and empty searches say what to do", function()
   end)
 end)
 
+test("search_text: queries, context, count, and single-file secret handling", function()
+  local files = require("teia.files")
+  local ctx_lines = {}
+  for i = 1, 14 do ctx_lines[i] = ("line %02d"):format(i) end
+  ctx_lines[4] = "line 04 NEEDLE_A"
+  ctx_lines[6] = "line 06 NEEDLE_B"
+  ctx_lines[12] = "line 12 NEEDLE_A"
+
+  with_project({
+    ["a.txt"] = table.concat(ctx_lines, "\n") .. "\n",
+    ["b.txt"] = "first NEEDLE_B\nsecond\nthird NEEDLE_A\n",
+    [".env"] = "SECRET_NEEDLE_A=1\n",
+  }, function(proj, call, ctx)
+    -- Backward compatibility of files.search plain shape
+    local plain, partial, skipped = files.search("NEEDLE_A", { root = proj, limit = 50, max_bytes = 24000 }, ctx)
+    eq(partial, false); eq(skipped, 1); eq(#plain, 3)
+    eq(plain[1].file, "a.txt"); eq(plain[1].line, 4); eq(plain[1].text, "line 04 NEEDLE_A"); eq(plain[1].context, nil)
+
+    -- queries with two terms in one call
+    local res, ok = call("search_text", { queries = { "NEEDLE_A", "NEEDLE_B" } })
+    eq(ok, true)
+    assert(res:find("a.txt:4: line 04 NEEDLE_A", 1, true), res)
+    assert(res:find("a.txt:6: line 06 NEEDLE_B", 1, true), res)
+    assert(res:find("b.txt:1: first NEEDLE_B", 1, true), res)
+    assert(res:find("[1 files that look secret were skipped]", 1, true), res)
+
+    -- validation errors
+    res, ok = call("search_text", { queries = {} })
+    eq(ok, false); assert(res:find("non-empty array", 1, true), res)
+    res, ok = call("search_text", { query = "x", queries = { "y" } })
+    eq(ok, false); assert(res:find("not both", 1, true), res)
+    res, ok = call("search_text", {})
+    eq(ok, false); assert(res:find("required", 1, true), res)
+    res, ok = call("search_text", { queries = { "a", "" } })
+    eq(ok, false); assert(res:find("non-empty strings", 1, true), res)
+    res, ok = call("search_text", { query = "x", context = 6 })
+    eq(ok, false); assert(res:find("0 to 5", 1, true), res)
+    res, ok = call("search_text", { query = "x", context = 1.5 })
+    eq(ok, false); assert(res:find("0 to 5", 1, true), res)
+    res, ok = call("search_text", { query = "x", count = true, context = 1 })
+    eq(ok, false); assert(res:find("cannot be used together", 1, true), res)
+
+    -- context = 2 merges overlapping hunks (lines 4 and 6 -> 2..8 with no duplicates) and separates non-adjacent with --
+    res, ok = call("search_text", { queries = { "NEEDLE_A", "NEEDLE_B" }, context = 2, path = "a.txt" })
+    eq(ok, true)
+    local expected_a = table.concat({
+      "a.txt-2- line 02",
+      "a.txt-3- line 03",
+      "a.txt:4: line 04 NEEDLE_A",
+      "a.txt-5- line 05",
+      "a.txt:6: line 06 NEEDLE_B",
+      "a.txt-7- line 07",
+      "a.txt-8- line 08",
+      "--",
+      "a.txt-10- line 10",
+      "a.txt-11- line 11",
+      "a.txt:12: line 12 NEEDLE_A",
+      "a.txt-13- line 13",
+      "a.txt-14- line 14",
+    }, "\n")
+    eq(res, expected_a)
+
+    -- context lines count toward max_bytes and stop when exceeded
+    local tight_rows, tight_partial = files.search("NEEDLE_A", { root = proj .. "/a.txt", context = 2, limit = 50, max_bytes = 90 }, ctx)
+    eq(tight_partial, true)
+    assert(#tight_rows < 10 and #tight_rows >= 3, #tight_rows)
+
+    -- count mode: per-file counts, secret skipped and reported, limit caps matching files
+    res, ok = call("search_text", { queries = { "NEEDLE_A", "NEEDLE_B" }, count = true })
+    eq(ok, true)
+    assert(res:find("a.txt: 3", 1, true) and res:find("b.txt: 2", 1, true), res)
+    assert(res:find("[1 files that look secret were skipped]", 1, true), res)
+    local cnt_rows, cnt_partial = files.search("NEEDLE_A", { root = proj, count = true, limit = 1, max_bytes = 24000 }, ctx)
+    eq(#cnt_rows, 1); eq(cnt_partial, true)
+
+    -- single-file path: secret() not applied after files.resolve approves
+    res, ok = call("search_text", { query = "SECRET_NEEDLE_A", path = ".env" })
+    eq(ok, true); eq(res, ".env:1: SECRET_NEEDLE_A=1")
+  end)
+end)
+
 -- Runs one turn against a model that keeps calling list_dir; args(n) gives the arguments of call n.
 local function loop_turn(opts, args, last_call, allow)
   local agent = require("teia.agent")

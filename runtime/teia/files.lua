@@ -417,40 +417,112 @@ function M.mentions(query, roots, limit)
   return out, loading
 end
 
--- o = { root, name?, ignore_case?, limit, max_bytes }
--- Returns { { file, line, text } }, hit_limit, secrets_skipped.
+-- o = { root, name?, ignore_case?, limit, max_bytes, queries?, context?, count? }
+-- Plain mode (default): returns { { file, line, text } }, hit_limit, secrets_skipped.
+-- Context mode (context = 1..5): returns { { file, line, text, context? } }, hit_limit, secrets_skipped
+-- (limit caps matching lines; max_bytes caps all emitted lines).
+-- Count mode (count = true): returns { { file, count } }, hit_limit, secrets_skipped
+-- (limit caps matching files).
 function M.search(query, o, ctx)
-  if query == "" then error("query is empty", 0) end
   local function fold(s) return o.ignore_case and s:lower() or s end
-  local q, name = fold(query), o.name and o.name:lower()
-  local out, size, skipped = {}, 0, 0
-  local function full() return #out >= o.limit or size > o.max_bytes end
-  local function visit(path, rel)
-    if name and not rel:lower():find(name, 1, true) then return end
-    if secret(path) then skipped = skipped + 1; return end
-    local s = slurp(path)
-    if not s or not fold(s):find(q, 1, true) then return end
-    local n = 0
-    for l in M.lines(s) do
-      n = n + 1
-      if fold(l):find(q, 1, true) then
-        local text = util.utf8((util.cut(l, 300)))
-        out[#out + 1] = { file = rel, line = n, text = text }
-        size = size + #rel + #text
+  local terms = {}
+  if o.queries ~= nil then
+    if type(o.queries) ~= "table" or #o.queries == 0 then error("queries is empty", 0) end
+    for i = 1, #o.queries do
+      local q = o.queries[i]
+      if type(q) ~= "string" or q == "" then error("queries must contain non-empty strings", 0) end
+      terms[i] = fold(q)
+    end
+  else
+    if type(query) ~= "string" or query == "" then error("query is empty", 0) end
+    terms[1] = fold(query)
+  end
+
+  local context = o.context or 0
+  if type(context) ~= "number" or context ~= math.floor(context) or context < 0 or context > 5 then
+    error("context must be an integer from 0 to 5", 0)
+  end
+  local count_mode = o.count == true
+  if count_mode then context = 0 end
+
+  local limit = o.limit or 200
+  local max_bytes = o.max_bytes or math.huge
+  local name = o.name and o.name:lower()
+  local out, size, skipped, matches = {}, 0, 0, 0
+  local function full() return (count_mode and #out or matches) >= limit or size > max_bytes end
+  local function matches_any(fs)
+    for i = 1, #terms do
+      if fs:find(terms[i], 1, true) then return true end
+    end
+    return false
+  end
+
+  local function scan(s, rel)
+    if not s or not matches_any(fold(s)) then return false end
+    if count_mode then
+      local n = 0
+      for l in M.lines(s) do
+        if matches_any(fold(l)) then n = n + 1 end
+      end
+      if n > 0 then
+        out[#out + 1] = { file = rel, count = n }
+        size = size + #rel + #tostring(n) + 2
         if full() then return true end
       end
+      return false
     end
+
+    local n, after, last_emitted, ring = 0, 0, 0, {}
+    for l in M.lines(s) do
+      n = n + 1
+      if matches_any(fold(l)) then
+        if matches >= limit then return true end
+        if context > 0 then
+          for i = 1, #ring do
+            local item = ring[i]
+            if item.line > last_emitted then
+              out[#out + 1] = { file = rel, line = item.line, text = item.text, context = true }
+              size = size + #rel + #item.text
+              last_emitted = item.line
+              if size > max_bytes then return true end
+            end
+          end
+          ring = {}
+        end
+        local text = util.utf8((util.cut(l, 300)))
+        out[#out + 1] = { file = rel, line = n, text = text }
+        matches = matches + 1
+        size = size + #rel + #text
+        last_emitted = n
+        after = context
+        if size > max_bytes or (matches >= limit and after == 0) then return true end
+      elseif after > 0 then
+        local text = util.utf8((util.cut(l, 300)))
+        out[#out + 1] = { file = rel, line = n, text = text, context = true }
+        size = size + #rel + #text
+        last_emitted = n
+        after = after - 1
+        if size > max_bytes or (matches >= limit and after == 0) then return true end
+      elseif context > 0 then
+        local text = util.utf8((util.cut(l, 300)))
+        ring[#ring + 1] = { line = n, text = text }
+        if #ring > context then table.remove(ring, 1) end
+      end
+    end
+    return false
   end
+
+  local function visit(path, rel)
+    if full() then return true end
+    if name and not rel:lower():find(name, 1, true) then return end
+    if secret(path) then skipped = skipped + 1; return end
+    return scan(slurp(path), rel)
+  end
+
   local partial
   if core.stat(o.root).type == "file" then
     local s = M.read(o.root) -- file requested by name: approval already happened
-    local n = 0
-    for l in M.lines(s) do
-      n = n + 1
-      if fold(l):find(q, 1, true) and not full() then
-        out[#out + 1] = { file = o.root:match("[^/]*$"), line = n, text = util.utf8((util.cut(l, 300))) }
-      end
-    end
+    partial = scan(s, o.root:match("[^/]*$"))
   else
     partial = walk(o.root, ctx, visit)
   end

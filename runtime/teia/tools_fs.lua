@@ -86,21 +86,58 @@ tools.register({
 
 tools.register({
   name = "search_text", access = "read",
-  description = "Searches file contents for literal text. Returns file:line: content.",
+  description = "Searches file contents for literal text (one query or several queries at once). Returns file:line: content, or file: N with count=true. With context (1..5), also returns surrounding lines as file-line- content separated by -- between non-adjacent hunks.",
   parameters = {
-    query = { type = "string", description = "Literal text (not a regex)" },
+    query = { type = "string", description = "Literal text (not a regex); pass query or queries, not both" },
+    queries = { type = "array", items = { type = "string" }, description = "Up to 16 literal strings to match any of in one pass; pass query or queries, not both" },
     path = { type = "string", description = "Directory or file (default: project root)" },
     name = { type = "string", description = "Only files whose path contains this, e.g. .lua" },
     ignore_case = { type = "boolean", description = "Case-insensitive" },
+    context = { type = "integer", description = "Context lines before and after each match (0..5); cannot be combined with count" },
+    count = { type = "boolean", description = "Return matching line count per file (file: N); cannot be combined with context" },
   },
-  required = { "query" },
   run = function(a, ctx)
+    if a.query ~= nil and a.queries ~= nil then error("pass either query or queries, not both", 0) end
+    if a.query == nil and a.queries == nil then error("query or queries is required", 0) end
+    if a.query ~= nil and a.query == "" then error("query must not be empty", 0) end
+    if a.queries ~= nil then
+      if type(a.queries) ~= "table" or #a.queries == 0 then error("queries must be a non-empty array of strings", 0) end
+      if #a.queries > 16 then error("queries supports at most 16 terms", 0) end
+      local n, kcount = #a.queries, 0
+      for k, v in pairs(a.queries) do
+        kcount = kcount + 1
+        if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+          error("queries must be an array of non-empty strings", 0)
+        end
+        if type(v) ~= "string" or v == "" then
+          error("queries must contain only non-empty strings", 0)
+        end
+      end
+      if kcount ~= n then error("queries must be an array of non-empty strings", 0) end
+    end
+    local context = a.context or 0
+    if a.context ~= nil and (type(a.context) ~= "number" or a.context ~= math.floor(a.context) or a.context < 0 or a.context > 5) then
+      error("context must be an integer from 0 to 5", 0)
+    end
+    if a.count and context > 0 then error("count and context cannot be used together", 0) end
+
     local found, partial, skipped = files.search(a.query, {
       root = files.resolve(a.path, ctx), name = a.name, ignore_case = a.ignore_case, limit = 200,
-      max_bytes = ctx.max_output or MAX_BYTES,
+      max_bytes = ctx.max_output or MAX_BYTES, queries = a.queries, context = context, count = a.count,
     }, ctx)
     local out = {}
-    for i, m in ipairs(found) do out[i] = ("%s:%d: %s"):format(m.file, m.line, m.text) end
+    if a.count then
+      for i, m in ipairs(found) do out[i] = ("%s: %d"):format(m.file, m.count) end
+    elseif context > 0 then
+      local prev
+      for _, m in ipairs(found) do
+        if prev and prev.file == m.file and m.line > prev.line + 1 then out[#out + 1] = "--" end
+        out[#out + 1] = (m.context and "%s-%d- %s" or "%s:%d: %s"):format(m.file, m.line, m.text)
+        prev = m
+      end
+    else
+      for i, m in ipairs(found) do out[i] = ("%s:%d: %s"):format(m.file, m.line, m.text) end
+    end
     partial = fit(out, ctx.max_output or MAX_BYTES) or partial
     if partial then out[#out + 1] = MORE end
     if skipped > 0 then out[#out + 1] = ("[%d files that look secret were skipped]"):format(skipped) end
