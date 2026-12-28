@@ -1068,11 +1068,13 @@ test("command and parser: aranha", function()
   assert(has(cr.argv, "ask"))
   assert(has(cr.argv, "--json"))
   assert(has(cr.argv, "--stdin"))
+  assert(has(cr.argv, "--read-only"))
   assert(not has(cr.argv, "--edit"))
 
   local ce = aranha.command({ mode = "edit", prompt = "fix bug", model = "openai/gpt-5", session = "42" })
   eq(ce.stdin, "fix bug")
   assert(has(ce.argv, "--edit"))
+  assert(not has(ce.argv, "--read-only"))
   assert(has_pair(ce.argv, "-m", "openai/gpt-5"))
   assert(has_pair(ce.argv, "--session", "42"))
 
@@ -10812,6 +10814,25 @@ test("extensions: turned off where they are, and edits made while a bot waits fo
   store.remove_bot(bot); store.delete_chat(chat)
   worker.reload(saved)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("policy.READ_ONLY and chat ask --read-only --edit conflict", function()
+  local policy = require("teia.policy")
+  local chat = require("teia.chat")
+  eq(policy.orchestrates(policy.READ_ONLY), false)
+  eq(policy.decide(policy.READ_ONLY, "read_project"), "allow")
+  eq(policy.decide(policy.READ_ONLY, "write_project"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "run_command"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "write_home"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "write_prompt_state"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "delegate_read"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "delegate_edit"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "delegate_command"), "deny")
+  eq(policy.decide(policy.READ_ONLY, "read_outside"), "ask")
+  for _, p in ipairs(policy.presets()) do
+    assert(p.id ~= "read_only", "READ_ONLY must not be in policy.presets()")
+  end
+  throws("cannot be used together", chat.ask, { "ask", "--read-only", "--edit", "hi" })
 end)
 
 rm_tree(suite_cfg)

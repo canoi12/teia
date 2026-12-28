@@ -43,6 +43,20 @@ M.BOT_ORCHESTRATOR = {
   read_outside = "deny",
 }
 
+-- Read-only policy for `teia ask --read-only`: reads the project freely, asks for outside reads,
+-- and denies all writes, commands, prompt-state changes, and delegations.
+M.READ_ONLY = {
+  read_project = "allow",
+  write_project = "deny",
+  run_command = "deny",
+  write_home = "deny",
+  write_prompt_state = "deny",
+  delegate_read = "deny",
+  delegate_edit = "deny",
+  delegate_command = "deny",
+  read_outside = "ask",
+}
+
 local PRESETS = {
   ask = {
     read_project = "allow",

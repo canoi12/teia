@@ -284,7 +284,7 @@ function M.new(opts)
     if self.delegate_agent then
       store.set_chat_delegate(self.chat_id, self.delegate_agent, self.delegate_model)
     end
-    if self.tool_groups then
+    if self.tool_groups and opts.persist_tool_groups ~= false then
       store.set_chat_tool_groups(self.chat_id, table.concat(self.tool_groups, ","))
     end
     states[self.chat_id] = { mark = 0 }

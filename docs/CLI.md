@@ -5,7 +5,7 @@
 ```sh
 teia chat                                # conversation; -c resumes the last one in this directory
 teia chat -m openrouter/vendor/model     # choose provider and model
-teia ask "..."                           # a single question; --edit approves edits (not shell-capable delegations)
+teia ask "..."                           # a single question; --edit approves edits (not shell-capable delegations), --read-only forbids edits and commands
 ```
 
 ### Slash Commands & Controls

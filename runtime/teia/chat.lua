@@ -5,6 +5,7 @@ local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local policy = require("teia.policy")
 local store = require("teia.store")
 local Turn = require("teia.turn")
 local tools_user = require("teia.tools_user")
@@ -96,8 +97,9 @@ local function make_ui(opts)
 end
 
 local current -- turn in progress
-local function run_turn(session, input, ui)
+local function run_turn(session, input, ui, turn_policy)
   current = Turn.new()
+  current.policy = turn_policy
   local turn = current
   local ok, text, err = pcall(session.run, session, input, turn, ui)
   current = nil
@@ -301,11 +303,12 @@ end
 
 -- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit.
 function M.ask(args)
-  local words, approve_edits, ref, use_stdin, json_mode, resume_id = {}, false, nil, false, false, nil
+  local words, approve_edits, read_only, ref, use_stdin, json_mode, resume_id = {}, false, false, nil, false, false, nil
   local level, approvals, max_steps, ask
   local i = 2
   while args[i] do
     if args[i] == "--edit" then approve_edits = true
+    elseif args[i] == "--read-only" then read_only = true
     elseif args[i] == "--stdin" then use_stdin = true
     elseif args[i] == "--json" then json_mode = true
     elseif args[i] == "--approvals" then approvals = true
@@ -327,24 +330,34 @@ function M.ask(args)
     else words[#words + 1] = args[i] end
     i = i + 1
   end
+  if read_only and approve_edits then error("--read-only and --edit cannot be used together", 0) end
   if approvals and not json_mode then error("--approvals needs --json", 0) end
   local prompt
   if approvals then prompt, ask = start_approvals()
   else prompt = use_stdin and (io.stdin:read("*a") or "") or table.concat(words, " ") end
   if approvals or use_stdin then prompt = prompt:match("^%s*(.-)%s*$") end
-  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
+  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit | --read-only] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
   local ui = json_mode
     and make_json_ui({ approve_edits = approve_edits, ask = ask })
     or make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
-  tools_user.load_all(function(s) ui.info("! " .. s) end)
+  if not read_only then tools_user.load_all(function(s) ui.info("! " .. s) end) end
   local provider = config.model(ref)
   provider.effort = level
-  local session = agent.new({ provider = provider, cwd = core.cwd(), resume = resume_id, max_steps = max_steps })
+  local session = agent.new({
+    provider = provider,
+    cwd = core.cwd(),
+    resume = resume_id,
+    max_steps = max_steps,
+    tool_groups = read_only and { "search" } or nil,
+    persist_tool_groups = not read_only,
+  })
+  local turn_policy = read_only and policy.READ_ONLY or nil
   interrupts()
   if json_mode then
     ui.emit({ type = "init", session_id = tostring(session.chat_id), model = provider.ref,
       effort = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort) or "" })
     current = Turn.new()
+    current.policy = turn_policy
     local turn = current
     local call_ok, text, err = pcall(session.run, session, prompt, turn, ui)
     current = nil
@@ -361,7 +374,7 @@ function M.ask(args)
     })
     return ok and 0 or 1
   end
-  return run_turn(session, prompt, ui) and 0 or 1
+  return run_turn(session, prompt, ui, turn_policy) and 0 or 1
 end
 
 return M

@@ -4511,10 +4511,21 @@ try:
             settings(max_steps=1); id = start(step); t = asking(id)
             req("/api/chats/%d/cancel" % id, {}); finish(id)
             check(answer(t, allow=True)[0] == 409, "cancelled")
+            # A read-mode aranha worker asks for outside reads when interactive, and denies edits/commands locally.
+            settings(max_steps=None)
+            outside = T.name + "/outside.txt"
+            put(outside, "outside content\n")
+            id = send(tool("delegate", tasks=[{"agent": "aranha", "prompt": tool("read_file", path="../outside.txt"), "mode": "read"}]))
+            t = asking(id); check("outside.txt" in t["ask"]["question"], t)
+            answer(t, allow=True)
+            check("outside content" in result(id), "read-mode aranha read outside after approval")
+            id = send(tool("delegate", tasks=[{"agent": "aranha", "prompt": tool("run_command", command="echo nope"), "mode": "read"}]))
+            check("policy denies run_command" in result(id), "read-mode aranha denies run_command")
         finally:
             settings(approval_mode=None, max_steps=None)
             for f in ("by_worker.txt", "ran.txt"):
                 if os.path.exists(P + "/" + f): os.remove(P + "/" + f)
+            if os.path.exists(T.name + "/outside.txt"): os.remove(T.name + "/outside.txt")
 
     @test
     def chat_tool_groups():

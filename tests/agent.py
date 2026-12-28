@@ -150,6 +150,68 @@ def simple_answer():
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
     check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge", "edit_file", "write_file", "run_command", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
+
+@test
+def ask_read_only():
+    # --read-only and --edit together are refused.
+    rc, out, err = ask("--read-only", "--edit", "hi")
+    check(rc != 0 and "cannot be used together" in (out + err), (rc, out, err))
+
+    # --read-only --json sends only the 6 search tools and ROLES.reader system prompt.
+    rc, out, err = ask("--read-only", "--json", "hi read only")
+    check(rc == 0, (rc, out, err))
+    events = [json.loads(l) for l in out.splitlines() if l.strip()]
+    init_ev = next(e for e in events if e.get("type") == "init")
+    sid = init_ev["session_id"]
+    b = requests[-1][1]
+    tool_names = {t["function"]["name"] for t in b["tools"]}
+    check(tool_names == {"read_file", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge"}, tool_names)
+    sys_msg = b["messages"][0]["content"]
+    check("Your role in this conversation is reader:" in sys_msg, sys_msg)
+    check("You can make direct edits" not in sys_msg and "run_command" not in sys_msg, sys_msg)
+
+    # Invented run_command / edit_file come back as "policy denies ..." with no approval event.
+    for tool_name, args in [("run_command", {"command": "echo nope"}), ("edit_file", {"path": "src/a.lua", "old_text": "one", "new_text": "ONE"})]:
+        rc, out, err = ask("--read-only", "--json", f"tool {tool_name} {json.dumps(args)}")
+        check(rc == 0, (rc, out, err))
+        evs = [json.loads(l) for l in out.splitlines() if l.strip()]
+        check(not any(e.get("type") == "approval" for e in evs), evs)
+        res = evs[-1]["text"]
+        check("policy denies " in res, res)
+
+    # Plain (non --json) --read-only also attaches the policy.
+    rc, out, err = ask("--read-only", 'tool run_command {"command":"echo nope"}')
+    check(rc == 0 and "policy denies run_command" in out, (rc, out, err))
+
+    # Reading outside the project still asks (refused without --approvals, asked with --approvals).
+    rc, out, err = ask("--read-only", "--json", 'tool read_file {"path":"../outside.txt"}')
+    check(rc == 0, (rc, out, err))
+    res = json.loads(out.splitlines()[-1])["text"]
+    check("did not authorize" in res and "outside content" not in res, res)
+
+    p = subprocess.Popen([TEIA, "ask", "--read-only", "--json", "--approvals"],
+                         cwd=P, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p.stdin.write(json.dumps({"prompt": 'tool read_file {"path":"../outside.txt"}'}) + "\n")
+    p.stdin.flush()
+    seen_approval = None
+    for line in p.stdout:
+        ev = json.loads(line)
+        if ev.get("type") == "approval":
+            seen_approval = ev
+            p.stdin.write(json.dumps({"id": ev["id"], "allow": False}) + "\n")
+            p.stdin.flush()
+        elif ev.get("type") == "result":
+            break
+    p.stdin.close()
+    p.wait(timeout=10)
+    check(seen_approval is not None and seen_approval.get("kind") == "read", seen_approval)
+
+    # Continuing a --read-only session with --edit --session <id> restores the edit tools.
+    rc, out, err = ask("--edit", "--json", "--session", sid, "continue with edits")
+    check(rc == 0, (rc, out, err))
+    b_cont = requests[-1][1]
+    cont_tools = {t["function"]["name"] for t in b_cont["tools"]}
+    check({"edit_file", "write_file", "run_command"} <= cont_tools, cont_tools)
 @test
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
