@@ -132,6 +132,8 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const [note, setNote] = useState("");
   const [removing, setRemoving] = useState(false);
   const fileRef = useRef();
+  // Connected projects come first, as they were when the panel opened: a click must not move the rows.
+  const connectedFirst = useRef(new Set(bot.projects)).current;
   useTheme();
   useEffect(() => { loadTheme(); }, []); // a style may have been added meanwhile
   const styles = botStyles();
@@ -199,13 +201,19 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const previewName = value("name") || bot.name;
   const hue = botHue(bot.id, previewName, value("color") || null);
   const previewLetter = ((previewName || "").trim().match(/[a-zA-Z0-9]/) || ["?"])[0].toUpperCase();
+  const rows = [...projects].sort((a, b) =>
+    connectedFirst.has(b.id) - connectedFirst.has(a.id) || nameOf(a.path).localeCompare(nameOf(b.path)));
+  const plans = was.plans || bot.plans || [];
+  const sketches = was.sketches || bot.sketches || [];
+  const widgets = was.widgets || bot.widgets || [];
+  const formId = "bot-form-" + bot.id; // Save sits outside the form, at the end of the panel
   return html`<aside>
     <h2 class="bot-panel-head">
       <${BotAvatar} name=${previewName} id=${bot.id} color=${value("color")} avatar=${curAvatar} avatarUrl=${curAvatarUrl} />
       <span>${bot.name}</span>
       <button class="icon" aria-label="Close" onClick=${onClose}>×</button>
     </h2>
-    <form class="fields" onSubmit=${save}>
+    <form id=${formId} class="fields" onSubmit=${save}>
       <label>name<input value=${value("name")} onInput=${edit("name")} /></label>
       <div class="field-group">
         <span class="field-label">avatar</span>
@@ -276,34 +284,39 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
         placeholder="Who this bot is and how it works: role, priorities, tone, which agent to use for what..." /></label>
       <label>memory<textarea rows="9" value=${value("memory")} onInput=${edit("memory")}
         placeholder="One note per line. Ask the bot to remember something, or write here." /></label>
-      <div class="row"><button disabled=${!changed.length}>Save</button>
-        ${changed.length > 0 && html`<button type="button" onClick=${() => { setForm({}); setNote(""); }}>Discard changes</button>`}
-        <small class=${note === "saved" ? "" : "problem"}>${note}</small></div>
     </form>
     <h3>permissions</h3>
     <${PolicyPicker} was=${was} path=${path} setNote=${setNote} onSaved=${r => { setWas(prev => prev ? { ...prev, policy: r.policy ?? null, policy_error: r.policy_error ?? null } : r); act.reload(); }} />
     <h3>projects it can use</h3>
-    ${projects.map(p => html`<label key=${p.id} class="check" title=${p.path}><input type="checkbox" checked=${bot.projects.includes(p.id)}
-      onChange=${e => act.connect(bot.id, p.id, e.currentTarget.checked)} />${nameOf(p.path)}</label>`)}
+    ${rows.map(p => html`<label key=${p.id} class="check bot-project" title=${p.path}><input type="checkbox" checked=${bot.projects.includes(p.id)}
+      onChange=${e => act.connect(bot.id, p.id, e.currentTarget.checked)} /><span>${nameOf(p.path)}<small>${p.path}</small></span></label>`)}
     ${!projects.length && html`<p>This workspace has no projects yet.</p>`}
-    <h3>plans</h3>
-    <${AssetList} kind="plan" items=${was.plans || bot.plans || []} empty="No plans yet. Use + Plan on the bot card."
-      onOpen=${act.openPlan && ((slug, title) => act.openPlan(bot.id, slug, title))}
-      onRemove=${act.removePlan && (slug => attempt(() => act.removePlan(bot.id, slug).then(refreshLists)))} />
-    <h3>sketches</h3>
-    <${AssetList} kind="sketch" items=${was.sketches || bot.sketches || []} empty="No sketches yet. Use + Sketch on the bot card."
-      onOpen=${act.openSketch && ((slug, title) => act.openSketch(bot.id, slug, title))}
-      onRemove=${act.removeSketch && (slug => attempt(() => act.removeSketch(bot.id, slug).then(refreshLists)))} />
-    <h3>widgets</h3>
-    <${AssetList} kind="widget" items=${was.widgets || bot.widgets || []} empty="No widgets yet. Use + Widget on the bot card."
-      onOpen=${act.openWidget && ((slug, title) => act.openWidget(bot.id, slug, title))}
-      onRemove=${act.removeWidget && (slug => attempt(() => act.removeWidget(bot.id, slug).then(refreshLists)))} />
-    <h3>files</h3><pre>${was.dir}</pre>
-    ${was.files.map(f => html`<${File} key=${f.path} path=${path} file=${f} />`)}
-    ${!was.files.length && html`<p>Documents, skills and old notes of the bot show up here.</p>`}
+    <details class="bot-section"><summary>plans · ${plans.length}</summary>
+      <${AssetList} kind="plan" items=${plans} empty="No plans yet. Use + Plan on the bot card."
+        onOpen=${act.openPlan && ((slug, title) => act.openPlan(bot.id, slug, title))}
+        onRemove=${act.removePlan && (slug => attempt(() => act.removePlan(bot.id, slug).then(refreshLists)))} />
+    </details>
+    <details class="bot-section"><summary>sketches · ${sketches.length}</summary>
+      <${AssetList} kind="sketch" items=${sketches} empty="No sketches yet. Use + Sketch on the bot card."
+        onOpen=${act.openSketch && ((slug, title) => act.openSketch(bot.id, slug, title))}
+        onRemove=${act.removeSketch && (slug => attempt(() => act.removeSketch(bot.id, slug).then(refreshLists)))} />
+    </details>
+    <details class="bot-section"><summary>widgets · ${widgets.length}</summary>
+      <${AssetList} kind="widget" items=${widgets} empty="No widgets yet. Use + Widget on the bot card."
+        onOpen=${act.openWidget && ((slug, title) => act.openWidget(bot.id, slug, title))}
+        onRemove=${act.removeWidget && (slug => attempt(() => act.removeWidget(bot.id, slug).then(refreshLists)))} />
+    </details>
+    <details class="bot-section"><summary>files · ${was.files.length}</summary>
+      <pre>${was.dir}</pre>
+      ${was.files.map(f => html`<${File} key=${f.path} path=${path} file=${f} />`)}
+      ${!was.files.length && html`<p>Documents, skills and old notes of the bot show up here.</p>`}
+    </details>
     <p>${removing
       ? html`<button class="danger" onClick=${remove}>Remove ${bot.name}</button> <button onClick=${() => setRemoving(false)}>Cancel</button><br />
-        <small>Its conversations leave the page. Its files stay in the directory above.</small>`
+        <small>Its conversations leave the page. Its files stay in its directory.</small>`
       : html`<button class="danger" onClick=${() => setRemoving(true)}>Remove bot...</button>`}</p>
+    <div class=${"row" + (changed.length ? " bot-savebar" : "")}><button form=${formId} disabled=${!changed.length}>Save</button>
+      ${changed.length > 0 && html`<button type="button" onClick=${() => { setForm({}); setNote(""); }}>Discard changes</button>`}
+      <small class=${note === "saved" ? "" : "problem"} title=${note}>${note}</small></div>
   </aside>`;
 }
