@@ -459,7 +459,10 @@ const CollapseIcon = () => html`<${Svg} name="minus" size=${14} />`;
 
 const BLOCK_ICONS = ["checklist", "link", "media", "card", "extension"];
 const isWorkflow = block => block.kind === "extension" && !!block.meta && block.meta.type === "workflow";
-const BlockKindIcon = ({ kind, workflow }) => html`<${Svg} name=${workflow ? "workflow" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note")} size=${13} />`;
+const BlockKindIcon = ({ kind, workflow }) => {
+  const name = workflow ? "workflow" : kind === "pdf" ? "file" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note");
+  return html`<${Svg} name=${name} size=${13} />`;
+};
 
 function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   const sizeKey = "teia.widgetSize." + node.key;
@@ -1043,6 +1046,9 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const safeUrl = typeof meta.url === "string" && /^https?:\/\//i.test(meta.url) ? meta.url : null;
     const pillText = meta.tag || meta.source || null;
     const blockStyle = accentColor ? { ...style, "--block-accent": accentColor } : style;
+    // An old row can never crash the canvas: only a well-formed pdf meta gets a button.
+    const pdfPath = kind === "pdf" && typeof meta.path === "string" && meta.path ? meta.path : null;
+    const pdfOpen = pdfPath && (meta.scope === "project" || meta.scope === "bot") && Number.isInteger(meta.id) && meta.id >= 1;
 
     const paused = kind === "extension" && isPaused(bl);
 
@@ -1091,7 +1097,11 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
               })}
             </div>`}
             ${bl.body && !extension && html`<div class="g-block-text">${bl.body}</div>`}
+            ${pdfPath && html`<div class="g-block-text muted">${pdfPath}</div>`}
             ${!extension && html`<div class="g-block-inline-foot">
+              ${pdfOpen && html`<button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.openPdf(meta.scope, meta.id, typeof meta.cwd === "string" ? meta.cwd : null, meta.path, bl.title); }}>
+                <${Svg} name="file" size=${13} /><span>Open PDF</span>
+              </button>`}
               <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.startChatFromBlock(bl); }}>
                 <${ChatPlusIcon} /><span>New chat from block</span>
               </button>

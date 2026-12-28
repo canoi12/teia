@@ -7,7 +7,7 @@ local tools = require("teia.tools")
 tools.register_group({ name = "widgets", tools = { "list_widgets", "read_widget", "save_widget", "edit_widget" },
   makes = { "save_widget", "widget" }, auto = true })
 tools.register_group({ name = "sketches", tools = { "list_sketches", "read_sketch", "save_sketch" }, makes = { "save_sketch", "sketch" } })
-tools.register_group({ name = "blocks", tools = { "list_blocks", "save_block" }, makes = { "save_block", "block" } })
+tools.register_group({ name = "blocks", tools = { "list_blocks", "save_block", "show_pdf" }, makes = { "save_block", "block" } })
 
 instructions.register_builder({ tools = { "save_widget", "save_sketch", "save_block" },
   role = "Your role in this conversation is interface builder: you turn what the user describes into widgets, sketches and blocks on the canvas. "

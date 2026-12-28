@@ -264,7 +264,7 @@ bots.register_prompt_hook("web_assets", function(_, allowed)
     lines[#lines + 1] = "- Sketches: use list_sketches / read_sketch to inspect existing sketches, and ALWAYS call save_sketch(slug, title, elements) to create or update a sketch. Read @skills/sketches/SKILL.md before editing sketches."
   end
   if has("save_block") then
-    lines[#lines + 1] = "- Canvas blocks: use list_blocks / save_block to inspect or spawn dynamic cards, notes, links, or checklists on the canvas."
+    lines[#lines + 1] = "- Canvas blocks: use list_blocks / save_block to inspect or spawn dynamic cards, notes, links, or checklists on the canvas, and show_pdf to put a PDF there."
   end
   if #lines == 0 then return end
   return "Canvas tools available in this Web IDE:\n" .. table.concat(lines, "\n")

@@ -3885,6 +3885,123 @@ test("web: blocks tool registration and execution", function()
   if not ok then error(err, 0) end
 end)
 
+test("web: show_pdf puts a pdf block on the canvas", function()
+  local blocks = require("teia.service.blocks")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+
+  local tmp = tmp_root .. "/teia-test-show-pdf-" .. util.random_hex()
+  local proj = tmp .. "/proj"
+  assert(core.mkdir(tmp .. "/conf"))
+  assert(core.mkdir(proj))
+  local orig_dir = config.dir
+  config.dir = function() return tmp .. "/conf" end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+
+  local ok, err = xpcall(function()
+    local ws = store.create_workspace("PdfWS")
+    local pid = store.add_project(proj)
+    local bid = bots.create(ws, "PdfBot")
+    store.link_bot(bid, pid, true)
+    local bot = store.bot(bid)
+
+    util.write_file(proj .. "/manual.pdf", "%PDF-1.4\n% test\n%%EOF\n")
+    util.write_file(proj .. "/notes.txt", "not a pdf")
+    util.write_file(proj .. "/fake.pdf", "not really a pdf")
+    util.write_file(tmp .. "/outside.pdf", "%PDF-1.4\n%%EOF\n")
+    util.write_file(proj .. "/big.pdf", "%PDF-" .. string.rep("x", 16 * 1024 * 1024))
+
+    local asked, questions, kinds, allow = 0, {}, {}, true
+    local function ctx(pol)
+      asked, questions, kinds = 0, {}, {}
+      return { bot = bot, home = bots.dir(bot), roots = function() return bots.roots(bot) end,
+        turn = {}, policy = pol,
+        approve = function(q, kind) asked = asked + 1; questions[#questions + 1] = q; kinds[#kinds + 1] = kind; return allow end }
+    end
+    local function has_tool(specs, name)
+      for _, s in ipairs(specs) do if s["function"] and s["function"].name == name then return true end end
+      return false
+    end
+
+    -- A real PDF in a connected project becomes a block that names its owner and relative path.
+    local c_res, c_ok = tools.call("show_pdf", core.json_encode({ path = "manual.pdf" }), ctx(nil))
+    eq(c_ok, true)
+    assert(c_res:find("saved block #", 1, true), c_res)
+    assert(c_res:find("the user opens it by clicking it on the canvas", 1, true), c_res)
+    local pdf_id = tonumber(c_res:match("#(%d+)"))
+    local row = store.block(pdf_id)
+    eq(row.kind, "pdf")
+    eq(row.parent_key, "bot:" .. bid)
+    local meta = core.json_decode(row.meta)
+    eq(meta.scope, "project"); eq(meta.id, pid); eq(meta.path, "manual.pdf")
+
+    -- list_blocks shows where the pdf is.
+    local l_res, l_ok = tools.call("list_blocks", "{}", { bot = bot })
+    eq(l_ok, true)
+    assert(l_res:find("path=manual.pdf", 1, true), l_res)
+
+    -- An existing block is updated by id.
+    local u_res, u_ok = tools.call("show_pdf", core.json_encode({ id = pdf_id, path = "manual.pdf", title = "The Manual" }), ctx(nil))
+    eq(u_ok, true)
+    assert(u_res:find("updated block #" .. pdf_id, 1, true), u_res)
+    eq(store.block(pdf_id).title, "The Manual")
+    local meta2 = core.json_decode(store.block(pdf_id).meta)
+    eq(meta2.scope, "project"); eq(meta2.id, pid); eq(meta2.path, "manual.pdf")
+    -- Updating another kind through show_pdf is refused: only a pdf block can be updated.
+    local card = blocks.create(ws, { parent_key = "bot:" .. bid, title = "Card" })
+    local cr, cro = tools.call("show_pdf", core.json_encode({ id = card.id, path = "manual.pdf" }), ctx(nil))
+    eq(cro, false); assert(cr:find("not a pdf block", 1, true), cr)
+
+    -- Refusals: not a .pdf, outside the roots, not really a PDF, too large.
+    local r1, o1 = tools.call("show_pdf", core.json_encode({ path = "notes.txt" }), ctx(nil))
+    eq(o1, false); assert(r1:find(".pdf", 1, true), r1)
+    local r2, o2 = tools.call("show_pdf", core.json_encode({ path = tmp .. "/outside.pdf" }), ctx(nil))
+    eq(o2, false); assert(r2:find("connected to you", 1, true), r2)
+    local r3, o3 = tools.call("show_pdf", core.json_encode({ path = "fake.pdf" }), ctx(nil))
+    eq(o3, false); assert(r3:find("not a PDF", 1, true), r3)
+    local r4, o4 = tools.call("show_pdf", core.json_encode({ path = "big.pdf" }), ctx(nil))
+    eq(o4, false); assert(r4:find("too large", 1, true), r4)
+
+    -- save_block cannot make or change a pdf block; the tool is the only way in.
+    local sb, sbo = tools.call("save_block", core.json_encode({ kind = "pdf", title = "x" }), { bot = bot })
+    eq(sbo, false); assert(sb:find("show_pdf", 1, true), sb)
+    local sb2, sbo2 = tools.call("save_block", core.json_encode({ id = pdf_id, title = "nope" }), { bot = bot })
+    eq(sbo2, false); assert(sb2:find("show_pdf", 1, true), sb2)
+
+    -- A bad meta is refused before any row exists.
+    local okc, errc = pcall(blocks.create, ws, { parent_key = "bot:" .. bid, kind = "pdf", title = "bad",
+      meta = { scope = "workspace", id = 1, path = "a.pdf" } })
+    eq(okc, false); assert(tostring(errc):find("scope", 1, true), tostring(errc))
+
+    -- write_home deny hides the tool and refuses the call without asking.
+    local deny = ctx({ write_home = "deny", read_project = "allow" })
+    eq(has_tool(tools.specs(deny), "show_pdf"), false)
+    local dr, dro = tools.call("show_pdf", core.json_encode({ path = "manual.pdf" }), deny)
+    eq(dro, false); eq(asked, 0); assert(dr:find("write_home", 1, true), dr)
+
+    -- write_home ask prompts once with kind "write".
+    local ask = ctx({ write_home = "ask", read_project = "allow" })
+    eq(has_tool(tools.specs(ask), "show_pdf"), true)
+    allow = false
+    local ar, aro = tools.call("show_pdf", core.json_encode({ path = "manual.pdf" }), ask)
+    eq(aro, false); eq(asked, 1); eq(kinds[1], "write")
+    assert(questions[1]:find("Create PDF block", 1, true), questions[1])
+    assert(questions[1]:find("bot:" .. bid, 1, true), questions[1])
+    allow = true
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("diff: unified, context, and truncation", function()
   local diff = require("teia.diff")
   eq(diff.unified("a\nb\n", "a\nb\n", "f.txt"), "")
@@ -5897,6 +6014,7 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
     eq(bot_names.save_widget, nil)
     eq(bot_names.list_blocks, nil)
     eq(bot_names.save_block, nil)
+    eq(bot_names.show_pdf, nil)
     eq(bot_names.update_memory, nil)
     mcp.handle_message(srv_bot, {
       jsonrpc = "2.0", id = 2, method = "tools/call",
@@ -6387,7 +6505,7 @@ test("tools: resolve_groups, specs filtering, and call rejection", function()
     plan_names = {}
     for _, s in ipairs(tools.specs({ bot = bot, allowed_tools = plans_filter })) do plan_names[s["function"].name] = true end
     for _, name in ipairs(tools.GROUPS.plans) do assert(plan_names[name], name) end
-    for _, name in ipairs({ "save_widget", "save_sketch", "save_block" }) do eq(plan_names[name], nil) end
+    for _, name in ipairs({ "save_widget", "save_sketch", "save_block", "show_pdf" }) do eq(plan_names[name], nil) end
     eq(plan_names.read_file, nil)
     eq(plan_names.update_memory, nil)
 
@@ -9604,7 +9722,8 @@ test("agent: auto picks the tools by the window", function()
   with_auto(function(run, bot)
     local want = {
       project = { [4096] = "basic", [8192] = "search,code,user", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
-      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot,plans", [32768] = "all", [0] = "all" },
+      -- A bot carries more tools: with the blocks group grown by show_pdf, all no longer fits 32768.
+      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot,plans", [32768] = "dispatch,search,bot,plans,widgets", [0] = "all" },
     }
     for kind, windows in pairs(want) do
       for window, groups in pairs(windows) do
@@ -9730,7 +9849,7 @@ test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuse
   eq(table.concat(tools.GROUPS.plans, ","), "save_plan,list_plans,read_plan")
   eq(table.concat(tools.GROUPS.widgets, ","), "list_widgets,read_widget,save_widget,edit_widget")
   eq(table.concat(tools.GROUPS.sketches, ","), "list_sketches,read_sketch,save_sketch")
-  eq(table.concat(tools.GROUPS.blocks, ","), "list_blocks,save_block")
+  eq(table.concat(tools.GROUPS.blocks, ","), "list_blocks,save_block,show_pdf")
   eq(tools.resolve_groups({ "widgets" }).names.save_widget, true)
   assert(mcp.GROUPS.plans)
   for _, g in ipairs({ "widgets", "sketches", "blocks" }) do

@@ -3493,7 +3493,7 @@ try:
                   and isinstance(g.get("tools"), list) for g in mgroups), mgroups)
         by_group = {g["name"]: g for g in mgroups}
         check(by_group.get("plans", {}).get("tools") == ["save_plan", "list_plans", "read_plan"], by_group.get("plans"))
-        web_only = {"list_sketches", "read_sketch", "save_sketch", "list_widgets", "read_widget", "save_widget", "edit_widget", "list_blocks", "save_block", "read_workflow", "save_workflow"}
+        web_only = {"list_sketches", "read_sketch", "save_sketch", "list_widgets", "read_widget", "save_widget", "edit_widget", "list_blocks", "save_block", "show_pdf", "read_workflow", "save_workflow"}
         for g in mgroups:
             check(not (web_only & set(g.get("tools", []))), g)
         check(not ({"widgets", "sketches", "blocks", "workflows"} & set(by_group)), by_group)
@@ -3502,7 +3502,7 @@ try:
         by_tool = {t.get("name"): t for t in ntools if isinstance(t, dict)}
         check(by_tool.get("read_file", {}).get("access") == "read", ntools)
         check(by_tool.get("edit_file", {}).get("access") == "write", ntools)
-        check("save_sketch" in by_tool and "save_widget" in by_tool and "save_block" in by_tool, ntools)
+        check("save_sketch" in by_tool and "save_widget" in by_tool and "save_block" in by_tool and "show_pdf" in by_tool, ntools)
         check(by_tool["edit_widget"]["groups"] == ["widgets"] and by_tool["read_file"]["groups"] == ["search"], ntools)
 
         # Validation errors return 400
@@ -4024,6 +4024,25 @@ try:
                 check(req("/api/workspaces/1/blocks", {
                     "parent_key": bad_pk, "title": "Bad"
                 })[0] == 400, "reject parent_key " + str(bad_pk))
+
+            # A pdf block carries the owner and path show_pdf finds; a bad meta is refused.
+            st_pdf, b_pdf = req("/api/workspaces/1/blocks", {
+                "parent_key": "bot:%d" % bid, "kind": "pdf", "title": "Manual",
+                "meta": {"scope": "project", "id": 1, "path": "docs/manual.pdf"},
+            })
+            check(st_pdf == 200 and b_pdf["kind"] == "pdf"
+                  and b_pdf["meta"] == {"scope": "project", "id": 1, "path": "docs/manual.pdf"}, (st_pdf, b_pdf))
+            check(req("/api/blocks/%d/remove" % b_pdf["id"], {})[0] == 200, "remove pdf block")
+            for bad_meta in (
+                {"scope": "workspace", "id": 1, "path": "docs/manual.pdf"},
+                {"scope": "project", "id": "x", "path": "docs/manual.pdf"},
+                {"scope": "project", "id": 1, "path": "a.txt"},
+                {"scope": "project", "id": 1, "path": "../x.pdf"},
+                {"scope": "project", "id": 1},
+            ):
+                check(req("/api/workspaces/1/blocks", {
+                    "parent_key": "bot:%d" % bid, "kind": "pdf", "title": "Bad", "meta": bad_meta
+                })[0] == 400, "reject pdf meta " + str(bad_meta))
 
             # Workspace CRUD + layout integration
             st1, b1 = req("/api/workspaces/1/blocks", {
@@ -4759,7 +4778,7 @@ try:
         check(names("plans") == {"save_plan", "list_plans", "read_plan"}, groups["plans"])
         check(names("widgets") == {"list_widgets", "read_widget", "save_widget", "edit_widget"}, groups["widgets"])
         check(names("sketches") == {"list_sketches", "read_sketch", "save_sketch"}, groups["sketches"])
-        check(names("blocks") == {"list_blocks", "save_block"}, groups["blocks"])
+        check(names("blocks") == {"list_blocks", "save_block", "show_pdf"}, groups["blocks"])
         check(all(t["bot_only"] for g in ("plans", "widgets", "sketches", "blocks", "bot") for t in groups[g]), groups)
         check({t["name"] for t in groups["basic"]} == {"read_file", "search_text", "find_files", "edit_file", "write_file", "run_command"}, groups["basic"])
         check(all(t["tokens"] > 0 and t["bot_only"] == (t["name"] == "update_memory") for t in groups["basic"] + groups["bot"][:1]), groups)
