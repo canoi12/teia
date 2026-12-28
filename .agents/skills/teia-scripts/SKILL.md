@@ -33,18 +33,22 @@ return failed == 0 and 0 or 1
 - `teia.spawn(agent, opts) -> w` starts or queues a worker and returns at once. `opts`: `prompt`
   (required), `cwd`, `mode` (`"read"` by default, or `"edit"`), `model`, `session`, `timeout` and
   `idle_timeout` in seconds, `max_cost_usd` (claude only; the others refuse it), `acp` (`true` to
-  run over ACP instead of CLI JSONL for agents that support it).
+  run over ACP instead of CLI JSONL for agents that support it), `effort`, `quiet`, `cancel_grace`,
+  `on_line`. The full list is in [docs/CLI.md](../../../docs/CLI.md).
 - `w:wait([seconds]) -> r`, or `nil, "timeout"` while the worker goes on; `w:cancel()`.
-- `teia.wait_all(ws, { timeout = s }) -> results, all_done`, in the order of the list.
+- `teia.wait_all(ws, { timeout = s }) -> results, all_done`, in the order of the list. The entry of a
+  worker that did not finish is only `{ ok = false, id, agent, status }`, with no `text` or `error`.
 - `teia.wait_any(ws, { timeout = s }) -> r, w`, or `nil, "timeout"`.
 - `teia.go(fn, ...) -> task` with `task:wait()`; `teia.sleep(seconds)`.
 - `teia.exec(argv, { cwd =, timeout =, stdin = }) -> { ok, code, stdout, stderr, error }` runs a plain
-  command. `argv` is a list; there is no shell.
+  command. `argv` is a list; there is no shell. Without `timeout` it is 120 s; `env`, `max_output` and
+  `keep` also exist.
 - `teia.set_parallel(n)` sets how many workers run at once (default 4).
 - `teia.json.encode(v)`, `teia.json.decode(s)`.
+- `teia.models(opts)` and `teia.agent.register(name, profile)`: see [docs/CLI.md](../../../docs/CLI.md).
 
 A result `r` has `ok`, `status`, `text`, `error`, `id`, `agent`, `session_id`, `cost_usd`, `usage`,
-`duration`, `effort` and `requests` (calls to the model, nil when the agent does not tell); edits in a git repository add `changes` (summary) and `diff`. A worker that fails does not raise an
+`duration`, `effort`, `cost_estimated`, `waited` (seconds spent waiting for the user) and `requests` (calls to the model, nil when the agent does not tell); edits in a git repository add `changes` (summary) and `diff`. A worker that fails does not raise an
 error: check `r.ok`.
 
 ## Guidelines
@@ -82,5 +86,9 @@ return teia.exec({ "make", "test" }, { cwd = cwd, timeout = 600 }).ok and 0 or 1
 ## Scripts for the `run_lua` tool
 
 The model inside teia can also write scripts, but they run isolated: no `teia.exec`, `io`, `require` or
-`arg`. They read through `teia.read`, `teia.list`, `teia.find` and `teia.search`, and edits ask the user
-for approval. The full list is in the tool's description, in `runtime/teia/tools_lua.lua`.
+`arg`. They read through `teia.read`, `teia.list`, `teia.find` and `teia.search`, and have no way to write.
+They can start workers (`teia.spawn`, `w:wait`, `w:cancel`, `teia.wait_all`, `teia.wait_any`) and use
+`teia.go`, `teia.sleep`, `teia.agents`, `teia.models` and `teia.json`. The only way a script changes
+anything is a worker with `mode = "edit"`, which goes through the usual delegation approvals. Limits: 20 s
+of CPU, 512 MB of memory, 32 workers and 1 hour of wall time. The full list is in the tool's description,
+in `runtime/teia/tools_lua.lua`.

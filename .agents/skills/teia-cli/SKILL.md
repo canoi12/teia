@@ -17,8 +17,9 @@ teia models <provider> # model ids, already in the provider/model form
 teia models --agent <agent> [provider] # model ids an agent offers
 ```
 
-Scripts only need an agent. `ask` and `chat` also need a model: `-m provider/model`, `$TEIA_MODEL` or
-`~/.config/teia/config.lua`.
+Scripts only need an agent, except that `aranha` also needs a model. `ask`, `chat` and `aranha` take it
+from `-m provider/model`, the resumed conversation (skipped when `TEIA_BASE_URL` is set), `$TEIA_MODEL`
+or `~/.config/teia/config.lua`; the full order is in [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md).
 
 ## Pick a command
 
@@ -31,11 +32,16 @@ Scripts only need an agent. `ask` and `chat` also need a model: `-m provider/mod
 `teia chat` is interactive and meant for people. Do not drive it from another agent; use `ask`.
 
 `ask` prints the answer on stdout and progress on stderr. It has no terminal to ask on, so anything
-that needs approval is refused. `--edit` approves every edit delegated in that run: pass it only when
+that needs approval is refused. `--edit` approves edits (not shell-capable delegations): pass it only when
 the user asked for changes. `--read-only` restricts the run to read tools and denies edits, commands,
 and delegations. Reads outside the project and of files that look secret stay refused.
 With `--json --approvals` the program that runs it answers instead: standard input has `{"prompt": ...}` in one
-line, and each `approval` event expects a line `{"id": ..., "allow": true}` back.
+line, and each `approval` event expects a line `{"id": ..., "allow": true}` back; `"unlimited": true` in the
+answer to a step-limit question lifts the limit.
+
+Also: `--stdin` reads the question from standard input, `--session <id>` continues a conversation,
+`--max-steps n` sets the step limit (`0` removes it) and `--effort level` the reasoning effort. The full
+list is in [docs/CLI.md](../../../docs/CLI.md), which also covers `teia usage`, `teia mcp` and `teia daemon`.
 
 Permissions: `agy` uses `--mode plan` in read mode and `--mode accept-edits` in edit mode; `hermes`
 supports edit mode only and refuses `mode = "read"`.
@@ -73,7 +79,8 @@ person approves each one; `ask` always refuses to install them.
 
 ## Limits
 
-teia can run inside teia up to 3 levels. If you are an agent that teia started, do the task yourself
+teia runs at most 64 processes, keeps at most 64 MB of output per process, and can run inside teia up to
+3 levels. If you are an agent that teia started, do the task yourself
 instead of delegating it again, unless you were told otherwise.
 
 Prompts and answers are stored in plain text in `~/.local/state/teia/teia.db`. Do not put secrets in

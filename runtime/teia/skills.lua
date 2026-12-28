@@ -19,20 +19,24 @@ description: Choose between direct tools, parallel delegate calls, and run_lua; 
 - Use `list_models` (with optional `agent`, `provider`, `query`) before passing an explicit `model` to `delegate`; never guess model IDs.
 
 ## Direct Tools vs Delegation
-- Use `read_file`, `search_text`, `find_files`, `list_dir`, `edit_file`, `write_file`, and `run_command` directly for quick inspections, small targeted edits, and single verification commands.
+- Use `read_file`, `search_text`, `find_files`, `list_dir`, `outline_file`, `search_knowledge`, `edit_file`, `write_file`, and `run_command` directly for quick inspections, small targeted edits, and single verification commands.
 - Use `delegate` for independent tasks that can run in parallel, work suited to a specialized coding agent, or when the user asks for one.
 - Use `run_lua` when orchestration requires control flow: sequential dependencies, loops, retries, fan-out over many files, or filtering large outputs.
 
 ## Parallelism, Modes & Token Discipline
-- Batch independent `delegate` tasks in one call (`tasks=[...]`) so they run in parallel. Never let two concurrent `edit` tasks touch the same files.
-- Keep `mode="read"` (default) for research and reviews; request `mode="edit"` only when file modifications are actually needed.
+- Batch independent `delegate` tasks in one call (`tasks=[...]`, 1 to 8 tasks) so they run in parallel. Never let two concurrent `edit` tasks touch the same files.
+- When a model filter is connected to the conversation, every task of a `delegate` call must carry `kind` (one of the filter's kinds), and the user then picks agent, model and effort per task in the question. Never fire separate `delegate` calls just to vary agents: naming an agent or model only preselects the "suggested" option.
+- `mode` defaults to `read`, except in a conversation whose policy can only orchestrate, where it defaults to `edit`. Use `read` for research and reviews and `edit` only when file modifications are actually needed.
+- Each task also accepts `effort`, `acp`, `timeout` and `idle_timeout`.
 - Give workers exact file paths, symbol names, and line numbers you already verified so they do not waste tokens re-discovering the codebase.
 - Use `continue_task=<id>` when following up on an earlier worker's context instead of starting a cold session.
-- Verify important claims and diffs by reading the files or `read_task(id=..., section="diff")` before answering.
+- Verify important claims and diffs by reading the files or `read_task(id=..., section="diff")` before answering. `read_task(id=..., section="status")` gives the agent, duration, cost and wait time.
 
 ## Managing Tasks & Workers
 - ALWAYS use native tools (`list_tasks`, `read_task`, `cancel_task`, `delete_task`, `manage_agents`) to inspect, cancel, or delete tasks/workers. NEVER use `run_command`, `sqlite3`, or CLI calls for task management.
 - To clean up or delete tasks: call `list_tasks` (optionally with `status`) -> if any target task is `running` or `queued`, call `cancel_task(id=...)` first -> call `delete_task(ids=[...])` in a single batch so the user only approves once.
+- `cancel_task` refuses a task started by another teia process.
+- `delete_task` takes `id` or `ids` (1 to 50 at once) and ALWAYS asks the user: in `teia ask` and other runs with nobody to ask, it fails.
 ]],
   ["planning/SKILL.md"] = [[---
 name: planning
@@ -59,14 +63,18 @@ State the objective, constraints, and what is explicitly out of scope.
 Summarize verified file paths, symbols, data flow, and edge cases found during exploration.
 
 ## 3. Implementation Steps
-Ordered, concrete steps naming exact files, changes, and invariants to preserve.
+A checklist, one `- [ ]` item per concrete step, in order, naming exact files, changes, and invariants to preserve.
+- [ ] First step
+- [ ] Second step
 
 ## 4. Verification
 Exact build, test, and manual verification commands and expected outcomes.
 ```
 
+Keep the steps as `- [ ]` items: checked and unchecked items drive the plan's progress bar and its per-section Run button.
+
 ## Saving Plans (Bots)
-- When acting as a bot and creating or updating a plan for the user, call `save_plan(slug=..., content=...)` with the full Markdown plan so it appears in the Canvas `PlanWindow`.
+- When acting as a bot and creating or updating a plan for the user, call `save_plan(slug=..., content=...)` with the full Markdown plan so it appears in the Canvas `PlanWindow`. `save_plan` is for bots only, needs the `write_home` capability (it may ask for approval) and writes `@me/docs/plans/<slug>.md`.
 ]],
   ["teia-self/SKILL.md"] = [[---
 name: teia-self
@@ -76,28 +84,27 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 # Extending & Self-Programming Teia
 
 ## Architecture (C = Mechanisms, Lua = Policy, Web UI = Preact + htm)
-- **C core (`src/`)**: `teia.h`, `main.c`, `process.c`, `http.c`, `json.c`, `db.c`, `fs.c`, `sandbox.c`, `serve.c`. Avoid changing C if Lua can already do it with `teia.core`.
-- **Lua runtime (`runtime/teia/`)**:
-  - `boot.lua`, `config.lua`, `prefs.lua`, `store.lua`, `agent.lua`, `llm.lua`, `worker.lua`, `acp.lua`, `mcp.lua`
-  - `bots.lua`, `skills.lua`, `files.lua`, `delegation.lua`, `changes.lua`, `diff.lua`, `outline.lua`, `search.lua`, `usage.lua`, `models.lua`
-  - `tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua`, `tools_user.lua`
-- **Editor service (`runtime/teia/service/`)**: conversations of the page, workers, canvas tools, plans, sketches, widgets, blocks, files, voice. `webchat.lua`, `tasks.lua`, `settings.lua`, `canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`.
-- **Web server (`runtime/teia/web/`)**: `ui.lua` (routes and access), `ui_files.lua`, `daemon.lua`, `phones.lua`, `lan.lua`.
-- **Web UI (`runtime/teia/ui/`, no build step)**: `app.js`, `graph.js`, `physics.js`, `fx.js`, `scene_view.js`, `overlay.js`, `focus.js`, `palette.js`, `chat.js`, `plan.js`, `botdoc.js`, `sketch.js`, `widget.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `settings_panel.js`, `usage.js`, `voice.js`, `app.css`.
+- **C core (`src/`)**: processes, HTTP, JSON, SQLite, files, sandbox and server; the full map is in `AGENTS.md`. Avoid changing C if Lua can already do it with `teia.core`.
+- **Lua runtime (`runtime/teia/`)**: the agent, which runs alone: its loop, providers, workers, store and model tools; the full map is in `AGENTS.md`.
+- **Editor service (`runtime/teia/service/`)**: what the editor keeps and does (conversations, workers, canvas tools); it uses only the agent. The full map is in `AGENTS.md`.
+- **Web server (`runtime/teia/web/`)**: routes, access checks, daemon and phones; it uses the service. The full map is in `AGENTS.md`.
+- **Web UI (`runtime/teia/ui/`, no build step)**: the page: canvas, conversation windows, panels and themes; the full map is in `AGENTS.md`.
 
 ## Adding New Capabilities
 1. **Quick reusable tool (no rebuild)**: use `save_tool` with a passing `test.lua` (runs inside `teia --sandbox`).
-2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/service/<name>.lua` for the editor and `runtime/teia/web/<name>.lua` for the web server; the build copies it beside the binary); keep modules small and focused. The agent (`runtime/teia/`) must never require `teia.service.*` or `teia.web.*`, nor the service `teia.web.*` (`tests/layers.py`).
+2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/service/<name>.lua` for the editor and `runtime/teia/web/<name>.lua` for the web server; the build copies it beside the binary); keep modules small and focused. To iterate without a rebuild, `TEIA_RUNTIME=$PWD/runtime build/teia ...` loads the Lua from disk and `teia --check` loads everything before a reload; rebuild before finishing, because the tests use the copy in `build/runtime`. The agent (`runtime/teia/`) must never require `teia.service.*` or `teia.web.*`, nor the service `teia.web.*` (`tests/layers.py`).
 3. **New Web UI JS file**: add it to `runtime/teia/ui/` (the build copies the directory beside the binary) and to the asset checks (`tests/ui.py`), and import it with a relative path. NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
    To change or extend the page of this user only (no rebuild), write the file under `~/.config/teia/runtime/teia/ui/`, which wins over the shipped one; a look for bots is one file in `themes/teia/bots/` there, a theme of colors is one JSON file in `themes/<scene>/colors/` (`themes/teia/colors/` for the usual canvas), and a scene with drawings of its own is `themes/<name>/`; the user then chooses them in Settings. See "Changing the Interface" in `docs/WEB_UI.md`.
-4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`.
+4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`. Service layers register theirs with `skills.register(rel, text)` (see `service/extensions_guide.lua` and `service/canvas_tools.lua`).
+5. **Model-facing tools**: each declares `capability` in `tools.register`; without it a policy can never deny the tool. `write_prompt_state` gates what reaches later prompts (memory, skills) and what saves things that run later (`save_tool`, and the editor's tools for extensions and workflows), and can never be `allow` (`docs/CONFIGURATION.md`, "Permission Policy").
+6. **Tool groups for other agents**: group tools with `tools.register_group` (`tools.lua`) and expose them with `teia mcp --groups` (`docs/CLI.md`).
 
 ## Security Invariants & Verification
 - Never edit `third_party/`. Everything in the repository is in English.
 - Every model path goes through `files.resolve`; every delegation through `delegation.plan` and `delegation.authorize`.
 - Never leak `docs/` or `history/` filenames/contents into bot system prompts, and never expose API keys.
-- Verify UI JS: `for f in runtime/teia/ui/*.js; do node --check "$f" || exit 1; done`
-- Build & test: `cmake --build build --target teia -j && ctest --test-dir build --output-on-failure -j3` (also run `build-asan` with `-DTEIA_SANITIZE=ON` if any C file changed).
+- Verify UI JS: `for f in runtime/teia/ui/*.js; do node --input-type=module --check < "$f" || exit 1; done`
+- Build & test: `cmake -S . -B build && cmake --build build --target teia -j && ctest --test-dir build --output-on-failure -j3` (also run `build-asan` with `-DTEIA_SANITIZE=ON` if any C file changed).
 ]],
 }
 
