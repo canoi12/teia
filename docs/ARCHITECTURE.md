@@ -57,7 +57,7 @@ loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `te
 - `extensions.lua`, `model_filter.lua`, `extension_tools.lua` — extensions: a type registers its settings, what it does and
   whether a chat may write it with `tool_write` + `describe`; each use is a block of kind `extension` with its own settings,
   connected to a bot, a conversation or a workspace, or turned off. `extension_tools.lua` adds the chat tools `read_extension`
-  and `save_extension`. The model filter is the first; the guide is `docs/extensions.md`, served as the skill
+  and `save_extension`. The model filter is the first; the guide is `docs/EXTENSIONS.md`, served as the skill
   `extensions/SKILL.md` by `extensions_guide.lua`
 - `workflows.lua`, `workflow_tools.lua` — workflows, another extension: a Lua script in steps kept in `workflow_steps`. A
   question ends the process; the answer runs the script again from the start, and finished steps give back what they gave.

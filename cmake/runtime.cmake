@@ -20,7 +20,7 @@ if(SOURCE)
   # Kept elsewhere in the source tree; util.runtime_file knows both places.
   list(APPEND wanted "teia/ui/vendor/preact.js" "teia/extensions.md")
   set("from_teia/ui/vendor/preact.js" "${SOURCE}/third_party/htm/standalone.module.js")
-  set("from_teia/extensions.md" "${SOURCE}/docs/extensions.md")
+  set("from_teia/extensions.md" "${SOURCE}/docs/EXTENSIONS.md")
 endif()
 
 set(dirs "")

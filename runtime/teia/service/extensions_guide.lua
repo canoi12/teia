@@ -1,4 +1,4 @@
--- The extensions guide, written once in docs/extensions.md and shipped as the skill any project can read.
+-- The extensions guide, written once in docs/EXTENSIONS.md and shipped as the skill any project can read.
 local skills = require("teia.skills")
 local util = require("teia.util")
 

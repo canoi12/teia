@@ -70,7 +70,7 @@ echo 'assert(require("helper") == "beside" and require("teia.util").runtime_file
   for _, name in ipairs({ "helper", "teia.extra", "teia.../evil", "teia.", "teia/util", "teiax" }) do assert(not pcall(require, name), name) end') || die "require outside the runtime"
 
 # A tree with an odd path, given as a relative one, reaches the processes that run elsewhere.
-mkdir "$T/a;b?c"; cp -R "$SRC/runtime" "$T/a;b?c/runtime"; mkdir -p "$T/a;b?c/docs"; cp "$SRC/docs/extensions.md" "$T/a;b?c/docs"
+mkdir "$T/a;b?c"; cp -R "$SRC/runtime" "$T/a;b?c/runtime"; mkdir -p "$T/a;b?c/docs"; cp "$SRC/docs/EXTENSIONS.md" "$T/a;b?c/docs"
 (cd "$T/a;b?c" && TEIA_RUNTIME=runtime "$T_BIN" -e '
   assert(os.getenv("TEIA_RUNTIME") == teia.exec({ "sh", "-c", "printf %s \"$TEIA_RUNTIME\"" }).stdout and os.getenv("TEIA_RUNTIME"):sub(1, 1) == "/")
   if jit.os == "Linux" then

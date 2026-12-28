@@ -355,7 +355,7 @@ end
 -- Files of the runtime tree that the source tree keeps elsewhere: where the build puts each one
 -- comes first, then where TEIA_RUNTIME=$PWD/runtime finds it.
 local RUNTIME_FILES = {
-  ["extensions.md"] = { "teia/extensions.md", "../docs/extensions.md" },
+  ["extensions.md"] = { "teia/extensions.md", "../docs/EXTENSIONS.md" },
   ["preact.js"] = { "teia/ui/vendor/preact.js", "../third_party/htm/standalone.module.js" },
 }
 

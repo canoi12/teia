@@ -76,7 +76,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks |
-| `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/extensions.md`, shipped as the `extensions` skill |
+| `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/EXTENSIONS.md`, shipped as the `extensions` skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
@@ -122,7 +122,7 @@ Changes that touch these need a test that tries to break them.
 - Every path from a model goes through `files.resolve`; every delegation through `delegation.plan`
   and `delegation.authorize`. Do not add a second way in. Their requests pass `delegation.requests` first.
   `delegation.choose` and `delegation.gate` may refuse a worker or change its agent there, and never let one through.
-- Extensions (`service/extensions.lua`, guide `docs/extensions.md`) are never written by a widget, `save_block`
+- Extensions (`service/extensions.lua`, guide `docs/EXTENSIONS.md`) are never written by a widget, `save_block`
   or the blocks API: the page's own form writes them, and only the types that opt in with `tool_write` + `describe`
   can be written from a chat, by `save_workflow` (whole code shown) and `save_extension` (model filters). Both declare
   `write_prompt_state`, ask with an options table so no approval level answers silently, validate before asking and
