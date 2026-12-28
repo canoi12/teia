@@ -195,6 +195,12 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
 
   const value = f => form[f] !== undefined ? form[f] : was[f] || "";
   const edit = f => e => { setNote(""); setForm({ ...form, [f]: e.currentTarget.value }); };
+  const limits = was.limits || {};
+  // The server counts bytes with #text, so count with the same unit; only near the limit is it useful.
+  const withBytes = (name, limit) => {
+    const n = new TextEncoder().encode(value(name)).length;
+    return html`<span>${name}${n >= limit * 0.75 && html`<small> · ${n}/${limit} bytes</small>`}</span>`;
+  };
   const save = e => {
     e.preventDefault();
     attempt(async () => {
@@ -311,9 +317,9 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
             onSelect=${m => { setNote(""); setForm({ ...form, model: m }); }} />
         </div>
       </label>
-      <label>soul<textarea rows="9" value=${value("soul")} onInput=${edit("soul")}
+      <label>${withBytes("soul", limits.text || 16000)}<textarea rows="9" value=${value("soul")} onInput=${edit("soul")}
         placeholder="Who this bot is and how it works: role, priorities, tone, which agent to use for what..." /></label>
-      <label>memory<textarea rows="9" value=${value("memory")} onInput=${edit("memory")}
+      <label>${withBytes("memory", limits.long_memory || 6000)}<textarea rows="9" value=${value("memory")} onInput=${edit("memory")}
         placeholder="One note per line. Ask the bot to remember something, or write here." /></label>
     </form>
     <h3>permissions</h3>
@@ -339,6 +345,7 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
     </details>
     <details class="bot-section"><summary>files · ${files.length}</summary>
       <pre>${was.dir}</pre>
+      ${was.truncated && html`<p><small>Showing the first ${was.files.length} files; anything hidden is also missing from the bot's skill list.</small></p>`}
       ${files.length > 0 ? html`<${BotFiles} path=${path} files=${files} attempt=${attempt} refreshLists=${refreshLists} />`
         : html`<p>${was.files.length ? "Plans, sketches and widgets are listed above; nothing else here yet."
           : "Documents, skills and old notes of the bot show up here."}</p>`}

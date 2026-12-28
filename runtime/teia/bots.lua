@@ -18,6 +18,7 @@ M.max_text = 16000 -- both go in every request to the model
 local MAX_FILE, MAX_NOTE = 64000, 1000
 local MAX_FILES, LONG_MEMORY = 500, 6000
 M.max_file = MAX_FILE
+M.long_memory = LONG_MEMORY
 local prompt_hooks, prompt_hook_order = {}, {}
 
 function M.register_prompt_hook(name, fn)
@@ -61,14 +62,32 @@ function M.create(workspace, name, policy_json)
 end
 
 -- Files of its directory besides soul and memory, as { path, size } with relative paths. Links are not followed.
+-- The second value is true when the cap hid a listable file or abandoned a directory that could hold one.
 function M.files(bot)
-  local out = {}
+  local out, truncated = {}, false
   local function go(rel, depth)
     local list = core.scandir(M.dir(bot) .. "/" .. rel) or {}
     table.sort(list, function(a, b) return a.name < b.name end)
-    for _, e in ipairs(list) do
+    for i = 1, #list do
+      local e = list[i]
       local path = rel .. e.name
-      if #out >= MAX_FILES then return end
+      if #out >= MAX_FILES then
+        -- The cap abandons this listing: a listable file left anywhere in it, or a directory whose
+        -- subtree goes unvisited, means something was hidden. A dotfile (or too-deep directory) does not.
+        for j = i, #list do
+          local r = list[j]
+          if r.name:sub(1, 1) ~= "." then
+            if r.type == "dir" and depth < 5 then
+              truncated = true
+            elseif r.type == "file"
+                and (rel .. r.name) ~= "soul.md" and (rel .. r.name) ~= "memory.md" and (rel .. r.name) ~= "avatar.data" then
+              truncated = true
+            end
+          end
+          if truncated then break end
+        end
+        return
+      end
       if e.name:sub(1, 1) == "." then -- not for the bot
       elseif e.type == "dir" and depth < 5 then go(path .. "/", depth + 1)
       elseif e.type == "file" and path ~= "soul.md" and path ~= "memory.md" and path ~= "avatar.data" then
@@ -78,7 +97,7 @@ function M.files(bot)
     end
   end
   go("", 1)
-  return out
+  return out, truncated
 end
 
 -- Real path of one of those files.

@@ -1332,6 +1332,24 @@ try:
         check(req("/api/bots/%d" % a)[1]["memory"] == "- hates noise\n", "forgotten")
         # Its own directory: reads all of it, writes only docs and skills, and nothing of other bots.
         own = conf + "/bots/ana-silva"
+        info = req("/api/bots/%d" % a)[1]
+        check(info.get("limits") == {"text": 16000, "long_memory": 6000}, info.get("limits"))
+        check(all(isinstance(info.get(k), list) for k in ("plans", "sketches", "widgets")), sorted(info.keys()))
+        # The cap on the file list is told, and it also hides files from the skill list.
+        for i in range(501): put(own + "/f%03d.txt" % i, "x")
+        v = req("/api/bots/%d" % a)[1]
+        check(len(v["files"]) == 500 and v.get("truncated") is True, (len(v["files"]), v.get("truncated")))
+        os.remove(own + "/f000.txt")
+        v = req("/api/bots/%d" % a)[1]
+        check(len(v["files"]) == 500 and not v.get("truncated"), (len(v["files"]), v.get("truncated")))
+        for i in range(1, 501): os.remove(own + "/f%03d.txt" % i)
+        # A directory that is the over-cap entry hides its subtree too, not only a flat file.
+        os.mkdir(own + "/late"); put(own + "/late/f.txt", "x")
+        for i in range(500): put(own + "/g%03d.txt" % i, "x")
+        v = req("/api/bots/%d" % a)[1]
+        check(len(v["files"]) == 500 and v.get("truncated") is True, (len(v["files"]), v.get("truncated")))
+        for i in range(500): os.remove(own + "/g%03d.txt" % i)
+        os.remove(own + "/late/f.txt"); os.rmdir(own + "/late")
         check("You are terse." in call(a, "read_file", path="@me/soul.md") and "memory.md" in call(a, "list_dir", path="@me"), "reads itself")
         if isolated:
             check("hates noise" in call(a, "run_lua", code="return teia.read('@me/memory.md')"), "also from scripts")

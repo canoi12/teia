@@ -438,11 +438,15 @@ function M.bot(id)
     end
     out[what] = text
   end
-  out.files = core.json_array(bots.files(b))
+  local flist, truncated = bots.files(b)
+  out.files = core.json_array(flist)
+  -- The asset builders share the one list: no second scan of the directory.
+  out.plans = core.json_array(bots.plans(b, flist))
+  out.sketches = core.json_array(bot_assets.sketches(b, flist))
+  out.widgets = core.json_array(bot_assets.widgets(b, flist))
+  out.truncated = truncated or nil
+  out.limits = { text = bots.max_text, long_memory = bots.long_memory }
   for _, f in ipairs(out.files) do f.path = util.utf8(f.path) end
-  out.plans = core.json_array(bots.plans(b))
-  out.sketches = core.json_array(bot_assets.sketches(b))
-  out.widgets = core.json_array(bot_assets.widgets(b))
   return out
 end
 
