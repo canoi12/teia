@@ -4893,7 +4893,8 @@ try:
         check(names("widgets") == {"list_widgets", "read_widget", "save_widget", "edit_widget"}, groups["widgets"])
         check(names("sketches") == {"list_sketches", "read_sketch", "save_sketch"}, groups["sketches"])
         check(names("blocks") == {"list_blocks", "save_block", "show_pdf"}, groups["blocks"])
-        check(all(t["bot_only"] for g in ("plans", "widgets", "sketches", "blocks", "bot") for t in groups[g]), groups)
+        check(names("addons") == {"list_addons", "read_addon", "save_addon"}, groups["addons"]) # addons group added by addon_tools
+        check(all(t["bot_only"] for g in ("plans", "widgets", "sketches", "blocks", "addons", "bot") for t in groups[g]), groups)
         check({t["name"] for t in groups["basic"]} == {"read_file", "search_text", "find_files", "edit_file", "write_file", "run_command"}, groups["basic"])
         check(all(t["tokens"] > 0 and t["bot_only"] == (t["name"] == "update_memory") for t in groups["basic"] + groups["bot"][:1]), groups)
         check("save_tool" in [t["name"] for t in g["other"]], g["other"])
@@ -5075,6 +5076,46 @@ try:
         check(v.get("approval") and open(conf + "/runtime/teia/ui/x.js").read() == "let a = 1;\n", v)
         req("/api/chats/%d/approve" % id, {"approval": v["approval"]["id"], "allow": True}); finish(id)
         check(open(conf + "/runtime/teia/ui/x.js").read() == "let a = 2;\n", "approved")
+
+    @test
+    def addons_api():
+        addons_dir = os.path.join(conf, "addons", "demo-addon")
+        os.makedirs(addons_dir, exist_ok=True)
+        put(os.path.join(addons_dir, "addon.json"), json.dumps({
+            "id": "demo-addon",
+            "title": "Demo Add-on",
+            "version": "1.0",
+            "description": "Test add-on",
+            "permissions": [],
+        }))
+        put(os.path.join(addons_dir, "view.html"), "<h1>Demo</h1>")
+
+        # Token required for all four routes
+        check(req("/api/addons", headers={"X-Teia-Token": None})[0] == 403, "list token")
+        check(req("/api/addons/demo-addon/approve", {}, headers={"X-Teia-Token": None})[0] == 403, "approve token")
+        check(req("/api/addons/demo-addon/revoke", {}, headers={"X-Teia-Token": None})[0] == 403, "revoke token")
+        check(req("/api/addons/demo-addon/view", headers={"X-Teia-Token": None})[0] == 403, "view token")
+
+        # Unknown id returns 404
+        check(req("/api/addons/missing-addon/view")[0] == 404, "unknown view")
+        check(req("/api/addons/missing-addon/approve", {})[0] == 404, "unknown approve")
+        check(req("/api/addons/missing-addon/revoke", {})[0] == 404, "unknown revoke")
+
+        # Listed as pending, view refused before approval
+        st, listed = req("/api/addons")
+        check(st == 200 and len(listed["addons"]) == 1 and listed["addons"][0]["state"] == "pending", listed)
+        check(req("/api/addons/demo-addon/view")[0] == 403, "view refused while pending")
+
+        # Approve -> approved and view returns { id, title, html }
+        st, app = req("/api/addons/demo-addon/approve", {})
+        check(st == 200 and app["state"] == "approved", app)
+        st, view = req("/api/addons/demo-addon/view")
+        check(st == 200 and view == {"id": "demo-addon", "title": "Demo Add-on", "html": "<h1>Demo</h1>"}, view)
+
+        # Revoke -> pending and view refused again
+        st, rev = req("/api/addons/demo-addon/revoke", {})
+        check(st == 200 and rev["state"] == "pending", rev)
+        check(req("/api/addons/demo-addon/view")[0] == 403, "view refused after revoke")
 
     @test
     def ctrl_c_stops_the_workers():

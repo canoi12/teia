@@ -77,6 +77,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`, `block_types.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks; the registry of artifact types the page can show |
+| `runtime/teia/service/addons.lua`, `addon_tools.lua`, `docs/ADDONS.md` | Local add-ons under `<config dir>/addons/<id>/` (manifest, view, skill, checksum approval); bot tools for add-on documents; the add-ons guide |
 | `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/EXTENSIONS.md`, shipped as the `extensions` skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
@@ -140,6 +141,11 @@ Changes that touch these need a test that tries to break them.
   (which would skip the user's question about who runs a task). One that cannot be read refuses.
 - A workflow runs in the process of `run_lua`, with its rules. A bot cannot start one. `flow.fetch` only reads the sites
   of its settings over https and follows no redirect; workers of a run that began by itself are always asked.
+- Add-ons (`service/addons.lua`, guide `docs/ADDONS.md`) are read only from `<config dir>/addons/<id>/`, and never
+  through a link. Approval is the checksum of the manifest, the view and the skill in `store.setting("addons")`: any
+  change on disk returns one to `pending`, drops its skill from `@skills/` and refuses its view and its tools. Only the
+  page approves or revokes. Documents of an add-on are `@me/docs/addons/<id>/<slug>.json`, written by `save_addon` alone,
+  under `write_home`.
 - A step that started a worker or a conversation never runs again by itself after a crash: the user decides.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.

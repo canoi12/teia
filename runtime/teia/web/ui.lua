@@ -1,4 +1,5 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
+local addons = require("teia.service.addons")
 local core = require("teia.core")
 local files_api = require("teia.service.files_api")
 local images_api = require("teia.service.images_api")
@@ -279,6 +280,12 @@ local GET = {
     local q = parse_query(qs)
     return call_api(skills.read_info, q.path)
   end },
+  { "^/api/addons$", function() return { addons = addons.list() } end },
+  { "^/api/addons/([%w_-]+)/view$", function(_, id)
+    local html = addons.view(id)
+    local item = addons.get(id)
+    return { id = item.id, title = item.title, html = html }
+  end },
   { "^/api/tools$", function() return { tools = core.json_array(tools_user.list_ui()) } end },
   { "^/api/tools/read$", function() return call_api(tools_user.read_source, nil) end },
   { "^/api/tools/read%?(.*)$", function(_, qs)
@@ -314,6 +321,8 @@ local POST = {
   { "^/api/phones/code$", function(b) return phones.new_code(b.host, b.login) end },
   { "^/api/phones/(%d+)/remove$", function(_, id) return phones.remove(tonumber(id)) end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
+  { "^/api/addons/([%w_-]+)/approve$", function(_, id) return addons.approve(id) end },
+  { "^/api/addons/([%w_-]+)/revoke$", function(_, id) return addons.revoke(id) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
   { "^/api/workspaces/(%d+)$", function(b, w) return webchat.rename_workspace(tonumber(w), b.name) end },

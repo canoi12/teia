@@ -10044,14 +10044,17 @@ end)
 
 test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuses those of the editor", function()
   require("teia.service.canvas_tools")
+  require("teia.service.addon_tools")
   local tools, mcp = require("teia.tools"), require("teia.mcp")
   eq(table.concat(tools.GROUPS.plans, ","), "save_plan,list_plans,read_plan")
   eq(table.concat(tools.GROUPS.widgets, ","), "list_widgets,read_widget,save_widget,edit_widget")
   eq(table.concat(tools.GROUPS.sketches, ","), "list_sketches,read_sketch,save_sketch")
   eq(table.concat(tools.GROUPS.blocks, ","), "list_blocks,save_block,show_pdf")
+  eq(table.concat(tools.GROUPS.addons, ","), "list_addons,read_addon,save_addon") -- addons group added by addon_tools
   eq(tools.resolve_groups({ "widgets" }).names.save_widget, true)
+  eq(tools.resolve_groups({ "addons" }).names.save_addon, true)
   assert(mcp.GROUPS.plans)
-  for _, g in ipairs({ "widgets", "sketches", "blocks" }) do
+  for _, g in ipairs({ "widgets", "sketches", "blocks", "addons" }) do
     assert(tools.GROUP_ORDER and tools.GROUPS[g])
     eq(mcp.GROUPS[g], nil)
     throws("unknown MCP group: " .. g, mcp.resolve_groups, { g })
@@ -11368,6 +11371,233 @@ test("policy.READ_ONLY and chat ask --read-only --edit conflict", function()
     assert(p.id ~= "read_only", "READ_ONLY must not be in policy.presets()")
   end
   throws("cannot be used together", chat.ask, { "ask", "--read-only", "--edit", "hi" })
+end)
+
+test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function()
+  local addons = require("teia.service.addons")
+  require("teia.service.addon_tools")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-addons-" .. util.random_hex()
+  local outside = tmp_root .. "/teia-test-addons-out-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/addons"))
+  assert(core.mkdir(outside))
+  config.dir = function() return tmp end
+
+  local function write_addon(folder, files)
+    local dir = tmp .. "/addons/" .. folder
+    assert(core.mkdir(dir))
+    for name, content in pairs(files) do
+      util.write_file(dir .. "/" .. name, content)
+    end
+    return dir
+  end
+
+  local function has_skill(rel)
+    for _, s in ipairs(skills.list()) do
+      if s.path == rel then return true end
+    end
+    return false
+  end
+
+  local ok, err = xpcall(function()
+    -- Good add-on
+    write_addon("good-one", {
+      ["addon.json"] = '{"id":"good-one","title":"Good One","version":"1.0","description":"Demo add-on","permissions":[]}',
+      ["view.html"] = "<h1>Good One</h1>",
+      ["SKILL.md"] = "---\nname: good-one\ndescription: Schema for good-one\n---\n# Good One\n",
+    })
+    -- Broken JSON manifest
+    write_addon("broken-json", {
+      ["addon.json"] = "{broken",
+      ["view.html"] = "<h1>x</h1>",
+    })
+    -- id not matching folder
+    write_addon("mismatch-id", {
+      ["addon.json"] = '{"id":"other-id","title":"Mismatch"}',
+      ["view.html"] = "<h1>x</h1>",
+    })
+    -- Non-empty permissions refused
+    write_addon("with-perms", {
+      ["addon.json"] = '{"id":"with-perms","title":"Perms","permissions":["fs"]}',
+      ["view.html"] = "<h1>x</h1>",
+    })
+    -- Oversized manifest (> 8 KB)
+    write_addon("big-manifest", {
+      ["addon.json"] = '{"id":"big-manifest","title":"Big","extra":"' .. ("x"):rep(9000) .. '"}',
+      ["view.html"] = "<h1>x</h1>",
+    })
+    -- Oversized view (> 256 KB)
+    write_addon("big-view", {
+      ["addon.json"] = '{"id":"big-view","title":"Big View"}',
+      ["view.html"] = ("v"):rep(256 * 1024 + 1),
+    })
+    -- Oversized skill (> 64 KB)
+    write_addon("big-skill", {
+      ["addon.json"] = '{"id":"big-skill","title":"Big Skill"}',
+      ["view.html"] = "<h1>ok</h1>",
+      ["SKILL.md"] = ("s"):rep(64 * 1024 + 1),
+    })
+    -- View escaping folder via symlink
+    if not util.is_windows then
+      local sym_dir = write_addon("sym-view", {
+        ["addon.json"] = '{"id":"sym-view","title":"Sym View"}',
+      })
+      util.write_file(outside .. "/secret.html", "<h1>SECRET</h1>")
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.html", sym_dir .. "/view.html")))
+    end
+
+    local list = addons.list()
+    local by_id = {}
+    for _, item in ipairs(list) do by_id[item.id] = item end
+
+    eq(by_id["good-one"].state, "pending")
+    eq(by_id["good-one"].skill, true)
+    eq(by_id["good-one"].problem, nil)
+    eq(by_id["broken-json"].state, "problem")
+    assert(by_id["broken-json"].problem:find("JSON object", 1, true))
+    eq(by_id["mismatch-id"].state, "problem")
+    assert(by_id["mismatch-id"].problem:find("match folder", 1, true))
+    eq(by_id["with-perms"].state, "problem")
+    assert(by_id["with-perms"].problem:find("no permission exists yet", 1, true))
+    eq(by_id["big-manifest"].state, "problem")
+    assert(by_id["big-manifest"].problem:find("exceeds", 1, true))
+    eq(by_id["big-view"].state, "problem")
+    assert(by_id["big-view"].problem:find("exceeds", 1, true))
+    eq(by_id["big-skill"].state, "problem")
+    assert(by_id["big-skill"].problem:find("exceeds", 1, true))
+    if not util.is_windows then
+      eq(by_id["sym-view"].state, "problem")
+      assert(by_id["sym-view"].problem:find("link", 1, true))
+    end
+
+    -- Skill is not registered before approval, and view is refused with 403.
+    eq(has_skill("addons/good-one/SKILL.md"), false)
+    local ok_v, err_v = pcall(addons.view, "good-one")
+    eq(ok_v, false); eq(err_v.status, 403)
+    local ok_p, err_p = pcall(addons.approve, "broken-json")
+    eq(ok_p, false); eq(err_p.status, 400)
+
+    -- Approve -> approved, view returns HTML, skill appears in skills.list().
+    local app = addons.approve("good-one")
+    eq(app.state, "approved")
+    eq(addons.view("good-one"), "<h1>Good One</h1>")
+    eq(has_skill("addons/good-one/SKILL.md"), true)
+
+    -- Bot tools: list_addons, read_addon, save_addon.
+    local ws = store.create_workspace("addon-ws-" .. util.random_hex())
+    local bot = store.bot(bots.create(ws, "AddonBot"))
+    local asked, allow = 0, true
+    local ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(), notify = function() end,
+      approve = function() asked = asked + 1; return allow end }
+    local function call(name, args, c) return tools.call(name, core.json_encode(args or {}), c or ctx) end
+
+    local lres, lok = call("list_addons", {})
+    eq(lok, true)
+    assert(lres:find("good-one", 1, true) and lres:find("Good One", 1, true) and lres:find("addons/good-one/SKILL.md", 1, true), lres)
+
+    local r_missing, ok_rm = call("read_addon", { id = "good-one", slug = "board" })
+    eq(ok_rm, true)
+    assert(r_missing:find("does not exist yet", 1, true) and r_missing:find("@skills/addons/good-one/SKILL.md", 1, true), r_missing)
+
+    local s_ok, ok_save = call("save_addon", { id = "good-one", slug = "board", data = '{"items":[1,2]}' })
+    eq(ok_save, true)
+    assert(s_ok:find("@me/docs/addons/good-one/board.json", 1, true), s_ok)
+    local r_saved, ok_rs = call("read_addon", { id = "good-one", slug = "board" })
+    eq(ok_rs, true)
+    eq(core.json_decode(r_saved).items[2], 2)
+
+    -- Refusals: malformed JSON, bad slugs, unapproved add-on.
+    local bad_json, ok_bj = call("save_addon", { id = "good-one", slug = "board", data = "{bad" })
+    eq(ok_bj, false); assert(bad_json:find("valid JSON", 1, true), bad_json)
+    local bad_prim, ok_bp = call("save_addon", { id = "good-one", slug = "board", data = "123" })
+    eq(ok_bp, false); assert(bad_prim:find("object or array", 1, true), bad_prim)
+    for _, bad_slug in ipairs({ "a/b", "../x", "" }) do
+      local rs, ok_s = call("read_addon", { id = "good-one", slug = bad_slug })
+      eq(ok_s, false); assert(rs:find("invalid addon slug", 1, true), rs)
+      local ws2, ok_ws = call("save_addon", { id = "good-one", slug = bad_slug, data = "{}" })
+      eq(ok_ws, false); assert(ws2:find("invalid addon slug", 1, true), ws2)
+    end
+    local r_unapp, ok_ru = call("read_addon", { id = "broken-json", slug = "board" })
+    eq(ok_ru, false); assert(r_unapp:find("unapproved", 1, true), r_unapp)
+
+    -- Policy write_home deny / ask.
+    local deny_ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(), policy = { write_home = "deny" },
+      approve = function() asked = asked + 1; return true end }
+    local d_res, d_ok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":1}' }, deny_ctx)
+    eq(d_ok, false); eq(asked, 0); assert(d_res:find("write_home", 1, true), d_res)
+
+    local ask_ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(), policy = { write_home = "ask" },
+      approve = function() asked = asked + 1; return allow end }
+    allow = false
+    local a_no, a_nok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":2}' }, ask_ctx)
+    eq(a_nok, false); eq(asked, 1); assert(a_no:find("did not authorize", 1, true), a_no)
+    eq(core.json_decode(call("read_addon", { id = "good-one", slug = "board" })).items[2], 2)
+    allow = true
+    local a_yes, a_yok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":3}' }, ask_ctx)
+    eq(a_yok, true); eq(asked, 2); eq(core.json_decode(call("read_addon", { id = "good-one", slug = "board" })).x, 3)
+
+    -- A link anywhere on the way to @me/docs/addons/<id>/<slug>.json refuses both tools.
+    if not util.is_windows then
+      local bot2 = store.bot(bots.create(ws, "AddonLinkBot"))
+      local ctx2 = { bot = bot2, home = bots.dir(bot2), turn = Turn.new(), notify = function() end,
+        approve = function() return true end }
+      local bdir = bots.dir(bot2)
+      local function refuses_links(where)
+        local rr, rok = call("read_addon", { id = "good-one", slug = "board" }, ctx2)
+        eq(rok, false); assert(rr:find("is a link", 1, true) or rr:find("escapes", 1, true), where .. ": " .. rr)
+        local sr, sok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":9}' }, ctx2)
+        eq(sok, false); assert(sr:find("is a link", 1, true) or sr:find("escapes", 1, true), where .. ": " .. sr)
+      end
+      util.write_file(outside .. "/leak.json", '{"x":1}')
+      assert(core.mkdir(bdir .. "/docs"))
+      assert(os.execute(("ln -s %q %q"):format(outside, bdir .. "/docs/addons")))
+      refuses_links("docs/addons")
+      assert(os.remove(bdir .. "/docs/addons"))
+      assert(core.mkdir(bdir .. "/docs/addons"))
+      assert(os.execute(("ln -s %q %q"):format(outside, bdir .. "/docs/addons/good-one")))
+      refuses_links("docs/addons/good-one")
+      assert(os.remove(bdir .. "/docs/addons/good-one"))
+      assert(core.mkdir(bdir .. "/docs/addons/good-one"))
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/leak.json", bdir .. "/docs/addons/good-one/board.json")))
+      refuses_links("docs/addons/good-one/board.json")
+      assert(util.read_file(outside .. "/leak.json", 1024) == '{"x":1}')
+    end
+
+    -- Changing a file on disk turns it back to pending, drops skill, and refuses view.
+    util.write_file(tmp .. "/addons/good-one/view.html", "<h1>Edited</h1>")
+    eq(addons.get("good-one").state, "pending")
+    eq(has_skill("addons/good-one/SKILL.md"), false)
+    local ok_v2, err_v2 = pcall(addons.view, "good-one")
+    eq(ok_v2, false); eq(err_v2.status, 403)
+
+    -- Re-approve then revoke -> pending and skill gone.
+    eq(addons.approve("good-one").state, "approved")
+    eq(has_skill("addons/good-one/SKILL.md"), true)
+    eq(addons.revoke("good-one").state, "pending")
+    eq(has_skill("addons/good-one/SKILL.md"), false)
+    eq(call("list_addons", {}), "(no approved add-ons yet)")
+
+    -- Cap of 32 add-ons.
+    for i = 1, 35 do
+      write_addon(("z-%02d"):format(i), {
+        ["addon.json"] = ('{"id":"z-%02d","title":"Z %d"}'):format(i, i),
+        ["view.html"] = "<p>ok</p>",
+      })
+    end
+    eq(#addons.list(), 32)
+  end, debug.traceback)
+
+  store.set_setting("addons", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  rm_tree(outside)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
 rm_tree(suite_cfg)
