@@ -83,7 +83,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/service/pdf_api.lua` | Short-lived URLs for the PDFs the explorer shows in the browser's own viewer; display only |
 | `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
-| `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
+| `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills (built-in and user, the `pdf` one included), provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
 | `runtime/teia/ui/drag.js`, `screen.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger |
 | `runtime/teia/ui/settings_panel.js`, `settings_*.js` | Settings: the list of tabs, and one component for each; what they share is in `settings_fields.js` |
@@ -116,7 +116,8 @@ the real CLI and say so in your report.
 | `runtime/teia/bots.lua` | Soul, memory, own directory and reach of the bots; `update_memory`, `write_own_file`, `delete_own_file` |
 | `runtime/teia/files.lua`, `delegation.lua` | Access rules shared by the tools and `run_lua` |
 | `runtime/teia/policy.lua` | Capability presets (the four levels plus the bot orchestrator, listed by `presets()` for the page) and permission decisions (`allow`, `ask`, `deny`); what a level answers by itself and what a policy says of a question of an agent |
-| `runtime/teia/tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_lua.lua` | Model tools: FS/outline, direct code edits/commands, delegation/agents, models, FTS5 search, `run_lua` |
+| `runtime/teia/tools.lua`, `tools_fs.lua`, `tools_code.lua`, `tools_agents.lua`, `tools_models.lua`, `tools_search.lua`, `tools_pdf.lua`, `tools_lua.lua` | Model tools: FS/outline, direct code edits/commands, delegation/agents, models, FTS5 search, PDF text, `run_lua` |
+| `runtime/teia/pdf.lua` | The text and page count of a PDF through poppler's `pdftotext` and `pdfinfo`, when installed: page specs, clamping and scanned detection |
 | `runtime/teia/edit.lua` | Literal replacement and its guiding errors, shared by `edit_file` and `edit_widget` |
 | `runtime/teia/tools_user.lua` | Self-made tools: `save_tool`, loading, `teia tools` |
 | `runtime/teia/runlua.lua`, `sandbox.lua` | Outer and inner sides of `run_lua` and self-made tools |

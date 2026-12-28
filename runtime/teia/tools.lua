@@ -7,6 +7,7 @@ local tools, order = {}, {}
 local ACCESS = { read = true, write = true, orchestrate = true }
 local TOOL_CAPABILITY = {
   read_file = "read_project",
+  read_pdf = "read_project",
   list_dir = "read_project",
   find_files = "read_project",
   search_text = "read_project",
@@ -21,7 +22,7 @@ M.GROUPS = {
   dispatch = { "delegate", "read_task", "list_tasks" },
   orchestration = { "delegate", "list_tasks", "read_task", "cancel_task", "delete_task", "list_models", "manage_agents" },
   plans = { "save_plan", "list_plans", "read_plan" },
-  search = { "search_knowledge", "outline_file", "read_file", "list_dir", "search_text", "find_files" },
+  search = { "search_knowledge", "outline_file", "read_file", "read_pdf", "list_dir", "search_text", "find_files" },
   code = { "edit_file", "write_file", "run_command" },
   bot = { "update_memory", "write_own_file", "delete_own_file" },
   basic = { "read_file", "search_text", "find_files", "edit_file", "write_file", "run_command" },

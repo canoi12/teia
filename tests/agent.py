@@ -153,7 +153,7 @@ def simple_answer():
     check(rc == 0 and out == "echo: hi world\n", out)
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
-    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge", "edit_file", "write_file", "run_command", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
+    check({t["function"]["name"] for t in b["tools"]} == {"read_file", "read_pdf", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge", "edit_file", "write_file", "run_command", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
 
 @test
 def ask_read_only():
@@ -169,7 +169,7 @@ def ask_read_only():
     sid = init_ev["session_id"]
     b = requests[-1][1]
     tool_names = {t["function"]["name"] for t in b["tools"]}
-    check(tool_names == {"read_file", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge"}, tool_names)
+    check(tool_names == {"read_file", "read_pdf", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge"}, tool_names)
     sys_msg = b["messages"][0]["content"]
     check("Your role in this conversation is reader:" in sys_msg, sys_msg)
     check("You can make direct edits" not in sys_msg and "run_command" not in sys_msg, sys_msg)

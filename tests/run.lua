@@ -4524,15 +4524,17 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
 
     -- 1. Built-in defaults when skills dir does not exist yet
     local list0 = skills.list()
-    eq(#list0, 5)
+    eq(#list0, 6)
     eq(list0[1].path, "orchestration/SKILL.md"); eq(list0[1].name, "orchestration"); eq(list0[1].builtin, true); eq(list0[1].realpath, nil)
-    eq(list0[2].path, "planning/SKILL.md"); eq(list0[2].name, "planning"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
-    eq(list0[3].path, "sketches/SKILL.md"); eq(list0[3].name, "sketches"); eq(list0[3].builtin, true); eq(list0[3].realpath, nil)
-    eq(list0[4].path, "teia-self/SKILL.md"); eq(list0[4].name, "teia-self"); eq(list0[4].builtin, true); eq(list0[4].realpath, nil)
-    eq(list0[5].path, "widgets/SKILL.md"); eq(list0[5].name, "widgets"); eq(list0[5].builtin, true); eq(list0[5].realpath, nil)
+    eq(list0[2].path, "pdf/SKILL.md"); eq(list0[2].name, "pdf"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
+    eq(list0[3].path, "planning/SKILL.md"); eq(list0[3].name, "planning"); eq(list0[3].builtin, true); eq(list0[3].realpath, nil)
+    eq(list0[4].path, "sketches/SKILL.md"); eq(list0[4].name, "sketches"); eq(list0[4].builtin, true); eq(list0[4].realpath, nil)
+    eq(list0[5].path, "teia-self/SKILL.md"); eq(list0[5].name, "teia-self"); eq(list0[5].builtin, true); eq(list0[5].realpath, nil)
+    eq(list0[6].path, "widgets/SKILL.md"); eq(list0[6].name, "widgets"); eq(list0[6].builtin, true); eq(list0[6].realpath, nil)
 
     local pb0 = skills.prompt_block()
     assert(pb0:find("- @skills/orchestration/SKILL.md:", 1, true), pb0)
+    assert(pb0:find("- @skills/pdf/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/planning/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/sketches/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/teia-self/SKILL.md:", 1, true), pb0)
@@ -4541,6 +4543,8 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
 
     local plan_txt = skills.read("@skills/planning/SKILL.md")
     assert(plan_txt:find("name: planning", 1, true) and plan_txt:find("save_plan", 1, true) and plan_txt:find("## 1. Goal & Scope", 1, true))
+    local pdf_txt = skills.read("@skills/pdf/SKILL.md")
+    assert(pdf_txt:find("name: pdf", 1, true) and pdf_txt:find("read_pdf", 1, true) and pdf_txt:find("scanned", 1, true))
     local orch_txt = skills.read("orchestration/SKILL.md")
     assert(orch_txt:find("name: orchestration", 1, true) and orch_txt:find("list_models", 1, true) and orch_txt:find("continue_task", 1, true))
     assert(orch_txt:find("## Managing Tasks & Workers", 1, true) and orch_txt:find("delete_task(ids=[...])", 1, true))
@@ -4572,13 +4576,14 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     util.write_file(conf .. "/skills/.hidden.md", "# Secret\n")
 
     local list1 = skills.list()
-    eq(#list1, 6)
+    eq(#list1, 7)
     eq(list1[1].path, "custom.md"); eq(list1[1].name, "custom"); eq(list1[1].description, "Custom Workflow"); eq(list1[1].builtin, false)
     eq(list1[2].path, "orchestration/SKILL.md"); eq(list1[2].description, "Custom team orchestration."); eq(list1[2].builtin, false)
-    eq(list1[3].path, "planning/SKILL.md"); eq(list1[3].builtin, true)
-    eq(list1[4].path, "sketches/SKILL.md"); eq(list1[4].builtin, true)
-    eq(list1[5].path, "teia-self/SKILL.md"); eq(list1[5].builtin, true)
-    eq(list1[6].path, "widgets/SKILL.md"); eq(list1[6].builtin, true)
+    eq(list1[3].path, "pdf/SKILL.md"); eq(list1[3].builtin, true)
+    eq(list1[4].path, "planning/SKILL.md"); eq(list1[4].builtin, true)
+    eq(list1[5].path, "sketches/SKILL.md"); eq(list1[5].builtin, true)
+    eq(list1[6].path, "teia-self/SKILL.md"); eq(list1[6].builtin, true)
+    eq(list1[7].path, "widgets/SKILL.md"); eq(list1[7].builtin, true)
     assert(skills.read("@skills/orchestration/SKILL.md"):find("# Custom Orch", 1, true))
     assert(skills.read("@skills/custom.md"):find("Use tests.", 1, true))
 
@@ -5571,6 +5576,162 @@ test("tools: argument errors and empty searches say what to do", function()
     res = call("nope", {}, { cwd = ctx.cwd, turn = ctx.turn, policy = { run_command = "deny" } })
     assert(res:find("edit_file", 1, true) and not res:find("run_command", 1, true), res)
   end)
+end)
+
+test("pdf: parse_pages accepts pages, ranges and lists", function()
+  local pdf = require("teia.pdf")
+  local function pages(spec, total)
+    local got, err = pdf.parse_pages(spec, total)
+    assert(got, err)
+    local out = {}
+    for i, p in ipairs(got) do
+      out[i] = p.first == p.last and tostring(p.first) or (p.first .. "-" .. p.last)
+    end
+    return table.concat(out, ",")
+  end
+  eq(pages("7"), "7")
+  eq(pages("10-20"), "10-20")
+  eq(pages("20-10"), "10-20") -- a reversed range is the same interval
+  eq(pages("1,4,9-12"), "1,4,9-12")
+  eq(pages(" 1 , 4 , 9 - 12 "), "1,4,9-12") -- whitespace is tolerated
+  eq(pages("3-100", 10), "3-10") -- clamped to a known total
+  eq(pages("1,2", nil), "1,2")
+  eq(pages("1-1000000"), "1-1000000") -- the parser does not cap; the tool does
+
+  local function refused(spec, total, pat)
+    local got, err = pdf.parse_pages(spec, total)
+    eq(got, nil)
+    assert(err and err:find(pat, 1, true), ("%q: %s"):format(spec, tostring(err)))
+  end
+  refused("", 10, "no pages given")
+  refused("   ", 10, "no pages given")
+  refused("0", nil, "start at 1")
+  refused("a-b", nil, "not a page")
+  refused("-5", nil, "not a page")
+  refused("1,", nil, "empty page")
+  refused("100-200", 10, "only 10 pages") -- every page is past the total
+
+  -- Text with fewer than ~20 non-whitespace characters is a scan, not a page.
+  eq(pdf.looks_scanned(""), true)
+  eq(pdf.looks_scanned("  \n\t "), true)
+  eq(pdf.looks_scanned("short"), true)
+  eq(pdf.looks_scanned("this has more than twenty non-space characters here"), false)
+end)
+
+-- A stub of the poppler programs, so no test needs the real ones installed: it echoes one line per
+-- page it was asked for, and a second one prints nothing (a scanned page).
+local function pdf_stub_dir()
+  local dir = tmp_root .. "/teia-pdf-stub-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  util.write_file(dir .. "/pdftotext", [[
+#!/bin/sh
+f=1; l=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f) f=$2; shift 2;;
+    -l) l=$2; shift 2;;
+    *) shift;;
+  esac
+done
+i=$f
+while [ $i -le $l ]; do
+  echo "PAGE $i text with enough words that look like a real page here."
+  i=$((i+1))
+done
+]])
+  util.write_file(dir .. "/pdftotext-empty", "#!/bin/sh\nexit 0\n")
+  util.write_file(dir .. "/pdfinfo", "#!/bin/sh\necho 'Title: Stub PDF'\necho 'Pages:          42'\n")
+  os.execute(("chmod +x %q %q %q"):format(dir .. "/pdftotext", dir .. "/pdftotext-empty", dir .. "/pdfinfo"))
+  return dir
+end
+
+test("read_pdf: refusals, missing poppler and the scan note", function()
+  if util.is_windows then return end
+  require("teia.tools_pdf")
+  local pdf = require("teia.pdf")
+  local outside = tmp_root .. "/teia-pdf-outside-" .. util.random_hex()
+  assert(core.mkdir(outside))
+  util.write_file(outside .. "/x.pdf", "%PDF-1.4\n")
+  with_project({ ["manual.pdf"] = "%PDF-1.4 not really a PDF\n", ["notes.txt"] = "hi\n", ["dir.pdf/x"] = "y" }, function(_, call, ctx)
+    local res, ok = call("read_pdf", { path = "notes.txt" })
+    eq(ok, false); assert(res:find("not a .pdf file", 1, true), res)
+    res, ok = call("read_pdf", { path = "dir.pdf" }) -- a directory, even one named .pdf
+    eq(ok, false); assert(res:find("not a regular file", 1, true), res)
+    res, ok = call("read_pdf", { path = "missing.pdf" })
+    eq(ok, false); assert(res:find("no such file", 1, true), res)
+    -- Outside the project: files.resolve is the only way in, and it refuses without approval.
+    local deny = { cwd = ctx.cwd, turn = ctx.turn, approve = function() return false end }
+    res, ok = call("read_pdf", { path = outside .. "/x.pdf" }, deny)
+    eq(ok, false); assert(res:find("did not authorize", 1, true) or res:find("outside the project", 1, true), res)
+    -- A missing binary says exactly what to install.
+    pdf.set_binaries({ pdftotext = nil, pdfinfo = nil })
+    res, ok = call("read_pdf", { path = "manual.pdf" })
+    eq(ok, false); assert(res:find("poppler-utils", 1, true) and res:find("pdftotext", 1, true), res)
+    pdf.set_binaries(nil)
+  end)
+  os.execute("rm -rf " .. outside)
+end)
+
+test("read_pdf: pages, page count, cap and scan with a stub", function()
+  if util.is_windows then return end
+  require("teia.tools_pdf")
+  local pdf = require("teia.pdf")
+  local dir = pdf_stub_dir()
+  with_project({ ["manual.pdf"] = "%PDF-1.4\n" }, function(_, call, ctx)
+    pdf.set_binaries({ pdftotext = dir .. "/pdftotext", pdfinfo = dir .. "/pdfinfo" })
+    local res, ok = call("read_pdf", { path = "manual.pdf", pages = "2-3" })
+    eq(ok, true)
+    assert(res:find("manual.pdf: pages 2-3 of 42", 1, true), res)
+    assert(res:find("PAGE 2 text", 1, true) and res:find("PAGE 3 text", 1, true) and not res:find("PAGE 1 text", 1, true), res)
+
+    -- Without pdfinfo the count is simply absent, and reading still works.
+    pdf.set_binaries({ pdftotext = dir .. "/pdftotext", pdfinfo = nil })
+    res, ok = call("read_pdf", { path = "manual.pdf", pages = "7" })
+    eq(ok, true)
+    assert(res:find("manual.pdf: page 7", 1, true) and not res:find(" of ", 1, true) and res:find("PAGE 7 text", 1, true), res)
+
+    -- Too many pages at once: refused, with the way out.
+    pdf.set_binaries({ pdftotext = dir .. "/pdftotext", pdfinfo = dir .. "/pdfinfo" })
+    res, ok = call("read_pdf", { path = "manual.pdf", pages = "1-21" })
+    eq(ok, false); assert(res:find("at most 20 pages", 1, true), res)
+
+    -- The character cap comes from the model's budget, and says how much it dropped.
+    local small = { cwd = ctx.cwd, turn = ctx.turn, approve = ctx.approve, max_output = 100 }
+    res, ok = call("read_pdf", { path = "manual.pdf", pages = "1-3" }, small)
+    eq(ok, true)
+    assert(res:find("characters dropped", 1, true) and res:find("smaller page range", 1, true), res)
+
+    -- A scanned image has no text: an explicit message, and the page count still shows.
+    pdf.set_binaries({ pdftotext = dir .. "/pdftotext-empty", pdfinfo = dir .. "/pdfinfo" })
+    res, ok = call("read_pdf", { path = "manual.pdf", pages = "1-2" })
+    eq(ok, true)
+    assert(res:find("no extractable text", 1, true) and res:find("scanned", 1, true) and res:find("of 42", 1, true), res)
+    pdf.set_binaries(nil)
+  end)
+  os.execute("rm -rf " .. dir)
+end)
+
+test("pdf: TEIA_PDFTOTEXT and TEIA_PDFINFO override the PATH", function()
+  local pdf = require("teia.pdf")
+  local dir = tmp_root .. "/teia-pdf-bin-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  util.write_file(dir .. "/fake-pdftotext", "#!/bin/sh\n")
+  local orig = os.getenv
+  os.getenv = function(k)
+    if k == "TEIA_PDFTOTEXT" then return dir .. "/fake-pdftotext" end
+    if k == "TEIA_PDFINFO" then return dir .. "/does-not-exist" end
+    return orig(k)
+  end
+  local ok, err = pcall(function()
+    pdf.set_binaries(nil)
+    local bins = pdf.binaries()
+    eq(bins.pdftotext, dir .. "/fake-pdftotext")
+    -- An override that is not an existing file means missing, never a fallback to PATH.
+    eq(bins.pdfinfo, nil)
+  end)
+  os.getenv = orig
+  if not ok then error(err, 0) end
+  os.execute("rm -rf " .. dir)
 end)
 
 test("search_text: queries, context, count, and single-file secret handling", function()
@@ -9725,9 +9886,11 @@ end)
 test("agent: auto picks the tools by the window", function()
   with_auto(function(run, bot)
     local want = {
-      project = { [4096] = "basic", [8192] = "search,code,user", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
-      -- A bot carries more tools: with the blocks group grown by show_pdf, all no longer fits 32768.
-      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot,plans", [32768] = "dispatch,search,bot,plans,widgets", [0] = "all" },
+      -- read_pdf joined the search group: search,code,user no longer fits 8192, so basic is used there.
+      project = { [4096] = "basic", [8192] = "basic", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
+      -- A bot carries more tools: with the blocks group grown by show_pdf, all no longer fits 32768; read_pdf
+      -- also keeps dispatch,search,bot as the fit at 16384 until plans fits at 32768.
+      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot", [32768] = "dispatch,search,bot,plans,widgets", [0] = "all" },
     }
     for kind, windows in pairs(want) do
       for window, groups in pairs(windows) do
@@ -9749,18 +9912,19 @@ end)
 
 test("agent: auto keeps its choice and tells once", function()
   with_auto(function(run, bot, agent)
-    local s, _, _, notes = run({ window = 8192 })
+    -- 12000 is a window where Auto still fits search,code,user after read_pdf joined the search group.
+    local s, _, _, notes = run({ window = 12000 })
     eq(#notes, 1); eq(agent.active_groups(s.chat_id)[1], "search")
     eq(store.chat(s.chat_id).tool_groups, nil)
     -- Much more to say in the system prompt, the same window: the same tools.
     local tools = require("teia.tools")
     tools.register({ name = "big_user_tool", user = true, description = ("x"):rep(9000), run = function() return "" end })
     local ok, err = pcall(function()
-      local s2, offered, _, again = run({ window = 8192, resume = s.chat_id })
+      local s2, offered, _, again = run({ window = 12000, resume = s.chat_id })
       eq(used(s2), "search,code,user"); eq(offered.big_user_tool, true)
       for _, n in ipairs(again) do eq(n:find("small context", 1, true), nil) end
-      local s3, _, _, changed = run({ window = 9000, resume = s.chat_id })
-      eq(used(s3), "search,code"); eq(changed[1]:find("small context (9000 tokens)", 1, true), 1)
+      local s3, _, _, changed = run({ window = 13000, resume = s.chat_id })
+      eq(used(s3), "search,code"); eq(changed[1]:find("small context (13000 tokens)", 1, true), 1)
     end)
     tools.unregister("big_user_tool")
     if not ok then error(err, 0) end
@@ -9972,7 +10136,7 @@ test("agent: the AGENTS.md of the project goes in every request, within its limi
       assert(text and #text <= max and #text > max - 40, tostring(text and #text))
       assert(text:find("rule %d%d%d%d: é$"), text:sub(-40))
       assert(system:find("read the rest with read_file", 1, true), system)
-      eq(used(s), ({ [4096] = "basic", [8192] = "search,code,user" })[window] or "all")
+      eq(used(s), ({ [4096] = "basic", [8192] = "basic" })[window] or "all") -- read_pdf: 8192 is now basic
     end
     eq(prompt({ groups = { "dispatch" } }):find("read the rest", 1, true), nil)
 

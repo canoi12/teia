@@ -102,7 +102,7 @@ local function setup()
 end
 
 local function load_tools()
-  for _, name in ipairs({ "fs", "search", "code", "agents", "models", "lua", "user" }) do require("teia.tools_" .. name) end
+  for _, name in ipairs({ "fs", "search", "pdf", "code", "agents", "models", "lua", "user" }) do require("teia.tools_" .. name) end
 end
 
 local function run_script(chunk, name, args)

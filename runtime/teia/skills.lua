@@ -19,7 +19,7 @@ description: Choose between direct tools, parallel delegate calls, and run_lua; 
 - Use `list_models` (with optional `agent`, `provider`, `query`) before passing an explicit `model` to `delegate`; never guess model IDs.
 
 ## Direct Tools vs Delegation
-- Use `read_file`, `search_text`, `find_files`, `list_dir`, `outline_file`, `search_knowledge`, `edit_file`, `write_file`, and `run_command` directly for quick inspections, small targeted edits, and single verification commands.
+- Use `read_file`, `read_pdf`, `search_text`, `find_files`, `list_dir`, `outline_file`, `search_knowledge`, `edit_file`, `write_file`, and `run_command` directly for quick inspections, small targeted edits, and single verification commands.
 - Use `delegate` for independent tasks that can run in parallel, work suited to a specialized coding agent, or when the user asks for one.
 - Use `run_lua` when orchestration requires control flow: sequential dependencies, loops, retries, fan-out over many files, or filtering large outputs.
 
@@ -75,6 +75,24 @@ Keep the steps as `- [ ]` items: checked and unchecked items drive the plan's pr
 
 ## Saving Plans (Bots)
 - When acting as a bot and creating or updating a plan for the user, call `save_plan(slug=..., content=...)` with the full Markdown plan so it appears in the Canvas `PlanWindow`. `save_plan` is for bots only, needs the `write_home` capability (it may ask for approval) and writes `@me/docs/plans/<slug>.md`.
+]],
+  ["pdf/SKILL.md"] = [[---
+name: pdf
+description: Read the text of a PDF the user points at, page by page, and say when it is a scan.
+---
+
+# Reading a PDF
+
+- Use `read_pdf` when the user points at a `.pdf` file (a report, a paper, a contract) and asks about its content, before answering anything about it.
+- The text comes from poppler's `pdftotext`, run for the pages you choose. `read_pdf` is a read like any other: its result costs context, so read what the task needs, not the whole file.
+
+## Choosing pages
+- Start with a small range to see the shape of the document (the default is the first 5 pages). The first line of the result gives the pages read and, when `pdfinfo` is installed, the total page count.
+- Read 1 to 20 pages per call, and favourite ranges and lists like `10-20` or `1,4,9-12`. Never dump a whole book: read a range, then use what you learned to choose the next one.
+- Large result? A note says how many characters were dropped; ask for a smaller range to read the rest.
+
+## A scanned PDF has no text
+- When a page is a picture (a scan, a photographed document), `pdftotext` finds no text and `read_pdf` says so. State this limitation to the user instead of guessing the content, and say what would be needed (an OCR step) rather than inventing an answer.
 ]],
   ["teia-self/SKILL.md"] = [[---
 name: teia-self
