@@ -22,7 +22,7 @@ function planTitle(text, slug) {
   return m ? m[1].trim() : slug;
 }
 
-export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpenSketch, onOpenWidget, onClose }) {
+export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpenSketch, onOpenWidget, onOpenPdf, onClose }) {
   const [viewMode, setViewMode] = useState(() => scope === "bot" ? "grid" : "tree");
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState(null);
@@ -85,6 +85,7 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpe
   const openFile = entry => {
     if (!entry || !entry.path) return;
     if (entry.path === selected && editing) return;
+    if (onOpenPdf && /\.pdf$/i.test(entry.path)) return onOpenPdf({ scope, id, cwd, path: entry.path });
     loadFile(entry.path);
   };
 
@@ -160,7 +161,8 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpe
             onOpenPlan=${scope === "bot" ? onOpenPlan : null}
             onOpenSketch=${scope === "bot" ? onOpenSketch : null}
             onOpenWidget=${scope === "bot" ? onOpenWidget : null}
-            onOpenFile=${openFile} />`
+            onOpenFile=${openFile}
+            onOpenPdf=${onOpenPdf} />`
         : html`<${FileTree} scope=${scope} id=${id} cwd=${cwd} badges=${badges}
             refreshKey=${refreshKey} selectedPath=${selected} onSelect=${openFile} />`}
     </div>

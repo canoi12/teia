@@ -698,6 +698,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       await reload();
       return r;
     },
+    openPdf: (scope, id, cwd, path, title, back = null) => {
+      openModal({ kind: "pdf", key: `pdf:${scope}:${id}:${path}`, scope, id, cwd, path, title: title || path, back });
+    },
     openDoc: (botId, what, back = null) => {
       const key = `doc:${botId}-${what}`;
       const board = "bot:" + botId;
@@ -910,6 +913,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       onOpenPlan=${(slug, t) => act.openPlan(explorer.id, slug, t)}
       onOpenSketch=${(slug, t) => act.openSketch(explorer.id, slug, t)}
       onOpenWidget=${(slug, t) => act.openWidget(explorer.id, slug, t)}
+      onOpenPdf=${file => act.openPdf(file.scope, file.id, file.cwd, file.path, file.title, null)}
       onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}

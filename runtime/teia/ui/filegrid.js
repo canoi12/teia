@@ -66,7 +66,7 @@ function tileIcon(kind) {
 
 export function FileGrid({
   scope, id, cwd, title, refreshKey = 0, initialPath = "", selectedPath,
-  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onCreateSketch, onOpenWidget, onCreateWidget, onOpenFile, onClose,
+  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onCreateSketch, onOpenWidget, onCreateWidget, onOpenFile, onOpenPdf, onClose,
 }) {
   const [path, setPath] = useState(initialPath);
   const [entries, setEntries] = useState(null);
@@ -192,6 +192,7 @@ export function FileGrid({
       if (onOpenFile) return onOpenFile(entry);
       return loadInlineFile(entry, meta.kind === "memory");
     }
+    if (onOpenPdf && /\.pdf$/i.test(entry.path)) return onOpenPdf({ scope, id, cwd, path: entry.path });
     if (meta.kind === "plan" && onOpenPlan) return onOpenPlan(meta.slug, entry.name.replace(/\.md$/, ""));
     if (meta.kind === "sketch" && onOpenSketch) return onOpenSketch(meta.slug, entry.name.replace(/\.sketch\.json$/, ""));
     if (meta.kind === "widget" && onOpenWidget) return onOpenWidget(meta.slug, entry.name.replace(/\.html$/, ""));

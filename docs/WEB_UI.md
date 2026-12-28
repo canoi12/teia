@@ -599,7 +599,7 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
 - **Skills, Tools & Explorer:** open **Skills & Tools** from the top bar to view, edit, or reset
   global skills (`~/.config/teia/skills/`) and inspect or delete self-made tools. Projects,
   worktrees, and bot directories share a reusable file explorer (tree or icon grid with a
-  syntax-highlighted viewer/editor).
+  syntax-highlighted viewer/editor; a `.pdf` opens in the browser's own viewer).
 - **Usage & Quotas:** click **Usage** in the top bar to inspect live agent and provider quotas
   (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local usage
   tracked in `teia.db` across `5h`, `24h`, `7d`, and `All` windows (3-minute cache with manual

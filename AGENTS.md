@@ -81,6 +81,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
+| `runtime/teia/service/pdf_api.lua` | Short-lived URLs for the PDFs the explorer shows in the browser's own viewer; display only |
 | `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
@@ -97,6 +98,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/index.html`, `app.css`, `api.js` | The page's shell and styles; its requests to the server and its token |
 | `runtime/teia/ui/contextmenu.js`, `picker.js`, `markdown.js` | Right-click menu and prompt modal; choosing the agent and model; Markdown built as elements, never markup |
 | `runtime/teia/ui/sketch.js`, `widget.js`, `voice.js` | Windows of a sketch and of a sandboxed widget, each with its chat; the microphone button |
+| `runtime/teia/ui/pdf.js` | The PDF window: a same-origin iframe with the browser's own viewer, reload and open in a new tab |
 | `runtime/teia/boot.lua` | Command line |
 | `runtime/teia/mcp.lua` | `teia mcp`: MCP server over stdio; stdout carries only the protocol |
 | `runtime/teia/store.lua` | SQLite schema, its upgrades and queries |

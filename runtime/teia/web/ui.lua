@@ -2,6 +2,7 @@
 local core = require("teia.core")
 local files_api = require("teia.service.files_api")
 local images_api = require("teia.service.images_api")
+local pdf_api = require("teia.service.pdf_api")
 local lan = require("teia.web.lan")
 local phones = require("teia.web.phones")
 local policy = require("teia.policy")
@@ -34,6 +35,9 @@ local CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 local FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
   .. "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 local FRAME_MS, FRAME_MAX = 60000, 160 * 1024
+-- The browser's own viewer runs inside a same-origin iframe: the page refuses to be framed, so the PDF
+-- document carries its own policy. It shows bytes and needs nothing else.
+local PDF_CSP = "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
 
 local M = {}
 
@@ -52,6 +56,24 @@ local function response(status, kind, body, csp)
   }, "\r\n")
 end
 local function fail(status) return response(status, "txt", REASONS[status] .. "\n") end
+
+-- A PDF goes to the iframe as it is, with a name the browser may show and its own framing policy.
+local function pdf_response(name, bytes)
+  local clean = (name or ""):gsub("[^%w._-]", "_"):sub(1, 120)
+  if clean == "" then clean = "document.pdf" end
+  return table.concat({
+    "HTTP/1.1 200 OK",
+    "Content-Type: application/pdf",
+    ('Content-Disposition: inline; filename="%s"'):format(clean),
+    "Content-Length: " .. #bytes,
+    "Connection: close",
+    "Cache-Control: no-store",
+    "X-Content-Type-Options: nosniff",
+    "Referrer-Policy: no-referrer",
+    "Content-Security-Policy: " .. PDF_CSP,
+    "", bytes,
+  }, "\r\n")
+end
 
 local function json(value) return response(200, "json", assert(core.json_encode(value))) end
 
@@ -302,6 +324,7 @@ local POST = {
   { "^/api/fs/write$", function(b)
     return files_api.write(b.scope, b.id, b.cwd ~= core.null and b.cwd or nil, b.path, b.text)
   end },
+  { "^/api/pdf$", function(b) return pdf_api.open(b.scope, b.id, b.cwd, b.path) end },
   { "^/api/images$", function() return images_api.start() end },
   { "^/api/images/(%x+)$", function(b, id) return images_api.add(id, b.data, b.last) end },
   { "^/api/skills/save$", function(b) return call_api(skills.save, b.path, b.text) end },
@@ -403,7 +426,7 @@ local function handle(request, hosts, token, codes, lan_host)
   if headers.origin and headers.origin ~= (remote and "https://" or "http://") .. headers.host then return fail(403) end
   if method ~= "GET" and method ~= "POST" then return fail(405) end
 
-  if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" then
+  if path:sub(1, 5) ~= "/api/" and path:sub(1, 7) ~= "/frame/" and path:sub(1, 5) ~= "/pdf/" then
     local safe = path:sub(1, 6) == "/safe/" -- the page as teia ships it
     local file = path:sub(safe and 7 or 2)
     -- A service worker outlives the page and also sees /safe/, so only the one teia ships can be one.
@@ -427,6 +450,15 @@ local function handle(request, hosts, token, codes, lan_host)
     local f = frames[frame]
     if not f then return fail(404) end
     return response(200, "html", f.html, FRAME_CSP)
+  end
+  local pdf = method == "GET" and path:match("^/pdf/(%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x)$")
+  if pdf then
+    local ok, doc = pcall(pdf_api.read, pdf)
+    if not ok then
+      if util.is_status_error(doc) then return fail(doc.status) end
+      error(doc, 0) -- a bug, not a refusal
+    end
+    return pdf_response(doc.name, doc.bytes)
   end
   if path:sub(1, 5) ~= "/api/" then return fail(404) end
   -- The files above are public; everything else needs the token, or a code or key to get it.

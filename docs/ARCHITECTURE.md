@@ -65,7 +65,7 @@ loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `te
 - `workflows.lua`, `workflow_tools.lua` — workflows, another extension: a Lua script in steps kept in `workflow_steps`. A
   question ends the process; the answer runs the script again from the start, and finished steps give back what they gave.
   `watch` takes over what a dead teia left and starts what the schedules ask for
-- `files_api.lua`, `images_api.lua` — files for the explorer and widgets; images of the messages in pieces
+- `files_api.lua`, `images_api.lua`, `pdf_api.lua` — files for the explorer and widgets; images of the messages in pieces; short-lived URLs of the PDFs the page shows
 - `voice.lua`, `voice_live.lua`, `whisper_server.lua` — speech to text on this computer
 
 ### 3. Web Server (`runtime/teia/web/`)

@@ -7,6 +7,7 @@ import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 import { BotDocWindow, PlanWindow } from "./plan.js";
 import { SketchWindow } from "./sketch.js";
 import { WidgetWindow } from "./widget.js";
+import { PdfWindow } from "./pdf.js";
 
 function ChatModal({ modal, workspace, home, tasks, closed, now, selected, catalog, refreshModels, chats, act, onClose }) {
   const live = (chats && chats[modal.key]) || {};
@@ -177,6 +178,7 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       onCreateSketch=${() => { setProblem(""); setCreating(c => c === "sketch" ? false : "sketch"); }}
       onOpenWidget={(slug, name) => act.openWidget(modal.id, slug, name, modal)}
       onCreateWidget=${() => { setProblem(""); setCreating(c => c === "widget" ? false : "widget"); }}
+      onOpenPdf=${file => act.openPdf(file.scope, file.id, file.cwd, file.path, file.title, modal)}
       onClose=${onClose} />
   </div>`;
 }
@@ -248,6 +250,14 @@ export function GraphOverlay({
         projects=${botProjects} approvalMode=${approvalMode}
         onBack=${modal.back ? () => onNavigate(modal.back) : null}
         onClose=${onClose} act=${act} />
+    </div>`;
+  } else if (modal.kind === "pdf") {
+    content = html`<div class="graph-modal graph-modal-pdf" role="dialog" aria-modal="true"
+        aria-label=${modal.title || modal.path || "PDF"}>
+      <${PdfWindow} key=${modal.key} scope=${modal.scope} id=${modal.id} cwd=${modal.cwd} path=${modal.path}
+        title=${modal.title || modal.path}
+        onBack=${modal.back ? () => onNavigate(modal.back) : null}
+        onClose=${onClose} />
     </div>`;
   } else if (modal.kind === "doc") {
     const doc = docs[modal.key] || { board: "bot:" + modal.botId, bot: modal.botId, what: modal.what };

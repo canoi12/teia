@@ -3180,6 +3180,78 @@ try:
         check(req("/api/fs/tree?scope=bogus&id=1")[0] == 400, "invalid scope")
 
     @test
+    def pdf_viewer_api():
+        def fetch(path, headers=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", path, None, headers or {})
+            r = c.getresponse(); data = r.read()
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+
+        doc = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Size 1 >>\n%%EOF\n"
+        paths = [P + "/doc.pdf", P + "/upper.PDF", P + "/fake.pdf", P + "/escape.pdf", P + "/big.pdf"]
+        for p in paths:
+            if os.path.exists(p) or os.path.islink(p):
+                os.remove(p)
+        try:
+            with open(P + "/doc.pdf", "wb") as f: f.write(doc)
+            with open(P + "/upper.PDF", "wb") as f: f.write(doc)
+            with open(P + "/fake.pdf", "wb") as f: f.write(b"this is not a pdf\n")
+
+            # Opening one needs the token, like every other route.
+            check(req("/api/pdf", {"scope": "project", "id": 1, "path": "doc.pdf"}, {"X-Teia-Token": None})[0] == 403, "open requires token")
+
+            # A real PDF opens and gives a one-minute URL that names it.
+            st, r = req("/api/pdf", {"scope": "project", "id": 1, "path": "doc.pdf"})
+            check(st == 200, (st, r))
+            url = r.get("url", "")
+            check(len(url) == 37 and url.startswith("/pdf/") and all(c in "0123456789abcdef" for c in url[5:]), url)
+            check(r.get("name") == "doc.pdf" and r.get("size") == len(doc), r)
+
+            # The document is served without a token, as itself, and framed by this page only.
+            st, h, raw = fetch(url)
+            check(st == 200 and raw == doc, (st, raw))
+            check(h.get("content-type") == "application/pdf", h)
+            check(h.get("content-disposition", "").startswith("inline;") and "doc.pdf" in h["content-disposition"], h)
+            check("frame-ancestors 'self'" in h.get("content-security-policy", ""), h)
+            check(h.get("x-content-type-options") == "nosniff" and h.get("cache-control") == "no-store", h)
+
+            check(fetch("/pdf/" + "0" * 32)[0] == 404, "unknown id")
+            check(fetch("/pdf/not-a-real-id")[0] in (400, 404), "malformed id")
+
+            # Uppercase extension is a PDF too.
+            st, r_up = req("/api/pdf", {"scope": "project", "id": 1, "path": "upper.PDF"})
+            check(st == 200 and r_up.get("name") == "upper.PDF", (st, r_up))
+
+            # Not a PDF under that name, and nothing that leaves the project.
+            check(req("/api/pdf", {"scope": "project", "id": 1, "path": "a.txt"})[0] == 400, "not a .pdf")
+            check(req("/api/pdf", {"scope": "project", "id": 1, "path": "fake.pdf"})[0] == 400, "wrong magic")
+            for bad in ("../x.pdf", "/etc/x.pdf", "sub dir/../../x.pdf"):
+                check(req("/api/pdf", {"scope": "project", "id": 1, "path": bad})[0] in (400, 403), bad)
+            try:
+                os.symlink(T.name + "/conf/config.lua", P + "/escape.pdf")
+            except OSError:
+                pass
+            else:
+                check(req("/api/pdf", {"scope": "project", "id": 1, "path": "escape.pdf"})[0] in (400, 403), "symlink escape")
+
+            # The size is checked before anything is read, so a sparse file is enough.
+            with open(P + "/big.pdf", "wb") as f:
+                f.write(b"%PDF-1.4\n")
+                f.seek(16 * 1024 * 1024 + 1)
+                f.write(b"\0")
+            check(req("/api/pdf", {"scope": "project", "id": 1, "path": "big.pdf"})[0] == 400, "too large")
+
+            # The URL is good only while the file is: deleting it makes the GET refuse.
+            st, r_del = req("/api/pdf", {"scope": "project", "id": 1, "path": "doc.pdf"})
+            check(st == 200, r_del)
+            os.remove(P + "/doc.pdf")
+            check(fetch(r_del["url"])[0] in (400, 404), "deleted file refused")
+        finally:
+            for p in paths:
+                if os.path.exists(p) or os.path.islink(p):
+                    os.remove(p)
+
+    @test
     def policy_presets_route():
         check(req("/api/policy/presets", headers={"X-Teia-Token": None})[0] == 403, "presets require token")
         status, r = req("/api/policy/presets")

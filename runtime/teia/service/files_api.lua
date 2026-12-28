@@ -113,6 +113,20 @@ end
 
 M.resolve_under = resolve_under
 
+-- Root, absolute path and stat of a file to read: the same checks the explorer and the PDF viewer need.
+function M.resolve_read(scope, id, cwd, rel)
+  if type(rel) ~= "string" or rel == "" then refuse(400, "path is required") end
+  local root = resolve_root(scope, id, cwd)
+  local full, clean_rel = resolve_under(root, rel, false)
+  if clean_rel == "" then refuse(400, "path is required") end
+  local st = core.stat(full)
+  if not st then refuse(404, "file not found") end
+  return full, clean_rel, root, st
+end
+
+-- Whether path lies inside root, with the order the caller reads it in.
+function M.inside(root, path) return inside(path, root) end
+
 function M.tree(scope, id, cwd, rel)
   local root = resolve_root(scope, id, cwd)
   local full, clean_rel = resolve_under(root, rel, false)
@@ -162,12 +176,7 @@ function M.tree(scope, id, cwd, rel)
 end
 
 function M.read(scope, id, cwd, rel)
-  if type(rel) ~= "string" or rel == "" then refuse(400, "path is required") end
-  local root = resolve_root(scope, id, cwd)
-  local full, clean_rel = resolve_under(root, rel, false)
-  if clean_rel == "" then refuse(400, "path is required") end
-  local st = core.stat(full)
-  if not st then refuse(404, "file not found") end
+  local full, clean_rel, _, st = M.resolve_read(scope, id, cwd, rel)
   if st.type ~= "file" then refuse(400, "not a regular file") end
   if st.size > MAX_FILE then
     return { path = util.utf8(clean_rel), too_large = true, size = st.size }
