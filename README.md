@@ -1,7 +1,7 @@
 # teia
 
-A small, general-purpose code agent: a C core (event loop, processes, HTTP, limits, SQLite) in one static
-binary, and a Lua runtime in the tree of files beside it, which it needs to start. Its
+A small, general-purpose code agent: a C core (event loop, processes, HTTP, limits, SQLite) in one
+binary with its libraries linked statically (system libc apart), and a Lua runtime in the tree of files beside it, which it needs to start. Its
 built-in agent, Aranha, reads, edits and runs commands with nothing but a model provider connected.
 External coding agents are optional: teia can also hand them tasks via CLI or ACP. It runs headless
 over CLI/MCP or visually in a Web IDE.
@@ -14,8 +14,9 @@ over CLI/MCP or visually in a Web IDE.
 
 - **Terminal chat & Lua scripting:** `teia chat` and `teia ask` with streaming, approvals, and
   composable Lua orchestration scripts (`teia.spawn`, `wait_all`, `wait_any`, `teia.go`).
-- **Multi-agent delegation:** Run up to 8 parallel tasks across teia's own `aranha` (always available),
-  `claude`, `codex`, `opencode`, `pi`, `agy`, and `hermes` (CLI JSONL or ACP).
+- **Multi-agent delegation:** Delegate up to 8 tasks per call across teia's own `aranha` (always available),
+  `claude`, `codex`, `opencode`, `pi`, `agy`, and `hermes` (CLI JSONL or ACP); 4 run at once by default
+  (`max_parallel`, 1–64).
 - **Sandboxed `run_lua` & self-made tools:** Scripts and model-created tools (`save_tool`) execute
   in a seccomp-isolated child process on Linux with strict CPU, memory, and worker limits.
 - **Visual Web IDE & Organic Canvas:** Manage workspaces, projects, git worktrees, and persistent
@@ -39,7 +40,7 @@ ctest --test-dir build --output-on-failure -j3
 | [CLI, Scripting & MCP](docs/CLI.md) | `teia chat`/`ask`, tools, `run_lua` sandbox, Lua API, `teia mcp` |
 | [Configuration](docs/CONFIGURATION.md) | `config.lua`, `secrets.env`, providers, agents, model precedence |
 | [Web IDE & Organic Canvas](docs/WEB_UI.md) | `teia ui`/daemon, workspaces, bots, graph/focus/canvas, plans, widgets, blocks |
-| [Architecture](docs/ARCHITECTURE.md) | The agent, the service of the editor and the web server: what each may use, and roadmap |
+| [Architecture](docs/ARCHITECTURE.md) | The agent, the service of the editor and the web server: what each may use |
 | [Contributing / Development](AGENTS.md) | Repo rules, security invariants, test suites, module map |
 
 ## License

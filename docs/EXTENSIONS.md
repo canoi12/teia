@@ -1,6 +1,6 @@
 # Extensions
 
-An agent reads this same text as the skill `@skills/extensions/SKILL.md`, so `read_file("@skills/extensions/SKILL.md")` works in any project, with no teia repository open.
+In `teia ui`, an agent reads this same text as the skill `@skills/extensions/SKILL.md`, so `read_file("@skills/extensions/SKILL.md")` works in any project, with no teia repository open. The editor ships the skill: `teia chat` and `teia ask` in a terminal do not have it.
 
 An **extension** adds behavior to a place on the canvas. In code a *type* registers what it does, which settings it takes
 and whether a chat may write it. Each *instance* is a canvas block of kind `extension` whose `meta` holds
@@ -31,7 +31,8 @@ today only the model filter, through `read_extension` / `save_extension`. Workfl
 ## Model filter
 
 Before a worker starts, the user says who does it, agent, model and effort, for each task, among the options of its
-*kind*. The model that delegates only says the kind; it cannot choose the agent. When no filter reached by the conversation has options, nothing changes.
+*kind*. The model that delegates says the kind; it cannot choose who works. An agent and model it names, if they are among
+the options of the kind, are only the one marked "suggested" and preselected in the question. When no filter reached by the conversation has options, nothing changes.
 
 ### Settings
 
@@ -54,7 +55,9 @@ Settings, or goes on with the effort of the session it continues. The same agent
 options. Saving refuses an effort that the agent and model do not take, and says which they do; an agent with no such
 choice, or a model whose name already sets it (`pi` `provider/model:high`), takes none. If the levels of a model change
 later, the closest level below is used and the conversation says so. Limits, checked before anything is asked: up to 8 kinds, any number of options per
-kind, `name` 40 bytes, `when` 200 bytes; the same option twice in a kind is refused. `always` must point to an option
+kind, `name` 40 bytes, `when` 200 bytes; in an option, `agent` 80 bytes, `model` 200, `effort` 32. Two kinds with the same
+name are refused, ignoring case and treating spaces, hyphens and underscores alike (`Simple change`, `simple_change`), as
+is the same option twice in a kind. `always` must point to an option
 in its own list. A kind with no options is not offered. A conversation's own filter is used before its bot's, and that
 before the workspace's; when a conversation and its bot both have one, only the options in both are offered; an option of the bot without an effort allows any.
 
@@ -68,8 +71,12 @@ an option.
 ### Reading and editing one from a chat
 
 `read_extension` lists the extensions visible here, or shows one by `id`: its type, title, target and whether it is
-writable, followed by the model filter's rendering. `save_extension` creates one (`type`, `parent_key`, `settings`) or
-replaces one (`id` plus what changes). `settings` always replaces all settings, so send the whole object.
+writable, followed by the model filter's rendering. With `type`, the list has only that type. `save_extension` creates one (`type`, `parent_key`, `settings`) or
+replaces one (`id` plus what changes). `settings` always replaces all settings, so send the whole object. A save that
+would change nothing is refused.
+
+In the question before workers start, the user can also move a task to another kind, and use one choice for all the
+tasks of a kind.
 
 ```text
 save_extension, creating in a conversation:
@@ -94,6 +101,8 @@ chat with `save_workflow` and read with `read_workflow`; **the user approves eve
   read) and `at` (`09:00` every day, or `09:00 weekdays`). A bot cannot start one: only the user runs it from its block.
   A scheduled run starts while teia is open; if it was closed at that time, it runs once when teia opens. Workers of a
   run that began by itself always ask.
+- Limits: `code` up to 16,000 bytes, and it must compile; up to 20 `sites`, each a plain domain name such as
+  `example.com` (no scheme, port or path), and none ending in `.local`, `.localhost` or `.internal`.
 
 ## Widgets are not extensions
 
@@ -114,7 +123,8 @@ For the **model filter**, the only type a chat may write:
 | Canvas form | write | write | write | write | write (any bot of the workspace) |
 
 For the **workflow**: a bot chat reads and saves its own (`bot:<own>`); `save_workflow` always targets the bot of the
-conversation; a project chat has no workflow tools; the form connects it to a bot or turns it off. It is never connected
+conversation; a project chat has no workflow tools. The form on the canvas edits its name, whole code, sites and
+schedule, and connects it to a bot or to nothing; the button in its block turns it off where it is. It is never connected
 to a conversation or to `all:<workspace>`.
 
 The invariants, in code:
@@ -137,7 +147,9 @@ The invariants, in code:
 Creating a model filter from a project chat:
 
 ```text
-read_extension -> no extensions here yet; save_extension can write model-filter here
+read_extension ->
+(no extensions here)
+Writable here with save_extension: model-filter
 save_extension:
 { "type": "model-filter", "parent_key": "chat:7",
   "settings": { "types": [ { "name": "Research", "when": "reads or looks for something and reports what it found; changes no files",

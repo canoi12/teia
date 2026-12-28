@@ -6,6 +6,8 @@ All you need is CMake, `make`, and a C compiler. Third-party dependencies (LuaJI
 SQLite, curl, Mbed TLS, Preact + htm) live in [third_party/](../third_party/README.md) and are
 linked statically.
 
+Running the tests also needs Python 3 (building does not): without it `ctest` silently skips the Python suites.
+
 ## Linux (Primary)
 
 ```sh

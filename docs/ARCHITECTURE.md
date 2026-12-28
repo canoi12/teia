@@ -16,10 +16,12 @@ runtime/teia/          Agent (headless: CLI, scripts, MCP, workers, tools)
 
 Everything required to run teia as a standalone terminal agent, script runner, or MCP server:
 - Scheduler & primitives: `boot.lua`, `init.lua`, `future.lua`, `async.lua`, `config.lua`, `prefs.lua`, `util.lua`
-- Storage & git: `store.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`
-- Agent loop & providers: `agent.lua`, `instructions.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`, `providers/`
+- Storage & git: `store.lua`, `images.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`
+- Agent loop & providers: `agent.lua`, `instructions.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`,
+  `context.lua`, `effort.lua`, `tuning.lua`, `prices.lua`, `catalog.lua`, `providers/`
 - Delegation & external agents: `worker.lua`, `acp.lua`, `delegation.lua`, `agents/`
-- Tools & isolation: `files.lua`, `tools.lua`, `tools_*.lua`, `edit.lua`, `runlua.lua`, `sandbox.lua`, `skills.lua`, `mcp.lua`
+- Tools & isolation: `policy.lua`, `files.lua`, `tools.lua`, `tools_*.lua`, `commands.lua`, `edit.lua`, `runlua.lua`,
+  `sandbox.lua`, `skills.lua`, `mcp.lua`
 - Bots & orchestration: `bots.lua` (identity, soul, memory, project roots, skills, and orchestration plans)
 
 **Reasoning:** `llm.lua` keeps what a model sends as reasoning (`reasoning_content`, `reasoning`,
@@ -48,7 +50,8 @@ loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `te
 
 - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_suggest.lua`,
   `webchat_subagents.lua` — conversations: turns, queue, approvals, workspaces and layout
-- `tasks.lua`, `closing.lua` — workers as the page shows them, what waits for the user, when finished ones leave the canvas
+- `tasks.lua`, `closing.lua` — workers as the page shows them, what waits for the user, when finished ones leave the canvas;
+  `tasks.lua` also deletes all the closed ones of a conversation or a project at once
 - `settings.lua` — what Settings shows
 - `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_widgets.lua`, `webchat_assets.lua` — plans, sketches and widgets
 - `canvas_tools.lua` — what the editor adds to the agent: groups, role and skills of the canvas
@@ -85,21 +88,11 @@ draw and puts the default in place of one that fails; `fx.js` runs them on every
 it. The server writes the colors of the chosen theme into `theme.css`, `shades.css` mixes the rest
 from them, and `theme.js` gives the page the icons.
 
-## Keeping the Parts Clean (Roadmap)
+## Keeping the Parts Clean
 
-1. **Orchestration stays in Core; what the editor adds lives in `service/`**
-   - Capabilities that improve multi-agent orchestration, planning, or token efficiency (such as
-     structured plans, soul/memory, skills, and delegation) belong in Core so CLI, scripts, and MCP
-     benefit from them too.
-   - Purely visual or IDE-specific features (canvas layout, visual styling/avatars, sketches,
-     widgets, voice dictation) belong in `service/` and `ui/`.
-
-2. **Decoupled UI-only block storage from `bots.lua`**
-   - Purely visual/interactive block persistence (`sketches`, `widgets`, `avatar`) and the sketch and widget tools live in `runtime/teia/service/bot_assets.lua` (and generic canvas blocks in `runtime/teia/service/blocks.lua`), keeping `bots.lua` focused on agent orchestration.
-
-3. **Next: Dynamic Canvas Blocks (workspace / project / widget-spawnable blocks)**
-   - Introduce a generic block registry (`runtime/teia/service/blocks/` + `runtime/teia/ui/blocks/`)
-     backed by a generic `blocks` store (scoped to a workspace, project, bot, or parent block).
-   - Allow Widgets (via `window.teia.blocks.*`) and IDE-level tools to spawn custom blocks directly
-     onto the Canvas (for example, a news/research widget spawning clickable story cards on the
-     canvas that the user can curate, drag, delete, or turn into a new chat).
+**Orchestration stays in Core; what the editor adds lives in `service/`.**
+- Capabilities that improve multi-agent orchestration, planning, or token efficiency (such as
+  structured plans, soul/memory, skills, and delegation) belong in Core so CLI, scripts, and MCP
+  benefit from them too.
+- Purely visual or IDE-specific features (canvas layout, visual styling/avatars, sketches,
+  widgets, voice dictation) belong in `service/` and `ui/`.

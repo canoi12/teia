@@ -8,6 +8,19 @@ teia chat -m openrouter/vendor/model     # choose provider and model
 teia ask "..."                           # a single question; --edit approves edits (not shell-capable delegations), --read-only forbids edits and commands
 ```
 
+`teia ask` also takes `-m`, `--effort`, and:
+
+- `--stdin` — reads the question from standard input instead of the arguments.
+- `--session <id>` — continues an earlier conversation.
+- `--max-steps n` — the step limit of this run (0 to 1000; `0` removes it).
+- `--json` — prints one JSON object per line: `init` (with `session_id`), the tool calls, errors, retries and usage,
+  and at the end `result`.
+- `--json --approvals` — the program that started it answers the approvals. Standard input takes one JSON object per
+  line: `{"prompt": "..."}` first, then `{"id": n, "allow": true}` for each `approval` event (`"unlimited": true`
+  lifts the step limit when that is the question). When input ends, the answer is no.
+
+`teia --version` prints the version and where the runtime is.
+
 ### Slash Commands & Controls
 
 - `/model provider/model` — switches models mid-conversation while keeping history.
@@ -17,6 +30,9 @@ teia ask "..."                           # a single question; --edit approves ed
   stored history.
 - `/usage` — inspects token and cache-hit counts.
 - `/clear` — starts a fresh conversation.
+- `/effort [level]` — shows or changes the reasoning effort (`default` undoes the change).
+- `/quit` or `/exit` — leaves the chat (so does `Ctrl-D`).
+- `/help` — lists the commands.
 - `Ctrl-C` — interrupts the current turn and its active workers.
 
 ## Built-in Tools & Approvals
@@ -31,7 +47,7 @@ teia ask "..."                           # a single question; --edit approves ed
 | `read_task` | Answer, diff, raw output events, or status of a delegated task |
 | `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
 | `cancel_task` | Cancels a running or queued delegated task by id |
-| `delete_task` | Permanently deletes a finished delegated task and its recorded events (asks approval) |
+| `delete_task` | Permanently deletes finished delegated tasks and their recorded events, one (`id`) or 1 to 50 at once (`ids`) (asks approval) |
 | `manage_agents` | Lists configured agents or creates, updates, or removes agent profiles |
 | `list_models` | Lists configured providers, agents and their available models |
 | `run_lua` | The model writes a Lua script to orchestrate with logic: steps, loops, filters |
@@ -39,7 +55,8 @@ teia ask "..."                           # a single question; --edit approves ed
 
 The chat asks for approval before editing or writing files, running commands, delegating an edit,
 working or reading outside the project, or reading a file that looks secret (`.env`, keys,
-credentials). Without a terminal (`teia ask`, scripts), the answer is no. This covers teia's own
+credentials). Without a terminal (`teia ask`, scripts), the answer is no, except for edits with
+`--edit` and with `teia ask --json --approvals`, where the caller answers. This covers teia's own
 tools; a delegated agent follows its own CLI's rules. Whatever teia reads is sent to the configured
 provider.
 
@@ -66,6 +83,10 @@ The script runs in a child process that, before receiving the code, uses seccomp
 everything except computing and exchanging messages with teia: no files, network, other processes,
 or executable memory. The child does not receive your environment variables (or API keys). Reading
 files and delegating are requests to teia, under the same approvals as the other tools.
+
+Besides Lua's pure libraries and `print`, a script may call `teia.read`, `teia.list`, `teia.find`,
+`teia.search`, `teia.agents`, `teia.models`, `teia.spawn`, `w:wait`, `w:cancel`, `teia.wait_all`,
+`teia.wait_any`, `teia.go`, `teia.sleep` and `teia.json`.
 
 Limits per script: **20 s of CPU**, **512 MB** memory, **32 workers**, and **1 hour** wall time.
 Whatever is still running at the end is cancelled.
@@ -99,7 +120,9 @@ for _, r in ipairs(teia.wait_all({ a, b })) do print(r.agent, r.status, r.text o
 
 ```sh
 teia script.lua args...   # run a script
-teia tasks                # latest tasks
+teia -e 'code' args...    # run code from the command line
+teia --check              # self-test: everything loads and the database can be used; changes nothing
+teia tasks [n]            # latest n tasks (default 20)
 teia show 12              # one task and its answer
 teia events 12            # the agent's raw output
 ```
@@ -181,10 +204,10 @@ teia mcp --groups orchestration,plans,search
 teia mcp --bot 1 --groups orchestration,plans,search   # bot scope (adds save_plan, list_plans, read_plan)
 ```
 
-The `widgets`, `sketches` and `blocks` groups exist only in `teia ui`; `teia mcp` does not offer
-them and refuses their names.
+The `widgets`, `sketches`, `blocks`, `workflows` and `extensions` groups exist only in `teia ui`;
+`teia mcp` does not offer them and refuses their names.
 
-Groups: `orchestration`, `plans` (bot mode), `search`, `user` (enabled by default, or via
+Groups: `dispatch` (only `delegate`, `read_task` and `list_tasks`), `orchestration`, `plans` (bot mode), `search`, `user` (enabled by default, or via
 `mcp = { groups = { ... } }` in `config.lua`), plus opt-in `code`, `basic`, `bot`, and `lua`. Approvals
 always deny over stdio unless `--allow-edits` is passed (which permits only `edit` approvals).
 

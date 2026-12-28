@@ -1,6 +1,7 @@
 # Working on teia
 
-teia is a general-purpose code agent that can also run others: a small C core, one static binary, plus a Lua
+teia is a general-purpose code agent that can also run others: a small C core, one binary with its libraries
+linked statically (system libc apart), plus a Lua
 (LuaJIT) runtime and the web page, read from a tree of files beside it. [README.md](README.md) covers usage. This file is for
 agents that change the code.
 
@@ -78,7 +79,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks |
 | `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/EXTENSIONS.md`, shipped as the `extensions` skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
-| `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them |
+| `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills, provider/agent model discovery |
@@ -93,7 +94,13 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/teia/ui/inbox.js`, `notify.js` | What waits for the user, answered there; the count in the title and the notifications. A hidden page asks only `/api/inbox`, which must not close workers |
 | `runtime/teia/ui/installed.js`, `sw.js`, `app/` | The page as an installed app: install tab, service worker (only says that teia is stopped and takes the click on a notification to the page), manifest and icons |
+| `runtime/teia/ui/index.html`, `app.css`, `api.js` | The page's shell and styles; its requests to the server and its token |
+| `runtime/teia/ui/contextmenu.js`, `picker.js`, `markdown.js` | Right-click menu and prompt modal; choosing the agent and model; Markdown built as elements, never markup |
+| `runtime/teia/ui/sketch.js`, `widget.js`, `voice.js` | Windows of a sketch and of a sandboxed widget, each with its chat; the microphone button |
 | `runtime/teia/boot.lua` | Command line |
+| `runtime/teia/mcp.lua` | `teia mcp`: MCP server over stdio; stdout carries only the protocol |
+| `runtime/teia/store.lua` | SQLite schema, its upgrades and queries |
+| `runtime/teia/prefs.lua`, `turn.lua`, `util.lua` | Preferences saved in `<config dir>/prefs.json`, never keys; what one agent turn undoes when cancelled; shared helpers |
 | `runtime/teia/init.lua` | Public script API (`teia.*`) |
 | `runtime/teia/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
 | `runtime/teia/acp.lua`, `worker.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents |

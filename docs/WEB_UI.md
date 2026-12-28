@@ -137,8 +137,9 @@ To change the colors, icons or fonts, write a [theme](#scenes--themes). To chang
 chats look, copy its file (`chat.js`, for example) from the second to the first, edit it, and reload
 the page. A copy of yours no longer receives what later versions change in the original. The page
 loads only files teia serves (`html`, `js`, `css`, `json`, `png`, `jpg`, `webp`, `svg`,
-`woff2`, `woff`, `ttf`; names with letters,
-digits, `.`, `_` and `-`), never from the network, so save libraries in your directory, such as `lib/`.
+`woff2`, `woff`, `ttf`; the name and each
+directory of the path begin with a letter, digit or `_`, and go on with those, `.` or `-`), never from the
+network, so save libraries in your directory, such as `lib/`.
 
 - **Safe mode:** `teia open --safe`, or `/safe/` after the port in the address (keep what follows
   `#`), shows the page as teia ships it. Use it when a change breaks the page.
@@ -419,8 +420,9 @@ the canvas.
 
 ### Model filter
 
-An extension of the canvas, off until you add one: right-click a bot, a conversation or the canvas and choose
-**Model filter**. In its block you list kinds of task ("Planning", "Simple change"), when each applies, and as many
+An extension of the canvas ([how extensions work](EXTENSIONS.md)), off until you add one: right-click a bot or a
+conversation and choose **Model filter**, or the canvas and choose **New model filter**. In its block you list kinds
+of task ("Planning", "Simple change"), when each applies, and as many
 options of agent, model and effort as you like for each. From then on, before Aranha starts a worker there:
 
 - it has to say the kind of each task, by the "when" that you wrote. Without a kind that exists nothing starts and
@@ -449,10 +451,12 @@ It does not reach what Claude, Codex and other agents start by themselves, agent
 ### Workflows
 
 A script in Lua, in steps, that can read sites, talk to a bot, start workers and stop to ask you. Right-click a bot or the
-canvas and choose **New workflow**, or ask a bot to write one: it shows you the whole code before saving. In the block:
+canvas and choose **New workflow**, or ask a bot to write one: it shows you the whole code before saving. It is an
+[extension](EXTENSIONS.md) of the canvas. In the block:
 
-- **Run** and **Stop**, the steps of each run (the last 20) with what they gave, and the question it is waiting on, which is
-  also in the inbox. A waiting run survives closing teia. **Go on from there** repeats only from the step that failed;
+- **Run** and **Stop**, the last 20 runs, each with its steps (up to 100) and what they gave, and the question a run is
+  waiting on, which is also in the inbox. A waiting run survives closing teia. **Go on from there** repeats only from
+  the step that failed;
 - **Works with**: the bot whose projects it reaches and that `flow.bot` talks to. "Nothing (off)" stops it from running;
 - **On**/**Off**, at the top of the block: off, it runs neither by its schedule nor by hand, and keeps the bot, the code and
   the time. A run already under way goes on until it ends or you stop it. A time that passed while it was off does not count;
@@ -514,6 +518,13 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   answer; both can be set in the agent's profile, where `false` turns them off. Every kind of update
   counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
   limits are suspended while a permission question is open: a slow human is not a stuck agent.
+- **Message queue:** while the agent works, **Enter** or the queue button keeps your message for when the turn ends
+  (up to 20 waiting). The list above the message field removes one, or interrupts the turn and sends it now.
+  **Ctrl+Enter** or the bolt button does that with what you are typing. The one that goes next shows
+  **Sending next...**. **Stop** drops the queue, and so does closing teia.
+- **Subagents:** in a direct conversation with `claude`, `opencode` or `agy`, each subagent that the agent starts has
+  a card in the turn, with its role, state, last action, steps and, when known, model and tokens. It opens to show
+  its actions and its summary.
 - **Reasoning effort:** chosen beside the model, with the levels that model has. **Default** follows Settings
   (Agents tab), where each agent, provider and model can have its own; see [CONFIGURATION.md](CONFIGURATION.md).
 - **Context meter:** beside the send button, how full the context was after the last call to the model.

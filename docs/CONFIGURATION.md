@@ -2,8 +2,11 @@
 
 ## Config Directory Layout
 
-Configuration lives in `~/.config/teia` (or `$TEIA_CONFIG_DIR`), with one file per provider and per
-agent:
+Configuration lives in `$TEIA_CONFIG_DIR`, or else `$XDG_CONFIG_HOME/teia` (default `~/.config/teia`),
+with one file per provider and per agent. The database is apart, in `$TEIA_DB` or
+`$XDG_STATE_HOME/teia/teia.db` (default `~/.local/state/teia/teia.db`).
+
+`config.lua` accepts `model`, `max_parallel`, `voice` and `mcp`:
 
 ```
 config.lua            return { model = "ollama/qwen3:8b", max_parallel = 4 }
@@ -21,8 +24,9 @@ another item and creates a new one. `enabled = false` hides the item.
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
-`ollama`, `lmstudio`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, `cline`, and `litellm` are built in; just set
-the key's environment variable (`teia providers` shows its name).
+`ollama`, `lmstudio`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, `cline`, and `litellm` are built in. The local
+`ollama` and `lmstudio` need no key; for a provider that does, just set its environment variable (`teia providers` shows
+the name of a missing one).
 
 ```lua
 -- providers/work.lua  ->  use it as work/<model>
@@ -45,17 +49,18 @@ return {
 compaction of teia's own agent. Without it, teia asks a server on this machine or local network
 (Ollama, llama.cpp, LM Studio) what it loaded, which may be a smaller window than the model supports:
 Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter and the `vendor/model` ones of
-Cline it reads the model list of the provider, once an hour (`context_url`). The other providers do not
-publish it, nor does Cline for `cline-pass/...`: there the window is unknown, and automatic compaction only
-happens after the provider refuses a request, unless `context` or the limit in Settings says it. A wrong value here is worse than none.
+Cline it reads the model list of the provider, once an hour (`context_url`). A `cline-pass/...` model gets the
+window of the same model in the Cline catalog, when that is unambiguous. The other providers do not
+publish it. Where the window is unknown, automatic compaction only happens after the provider refuses a
+request, unless `context` or the limit in Settings says it. A wrong value here is worse than none.
 
 Settings on the page (Providers tab) sets three things for all the models of a provider, or for one of them,
 which wins field by field. They count for teia's own agent, its workers included, from the next message on:
 
 - **Context limit:** the most tokens teia uses, at least 1,024. It never makes the window larger than what is known of it,
   and it does not change the server: Ollama has no way to set the size of the context through the API teia uses, so
-  it is set there, with `OLLAMA_CONTEXT_LENGTH` or `num_ctx` in a Modelfile. Where the window is unknown, as with
-  `cline-pass/...`, the limit is taken for it, so automatic compaction no longer waits for a refusal. A smaller context also means
+  it is set there, with `OLLAMA_CONTEXT_LENGTH` or `num_ctx` in a Modelfile. Where the window is unknown, the limit
+  is taken for it, so automatic compaction no longer waits for a refusal. A smaller context also means
   smaller tool results and, on **Auto**, fewer tools.
 - **Compact at:** from 50% to 90% of the context, 75% by default.
 - **Temperature:** from 0 to 2, before the one in `extra`. A model that refuses it gets the request again without it, with a notice.
@@ -102,8 +107,11 @@ the prepaid balance and fail with HTTP 402 if it is empty.
 `aranha` (teia itself, always available), `claude`, `opencode`, `codex`, `pi`, `agy`, and `hermes`
 are built in. Without a model, `aranha` uses the default one, or the conversation's when there is
 none; an `aranha` worker cannot start another. `delegate` uses it when no agent is named or preferred. Fields that are not part of
-the profile (`bin`, `description`, `command`, `on_line`, `models`, `parse_models`, `usage`,
-`parse_usage`, `acp`, `approvals`, `modes`, `no_read_only`, `price_ref`) become defaults for `teia.spawn`.
+the profile become defaults for `teia.spawn`. The profile fields (`PROFILE` in `runtime/teia/worker.lua`) are `bin`,
+`description`, `command`, `on_line`, `models`, `parse_models`, `efforts`, `parse_efforts`, `effort_in_model`,
+`model_hint`, `commands`, `parse_commands`, `parse_skills`, `images_in_commands`, `usage`, `parse_usage`, `price_ref`,
+`resumed_total`, `acp`, `approvals`, `modes`, `no_read_only`, `separates_shell`, `parse_subagent_call`,
+`parse_subagent_transcript`, `read_subagent` and `discover_subagents`.
 
 ```lua
 -- agents/opencode.lua: changes the built-in's defaults
@@ -138,9 +146,12 @@ effort gets the request again without it, with a notice.
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.
 
-Two profile fields concern ACP: `modes = { read = "plan", edit = "build" }` maps teia's `read`/`edit`
-and the page's approval levels (`ask`, `edits`, `commands`, `full`) to the agent's own mode ids, and
-`no_read_only = true` declares that the agent cannot be kept read-only over ACP.
+These profile fields shape how teia uses ACP: `acp = { "bin", "acp" }` is the command that starts the agent over
+ACP (without it, the agent does not support ACP); `modes = { read = "plan", edit = "build" }` maps teia's `read`/`edit`
+and the page's approval levels (`ask`, `edits`, `commands`, `full`) to the agent's own mode ids;
+`no_read_only = true` declares that the agent cannot be kept read-only; and `separates_shell = true` says that it can
+allow edits without allowing shell commands, so a chat does not warn that a denied `run_command` cannot be enforced
+(an edit delegated over ACP is still treated as able to run commands).
 An agent file may also set `quiet`, `idle_timeout` and `cancel_grace` (in seconds), and `false`
 disables the corresponding limit.
 
@@ -148,11 +159,12 @@ disables the corresponding limit.
 
 The model is chosen in this order:
 1. `-m` flag
-2. The resumed conversation's model
+2. The resumed conversation's model (skipped when `TEIA_BASE_URL` is set, or when it can no longer be used)
 3. `$TEIA_MODEL`
 4. `config.lua`
 
-With no files at all, `TEIA_BASE_URL`, `TEIA_MODEL`, and `TEIA_API_KEY` define a one-off provider.
+With no files at all, `TEIA_BASE_URL`, `TEIA_MODEL`, and `TEIA_API_KEY` define a one-off provider. Without `-m`, it
+is used instead of the model of `config.lua`, and `TEIA_MODEL` is then required.
 
 Use the CLI inspection commands to check configured items, available models, and quota/usage:
 
@@ -170,12 +182,13 @@ A policy maps each capability to a decision. It is a JSON object such as
 `{"write_project": "deny", "run_command": "deny"}`; capabilities left out are treated as `ask`.
 
 - **Capabilities:** `read_project`, `write_project`, `run_command`, `write_home` (the bot's own
-  `@me/` directory), `write_prompt_state` (memory and skills), `delegate_read`, `delegate_edit`,
+  `@me/` directory), `write_prompt_state` (what reaches later conversations or runs later: memory, skills,
+  self-made tools, and the extensions and workflows saved from a chat), `delegate_read`, `delegate_edit`,
   `delegate_command` and `read_outside`.
 - **Decisions:** `allow`, `ask` (the person approves each time) and `deny` (refused; tools with a single
   capability are not offered to the model, while multi-capability tools — `delegate`, `run_lua`,
   `manage_agents` and `write_own_file` — stay in the list and fail at run time). `write_prompt_state`
-  cannot be `allow` because memory and skills always ask.
+  cannot be `allow` because these writes always ask.
 - **Presets:** the four approval levels `ask`, `edits`, `commands` and `full` are presets of the same
   table, and **orchestrator** is a fifth for bots: it reads the project, writes in `@me/docs/`, delegates
   reads freely, asks before edit and command delegations, and denies direct edits, commands and outside
@@ -189,13 +202,18 @@ A policy maps each capability to a decision. It is a JSON object such as
   parses refuses the send with an error.
 - **Workers:** `workers.approval_mode` in `prefs.json` (Settings → Workers), or `worker_level` in a request,
   gives the workers started from the page a level apart from the conversation's: `ask` (asks before one that
-  edits starts), `edits`, `commands` or `full`. Without it they follow the conversation, except that one whose
-  policy denies `write_project` but not `delegate_edit`, such as **orchestrator**, starts workers with `edits`,
-  and its delegations edit when the model names no mode. The policy still decides whether a delegation starts
+  edits starts), `edits`, `commands` or `full`. Without it they follow the conversation's approval level. Under a
+  policy, the level comes from the policy instead: `commands` when both `run_command` and `delegate_command` are
+  `allow`, `edits` otherwise. One whose policy denies `write_project` but not `delegate_edit`, such as
+  **orchestrator**, always starts workers with `edits`, and its delegations edit when the model names no mode.
+  The policy still decides whether a delegation starts
   (`delegate_edit`, `delegate_command`), and `delegate_command = "deny"` keeps commands from the worker too.
   `aranha`, `claude` and `pi` ask on the page, in the middle of the work, for what the level does not cover.
   The others cannot ask: one that would run commands beyond its level needs approval before it starts.
-- **Engines:** a bot's policy applies to teia's own (native) conversations. It is ignored in chats with an
-  external engine (ACP, CLI or Codex), which follow their own approvals.
+- **Engines:** in chats with an external engine (ACP, CLI or Codex), the policy is translated into the engine's
+  own controls: the mode of an ACP agent, the read-only or edit command of a CLI agent, the sandbox and approval
+  policy of Codex. The questions an ACP or CLI agent asks are answered by the policy where it says `allow` or
+  `deny`. These controls are coarser than the policy; teia warns when a denial of `write_project` or `run_command`
+  cannot be enforced.
 - **Read delegations:** an agent with no read-only mode cannot be started to read when `write_project`
   is `deny`, because that would let it write; the delegation is refused and names the agent.
