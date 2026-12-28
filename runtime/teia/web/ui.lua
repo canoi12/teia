@@ -303,6 +303,7 @@ local POST = {
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/tree$", function(b, id, slug) return webchat.widget_fs_tree(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/read$", function(b, id, slug) return webchat.widget_fs_read(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/write$", function(b, id, slug) return webchat.widget_fs_write(tonumber(id), slug, b) end },
+  { "^/api/bots/(%d+)/widgets/([%w_-]+)/pdf$", function(b, id, slug) return webchat.widget_pdf(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/blocks$", function(b, id, slug) return webchat.widget_blocks(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/remove$", function(_, id, slug) return webchat.remove_widget(tonumber(id), slug) end },
   { "^/api/widget%-runs/([%w_-]+)/cancel$", function(_, id) return webchat.cancel_widget_run(id) end },

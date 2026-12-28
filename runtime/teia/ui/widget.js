@@ -78,7 +78,7 @@ function wrapWidgetHtml(rawHtml, initialState, projects) {
   const safeProjects = safeJson(Array.isArray(projects) ? projects : []);
   const meta = `<meta http-equiv="Content-Security-Policy" content="${INNER_CSP}" />`;
   const scrollbarStyle = `<style>*{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent;}*::-webkit-scrollbar{width:8px;height:8px;}*::-webkit-scrollbar-track{background:transparent;}*::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:999px;border:2px solid transparent;background-clip:content-box;}*::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.30);border:2px solid transparent;background-clip:content-box;}*::-webkit-scrollbar-corner{background:transparent;}</style>`;
-  const bridge = `<script>(function(){var S=${safeState};var P=${safeProjects};var pending={};var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}window.addEventListener("message",function(e){var m=e.data;if(!m||typeof m!=="object"||(m.type!=="teia:reply"&&m.type!=="teia:run:result"))return;var cb=pending[m.id];if(!cb)return;delete pending[m.id];cb(m.result)});function req(type,payload,onErr){return new Promise(function(resolve){var id="r"+(++seq)+"_"+Date.now();pending[id]=resolve;try{var m={type:type,id:id};if(payload){for(var k in payload)m[k]=payload[k]}window.parent.postMessage(m,"*")}catch(e){delete pending[id];resolve(onErr?onErr(e):{error:String(e)})}})}window.teia={ask:function(t){try{window.parent.postMessage({type:"teia:ask",text:String(t==null?"":t)},"*")}catch(e){}},action:function(n,p){try{window.parent.postMessage({type:"teia:action",name:String(n==null?"":n),payload:cl(p)},"*")}catch(e){}},getState:function(){return cl(S)},saveState:function(d){S=cl(d);try{window.parent.postMessage({type:"teia:saveState",state:S},"*")}catch(e){}return cl(S)},projects:function(){return cl(P)||[]},run:function(cmd,opts){return req("teia:run",{cmd:String(cmd==null?"":cmd),opts:cl(opts)},function(e){return{ok:false,exit_code:-1,stdout:"",stderr:"",error:String(e)}})},fs:{tree:function(path,opts){if(path&&typeof path==="object"){opts=path;path=""}return req("teia:fs:tree",{path:path==null?"":String(path),opts:cl(opts)})},read:function(path,opts){return req("teia:fs:read",{path:path==null?"":String(path),opts:cl(opts)})},write:function(path,text,opts){return req("teia:fs:write",{path:path==null?"":String(path),text:text==null?"":String(text),opts:cl(opts)},function(e){return{ok:false,error:String(e)}})}},tasks:function(){return req("teia:tasks",{})},blocks:{list:function(){return req("blocks",{action:"list"})},create:function(opts){var p={action:"create"},c=cl(opts);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},update:function(id,patch){var p={action:"update",id:id},c=cl(patch);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},remove:function(id){return req("blocks",{action:"remove",id:id})},clear:function(){return req("blocks",{action:"clear"})}}}})();<\/script>`;
+  const bridge = `<script>(function(){var S=${safeState};var P=${safeProjects};var pending={};var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}window.addEventListener("message",function(e){var m=e.data;if(!m||typeof m!=="object"||(m.type!=="teia:reply"&&m.type!=="teia:run:result"))return;var cb=pending[m.id];if(!cb)return;delete pending[m.id];cb(m.result)});function req(type,payload,onErr){return new Promise(function(resolve){var id="r"+(++seq)+"_"+Date.now();pending[id]=resolve;try{var m={type:type,id:id};if(payload){for(var k in payload)m[k]=payload[k]}window.parent.postMessage(m,"*")}catch(e){delete pending[id];resolve(onErr?onErr(e):{error:String(e)})}})}window.teia={ask:function(t){try{window.parent.postMessage({type:"teia:ask",text:String(t==null?"":t)},"*")}catch(e){}},action:function(n,p){try{window.parent.postMessage({type:"teia:action",name:String(n==null?"":n),payload:cl(p)},"*")}catch(e){}},getState:function(){return cl(S)},saveState:function(d){S=cl(d);try{window.parent.postMessage({type:"teia:saveState",state:S},"*")}catch(e){}return cl(S)},projects:function(){return cl(P)||[]},run:function(cmd,opts){return req("teia:run",{cmd:String(cmd==null?"":cmd),opts:cl(opts)},function(e){return{ok:false,exit_code:-1,stdout:"",stderr:"",error:String(e)}})},fs:{tree:function(path,opts){if(path&&typeof path==="object"){opts=path;path=""}return req("teia:fs:tree",{path:path==null?"":String(path),opts:cl(opts)})},read:function(path,opts){return req("teia:fs:read",{path:path==null?"":String(path),opts:cl(opts)})},write:function(path,text,opts){return req("teia:fs:write",{path:path==null?"":String(path),text:text==null?"":String(text),opts:cl(opts)},function(e){return{ok:false,error:String(e)}})}},openPdf:function(path,opts){if(path&&typeof path==="object"){opts=path;path=opts.path}var p={path:path==null?"":String(path)};if(opts&&typeof opts==="object"&&opts.project!=null)p.project=opts.project;return req("teia:pdf:open",p,function(e){return{ok:false,error:String(e)}})},tasks:function(){return req("teia:tasks",{})},blocks:{list:function(){return req("blocks",{action:"list"})},create:function(opts){var p={action:"create"},c=cl(opts);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},update:function(id,patch){var p={action:"update",id:id},c=cl(patch);if(c&&typeof c==="object")for(var k in c)p[k]=c[k];return req("blocks",p)},remove:function(id){return req("blocks",{action:"remove",id:id})},clear:function(){return req("blocks",{action:"clear"})}}}})();<\/script>`;
   const inject = meta + scrollbarStyle + bridge;
   const src = String(rawHtml || "");
   if (/<head\b[^>]*>/i.test(src)) return src.replace(/<head\b[^>]*>/i, m => m + inject);
@@ -374,6 +374,37 @@ export function WidgetFrame({
           err => {
             if (!mountedRef.current || genRef.current !== gen) return;
             reply(id, { error: err.message || "Failed to read file" });
+          }
+        );
+        return;
+      }
+
+      if (msg.type === "teia:pdf:open") {
+        const { projs } = resolveFrameProject(p, opts);
+        if (!projs.length) {
+          reply(id, { ok: false, error: "No projects connected to this bot" });
+          return;
+        }
+        const path = typeof msg.path === "string" ? msg.path : "";
+        if (!path) {
+          reply(id, { ok: false, error: "Path is required" });
+          return;
+        }
+        const gen = genRef.current;
+        const body = { path };
+        applyProjectOpt(body, { project: msg.project });
+        api(`/api/bots/${botId}/widgets/${slug}/pdf`, body).then(
+          r => {
+            if (!mountedRef.current || genRef.current !== gen) return;
+            reply(id, { ok: true, name: r.name, size: r.size });
+            const back = { kind: "widget", key: `widget:${botId}-${slug}`, botId, slug, title: title || slug };
+            if (p.act && p.act.openPdf) {
+              p.act.openPdf(r.scope, r.id, r.cwd, r.path, r.name || r.path, back);
+            }
+          },
+          err => {
+            if (!mountedRef.current || genRef.current !== gen) return;
+            reply(id, { ok: false, error: err.message || "Cannot open the PDF" });
           }
         );
         return;

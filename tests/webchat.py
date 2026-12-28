@@ -3128,6 +3128,80 @@ try:
             req("/api/bots/%d/remove" % bid, {})
 
     @test
+    def widget_pdf_bridge():
+        doc = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Size 1 >>\n%%EOF\n"
+        paths = [P + "/widget-doc.pdf", P + "/widget-fake.pdf"]
+        for p in paths:
+            if os.path.exists(p) or os.path.islink(p):
+                os.remove(p)
+
+        def fetch(url):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", url, None, {})
+            r = c.getresponse(); data = r.read()
+            return r.status, data
+
+        bid = req("/api/workspaces/1/bots", {"name": "PdfWidgetBot"})[1]["id"]
+        st_w, w = req("/api/bots/%d/widgets" % bid, {"title": "PDF Bridge"})
+        check(st_w == 200 and w.get("slug"), w)
+        slug = w["slug"]
+
+        try:
+            with open(P + "/widget-doc.pdf", "wb") as f: f.write(doc)
+            with open(P + "/widget-fake.pdf", "wb") as f: f.write(b"this is not a pdf\n")
+
+            # 1. Token is required, and an unknown widget is 404.
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "widget-doc.pdf"},
+                      {"X-Teia-Token": None})[0] == 403, "widget pdf requires token")
+            check(req("/api/bots/%d/widgets/missing/pdf" % bid, {"path": "widget-doc.pdf"})[0] == 404,
+                  "missing widget pdf 404")
+
+            # 2. A bot with no connected project is refused, like fs/*.
+            st_np, r_np = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "widget-doc.pdf"})
+            check(st_np == 403 and "connected projects" in r_np.get("error", ""), (st_np, r_np))
+
+            # 3. Connect project 1: a real PDF opens and names its origin so the window can re-mint it.
+            check(req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})[0] == 200, "link project 1")
+            st, r = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "widget-doc.pdf"})
+            check(st == 200 and r.get("ok") is True and r.get("scope") == "project" and r.get("id") == 1
+                  and r.get("cwd") and r.get("path") == "widget-doc.pdf"
+                  and r.get("name") == "widget-doc.pdf" and r.get("size") == len(doc), (st, r))
+
+            # 4. What the widget got opens through POST /api/pdf and the URL serves the bytes.
+            st_o, r_o = req("/api/pdf", {"scope": r["scope"], "id": r["id"], "cwd": r["cwd"], "path": r["path"]})
+            check(st_o == 200 and r_o.get("url", "").startswith("/pdf/"), (st_o, r_o))
+            st_b, raw = fetch(r_o["url"])
+            check(st_b == 200 and raw == doc, (st_b, raw))
+
+            # 5. Only a real .pdf inside the project: extension, magic and traversal are refused.
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "a.txt"})[0] == 400, "not a .pdf")
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": "widget-fake.pdf"})[0] == 400, "wrong magic")
+            for bad in ("../widget-doc.pdf", "/etc/widget-doc.pdf", "sub dir/../../widget-doc.pdf"):
+                check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": bad})[0] in (400, 403), bad)
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": ""})[0] == 400, "empty path")
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug), {"path": 7})[0] == 400, "non-string path")
+
+            # 6. A project not connected to the bot is refused.
+            check(req("/api/bots/%d/widgets/%s/pdf" % (bid, slug),
+                      {"path": "widget-doc.pdf", "project": 9999})[0] == 403, "unconnected project")
+
+            # 7. The widget's own read policy decides, exactly like teia.fs.read.
+            st_d, r_d = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug),
+                            {"path": "widget-doc.pdf", "policy": {"read_project": "deny"}})
+            check(st_d == 403 and "read_project" in r_d.get("error", ""), (st_d, r_d))
+            st_a, r_a = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug),
+                            {"path": "widget-doc.pdf", "policy": {"read_project": "ask"}})
+            check(st_a == 403 and "confirmation required" in r_a.get("error", ""), (st_a, r_a))
+            st_c, r_c = req("/api/bots/%d/widgets/%s/pdf" % (bid, slug),
+                            {"path": "widget-doc.pdf", "policy": {"read_project": "ask"}, "confirmed": True})
+            check(st_c == 200 and r_c.get("ok") is True, (st_c, r_c))
+        finally:
+            for p in paths:
+                if os.path.exists(p) or os.path.islink(p):
+                    os.remove(p)
+            req("/api/bots/%d/remove" % bid, {})
+
+    @test
     def fs_explorer_api():
         q = urllib.parse.quote
         # Auth checks: 403 without token

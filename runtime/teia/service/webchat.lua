@@ -144,6 +144,7 @@ M.cancel_widget_run = widgets.cancel_widget_run
 M.widget_fs_tree = widgets.widget_fs_tree
 M.widget_fs_read = widgets.widget_fs_read
 M.widget_fs_write = widgets.widget_fs_write
+M.widget_pdf = widgets.widget_pdf
 M.widget_tasks = widgets.widget_tasks
 M.widget_blocks = widgets.widget_blocks
 M.list_blocks = blocks_mod.list

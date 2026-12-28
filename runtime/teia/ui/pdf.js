@@ -45,7 +45,7 @@ export function PdfWindow({ scope, id, cwd, path, title, onBack, onClose }) {
 
   return html`<div class="widget-shell">
     <div class="widget-topbar">
-      ${onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back to Files</button>`}
+      ${onBack && html`<button type="button" class="fg-back" onClick=${onBack}>← Back</button>`}
       <span class="widget-bar-icon"><${PdfIcon} /></span>
       <span class="widget-title" title=${title || path}>${title || path}</span>
       ${size != null && html`<span class="explorer-size">${formatSize(size)}</span>`}

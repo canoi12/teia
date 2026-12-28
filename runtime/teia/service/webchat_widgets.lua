@@ -6,6 +6,7 @@ local core = require("teia.core")
 local exec = require("teia.exec")
 local files_api = require("teia.service.files_api")
 local future = require("teia.future")
+local pdf_api = require("teia.service.pdf_api")
 local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
@@ -172,7 +173,7 @@ function M.new(deps)
     parts[#parts + 1] = "User instruction:"
     parts[#parts + 1] = b.instruction
     parts[#parts + 1] = ""
-    parts[#parts + 1] = ("To update the widget, use `edit_widget(slug=%q, old_text=..., new_text=...)` for a change, or save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` for a rewrite, to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.tasks()` -> bot tasks array (no approval), `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`, `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`, `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, slug, me_path, real_path)
+    parts[#parts + 1] = ("To update the widget, use `edit_widget(slug=%q, old_text=..., new_text=...)` for a change, or save standalone HTML/CSS/JS via `save_widget(slug=%q, html=...)` for a rewrite, to `%s` (or write directly to `%s`). Keep all JS/CSS inline (sandboxed iframe, no external network requests). Available `window.teia` bridge API: `teia.projects()`, `teia.fs.tree(path?, opts?)` -> `{ path, entries, project }` (no approval), `teia.fs.read(path, opts?)` -> `{ path, text, size, binary }` (no approval), `teia.fs.write(path, text, opts?)` -> `{ ok, path, size }` (confirms in `ask` mode), `teia.openPdf(path | { path, project })` -> opens the file in the editor's native PDF window (display only, same read policy as `teia.fs.read`, 0 LLM tokens, the widget itself cannot read binary), `teia.tasks()` -> bot tasks array (no approval), `teia.blocks.list()`, `teia.blocks.create({ title, body?, kind?, meta? })`, `teia.blocks.update(id, patch)`, `teia.blocks.remove(id)`, `teia.blocks.clear()`, `teia.run(cmd, opts?)`, `teia.ask(prompt)`, `teia.action(name, payload?)`, `teia.getState()`, `teia.saveState(obj)`."):format(slug, slug, me_path, real_path)
 
     local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"), true)
     return { slug = slug, chat_id = res.id, id = res.id }
@@ -252,6 +253,24 @@ function M.new(deps)
     if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
     check_widget_read_policy(b, bot_row)
     return files_api.read("project", proj.id, proj.path, b.path)
+  end
+
+  function W.widget_pdf(bot_id, slug, b)
+    b = type(b) == "table" and b or {}
+    local bot_row = existing_widget(bot_id, slug)
+    local proj = resolve_widget_project(bot_row, b.project)
+    if type(b.path) ~= "string" or b.path == "" then util.raise(400, "path is required") end
+    check_widget_read_policy(b, bot_row)
+    local res = pdf_api.open("project", proj.id, proj.path, b.path)
+    return {
+      ok = true,
+      scope = "project",
+      id = proj.id,
+      cwd = proj.path,
+      path = res.path,
+      name = res.name,
+      size = res.size,
+    }
   end
 
   function W.widget_fs_write(bot_id, slug, b)

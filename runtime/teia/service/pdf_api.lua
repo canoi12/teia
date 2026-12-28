@@ -51,7 +51,7 @@ function M.open(scope, id, cwd, rel)
   end
   local pid = util.random_hex(16)
   open[pid] = { root = root, full = full, rel = clean_rel, expires = core.hrtime() + TTL_MS }
-  return { url = "/pdf/" .. pid, name = util.basename(clean_rel), size = st.size }
+  return { url = "/pdf/" .. pid, name = util.basename(clean_rel), size = st.size, path = clean_rel }
 end
 
 function M.read(hex)
