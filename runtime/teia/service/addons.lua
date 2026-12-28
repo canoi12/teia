@@ -11,7 +11,8 @@ local M = {}
 
 local MAX_ADDONS = 32
 local MAX_MANIFEST = 8 * 1024
-local MAX_VIEW = 256 * 1024
+-- A view this big still fits the page's frame (160 KB) beside its bridge, its meta tag and a document.
+local MAX_VIEW = 100 * 1024
 local MAX_SKILL = 64 * 1024
 
 local ID_PAT = "^[a-z][a-z0-9_-]*$"
@@ -81,14 +82,14 @@ local function read_confined(dir_real, fname, max_bytes, required)
     return nil, fname .. " is not a regular file"
   end
   if st.size > max_bytes then
-    return nil, ("%s exceeds %d bytes"):format(fname, max_bytes)
+    return nil, ("%s exceeds the limit of %d bytes"):format(fname, max_bytes)
   end
   local f, err = io.open(real, "rb")
   if not f then return nil, err end
   local s = f:read(max_bytes + 1) or ""
   f:close()
   if #s > max_bytes then
-    return nil, ("%s exceeds %d bytes"):format(fname, max_bytes)
+    return nil, ("%s exceeds the limit of %d bytes"):format(fname, max_bytes)
   end
   return s, nil
 end

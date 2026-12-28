@@ -5117,6 +5117,23 @@ try:
         check(st == 200 and rev["state"] == "pending", rev)
         check(req("/api/addons/demo-addon/view")[0] == 403, "view refused after revoke")
 
+        # The side chat of the add-on window.
+        bot = req("/api/workspaces/1/bots", {"name": "Addon bot"})[1]["id"]
+        ask = "/api/bots/%d/addons/demo-addon/main/ask" % bot
+        words = {"instruction": "add a card"}
+        check(req(ask, words, headers={"X-Teia-Token": None})[0] == 403, "ask token")
+        check(req(ask, words)[0] == 403, "ask refused while unapproved")
+        check(req("/api/bots/%d/addons/missing-addon/main/ask" % bot, words)[0] == 404, "ask unknown add-on")
+        check(req("/api/addons/demo-addon/approve", {})[0] == 200, "approve again")
+        check(req(ask, {})[0] == 400 and req(ask, {"instruction": "x", "action": {"name": " "}})[0] == 400, "ask body")
+        st, asked = req(ask, words)
+        check(st == 200 and asked["chat_id"] and asked["slug"] == "main" and asked["type"] == "demo-addon", (st, asked))
+        finish(asked["chat_id"])
+        said = requests[-1]["messages"][-1]["content"]
+        check("Add-on `Demo Add-on` (demo-addon)" in said and "@me/docs/addons/demo-addon/main.json" in said
+              and "add a card" in said, said)
+        check(req("/api/addons/demo-addon/revoke", {})[0] == 200, "revoke at the end")
+
     @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))

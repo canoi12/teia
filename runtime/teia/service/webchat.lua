@@ -139,6 +139,7 @@ M.get_widget = widgets.get_widget
 M.create_widget = widgets.create_widget
 M.update_widget = widgets.update_widget
 M.ask_widget = widgets.ask_widget
+M.ask_addon = widgets.ask_addon
 M.remove_widget = widgets.remove_widget
 M.run_widget_cmd = widgets.run_widget_cmd
 M.get_widget_run = widgets.get_widget_run

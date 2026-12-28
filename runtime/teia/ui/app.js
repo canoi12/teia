@@ -698,6 +698,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       await reload();
       return r;
     },
+    openAddon: ({ botId, type, slug, title, back = null }) => {
+      openModal({ kind: "addon", key: `addon:${botId}-${type}-${slug}`, botId, type, slug, title: title || slug, back });
+    },
     openPdf: (scope, id, cwd, path, title, back = null) => {
       openModal({ kind: "pdf", key: `pdf:${scope}:${id}:${path}`, scope, id, cwd, path, title: title || path, back });
     },
@@ -914,6 +917,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       onOpenSketch=${(slug, t) => act.openSketch(explorer.id, slug, t)}
       onOpenWidget=${(slug, t) => act.openWidget(explorer.id, slug, t)}
       onOpenPdf=${file => act.openPdf(file.scope, file.id, file.cwd, file.path, file.title, null)}
+      onOpenAddon=${(type, slug) => act.openAddon({ botId: explorer.id, type, slug })}
       onClose=${() => setExplorer(null)} />`}
     ${bot && html`<${BotPanel} key=${bot.id} bot=${bot} projects=${projects} defaults=${home} catalog=${catalog} refreshModels=${refreshModels} act=${act} onClose=${() => setSelected(null)} />`}
     ${task && html`<${TaskPanel} key=${task.id} task=${task} now=${now} act=${act} what=${again && again.id === task.id && again.what} onClose=${() => setSelected(null)}

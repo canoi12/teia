@@ -577,9 +577,11 @@ const BoltIcon = () => html`<${Svg} name="steer" size=${13} />`;
 const QueueIcon = () => html`<${Svg} name="queue" size=${14} />`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pollSignal = 0, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, addonContext, pollSignal = 0, onCreated, onTitle, onTask }) {
   const modeKey = id ? "chat:" + id : key;
-  const place = id ? modeKey : [start, cwd, (widgetContext || sketchContext || {}).slug].filter(Boolean).join(" ");
+  const about = widgetContext ? widgetContext.slug : sketchContext ? sketchContext.slug
+    : addonContext ? addonContext.type + "/" + addonContext.slug : "";
+  const place = id ? modeKey : [start, cwd, about].filter(Boolean).join(" ");
   const [chat, setChat] = useState(EMPTY);
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
@@ -603,7 +605,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
   const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
-  const botId = isBot ? (widgetContext ? widgetContext.botId : sketchContext ? sketchContext.botId : +(start?.match(/^\/api\/bots\/(\d+)\/chats$/)?.[1] || 0)) : 0;
+  const botId = isBot ? (widgetContext ? widgetContext.botId : sketchContext ? sketchContext.botId : addonContext ? addonContext.botId : +(start?.match(/^\/api\/bots\/(\d+)\/chats$/)?.[1] || 0)) : 0;
   const botObj = botId && defaults && defaults.workspaces ? defaults.workspaces.flatMap(w => w.bots || []).find(b => b.id === botId) : null;
   const policyActive = id ? !!chat.policy_active : (!directEngine && !!(botObj && (botObj.policy || botObj.policy_error)));
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
@@ -680,9 +682,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     }
   }
 
-  // What a sketch or a widget is asked at first goes inside a longer text, where no command works.
+  // What a sketch, a widget or an add-on is asked at first goes inside a longer text, where no command works.
   const suggest = useSuggest({
-    input, draft, setDraft, commands: !!id || !(widgetContext || sketchContext),
+    input, draft, setDraft, commands: !!id || !(widgetContext || sketchContext || addonContext),
     url: (id ? `/api/chats/${id}` : botId ? `/api/bots/${botId}/chats` : start) + "/suggest",
     where: { engine: directEngine || undefined, cwd: id || isBot ? undefined : cwd || undefined, tool_groups: directEngine ? undefined : toolGroups },
   });
@@ -764,7 +766,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     setSending(true);
     follow(true);
     known.current = {};
-    const ctx = widgetContext || sketchContext;
+    const ctx = widgetContext || sketchContext || addonContext;
     if (!id && ctx && typeof ctx.onBeforeAsk === "function") {
       const ok = await ctx.onBeforeAsk();
       if (ok === false) { setSending(false); return; }
@@ -773,7 +775,8 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     if (!id && ctx) {
       url = widgetContext
         ? `/api/bots/${ctx.botId}/widgets/${ctx.slug}/ask`
-        : `/api/bots/${ctx.botId}/sketches/${ctx.slug}/ask`;
+        : sketchContext ? `/api/bots/${ctx.botId}/sketches/${ctx.slug}/ask`
+        : `/api/bots/${ctx.botId}/addons/${ctx.type}/${ctx.slug}/ask`;
       body = { instruction: draft };
       if (approvalMode && !policyActive) body.approval_mode = approvalMode;
       if (effort) body.effort = effort;
@@ -974,7 +977,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         syncActiveTurn();
       }}>
         <div class="log-inner">
-          ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents. @ cites a file${!id && (widgetContext || sketchContext) ? "" : ", / calls a command"}.</p>`}
+          ${!chat.items.length && !chat.busy && html`<p class="hint">Ask about the code, or for work to hand to the agents. @ cites a file${!id && (widgetContext || sketchContext || addonContext) ? "" : ", / calls a command"}.</p>`}
           ${renderSegment(chat.items.slice(0, cut), "", 0)}
           ${(chat.log || []).map((line, i) => html`<div class="step" key=${"l" + i}>${withTasks(line, onTask)}</div>`)}
           ${renderSegment(chat.items.slice(cut), "", cut)}

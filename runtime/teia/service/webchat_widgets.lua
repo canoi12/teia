@@ -1,4 +1,5 @@
 -- Bot widget CRUD, "Ask bot" action prompt builder, and deterministic command runs for `teia ui`.
+local addons = require("teia.service.addons")
 local blocks_mod = require("teia.service.blocks")
 local bot_assets = require("teia.service.bot_assets")
 local bots = require("teia.bots")
@@ -177,6 +178,40 @@ function M.new(deps)
 
     local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"), true)
     return { slug = slug, chat_id = res.id, id = res.id }
+  end
+
+  -- The document is not put in the prompt: the bot reads it with read_addon, which checks it.
+  function W.ask_addon(bot_id, addon_type, slug, b)
+    b = type(b) == "table" and b or {}
+    local bot_row = bot(bot_id)
+    webchat_assets.require_nonempty_string(b.instruction, "provide an instruction")
+    webchat_assets.check_strings(b, { "model", "engine" })
+    if b.action ~= nil and (type(b.action) ~= "table" or type(b.action.name) ~= "string" or not b.action.name:match("%S")) then
+      util.raise(400, "action must be an object with a non-empty name")
+    end
+    local item = addons.get(addon_type) or util.raise(404, "add-on not found")
+    if item.state ~= "approved" then util.raise(403, "add-on is not approved: " .. item.id) end
+    local rel = addons.docPath(item.id, slug)
+
+    local parts = {
+      ("Add-on `%s` (%s), document `@me/%s`."):format(util.oneline(item.title, 120), item.id, rel),
+      "",
+    }
+    if b.action then
+      local payload_json = b.action.payload ~= nil and (core.json_encode(b.action.payload) or "null") or "null"
+      parts[#parts + 1] = ("Add-on action triggered: `%s`"):format(util.oneline(b.action.name, 120))
+      parts[#parts + 1] = "Action payload: " .. payload_json
+      parts[#parts + 1] = ""
+    end
+    parts[#parts + 1] = "User instruction:"
+    parts[#parts + 1] = b.instruction
+    parts[#parts + 1] = ""
+    parts[#parts + 1] = ("Read the document with `read_addon(id=%q, slug=%q)` and save the whole new JSON with `save_addon(id=%q, slug=%q, data=...)`; the open add-on window picks the change up.%s")
+      :format(item.id, slug, item.id, slug,
+        item.skill and (" Its schema is in `@skills/addons/" .. item.id .. "/SKILL.md`; read it first.") or "")
+
+    local res = webchat_assets.send_prompt(deps, bot_id, bot_row, b, table.concat(parts, "\n"), true)
+    return { type = item.id, slug = slug, chat_id = res.id, id = res.id }
   end
 
   local function existing_widget(bot_id, slug)

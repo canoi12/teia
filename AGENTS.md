@@ -99,6 +99,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/index.html`, `app.css`, `api.js` | The page's shell and styles; its requests to the server and its token |
 | `runtime/teia/ui/contextmenu.js`, `picker.js`, `markdown.js` | Right-click menu and prompt modal; choosing the agent and model; Markdown built as elements, never markup |
 | `runtime/teia/ui/sketch.js`, `widget.js`, `artifact_shell.js`, `voice.js` | Windows of a sketch and of a sandboxed widget, each with its chat; the shared side-chat base (state, tabs, body); the microphone button |
+| `runtime/teia/ui/addon.js`, `settings_addons.js` | The window of an add-on (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that installs and revokes add-ons |
 | `runtime/teia/ui/pdf.js` | The PDF window: a same-origin iframe with the browser's own viewer, reload and open in a new tab |
 | `runtime/teia/boot.lua` | Command line |
 | `runtime/teia/mcp.lua` | `teia mcp`: MCP server over stdio; stdout carries only the protocol |

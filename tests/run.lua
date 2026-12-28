@@ -11432,10 +11432,15 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
       ["addon.json"] = '{"id":"big-manifest","title":"Big","extra":"' .. ("x"):rep(9000) .. '"}',
       ["view.html"] = "<h1>x</h1>",
     })
-    -- Oversized view (> 256 KB)
+    -- Oversized view: one byte over what still fits the page's frame (100 KB).
     write_addon("big-view", {
       ["addon.json"] = '{"id":"big-view","title":"Big View"}',
-      ["view.html"] = ("v"):rep(256 * 1024 + 1),
+      ["view.html"] = ("v"):rep(100 * 1024 + 1),
+    })
+    -- A view at the limit is accepted: the page can still show it.
+    write_addon("max-view", {
+      ["addon.json"] = '{"id":"max-view","title":"Max View"}',
+      ["view.html"] = ("v"):rep(100 * 1024),
     })
     -- Oversized skill (> 64 KB)
     write_addon("big-skill", {
@@ -11468,7 +11473,10 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
     eq(by_id["big-manifest"].state, "problem")
     assert(by_id["big-manifest"].problem:find("exceeds", 1, true))
     eq(by_id["big-view"].state, "problem")
-    assert(by_id["big-view"].problem:find("exceeds", 1, true))
+    -- The refusal names the limit, so a view that is too big says how big it may be.
+    assert(by_id["big-view"].problem:find("exceeds the limit of 102400 bytes", 1, true), by_id["big-view"].problem)
+    eq(by_id["max-view"].state, "pending")
+    eq(by_id["max-view"].problem, nil)
     eq(by_id["big-skill"].state, "problem")
     assert(by_id["big-skill"].problem:find("exceeds", 1, true))
     if not util.is_windows then

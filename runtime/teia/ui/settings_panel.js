@@ -7,6 +7,7 @@ import { InstallPane } from "./installed.js";
 import { NotificationsPane } from "./notify.js";
 import { PhoneIcon, PhonePane } from "./phone.js";
 import { AgentIcon } from "./picker.js";
+import { AddonsPane } from "./settings_addons.js";
 import { AgentsPane, AranhaPane } from "./settings_agents.js";
 import { AppearancePane } from "./settings_appearance.js";
 import { PermissionsPane, WorkersPane } from "./settings_permissions.js";
@@ -32,6 +33,8 @@ const McpIcon = () => html`<${Svg} name="mcp" size=${16} />`;
 const AranhaTabIcon = () => html`<${AgentIcon} agent="aranha" size=${16} />`;
 
 const InstallIcon = () => html`<${Svg} name="app" size=${16} />`;
+
+const AddonsIcon = () => html`<${Svg} name="widget" size=${16} />`;
 
 const BellIcon = () => html`<${Svg} name="bell" size=${16} />`;
 
@@ -92,6 +95,7 @@ const TABS = [
   { id: "agents", title: "Agents", Icon: AgentsIcon, Pane: AgentsPane },
   { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon, Pane: AranhaPane },
   { id: "mcp", title: "MCP Server", Icon: McpIcon, Pane: McpPane },
+  { id: "addons", title: "Add-ons", Icon: AddonsIcon, Pane: AddonsPane },
   ...(REMOTE ? [] : [{ id: "phone", title: "Phone access", Icon: () => html`<${PhoneIcon} size=${16} />`, Pane: PhonePane }]),
   { id: "install", name: "Install", title: "Install as an App", Icon: InstallIcon, Pane: InstallPane },
 ];
