@@ -106,6 +106,11 @@ local function load_tools()
 end
 
 local function run_script(chunk, name, args)
+  -- A direct run of a test script once wrote its fixtures into the user's real database.
+  if type(name) == "string" and name:match("%.lua$") and (name:match("^tests[/\\]") or name:match("[/\\]tests[/\\]"))
+      and (os.getenv("TEIA_DB") or "") == "" and (os.getenv("MICO_DB") or "") == "" then
+    store.path = function() return ":memory:" end
+  end
   local ok, err = pcall(setup)
   if not ok then io.stderr:write("teia: ", tostring(err), "\n"); return core.stop(2) end
   _G.teia, _G.arg = teia, args

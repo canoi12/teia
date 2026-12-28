@@ -9,13 +9,18 @@ local function rm_tree(p)
   end
   core.rmdir(p)
 end
--- Isolate the whole suite from the user's real config directory (e.g. ~/.config/teia).
+-- Isolate the whole suite from the user's real config directory and database
+-- (a direct run without TEIA_DB once wrote fixtures into the user's real DB).
 local suite_cfg = tmp_root .. "/teia-suite-cfg-" .. util.random_hex()
 assert(core.mkdir(suite_cfg))
 local suite_getenv = os.getenv
 os.getenv = function(k)
   if k == "TEIA_CONFIG_DIR" then return suite_cfg end
   if k == "MICO_CONFIG_DIR" then return nil end
+  if k == "TEIA_DB" then
+    local v = suite_getenv(k)
+    return (v and v ~= "") and v or ":memory:"
+  end
   return suite_getenv(k)
 end
 local count, failed = 0, {}
