@@ -125,6 +125,18 @@ return {
         text = msg,
         status = "error",
       })
+    elseif d.type == "retry" and emit then
+      local wait = type(d.wait) == "number" and d.wait == d.wait and math.abs(d.wait) ~= math.huge and d.wait >= 0 and d.wait or 0
+      local err = type(d.error) == "string" and d.error ~= "" and d.error or "request failed"
+      local msg = ("%s; retrying in %.0fs"):format(err, wait)
+      emit({
+        kind = "error",
+        title = "retry",
+        detail = util.oneline(msg, 120),
+        output = err,
+        text = msg,
+        status = "error",
+      })
     elseif d.type == "usage" and type(d.usage) == "table" then -- after each call, so that one that is stopped has it too
       set_usage(r, d.usage)
       if type(d.context) == "table" then r.context = d.context end

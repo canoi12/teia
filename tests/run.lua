@@ -1076,15 +1076,17 @@ test("command and parser: aranha", function()
   for _, l in ipairs({
     "not json",
     '{"type":"init","session_id":"42","model":"openai/gpt-5"}',
+    '{"type":"retry","error":"HTTP 503: busy","wait":1.5}',
     '{"type":"tool","name":"read_file","args":"{\\"path\\":\\"a.lua\\"}"}',
     '{"type":"tool_error","name":"edit_file","error":"permission denied"}',
     '{"type":"result","ok":true,"text":"all done","session_id":"42","model":"openai/gpt-5","usage":{"input":10,"output":4}}',
   }) do aranha.on_line(l, r, emit) end
   eq(r.session_id, "42"); eq(r.model, "openai/gpt-5"); eq(r.text, "all done"); eq(r.error, nil)
   eq(r.usage.input, 10); eq(r.usage.output, 4)
-  eq(#evs, 2)
-  eq(evs[1].kind, "tool"); eq(evs[1].name, "read_file"); assert(evs[1].detail:find("a.lua", 1, true))
-  eq(evs[2].kind, "error"); eq(evs[2].text, "edit_file: permission denied")
+  eq(#evs, 3)
+  eq(evs[1].kind, "error"); eq(evs[1].title, "retry"); eq(evs[1].status, "error"); assert(evs[1].detail:find("retrying in 2s", 1, true))
+  eq(evs[2].kind, "tool"); eq(evs[2].name, "read_file"); assert(evs[2].detail:find("a.lua", 1, true))
+  eq(evs[3].kind, "error"); eq(evs[3].text, "edit_file: permission denied")
 
   local r_err = {}
   aranha.on_line('{"type":"result","ok":false,"text":"","error":"provider failed"}', r_err)

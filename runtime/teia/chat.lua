@@ -243,8 +243,12 @@ local function make_json_ui(opts)
     notify = function() end,
     text = function() end,
     finish = function() end,
-    retry = function() end,
   }
+  function ui.retry(err, s)
+    local wait = tonumber(s)
+    if not wait or wait ~= wait or math.abs(wait) == math.huge or wait < 0 then wait = 0 end
+    emit({ type = "retry", error = util.utf8(util.oneline(err, 200)), wait = wait })
+  end
   function ui.tool(name, args)
     emit({ type = "tool", name = util.utf8(tostring(name or "")), args = util.utf8(tostring(args or "")) })
   end

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Agent loop and chat against a fake OpenAI-format server. Usage: agent.py <teia>"""
-import http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import http.server, json, math, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
 
 TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -154,6 +154,13 @@ def simple_answer():
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
     rc, out, err = ask("retry"); check(rc == 0 and "echo: retry" in out and hits["retry"] == 3, err)
+    hits["retry"] = 0
+    rc, out, err = ask("--json", "retry")
+    events = [json.loads(l) for l in out.splitlines() if l.strip()]
+    retries = [e for e in events if e.get("type") == "retry"]
+    check(rc == 0 and hits["retry"] == 3 and len(retries) == 2, (rc, hits.get("retry"), events, err))
+    check(all(isinstance(e.get("wait"), (int, float)) and math.isfinite(e["wait"]) and e["wait"] >= 0 and "503" in e.get("error", "") for e in retries), retries)
+    check(events[-1].get("type") == "result" and events[-1].get("ok") is True and "echo: retry" in events[-1].get("text", ""), events[-1])
     rc, out, err = ask("drop"); check(rc == 1 and "dropped mid-response" in err and hits["drop"] == 1, err)
 reasoning_env = dict(env, TEIA_CONFIG_DIR=T.name + "/reasoning", no_proxy="0.0.0.0,127.0.0.1", NO_PROXY="0.0.0.0,127.0.0.1")
 def talk(model, prompt, session=None, *more):
