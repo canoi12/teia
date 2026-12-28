@@ -122,6 +122,10 @@ class H(http.server.BaseHTTPRequestHandler):
             if finish:
                 usage = {"prompt_tokens": 1000, "completion_tokens": 50, "prompt_cache_hit_tokens": 800,
                          "prompt_cache_miss_tokens": 200, "completion_tokens_details": {"reasoning_tokens": 10}}
+                if body["model"] == "costed":
+                    usage["cost"] = 0.0075 if body["messages"][-1]["role"] == "tool" else 0.0125
+                elif body["model"] == "costed-zero":
+                    usage["cost"] = 0
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}], "usage": usage}).encode() + b"\n\ndata: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError): pass
 stall = threading.Event()
@@ -727,6 +731,43 @@ def modular_config():
     t.send("/quit\n"); t.close()
     t = Term("-c"); t.until("two/other"); t.until(PROMPT); t.send("/quit\n"); t.close()
     env = old
+
+@test
+def aranha_reported_cost():
+    cdir = T.name + "/cost_conf"
+    os.makedirs(cdir + "/providers", exist_ok=True)
+    url = f"http://127.0.0.1:{srv.server_port}/v1"
+    put(cdir + "/providers/p.lua", f'return {{ base_url = "{url}", api_key_env = "KEY_COST" }}')
+    db_path = T.name + "/cost.db"
+    cenv = {k: v for k, v in env.items() if k not in ("TEIA_BASE_URL", "TEIA_MODEL", "TEIA_API_KEY")}
+    cenv.update(TEIA_CONFIG_DIR=cdir, TEIA_DB=db_path, KEY_COST="kcost")
+    put(T.name + "/prices-provider-p.json", json.dumps({
+        "m": {"input": 0.000002, "output": 0.00001, "cache_read": 0.0000002},
+        "costed-zero": {"input": 0.000002, "output": 0.00001, "cache_read": 0.0000002},
+    }))
+    def run_cost(*a):
+        return subprocess.run([TEIA, *a], cwd=P, env=cenv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+    # Two-call aranha worker where each call reports cost: 0.0125 + 0.0075 = 0.02
+    r = run_cost("ask", "-m", "p/fake", 'tool delegate {"tasks":[{"agent":"aranha","model":"p/costed","prompt":"tool list_dir {}"}]}')
+    check(r.returncode == 0 and "$0.0200" in r.stderr, (r.returncode, r.stdout, r.stderr))
+    tid = re.search(r"#(\d+)\s+\(aranha", r.stdout)
+    check(tid is not None, r.stdout)
+    s1 = run_cost("show", tid.group(1)).stdout
+    check("cost_usd       0.02" in s1 and "cost_estimated" not in s1, s1)
+    # Provider reports cost = 0: kept as cost_usd = 0 and suppresses prices.estimate
+    r0 = run_cost("ask", "-m", "p/fake", 'tool delegate {"tasks":[{"agent":"aranha","model":"p/costed-zero","prompt":"hi"}]}')
+    check(r0.returncode == 0 and "$0.0000" in r0.stderr, (r0.returncode, r0.stdout, r0.stderr))
+    tid0 = re.search(r"#(\d+)\s+\(aranha", r0.stdout)
+    check(tid0 is not None, r0.stdout)
+    s0 = run_cost("show", tid0.group(1)).stdout
+    check("cost_usd       0" in s0 and "cost_estimated" not in s0, s0)
+    # Provider does not report cost: cost_usd stays nil and prices.estimate applies
+    rn = run_cost("ask", "-m", "p/fake", 'tool delegate {"tasks":[{"agent":"aranha","model":"p/m","prompt":"hi"}]}')
+    check(rn.returncode == 0 and "~$" in rn.stderr, (rn.returncode, rn.stdout, rn.stderr))
+    tidn = re.search(r"#(\d+)\s+\(aranha", rn.stdout)
+    check(tidn is not None, rn.stdout)
+    sn = run_cost("show", tidn.group(1)).stdout
+    check("cost_usd" not in sn and "cost_estimated 0.00106" in sn, sn)
 
 stall.set()
 print("agent ok")

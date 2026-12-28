@@ -461,7 +461,11 @@ test("parser: cached tokens and context of the agents", function()
   r = parse("opencode", { '{"type":"step_finish","part":{"tokens":{"input":3,"output":1,"cache":{"read":7,"write":2}}}}' })
   eq(r.cost_usd, nil); eq(r.usage.input, 12); eq(r.usage.cache_hit, 7); eq(r.context.input, 12); eq(r.context.output, 1)
   local function aranha(extra) return parse("aranha", { '{"type":"usage","usage":{"input":20,"output":5,"cache_hit":0,"requests":2' .. extra .. '},"context":{"input":9,"output":1,"size":100}}' }) end
-  r = aranha(""); eq(r.usage.cache_hit, 0); eq(r.context.size, 100)
+  r = aranha(""); eq(r.usage.cache_hit, 0); eq(r.context.size, 100); eq(r.cost_usd, nil)
+  eq(aranha(',"cost":0.02').cost_usd, 0.02)
+  eq(aranha(',"cost":0').cost_usd, 0)
+  eq(aranha(',"cost":0.02,"cost_untold":true').cost_usd, nil)
+  eq(parse("aranha", { '{"type":"usage","usage":{"input":0,"output":0,"requests":0,"cost":0}}' }).cost_usd, nil)
   eq(aranha(',"cache_untold":true').usage.cache_hit, nil)
   r = aranha(',"untold":true'); eq(r.usage, nil); eq(r.requests, 2)
 end)
@@ -8786,6 +8790,46 @@ test("llm: the cached part is in the input, also when the server counts it apart
   end
   local ok, err = pcall(function() eq(input(1000, 800), 1000); eq(input(200, 800), 1000) end)
   core.http = orig
+  if not ok then error(err, 0) end
+end)
+
+test("llm: usage cost parsing keeps 0 and positive, sets cost_untold when missing or invalid", function()
+  local llm, Turn, orig_http, orig_decode = require("teia.llm"), require("teia.turn"), core.http, core.json_decode
+  local function ask_usage(usage_tbl, override_cost)
+    core.http = function(o)
+      o.on_data("data: " .. core.json_encode({ choices = { { delta = { content = "x" }, finish_reason = "stop" } },
+        usage = usage_tbl }) .. "\n\ndata: [DONE]\n\n", 200)
+      o.on_done(200)
+      return { cancel = function() end }
+    end
+    core.json_decode = function(s)
+      local d = orig_decode(s)
+      if override_cost ~= nil and type(d) == "table" and type(d.usage) == "table" then
+        d.usage.cost = override_cost
+      end
+      return d
+    end
+    local _, info = llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end })
+    return info.usage
+  end
+  local ok, err = pcall(function()
+    local u = ask_usage({ prompt_tokens = 10, completion_tokens = 5, cost = 0.025 })
+    eq(u.cost, 0.025); eq(u.cost_untold, nil)
+    u = ask_usage({ prompt_tokens = 10, completion_tokens = 5, cost = 0 })
+    eq(u.cost, 0); eq(u.cost_untold, nil)
+    u = ask_usage({ prompt_tokens = 10, completion_tokens = 5 })
+    eq(u.cost, nil); eq(u.cost_untold, true)
+    u = ask_usage({ prompt_tokens = 10, completion_tokens = 5, cost = -0.01 })
+    eq(u.cost, nil); eq(u.cost_untold, true)
+    u = ask_usage({ prompt_tokens = 10, completion_tokens = 5, cost = "0.05" })
+    eq(u.cost, nil); eq(u.cost_untold, true)
+    u = ask_usage({ prompt_tokens = 10, completion_tokens = 5 }, 0 / 0)
+    eq(u.cost, nil); eq(u.cost_untold, true)
+    u = ask_usage({ prompt_tokens = 10, completion_tokens = 5 }, 1 / 0)
+    eq(u.cost, nil); eq(u.cost_untold, true)
+  end)
+  core.http, core.json_decode = orig_http, orig_decode
   if not ok then error(err, 0) end
 end)
 

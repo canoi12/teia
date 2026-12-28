@@ -258,7 +258,7 @@ function M.new(opts)
     delegate_agent = opts.delegate_agent, delegate_model = opts.delegate_model,
     tool_groups = normalize_tool_groups(opts.tool_groups), max_steps = opts.max_steps,
     approval_mode = opts.approval_mode, worker_level = opts.worker_level,
-    messages = {}, totals = { input = 0, output = 0, cache_hit = 0, requests = 0 } }, Session)
+    messages = {}, totals = { input = 0, output = 0, cache_hit = 0, requests = 0, cost = 0 } }, Session)
   if opts.resume then
     self.chat_id = opts.resume
     local saved = store.chat(opts.resume)
@@ -428,10 +428,12 @@ local function count_call(self, usage, ui, context)
   usage = usage or {}
   if not (usage.input and usage.output) then self.totals.untold = true end
   if not usage.cache_hit then self.totals.cache_untold = true end
+  if usage.cost == nil or usage.cost_untold then self.totals.cost_untold = true end
   self.totals.requests = self.totals.requests + 1
   self.totals.input = self.totals.input + (usage.input or 0)
   self.totals.output = self.totals.output + (usage.output or 0)
   self.totals.cache_hit = self.totals.cache_hit + (usage.cache_hit or 0)
+  self.totals.cost = self.totals.cost + (type(usage.cost) == "number" and usage.cost or 0)
   if ui.used then ui.used(self.totals, context) end
 end
 
@@ -848,7 +850,7 @@ function Session:compact(turn, ui, focus)
   store.replace_messages(self.chat_id, encoded)
   self.messages = pair
   self.usage = nil
-  self.totals = { input = 0, output = 0, cache_hit = 0, requests = 0 }
+  self.totals = { input = 0, output = 0, cache_hit = 0, requests = 0, cost = 0 }
   local old = self.state
   self.state = { mark = 0, warned = old.warned, auto = old.auto, told = old.told, active = old.active }
   states[self.chat_id] = self.state

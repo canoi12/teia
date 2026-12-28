@@ -59,6 +59,8 @@ function approvals.auto_approve(q, level) return policy.auto_approves(level, q.k
 local function set_usage(r, u)
   r.requests = tonumber(u.requests) or r.requests
   r.usage = not u.untold and { input = tonumber(u.input), output = tonumber(u.output), cache_hit = not u.cache_untold and tonumber(u.cache_hit) or nil } or nil
+  local cost = not u.cost_untold and u.requests ~= 0 and type(u.cost) == "number" and u.cost == u.cost and math.abs(u.cost) ~= math.huge and u.cost >= 0 and u.cost or nil
+  r.cost_usd = cost
 end
 
 return {

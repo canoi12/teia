@@ -13,6 +13,9 @@ local MAX_TRIES = 4
 
 local function str(v) return type(v) == "string" and v or nil end
 local function tbl(v) return type(v) == "table" and v or {} end
+local function valid_cost(v)
+  return type(v) == "number" and v == v and math.abs(v) ~= math.huge and v >= 0 and v or nil
+end
 
 -- Some models require their reasoning back: it is stored in the field it arrived in.
 local REASONING = { "reasoning_content", "reasoning", "reasoning_details" }
@@ -95,12 +98,15 @@ local function collector(on_text)
     if type(ev.usage) == "table" then
       local u = ev.usage
       local pd, cd = tbl(u.prompt_tokens_details), tbl(u.completion_tokens_details)
+      local cost = valid_cost(u.cost)
       c.usage = {
         input = tonumber(u.prompt_tokens),
         output = tonumber(u.completion_tokens),
         cache_hit = tonumber(u.prompt_cache_hit_tokens) or tonumber(pd.cached_tokens) or tonumber(u.cache_read_input_tokens),
         cache_miss = tonumber(u.prompt_cache_miss_tokens),
         reasoning = tonumber(cd.reasoning_tokens), -- already part of the output
+        cost = cost,
+        cost_untold = cost == nil or nil,
       }
       -- The cached part is in the input, but for servers that count it apart.
       local hit = c.usage.cache_hit
