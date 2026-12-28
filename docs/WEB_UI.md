@@ -620,6 +620,10 @@ The arrows move in the list, `Enter` or `Tab` picks and `Esc` closes it; on a ph
 - **`/` with another agent** lists only what that agent says it has. The first time in a directory it may take a few seconds,
   as the agent has to start. Commands of Claude Code that only make sense in its terminal, or that change what teia keeps
   (model, effort, session), are left out, as are those that come with Pi. Codex has only skills here, which it calls `$name`: teia translates.
+- **`/clear`** (or **`/new`**) typed alone empties the conversation where it is typed: its messages and images go, and the next
+  message starts from zero (a new session for Claude, Codex, Pi, OpenCode, Hermes and the other external agents; an empty
+  context for Aranha). It keeps its model, effort, tools, approval level, window and id. It refuses while the conversation is
+  working or has queued messages.
 
 The first request to a sketch or a widget takes `@` but not `/`.
 

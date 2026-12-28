@@ -1743,6 +1743,59 @@ try:
         req("/api/bots/%d/remove" % b_acp, {})
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "engine": "nope"})[0] == 400, "unsupported acp engine")
 
+    @test
+    def clear_command():
+        id = send("SECRET_OLD_CONTEXT")
+        v = finish(id)
+        check(any(i.get("text") == "SECRET_OLD_CONTEXT" for i in v["items"]), v)
+        model = v["model"]
+        check(v.get("usage"), v)
+        status, r = req("/api/chats/%d/clear" % id, {})
+        check(status == 200 and r == {"ok": True}, (status, r))
+        v = req("/api/chats/%d" % id)[1]
+        check(v["items"] == [] and not v.get("title") and v["rev"] == "0-0", v)
+        check(v["model"] == model and v.get("usage") is None, v)
+        send("after clear", id)
+        v = finish(id)
+        check(v["items"][-1]["text"] == "echo: after clear", v)
+        check(not any("SECRET_OLD_CONTEXT" in json.dumps(m) for m in requests[-1]["messages"]), requests[-1]["messages"])
+
+        # While it works: refused, and nothing is lost.
+        send("slow", id)
+        until(id, lambda c: c.get("live"), "live before clear")
+        check(req("/api/chats/%d/clear" % id, {})[0] == 409, "clear while busy")
+        check(len(req("/api/chats/%d" % id)[1]["items"]) >= 2, "the messages are still there")
+        req("/api/chats/%d/cancel" % id, {})
+        finish(id)
+
+        # With something queued: refused too.
+        send("slow", id)
+        until(id, lambda c: c.get("live"), "live before queue")
+        send("queued", id, mode="queue")
+        check(req("/api/chats/%d/clear" % id, {})[0] == 409, "clear with a queue")
+        req("/api/chats/%d/cancel" % id, {})
+        finish(id)
+
+        # And the conversation can still be removed after being emptied.
+        check(req("/api/chats/%d/clear" % id, {})[0] == 200, "clear before remove")
+        check(req("/api/chats/%d/remove" % id, {})[0] == 200, "remove after clear")
+
+    @test
+    def clear_command_engine():
+        id = send("hello acp clear", engine="opencode", model="anthropic/claude-test")
+        v = finish(id)
+        sid = v["ext_session_id"]
+        check(v["engine"] == "opencode" and sid, v)
+        check(v.get("usage"), v)
+        check(req("/api/chats/%d/clear" % id, {})[0] == 200, "clear an engine chat")
+        v = req("/api/chats/%d" % id)[1]
+        check(v.get("ext_session_id") is None and v["items"] == [] and v.get("usage") is None, v)
+        check(v["model"] == "anthropic/claude-test" and v["engine"] == "opencode", v)
+        send("a new session", id)
+        v = finish(id)
+        check(v["ext_session_id"] and v["ext_session_id"] != sid, v)
+        check(v["items"][-1]["text"].endswith(": a new session"), v["items"])
+
     def silent_log(v):
         return [l for l in v.get("log", []) if "no output from" in l]
 
@@ -4793,6 +4846,10 @@ try:
         # They go with their conversation.
         mine = upload(data)[1]["id"]; id = send("mine", images=[mine]); finish(id)
         check(req("/api/chats/%d/remove" % id, {})[0] == 200 and req("/api/images/" + mine)[0] == 404, "removed with it")
+        # And they go when the conversation is emptied, which stays.
+        mine = upload(data)[1]["id"]; id = send("mine clear", images=[mine]); finish(id)
+        check(req("/api/chats/%d/clear" % id, {})[0] == 200, "clear with an image")
+        check(req("/api/images/" + mine)[0] == 404 and req("/api/chats/%d" % id)[1]["items"] == [], "cleared with its image")
 
     @test
     def changing_the_interface_always_asks():

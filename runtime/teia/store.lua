@@ -661,4 +661,13 @@ function M.delete_chat(id)
   end)
 end
 
+-- Empties a conversation: its messages and images go, and an external agent starts a new session next time.
+function M.clear_chat(id)
+  transaction(function()
+    db:query("DELETE FROM messages WHERE chat_id = ?", id)
+    db:query("DELETE FROM images WHERE chat_id = ?", id)
+    db:query("UPDATE chats SET ext_session_id = NULL, tokens_in = NULL, tokens_out = NULL, tokens_cached = NULL WHERE id = ?", id)
+  end)
+end
+
 return M

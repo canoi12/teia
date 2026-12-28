@@ -79,7 +79,9 @@ export function useSuggest({ input, draft, setDraft, commands, url, where }) {
   }, [draft]);
 
   const current = found.key === key ? found : { items: [], loading: true, problem: "" };
-  const items = !token ? [] : token.what === "commands" ? pickCommands(current.items, token.query)
+  const builtin = [{ name: "clear", kind: "command", description: "Erase this conversation and start over" }];
+  const commandItems = [...builtin, ...current.items.filter(c => c.name !== "clear")];
+  const items = !token ? [] : token.what === "commands" ? pickCommands(commandItems, token.query)
     : current.query === token.query ? current.items : current.items.filter(f => has(f.path, token.query)); // until the new ones come
   const note = !token || items.length ? "" : current.problem ? current.problem
     : current.loading ? token.what === "files" ? "Reading the names of the files..." : where.engine ? `Asking ${where.engine} for its commands...` : "" : "";

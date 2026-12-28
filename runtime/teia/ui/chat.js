@@ -734,6 +734,29 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
   };
   const send = async (mode) => {
     if (!ready || sending) return;
+    // Typed alone, /clear (or /new) empties this conversation instead of becoming a message.
+    if (/^\/(clear|new)$/i.test(draft.trim())) {
+      if (!id) { setDraft(""); images.put([]); setProblem(""); return; }
+      if (chat.busy) { setProblem("stop the conversation before clearing"); return; }
+      setSending(true);
+      try {
+        const r = await act(`/api/chats/${id}/clear`, {});
+        if (r) {
+          setDraft("");
+          images.put([]);
+          known.current = {};
+          setSwitchDismissed(false);
+          setActiveTurn(0);
+          follow(true);
+          onTitle && onTitle(id, "");
+          // Keep the conversation's own settings (engine, model, policy, tools): only what the turn made goes.
+          setChat(prev => prev === EMPTY ? EMPTY : { ...prev, items: [], title: "", busy: false, approval: null,
+            queue: [], live: null, live_thought: null, live_tools: [], log: [], error: null, lost: null,
+            lost_images: null, subagents: null, usage: null, context: null, ext_session_id: null });
+        }
+      } finally { setSending(false); }
+      return;
+    }
     if (chat.busy) {
       if (!id) return;
       if (!mode) mode = "queue";

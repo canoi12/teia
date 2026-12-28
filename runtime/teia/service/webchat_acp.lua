@@ -242,6 +242,7 @@ return function(deps)
         fresh_session = true
       end
       local function on_context(seen)
+        if turns[id] ~= t then return end -- the conversation moved on (cleared): not our count anymore
         local used = seen.used ~= 0 and seen.used or nil -- 0: a session without calls yet
         t.context = { input = used, size = seen.size }
         if not t.busy and used then store.set_chat_usage(id, used, nil, nil, seen.size) end

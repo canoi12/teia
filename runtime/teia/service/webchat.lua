@@ -857,6 +857,7 @@ end
 
 -- Sends a queued message. The page no longer has its text, so a failure must give it back.
 local function send_queued(id, item)
+  if not turns[id] then return end -- removed or emptied by /clear: what was queued belongs to the old content
   local prev = turns[id]
   local ok, err = pcall(M.send, id, item.place or {}, item.text, item.ref, item.opts, item.at)
   local t = turns[id]
@@ -1531,6 +1532,18 @@ function M.remove_chat(id, workers)
   queues[id] = nil
   webchat_subagents.forget(id)
   store.delete_chat(id)
+  return { ok = true }
+end
+
+-- Empties the conversation in place: the page asked for it with /clear. Messages and images go; an
+-- external agent starts a new session on the next message.
+function M.clear_chat(id)
+  chat(id)
+  if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  if queues[id] then refuse(409, "this conversation has queued messages; remove them first") end
+  store.clear_chat(id)
+  turns[id] = nil
+  webchat_subagents.forget(id)
   return { ok = true }
 end
 
