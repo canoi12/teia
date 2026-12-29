@@ -127,6 +127,7 @@ export function PluginWindow({
       dataRef.current = parseDoc(text);
     } catch (err) {
       badRef.current = true;
+      setDocReady(false);
       setDocProblem(`Cannot read @me/${path}: ${err.message}`);
       return false;
     }
