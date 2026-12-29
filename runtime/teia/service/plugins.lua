@@ -619,9 +619,15 @@ local function register_tools(e)
       run = function(args, ctx)
         -- A tool must never run code a change on disk has already invalidated: re-read the plugin on every
         -- call, exactly as a delegation rule does, and drop everything it registered when it no longer matches.
-        local st = M.status(id)
-        if not st or st.state ~= "approved" or st.problem or st.checksum ~= checksum then
+        -- Reading it can itself fail (the plugins directory is a link or became unusable): that is the same
+        -- refusal, never a raw error that would leave the stale tool registered.
+        local ok, st = pcall(M.status, id)
+        if not ok or not st or st.state ~= "approved" or st.problem or st.checksum ~= checksum then
           pcall(M.sync)
+          if not ok then
+            local why = type(st) == "table" and st.message or tostring(st)
+            error(("plugin %s cannot be checked on disk (%s); review it under Settings > Plugins"):format(id, why), 0)
+          end
           error(("plugin %s changed on disk and is no longer approved; review it again under Settings > Plugins"):format(id), 0)
         end
         return runlua.text(runlua.run({ code = t.code, args = args, allow = allow }, ctx), ctx.max_output)

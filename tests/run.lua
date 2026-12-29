@@ -12043,6 +12043,60 @@ test("plugins: package tools register, obey permissions and run their test", fun
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+test("plugins: a tool refuses and unregisters when the plugins directory cannot be read", function()
+  local plugins = require("teia.service.plugins")
+  local config = require("teia.config")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-confine-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function has_skill(rel)
+    for _, s in ipairs(skills.list()) do if s.path == rel then return true end end
+    return false
+  end
+
+  local ok, err = xpcall(function()
+    local dir = tmp .. "/plugins/confined"
+    assert(core.mkdir(dir))
+    assert(core.mkdir(dir .. "/tools"))
+    util.write_file(dir .. "/plugin.json", '{"id":"confined","title":"Confined","tools":["probe"]}')
+    util.write_file(dir .. "/view.html", "<p>x</p>")
+    util.write_file(dir .. "/SKILL.md", "---\nname: confined\ndescription: Confined\n---\n# Confined\n")
+    util.write_file(dir .. "/tools/probe.json", '{"description":"x","parameters":{},"required":[]}')
+    util.write_file(dir .. "/tools/probe.lua", "return 1")
+    util.write_file(dir .. "/tools/probe.test.lua", "assert(tool({}) == 1)")
+    eq(plugins.approve("confined", plugins.review("confined").checksum).state, "approved")
+    assert(tools.get("confined__probe"))
+    eq(has_skill("plugins/confined/SKILL.md"), true)
+
+    -- The plugins directory becomes a link: reading the plugin raises, and the call must still refuse and
+    -- drop what the plugin registered, instead of escaping as a raw error that leaves the tool registered.
+    assert(os.rename(tmp .. "/plugins", tmp .. "/plugins-real"))
+    assert(os.execute(("ln -s %q %q"):format(tmp .. "/plugins-real", tmp .. "/plugins")))
+    local r, rok = tools.call("confined__probe", "{}",
+      { bot = true, cwd = dir, turn = Turn.new(), approve = function() return true end })
+    eq(rok, false)
+    assert(r:find("confined", 1, true), r)
+    assert(r:find("Settings > Plugins", 1, true), r)
+    assert(r:find("link", 1, true), r)
+    eq(tools.get("confined__probe"), nil)
+    eq(tools.GROUPS["plugins_confined"], nil)
+    eq(has_skill("plugins/confined/SKILL.md"), false)
+
+    assert(os.remove(tmp .. "/plugins"))
+    assert(os.rename(tmp .. "/plugins-real", tmp .. "/plugins"))
+  end, debug.traceback)
+
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
 test("plugins: a vanished folder drops its approval and everything it registered", function()
   local plugins = require("teia.service.plugins")
   local config = require("teia.config")
