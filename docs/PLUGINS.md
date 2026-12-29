@@ -58,7 +58,7 @@ Limits: at most 32 plugins are loaded. A 33rd and those after it are still liste
 - `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
 - `rules` (optional): list of up to 4 rules; see [Rules](#rules).
 
-Unknown keys are ignored. A manifest or file that fails validation marks that plugin with `state = "problem"` and a `problem` message instead of breaking the listing.
+Unknown keys are an error, including one whose value is `null`: the plugin is listed with `state = "problem"` and a message naming the key and where it was found. The same holds for a rule object, a settings field and a tool spec. A manifest or file that fails validation marks that plugin with `state = "problem"` and a `problem` message instead of breaking the listing.
 
 ## Approval
 
@@ -72,7 +72,7 @@ Before a plugin with tools is approved, every `test.lua` runs in the sandbox (`t
 
 A plugin may bring its own agent tools. Each tool has three plain files in `tools/`, all confined by the same realpath and symlink rules as the plugin folder (the `tools/` folder itself may not be a link):
 
-- `tools/<name>.json`: `description`, `parameters`, `required`, exactly like a self-made tool's `tool.json`, plus `access` (`read`, `write` or `orchestrate`, default `write`).
+- `tools/<name>.json`: `description`, `parameters`, `required`, exactly like a self-made tool's `tool.json`, plus `access` (`read`, `write` or `orchestrate`, default `write`). Any other key is refused.
 - `tools/<name>.lua`: the code of the tool. It gets the arguments in `args` and runs in the same isolated sandbox as `run_lua`.
 - `tools/<name>.test.lua`: its test, always required. It calls `tool(args)` and checks with `assert`.
 
@@ -117,6 +117,8 @@ A rule lets an approved plugin refuse an agent delegation. A rule is advice, not
   - `type` (required): `text`, `boolean`, `number`, `select`, or `list` (a list of strings).
   - `label` (optional): text up to 120 bytes, shown in the form.
   - `default` (required in practice): `""`, `false`, `0`, the first option, or `[]`. A `select` also needs `options` (a list of 1 to 20 strings) and its default must be one of them.
+
+An unknown key in a rule object or in one of its settings fields is an error, named in the `problem` message.
 
 Every rule of an approved plugin becomes a canvas extension type named `<plugin-id>/<rule-id>` (for example `kanban/limit`). The type is registered when the plugin is approved and dropped when it is pending, revoked, changed on disk or a problem; a built-in type is never replaced. The user connects it to a bot, to one conversation or to the whole workspace, exactly like the Model filter or a Workflow; there is no chat tool for these types. `GET /api/rule-types` lists every registered type with its `name`, `title`, `fields`, the `plugin` that contributed it, and `builtin`.
 

@@ -71,6 +71,23 @@ local function is_list(t)
   return n == #t
 end
 
+-- The keys each parser reads. Anything else is an error: a plugin written for a newer teia must never be
+-- approved by an older one and silently lose the contribution.
+local MANIFEST_KEYS = { id = true, title = true, version = true, description = true, view = true,
+  permissions = true, tools = true, skill = true, rules = true }
+local RULE_KEYS = { id = true, title = true, on = true, run = true, settings = true }
+local RULE_FIELD_KEYS = { key = true, type = true, label = true, default = true, options = true }
+local TOOL_SPEC_KEYS = { description = true, parameters = true, required = true, access = true }
+
+local function reject_unknown(tbl, allowed, where)
+  for k in pairs(tbl) do
+    if type(k) == "string" and not allowed[k] then
+      return ('unknown key "%s" in %s'):format(k, where)
+    end
+  end
+  return nil
+end
+
 -- A settings declaration of one rule: { key, type, label?, default? } (select adds options). Every field must
 -- have a valid default, so a rule that was installed can always be turned on with settings that work.
 local function parse_rule_settings(raw)
@@ -83,6 +100,8 @@ local function parse_rule_settings(raw)
     if type(key) ~= "string" or #key < 1 or #key > 40 or not key:match(RULE_FIELD_PAT) then
       return nil, "invalid settings field key"
     end
+    local bad = reject_unknown(f, RULE_FIELD_KEYS, ("settings field %q"):format(key))
+    if bad then return nil, bad end
     if seen[key] then return nil, "duplicate settings field: " .. key end
     seen[key] = true
     local ftype = f.type
@@ -166,6 +185,8 @@ local function parse_rules(raw)
     end
     if seen[id] then return nil, "duplicate rule: " .. id end
     seen[id] = true
+    local bad = reject_unknown(r, RULE_KEYS, ("rule %q in plugin.json"):format(id))
+    if bad then return nil, bad end
     local title = r.title
     if type(title) ~= "string" or not title:match("%S") or #title > MAX_RULE_TITLE then
       return nil, ("rule %s: title must be a non-empty string up to %d bytes"):format(id, MAX_RULE_TITLE)
@@ -281,6 +302,8 @@ local function scan_tools(dir_real, names)
     end
     local spec = core.json_decode(item.raw.json)
     if type(spec) ~= "table" then return nil, ("tools/%s.json must be a JSON object"):format(name) end
+    local bad = reject_unknown(spec, TOOL_SPEC_KEYS, ("tools/%s.json"):format(name))
+    if bad then return nil, bad end
     spec.name = name
     if spec.parameters == nil or spec.parameters == core.null then spec.parameters = {} end
     if spec.required == nil or spec.required == core.null then spec.required = {} end
@@ -342,6 +365,8 @@ end
 local function parse_manifest(folder, raw)
   local m = core.json_decode(raw)
   if type(m) ~= "table" then return nil, "plugin.json must be a JSON object" end
+  local bad = reject_unknown(m, MANIFEST_KEYS, "plugin.json")
+  if bad then return nil, bad end
   if m.id ~= folder then
     return nil, "manifest id must match folder name"
   end
@@ -595,25 +620,30 @@ local function sync_one(e)
   plugin_rules.sync_one(e)
 end
 
+-- Everything one plugin registered, dropped together: its skill, its tools and group, its rule types.
+local function forget_plugin(id)
+  skills.register("plugins/" .. id .. "/SKILL.md", nil)
+  unregister_tools(id)
+  plugin_rules.sync_one({ id = id })
+end
+
 local function sync_entries(entries)
-  local active = {}
+  local present = {}
   for _, e in ipairs(entries) do
     sync_one(e)
-    active["plugins/" .. e.id .. "/SKILL.md"] = true
+    present[e.id] = true
   end
-  -- Drop skills for plugins that were removed from disk.
+  -- Drop skills, tools, groups and rule types of plugins that were removed from disk.
   for _, s in ipairs(skills.list()) do
-    if s.builtin and s.path:match("^plugins/.+/SKILL%.md$") and not active[s.path] then
-      skills.register(s.path, nil)
+    if s.builtin then
+      local id = s.path:match("^plugins/([^/]+)/SKILL%.md$")
+      if id and not present[id] then forget_plugin(id) end
     end
   end
-  -- Drop tools and groups of plugins that are gone.
-  local present = {}
-  for _, e in ipairs(entries) do present[e.id] = true end
   for id in pairs(registered_groups) do
-    if not present[id] then unregister_tools(id) end
+    if not present[id] then forget_plugin(id) end
   end
-  -- Keep the rule extension types and the delegation check in step with what is approved.
+  -- A plugin may contribute only rule types: drop those that are gone too.
   plugin_rules.prune(entries)
 end
 
@@ -657,18 +687,26 @@ end
 function M.scan()
   local base_real, err = confine_root()
   if err then util.raise(403, err) end
-  if not base_real then
-    sync_entries({})
-    return {}
-  end
-  local dirs = dirs_of(base_real)
+  local dirs = base_real and dirs_of(base_real) or {}
   local approvals = load_approvals()
+  -- An approval only counts while the folder it names is there: drop the records that are not, so a
+  -- folder dropped back later is pending and must be reviewed again. With no plugins directory at all,
+  -- every record goes; a link is an error and prunes nothing.
+  local present = {}
+  for _, e in ipairs(dirs) do present[util.utf8(e.name)] = true end
+  local changed = false
+  for id in pairs(approvals) do
+    if not present[id] then approvals[id] = nil; changed = true end
+  end
+  if changed then save_approvals(approvals) end
   local entries = {}
-  for i = 1, #dirs do
-    if i <= MAX_PLUGINS then
-      entries[#entries + 1] = scan_one(base_real, dirs[i], approvals)
-    else
-      entries[#entries + 1] = too_many_entry(dirs[i])
+  if base_real then
+    for i = 1, #dirs do
+      if i <= MAX_PLUGINS then
+        entries[#entries + 1] = scan_one(base_real, dirs[i], approvals)
+      else
+        entries[#entries + 1] = too_many_entry(dirs[i])
+      end
     end
   end
   sync_entries(entries)
@@ -710,10 +748,11 @@ local function find_entry(id)
   if not valid_id(id) then return nil end
   local base_real, err = confine_root()
   if err then util.raise(403, err) end
-  if not base_real then return nil end
+  if not base_real then forget_plugin(id); return nil end
   local e = scan_named(base_real, id, load_approvals())
-  -- Reading one plugin keeps its own skill in step, so a change on disk drops it here too.
-  if e then sync_one(e) end
+  -- Reading one plugin keeps its own skill in step, so a change on disk drops it here too. A plugin that
+  -- vanished drops everything it had registered even without a full scan.
+  if e then sync_one(e) else forget_plugin(id) end
   return e
 end
 

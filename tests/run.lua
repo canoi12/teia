@@ -11454,6 +11454,15 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
       ["plugin.json"] = '{"id":"with-perms","title":"Perms","permissions":["fs"]}',
       ["view.html"] = "<h1>x</h1>",
     })
+    -- An unknown key is refused, whether its value is set or null.
+    write_plugin("unknown-key", {
+      ["plugin.json"] = '{"id":"unknown-key","title":"Unknown","author":"someone"}',
+      ["view.html"] = "<h1>x</h1>",
+    })
+    write_plugin("null-key", {
+      ["plugin.json"] = '{"id":"null-key","title":"Null","future":null}',
+      ["view.html"] = "<h1>x</h1>",
+    })
     -- Oversized manifest (> 8 KB)
     write_plugin("big-manifest", {
       ["plugin.json"] = '{"id":"big-manifest","title":"Big","extra":"' .. ("x"):rep(9000) .. '"}',
@@ -11497,6 +11506,10 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     assert(by_id["mismatch-id"].problem:find("match folder", 1, true))
     eq(by_id["with-perms"].state, "problem")
     assert(by_id["with-perms"].problem:find("unknown permission: fs (supported: project.read, delegate)", 1, true))
+    eq(by_id["unknown-key"].state, "problem")
+    assert(by_id["unknown-key"].problem == 'unknown key "author" in plugin.json', by_id["unknown-key"].problem)
+    eq(by_id["null-key"].state, "problem")
+    assert(by_id["null-key"].problem == 'unknown key "future" in plugin.json', by_id["null-key"].problem)
     eq(by_id["big-manifest"].state, "problem")
     assert(by_id["big-manifest"].problem:find("exceeds", 1, true))
     eq(by_id["big-view"].state, "problem")
@@ -11748,6 +11761,8 @@ test("plugins: package tools in the manifest, caps and checksum", function()
     add_tool(d_bad, "t", '{"description":"x","parameters":{},"required":[],"access":"admin"}')
     local d_spec = write_plugin("bad-spec", { ["plugin.json"] = '{"id":"bad-spec","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_spec, "t", '{"parameters":{}}')
+    local d_unknown = write_plugin("unknown-tool", { ["plugin.json"] = '{"id":"unknown-tool","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    add_tool(d_unknown, "t", '{"description":"x","parameters":{},"required":[],"returns":"number"}')
     local d_bigj = write_plugin("big-json", { ["plugin.json"] = '{"id":"big-json","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_bigj, "t", '{"description":"' .. ("x"):rep(4 * 1024 + 1) .. '","parameters":{},"required":[]}')
     local d_bigl = write_plugin("big-lua", { ["plugin.json"] = '{"id":"big-lua","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
@@ -11769,6 +11784,7 @@ test("plugins: package tools in the manifest, caps and checksum", function()
     assert(by_id["missing"].problem:find("missing tools directory", 1, true), by_id["missing"].problem)
     assert(by_id["bad-access"].problem:find("access must be one of", 1, true), by_id["bad-access"].problem)
     assert(by_id["bad-spec"].problem:find("description is required", 1, true), by_id["bad-spec"].problem)
+    assert(by_id["unknown-tool"].problem == 'unknown key "returns" in tools/t.json', by_id["unknown-tool"].problem)
     assert(by_id["big-json"].problem:find("exceeds the limit of 4096 bytes", 1, true), by_id["big-json"].problem)
     assert(by_id["big-lua"].problem:find("exceeds the limit of 16384 bytes", 1, true), by_id["big-lua"].problem)
     assert(by_id["big-test"].problem:find("exceeds the limit of 16384 bytes", 1, true), by_id["big-test"].problem)
@@ -11910,6 +11926,63 @@ test("plugins: package tools register, obey permissions and run their test", fun
   rm_tree(tmp)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
+
+test("plugins: a vanished folder drops its approval and everything it registered", function()
+  local plugins = require("teia.service.plugins")
+  local config = require("teia.config")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-gone-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function has_skill(rel)
+    for _, s in ipairs(skills.list()) do if s.path == rel then return true end end
+    return false
+  end
+
+  local function write_gone()
+    local dir = tmp .. "/plugins/gone"
+    assert(core.mkdir(dir))
+    assert(core.mkdir(dir .. "/tools"))
+    util.write_file(dir .. "/plugin.json", '{"id":"gone","title":"Gone","permissions":[],"tools":["probe"]}')
+    util.write_file(dir .. "/view.html", "<p>x</p>")
+    util.write_file(dir .. "/SKILL.md", "---\nname: gone\ndescription: Gone\n---\n# Gone\n")
+    util.write_file(dir .. "/tools/probe.json", '{"description":"x","parameters":{},"required":[]}')
+    util.write_file(dir .. "/tools/probe.lua", "return 1")
+    util.write_file(dir .. "/tools/probe.test.lua", "assert(tool({}) == 1)")
+    return dir
+  end
+
+  local ok, err = xpcall(function()
+    local dir = write_gone()
+    local h = plugins.review("gone").checksum
+    eq(plugins.approve("gone", h).state, "approved")
+    assert(tools.get("gone__probe"))
+    eq(tools.GROUPS["plugins_gone"][1], "gone__probe")
+    eq(has_skill("plugins/gone/SKILL.md"), true)
+
+    -- Reading one plugin when its folder has vanished drops its skill, tools and group at once.
+    rm_tree(dir)
+    eq(plugins.get("gone"), nil)
+    eq(tools.get("gone__probe"), nil)
+    eq(tools.GROUPS["plugins_gone"], nil)
+    eq(has_skill("plugins/gone/SKILL.md"), false)
+
+    -- The approval record outlives find_entry, but a scan prunes it, so the same bytes are pending.
+    assert(core.json_decode(store.setting("plugins"))["gone"] ~= nil)
+    plugins.scan()
+    eq(core.json_decode(store.setting("plugins"))["gone"], nil)
+    write_gone()
+    eq(plugins.get("gone").state, "pending")
+  end, debug.traceback)
+
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
 end
 
 test("plugin rules: manifest, checksum, types and the delegation check", function()
@@ -11970,6 +12043,8 @@ test("plugin rules: manifest, checksum, types and the delegation check", functio
     write_plugin("missing-run", { ["plugin.json"] = manifest("missing-run", { rules = { { id = "r", title = "x", on = "delegate", run = "ghost.lua" } } }), ["view.html"] = "<p>x</p>" })
     write_plugin("bad-settings", { ["plugin.json"] = manifest("bad-settings", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "nope" } } } } }), ["view.html"] = "<p>x</p>" })
     write_plugin("bad-select", { ["plugin.json"] = manifest("bad-select", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "select", options = { "a", "b" }, default = "c" } } } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("unknown-rule", { ["plugin.json"] = manifest("unknown-rule", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", when = "x" } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("unknown-field", { ["plugin.json"] = manifest("unknown-field", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "text", placeholder = "y" } } } } }), ["view.html"] = "<p>x</p>" })
     local many = core.json_array()
     for i = 1, 5 do many[i] = { id = "r" .. i, title = "x", on = "delegate", run = "a.lua" } end
     write_plugin("many-rules", { ["plugin.json"] = manifest("many-rules", { rules = many }), ["view.html"] = "<p>x</p>" })
@@ -11981,6 +12056,8 @@ test("plugin rules: manifest, checksum, types and the delegation check", functio
     assert(by_id["missing-run"].problem:find("missing rules directory", 1, true), by_id["missing-run"].problem)
     assert(by_id["bad-settings"].problem:find("type must be one of", 1, true), by_id["bad-settings"].problem)
     assert(by_id["bad-select"].problem:find("default must be one of its options", 1, true), by_id["bad-select"].problem)
+    assert(by_id["unknown-rule"].problem == 'unknown key "when" in rule "r" in plugin.json', by_id["unknown-rule"].problem)
+    assert(by_id["unknown-field"].problem:find('unknown key "placeholder" in settings field "x"', 1, true), by_id["unknown-field"].problem)
     assert(by_id["many-rules"].problem:find("at most 4 rules", 1, true), by_id["many-rules"].problem)
 
     local rev = plugins.review("kanban")
