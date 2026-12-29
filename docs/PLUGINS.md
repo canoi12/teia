@@ -80,7 +80,7 @@ A plugin may bring its own agent tools. Each tool has three plain files in `tool
 
 Limits: 4 KB for the JSON, 16 KB for the code and 16 KB for the test. At most 8 tools per plugin, each named `^[a-z][a-z0-9_]*$` and up to 40 characters.
 
-An approved plugin registers each tool as `<id>__<name>` (for example `kanban__move_card`), so it can never collide with a built-in, and puts them in one group per plugin, `plugins_<id>`, which a bot can be given like any other group. The tool's `access` decides the capability it carries: `read` is `read_project`, `write` is `write_project` and `orchestrate` is `run_command`. The `models` and `agents` methods are never reachable.
+An approved plugin registers each tool as `<id>__<name>` (for example `kanban__move_card`), so it can never collide with a built-in, and puts them in one group per plugin, `plugins_<id>`, which a bot can be given like any other group. That name is reserved against a self-made tool: if the user already has a tool named `<id>__<name>`, the plugin is listed with `state = "problem"` and a message naming the tool, and is never approved, because registering it would otherwise overwrite the user's tool and revoking the plugin would drop it. Rename the plugin or the tool. A tool of another plugin, or of the editor, is not a collision. The tool's `access` decides the capability it carries: `read` is `read_project`, `write` is `write_project` and `orchestrate` is `run_command`. The `models` and `agents` methods are never reachable.
 
 The `permissions` a plugin was approved with are what its tools may call; anything else fails in the script with a message such as `this script may not call read`. With no permission the tools are pure:
 

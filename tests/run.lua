@@ -11827,6 +11827,60 @@ test("plugins: package tools in the manifest, caps and checksum", function()
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+test("plugins: a package tool cannot take a user tool's name", function()
+  local plugins = require("teia.service.plugins")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-user-tool-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function write_plugin(folder, tool_name)
+    local dir = tmp .. "/plugins/" .. folder
+    assert(core.mkdir(dir))
+    assert(core.mkdir(dir .. "/tools"))
+    util.write_file(dir .. "/plugin.json", ('{"id":"%s","title":"%s","tools":["%s"]}'):format(folder, folder, tool_name))
+    util.write_file(dir .. "/view.html", "<p>x</p>")
+    util.write_file(dir .. "/tools/" .. tool_name .. ".json", '{"description":"x","parameters":{},"required":[]}')
+    util.write_file(dir .. "/tools/" .. tool_name .. ".lua", "return 1")
+    util.write_file(dir .. "/tools/" .. tool_name .. ".test.lua", "assert(tool({}) == 1)")
+  end
+
+  local ok, err = xpcall(function()
+    write_plugin("kanban", "move_card")
+    write_plugin("board", "move_card")
+
+    -- A self-made tool with the exact registered name the first plugin would take.
+    tools.register({ name = "kanban__move_card", user = true, description = "user tool",
+      parameters = {}, required = {}, run = function() return "user" end })
+    local by_id = {}
+    for _, item in ipairs(plugins.list()) do by_id[item.id] = item end
+    eq(by_id["kanban"].state, "problem")
+    eq(by_id["kanban"].problem, 'tool "kanban__move_card" is already a tool of the user; rename the plugin or the tool')
+    -- Another plugin with the same tool name is untouched: only the user's own name is reserved.
+    eq(by_id["board"].state, "pending")
+    eq(by_id["board"].problem, nil)
+    eq(tools.get("board__move_card"), nil) -- pending: nothing registered yet
+    eq(tools.get("kanban__move_card").user, true) -- the user's tool is still the one there
+    tools.unregister("kanban__move_card")
+
+    -- Without the user tool the same plugin scans clean.
+    by_id = {}
+    for _, item in ipairs(plugins.list()) do by_id[item.id] = item end
+    eq(by_id["kanban"].problem, nil)
+    eq(by_id["kanban"].state, "pending")
+  end, debug.traceback)
+
+  tools.unregister("kanban__move_card")
+  tools.unregister("board__move_card")
+  store.set_setting("plugins", "")
+  plugins.sync()
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
 if not util.is_macos and not util.is_windows then
 test("plugins: package tools register, obey permissions and run their test", function()
   local plugins = require("teia.service.plugins")
@@ -12234,6 +12288,62 @@ test("skills: plugin skills have a separate budget", function()
     eq(plugin, 8)
   end, debug.traceback)
   for _, rel in ipairs(made) do skills.register(rel, nil) end
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("plugins: a vanished skill past the plugin budget is still dropped", function()
+  local plugins = require("teia.service.plugins")
+  local config = require("teia.config")
+  local skills = require("teia.skills")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-skill-drop-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function write_skill_plugin(id)
+    local dir = tmp .. "/plugins/" .. id
+    assert(core.mkdir(dir))
+    util.write_file(dir .. "/plugin.json", ('{"id":"%s","title":"%s"}'):format(id, id))
+    util.write_file(dir .. "/view.html", "<p>x</p>")
+    util.write_file(dir .. "/SKILL.md", ("---\nname: %s\ndescription: d\n---\n# %s\n"):format(id, id))
+    return dir
+  end
+
+  local ok, err = xpcall(function()
+    local ids = {}
+    for i = 1, 9 do
+      local id = ("skill-%02d"):format(i)
+      ids[#ids + 1] = id
+      write_skill_plugin(id)
+      eq(plugins.approve(id, plugins.review(id).checksum).state, "approved")
+    end
+    -- All nine are readable even though skills.list() only shows eight.
+    for _, id in ipairs(ids) do
+      local rel = "plugins/" .. id .. "/SKILL.md"
+      eq(skills.read_info(rel).path, rel)
+    end
+    -- skills.list() cuts the last one on purpose; the bug is that it also hid it from the drop.
+    local listed = {}
+    for _, s in ipairs(skills.list()) do listed[s.path] = true end
+    eq(listed["plugins/skill-01/SKILL.md"], true)
+    eq(listed["plugins/skill-09/SKILL.md"], nil)
+
+    -- Remove the folder that sorts last: skills.list() never saw its skill, so only the plugin's own
+    -- registry can drop it.
+    rm_tree(tmp .. "/plugins/skill-09")
+    plugins.scan()
+    eq(pcall(skills.read_info, "plugins/skill-09/SKILL.md"), false)
+    for i = 1, 8 do
+      local id = ("skill-%02d"):format(i)
+      local rel = "plugins/" .. id .. "/SKILL.md"
+      eq(skills.read_info(rel).path, rel)
+    end
+  end, debug.traceback)
+
+  store.set_setting("plugins", "")
+  plugins.sync() -- with the temporary config, to drop what the scan registered
+  config.dir = orig_dir
+  rm_tree(tmp)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 

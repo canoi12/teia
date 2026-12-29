@@ -285,14 +285,23 @@ local function tools_dir(dir_real)
   return real, nil
 end
 
+-- Tools of an approved plugin are registered as `<plugin>__<name>`, so a plugin can never collide with
+-- a built-in. A self-made tool keeps its own name, and a plugin must not take it.
+local function tool_of(id, name) return id .. "__" .. name end
+
 -- Reads and validates the tools a plugin declares, in manifest order.
-local function scan_tools(dir_real, names)
+local function scan_tools(dir_real, names, id)
   local list = {}
   if #names == 0 then return list end
   local tdir, err = tools_dir(dir_real)
   if err then return nil, err end
   if not tdir then return nil, "missing tools directory" end
   for _, name in ipairs(names) do
+    local registered = tool_of(id, name)
+    local existing = tools.get(registered)
+    if existing and existing.user then
+      return nil, ('tool "%s" is already a tool of the user; rename the plugin or the tool'):format(registered)
+    end
     local item = { name = name, raw = {} }
     local files = {
       { kind = "json", fname = name .. ".json", max = MAX_TOOL_JSON },
@@ -498,7 +507,7 @@ local function scan_one(base_real, e, approvals)
   local skill_raw, s_err = read_confined(dir_real, meta.skill_file, MAX_SKILL, meta.skill_explicit)
   if s_err then return fail(s_err) end
 
-  local tool_list, t_err = scan_tools(dir_real, meta.tools)
+  local tool_list, t_err = scan_tools(dir_real, meta.tools, id)
   if not tool_list then return fail(t_err) end
   local rule_list, r_err = scan_rules(dir_real, meta.rules)
   if not rule_list then return fail(r_err) end
@@ -558,12 +567,10 @@ local function scan_one(base_real, e, approvals)
   return entry
 end
 
--- Tools of an approved plugin are registered as `<plugin>__<name>`, so they can never collide with
--- a built-in, and grouped one group per plugin to give a bot.
+-- The tools of a plugin are grouped one group per plugin, to give a bot.
 local registered_groups = {}
 
 local function group_of(id) return "plugins_" .. id end
-local function tool_of(id, name) return id .. "__" .. name end
 
 -- The methods a tool of a plugin may call, from the permissions the user approved.
 function M.allow_for(permissions)
@@ -613,12 +620,18 @@ local function register_tools(e)
   registered_groups[id] = group_of(id)
 end
 
+-- The skill path each plugin registered itself, kept here because skills.list() truncates plugin skills
+-- to its own budget and would hide the ones past it from the cleanup below.
+local registered_skills = {}
+
 local function sync_one(e)
   local rel = "plugins/" .. e.id .. "/SKILL.md"
   if e.state == "approved" and e.skill_text then
     skills.register(rel, e.skill_text)
+    registered_skills[e.id] = rel
   else
     skills.register(rel, nil)
+    registered_skills[e.id] = nil
   end
   register_tools(e)
   plugin_rules.sync_one(e)
@@ -626,7 +639,9 @@ end
 
 -- Everything one plugin registered, dropped together: its skill, its tools and group, its rule types.
 local function forget_plugin(id)
-  skills.register("plugins/" .. id .. "/SKILL.md", nil)
+  local rel = registered_skills[id]
+  if rel then skills.register(rel, nil) end
+  registered_skills[id] = nil
   unregister_tools(id)
   plugin_rules.sync_one({ id = id })
 end
@@ -637,12 +652,10 @@ local function sync_entries(entries)
     sync_one(e)
     present[e.id] = true
   end
-  -- Drop skills, tools, groups and rule types of plugins that were removed from disk.
-  for _, s in ipairs(skills.list()) do
-    if s.builtin then
-      local id = s.path:match("^plugins/([^/]+)/SKILL%.md$")
-      if id and not present[id] then forget_plugin(id) end
-    end
+  -- Drop skills, tools, groups and rule types of plugins that were removed from disk. The skill is named
+  -- by the plugin's own registry, so one past MAX_PLUGIN_SKILLS is dropped too.
+  for id in pairs(registered_skills) do
+    if not present[id] then forget_plugin(id) end
   end
   for id in pairs(registered_groups) do
     if not present[id] then forget_plugin(id) end
