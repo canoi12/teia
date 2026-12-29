@@ -1,0 +1,19 @@
+{
+  "description": "Appends one card to a Kanban board document and returns the new JSON. A plugin tool cannot save a document itself: the bot writes the returned JSON back with save_plugin.",
+  "parameters": {
+    "data": {
+      "type": "string",
+      "description": "The current board document as JSON (use {} when it is empty or missing)"
+    },
+    "text": {
+      "type": "string",
+      "description": "Text of the new card"
+    },
+    "column": {
+      "type": "string",
+      "description": "Column for the new card: backlog, doing or done (default backlog)"
+    }
+  },
+  "required": ["data", "text"],
+  "access": "write"
+}

@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kanban</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; font: 14px/1.4 system-ui, sans-serif; background: #f4f5f7; color: #1f2430; }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  h1 { font-size: 16px; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hint { font-size: 12px; color: #6b7280; white-space: nowrap; }
+  label.toggle { font-size: 12px; color: #4b5563; display: inline-flex; align-items: center; gap: 4px; }
+  .board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .col { background: #fff; border: 1px solid #e2e5ea; border-radius: 8px; padding: 8px; min-height: 120px; }
+  .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 0 0 8px; }
+  .col .count { color: #9aa1ad; }
+  .card { background: #eef1f6; border: 1px solid #dfe3ea; border-radius: 6px; padding: 8px; margin-bottom: 6px; }
+  .card p { margin: 0 0 6px; overflow-wrap: anywhere; }
+  .row { display: flex; gap: 4px; flex-wrap: wrap; }
+  button, select { font: inherit; border: 1px solid #cdd3dc; background: #fff; border-radius: 5px; padding: 2px 6px; cursor: pointer; color: inherit; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .add { display: flex; gap: 6px; margin-top: 10px; }
+  .add input { flex: 1; font: inherit; border: 1px solid #cdd3dc; border-radius: 5px; padding: 6px; }
+  .empty { color: #9aa1ad; font-style: italic; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Kanban</h1>
+  <label class="toggle"><input type="checkbox" id="hideDone" /> Hide Done</label>
+  <span class="hint" id="status"></span>
+  <button type="button" id="ask">Ask the bot</button>
+</header>
+<div class="board" id="board"></div>
+<div class="add">
+  <input type="text" id="newtext" placeholder="New card text" maxlength="200" />
+  <button type="button" class="primary" id="add">Add card</button>
+</div>
+<script>
+(function () {
+  "use strict";
+  var COLUMNS = ["backlog", "doing", "done"];
+  var LABELS = { backlog: "Backlog", doing: "Doing", done: "Done" };
+  var boardEl = document.getElementById("board");
+  var titleEl = document.getElementById("title");
+  var statusEl = document.getElementById("status");
+  var hideDoneEl = document.getElementById("hideDone");
+  var doc = { title: "Kanban", cards: [] };
+
+  function normalize(data) {
+    var out = { title: "Kanban", cards: [] };
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      if (typeof data.title === "string" && data.title.trim()) out.title = data.title;
+      if (Array.isArray(data.cards)) {
+        data.cards.forEach(function (c) {
+          if (!c || typeof c !== "object") return;
+          var col = COLUMNS.indexOf(c.column) >= 0 ? c.column : "backlog";
+          out.cards.push({ id: String(c.id == null ? "" : c.id), text: String(c.text == null ? "" : c.text), column: col });
+        });
+      }
+    }
+    return out;
+  }
+
+  function setStatus(text) { statusEl.textContent = text || ""; }
+
+  function save() {
+    setStatus("Saving...");
+    teia.saveData(doc).then(function (r) {
+      if (r && r.ok) setStatus("Saved");
+      else setStatus("Not saved: " + ((r && r.error) || "unknown error"));
+    }, function (e) {
+      setStatus("Not saved: " + (e && e.message ? e.message : e));
+    });
+  }
+
+  function cardById(id) {
+    for (var i = 0; i < doc.cards.length; i++) if (doc.cards[i].id === id) return doc.cards[i];
+    return null;
+  }
+
+  function addCard(text, column) {
+    var max = 0;
+    doc.cards.forEach(function (c) {
+      var m = /^c(\d+)$/.exec(c.id);
+      if (m && +m[1] > max) max = +m[1];
+    });
+    doc.cards.push({ id: "c" + (max + 1), text: text, column: column });
+  }
+
+  function moveCard(id, column) {
+    var card = cardById(id);
+    if (!card || card.column === column) return;
+    card.column = column;
+    render();
+    save();
+  }
+
+  function deleteCard(id) {
+    doc.cards = doc.cards.filter(function (c) { return c.id !== id; });
+    render();
+    save();
+  }
+
+  function buildCard(card) {
+    var el = document.createElement("div");
+    el.className = "card";
+    var p = document.createElement("p");
+    p.textContent = card.text || "(empty)";
+    el.appendChild(p);
+    var row = document.createElement("div");
+    row.className = "row";
+    COLUMNS.forEach(function (col) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = LABELS[col];
+      b.disabled = col === card.column;
+      b.addEventListener("click", function () { moveCard(card.id, col); });
+      row.appendChild(b);
+    });
+    var del = document.createElement("button");
+    del.type = "button";
+    del.textContent = "Delete";
+    del.addEventListener("click", function () { deleteCard(card.id); });
+    row.appendChild(del);
+    el.appendChild(row);
+    return el;
+  }
+
+  function render() {
+    titleEl.textContent = doc.title || "Kanban";
+    boardEl.textContent = "";
+    COLUMNS.forEach(function (col) {
+      var cards = doc.cards.filter(function (c) { return c.column === col; });
+      var hidden = hideDoneEl.checked && col === "done";
+      var box = document.createElement("div");
+      box.className = "col";
+      var h = document.createElement("h2");
+      h.textContent = LABELS[col] + " ";
+      var count = document.createElement("span");
+      count.className = "count";
+      count.textContent = "(" + cards.length + ")";
+      h.appendChild(count);
+      box.appendChild(h);
+      if (hidden) {
+        var hd = document.createElement("div");
+        hd.className = "empty";
+        hd.textContent = "Hidden";
+        box.appendChild(hd);
+      } else if (cards.length === 0) {
+        var empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "No cards";
+        box.appendChild(empty);
+      } else {
+        cards.forEach(function (c) { box.appendChild(buildCard(c)); });
+      }
+      boardEl.appendChild(box);
+    });
+  }
+
+  function addFromInput() {
+    var input = document.getElementById("newtext");
+    var text = (input.value || "").trim();
+    if (!text) { input.focus(); return; }
+    addCard(text, "backlog");
+    input.value = "";
+    render();
+    save();
+  }
+
+  document.getElementById("add").addEventListener("click", addFromInput);
+  document.getElementById("newtext").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") addFromInput();
+  });
+  hideDoneEl.addEventListener("change", function () {
+    var state = teia.getState() || {};
+    state.hideDone = hideDoneEl.checked;
+    teia.saveState(state);
+    render();
+  });
+
+  document.getElementById("ask").addEventListener("click", function () {
+    var lines = doc.cards.map(function (c) {
+      return "- " + (c.text || "(empty)") + " [" + c.column + "]";
+    });
+    var text = "Please summarise this Kanban board \"" + (doc.title || "Kanban") + "\" (" + doc.cards.length +
+      " card" + (doc.cards.length === 1 ? "" : "s") + "):\n" + (lines.join("\n") || "(no cards)");
+    if (typeof teia.ask === "function") teia.ask(text);
+    else setStatus("The plugin was not approved with chat.ask");
+  });
+
+  function adopt(data) {
+    doc = normalize(data);
+    render();
+  }
+
+  var state = teia.getState();
+  if (state && state.hideDone === true) hideDoneEl.checked = true;
+  adopt(teia.data());
+  if (typeof teia.onData === "function") {
+    teia.onData(function (data) { adopt(data); setStatus("Reloaded"); });
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "id": "kanban",
+  "title": "Kanban",
+  "version": "1.0.0",
+  "description": "A tiny task board backed by a bot JSON document.",
+  "view": "view.html",
+  "skill": "SKILL.md",
+  "permissions": ["project.read", "chat.ask"],
+  "tools": ["add_card"],
+  "rules": [
+    {
+      "id": "guard",
+      "title": "Block editing workers",
+      "on": "delegate",
+      "run": "guard.lua",
+      "settings": [
+        {
+          "key": "block_edits",
+          "type": "boolean",
+          "label": "Refuse workers that would edit files",
+          "default": true
+        }
+      ]
+    }
+  ]
+}
