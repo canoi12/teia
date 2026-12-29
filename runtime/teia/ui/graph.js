@@ -643,11 +643,23 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, default
     case "bot":
       return [
         { label: "New chat", icon: "chat-new", onSelect: () => act.newChat(node.key) },
-        { label: "Create plan", icon: "plan", onSelect: () => setPlanPopoverBot && setPlanPopoverBot(node.id) },
-        ...botCatalog(defaults, act).map(e => ({ label: e.label, icon: e.icon, onSelect: () => e.onSelect(node.id) })),
-        { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
-        { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
-        ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
+        {
+          label: "Create",
+          icon: "plus",
+          children: [
+            { label: "New plan", icon: "plan", onSelect: () => setPlanPopoverBot && setPlanPopoverBot(node.id) },
+            ...botCatalog(defaults, act).map(e => ({ label: e.label, icon: e.icon, onSelect: () => e.onSelect(node.id) })),
+          ],
+        },
+        {
+          label: "Rules & flow",
+          icon: "block-extension",
+          children: [
+            { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
+            { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
+            ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
+          ],
+        },
         { sep: true },
         { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "bot", id: node.id, title: node.name }) },
         { label: "Open soul", icon: "soul", onSelect: () => act.openDoc(node.id, "soul") },
@@ -696,8 +708,14 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, default
       items.push({ label: "Close window", icon: "close", onSelect: () => act.closeChat(node.key) });
       if (node.chatId) {
         items.push(
-          { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
-          ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
+          {
+            label: "Rules & flow",
+            icon: "block-extension",
+            children: [
+              { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
+              ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
+            ],
+          },
           { sep: true },
           { label: "Delete conversation", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeChat(node.chatId) }
         );
@@ -744,10 +762,16 @@ export function canvasMenuItems(act, opts = {}) {
   if (act.createBot) items.push({ label: "New bot", icon: "bot-bot", onSelect: () => act.createBot() });
   if (act.addProject) items.push({ label: "Add project", icon: "project", onSelect: () => act.addProject() });
   if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
-  if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", all) });
-  if (act.openExtension) items.push({ label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") });
-  for (const t of (opts.ruleTypes || []).filter(t => t.plugin)) {
-    if (act.openExtension) items.push({ label: t.title, icon: "block-extension", onSelect: () => act.openExtension(t.name, all) });
+  if (act.openExtension) {
+    items.push({
+      label: "Rules & flow",
+      icon: "block-extension",
+      children: [
+        { label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", all) },
+        { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") },
+        ...pluginRuleItems(opts.ruleTypes, name => act.openExtension(name, all)),
+      ],
+    });
   }
   items.push({ sep: true });
   if (act.fitView) items.push({ label: "See everything", icon: "fit-view", onSelect: () => act.fitView() });
@@ -910,7 +934,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             <details class="g-bot-create-group" open=${planning || undefined}>
               <summary class="g-bot-create-summary" onClick=${e => e.stopPropagation()}>
                 <${Svg} name="plus" size=${13} />
-                <span>Create & plugins</span>
+                <span>Create & rules</span>
                 <span class="g-bot-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
               </summary>
               <div class="g-bot-create-body">
@@ -939,6 +963,24 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
                     </button>`)}
                   </div>
                 </div>`}
+                <div class="g-bot-create-section">
+                  <div class="g-bot-create-cat">Rules & flow</div>
+                  <div class="g-bot-create-grid">
+                    <button type="button" class="g-bot-act-btn"
+                      onClick=${e => { e.stopPropagation(); act.openExtension("model-filter", node.key); }}>
+                      <${Svg} name="block-extension" /><span>Model filter</span>
+                    </button>
+                    <button type="button" class="g-bot-act-btn"
+                      onClick=${e => { e.stopPropagation(); act.openExtension("workflow", node.key); }}>
+                      <${Svg} name="workflow" /><span>Workflow</span>
+                    </button>
+                    ${(ruleTypes || []).filter(t => t.plugin).map(t => html`<button key=${t.name} type="button" class="g-bot-act-btn"
+                      title=${t.plugin + " · " + t.title + (t.hook ? " (" + t.hook + ")" : "")}
+                      onClick=${e => { e.stopPropagation(); act.openExtension(t.name, node.key); }}>
+                      <${Svg} name="block-extension" /><span>${t.title}</span>
+                    </button>`)}
+                  </div>
+                </div>
               </div>
             </details>
           </div>

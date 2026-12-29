@@ -26,6 +26,12 @@ function cleanItems(items) {
       if (out.length && !out[out.length - 1].sep) out.push({ sep: true });
       continue;
     }
+    if (Array.isArray(item.children)) {
+      const children = cleanItems(item.children);
+      if (!children.some(c => !c.sep)) continue;
+      out.push({ ...item, children });
+      continue;
+    }
     out.push(item);
   }
   while (out.length && out[out.length - 1].sep) out.pop();
@@ -148,12 +154,54 @@ function PromptDialog({ prompt }) {
   </div>`;
 }
 
+function Submenu({ items }) {
+  const ref = useRef(null);
+  const [flipLeft, setFlipLeft] = useState(false);
+  const [shiftY, setShiftY] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // Inline mobile submenus (position: static) flow in-document and need no edge clamping.
+    if (getComputedStyle(el).position === "static") return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    if (rect.right > window.innerWidth - pad) setFlipLeft(true);
+    if (rect.bottom > window.innerHeight - pad) {
+      const overflow = rect.bottom - (window.innerHeight - pad);
+      const minShift = pad - rect.top;
+      setShiftY(Math.max(minShift, -overflow));
+    }
+  }, [items]);
+
+  return html`<div ref=${ref}
+    class=${"ctx-submenu" + (flipLeft ? " flip-left" : "")}
+    role="menu"
+    style=${shiftY ? { transform: `translateY(${shiftY}px)` } : undefined}>
+    ${items.map((child, cidx) => child.sep
+      ? html`<div key=${"sep-" + cidx} class="ctx-sep" role="separator" />`
+      : html`<button key=${cidx + "-" + child.label} type="button" role="menuitem"
+          class=${"ctx-item" + (child.danger ? " danger" : "")}
+          disabled=${!!child.disabled}
+          onClick=${e => {
+            e.stopPropagation();
+            if (child.disabled) return;
+            closeContextMenu();
+            child.onSelect?.();
+          }}>
+          <span class="ctx-item-icon">${child.icon ? html`<${Svg} name=${child.icon} size=${14} />` : null}</span>
+          <span class="ctx-item-label">${child.label}</span>
+        </button>`)}
+  </div>`;
+}
+
 export function ContextMenuHost() {
   const [menu, setMenu] = useState(menuState);
   const [prompt, setPrompt] = useState(promptState);
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const [focused, setFocused] = useState(-1);
   const [confirming, setConfirming] = useState(-1);
+  const [openSub, setOpenSub] = useState(-1);
   const menuRef = useRef(null);
   useBack(!!menu, () => closeContextMenu());
 
@@ -171,6 +219,7 @@ export function ContextMenuHost() {
   useEffect(() => {
     setFocused(-1);
     setConfirming(-1);
+    setOpenSub(-1);
     if (menu) setPos({ x: menu.x, y: menu.y });
   }, [menu]);
 
@@ -187,6 +236,11 @@ export function ContextMenuHost() {
     if (!menu) return;
     const item = menu.items[idx];
     if (!item || item.sep || item.disabled) return;
+    if (item.children) {
+      setOpenSub(idx);
+      setFocused(idx);
+      return;
+    }
     if (item.confirm && confirming !== idx) {
       setConfirming(idx);
       setFocused(idx);
@@ -224,6 +278,21 @@ export function ContextMenuHost() {
         });
         return;
       }
+      if (e.key === "ArrowRight" && focused >= 0) {
+        const item = menu.items[focused];
+        if (item && item.children && !item.disabled) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setOpenSub(focused);
+        }
+        return;
+      }
+      if (e.key === "ArrowLeft" && openSub >= 0) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setOpenSub(-1);
+        return;
+      }
       if (e.key === "Enter" && focused >= 0) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -242,25 +311,54 @@ export function ContextMenuHost() {
       removeEventListener("blur", onClose);
       removeEventListener("keydown", onKey, true);
     };
-  }, [menu, focused, confirming]);
+  }, [menu, focused, confirming, openSub]);
 
   return html`
     ${menu && html`<div ref=${menuRef} class="ctx-menu" role="menu" style=${{ left: pos.x + "px", top: pos.y + "px" }}
       onContextMenu=${e => e.preventDefault()}>
-      ${menu.items.map((item, idx) => item.sep
-        ? html`<div key=${"sep-" + idx} class="ctx-sep" role="separator" />`
-        : html`<button key=${idx + "-" + item.label} type="button" role="menuitem"
-            class=${"ctx-item" + (item.danger ? " danger" : "") + (confirming === idx ? " confirming" : "") + (focused === idx ? " focused" : "")}
-            disabled=${!!item.disabled}
-            onPointerEnter=${() => setFocused(idx)}
-            onClick=${e => {
-              e.stopPropagation();
-              if (confirming !== idx && confirming !== -1) setConfirming(-1);
-              activate(idx);
+      ${menu.items.map((item, idx) => {
+        if (item.sep) return html`<div key=${"sep-" + idx} class="ctx-sep" role="separator" />`;
+        if (item.children) {
+          return html`<div key=${idx + "-" + item.label} class="ctx-sub-wrap"
+            onPointerEnter=${e => {
+              setFocused(idx);
+              if (e.pointerType !== "touch") setOpenSub(idx);
             }}>
-            <span class="ctx-item-icon">${item.icon ? html`<${Svg} name=${item.icon} size=${14} />` : null}</span>
-            <span class="ctx-item-label">${confirming === idx ? `${item.label} — click again` : item.label}</span>
-          </button>`)}
+            <button type="button" role="menuitem"
+              class=${"ctx-item has-sub" + (openSub === idx ? " open" : "") + (item.danger ? " danger" : "") + (focused === idx ? " focused" : "")}
+              disabled=${!!item.disabled}
+              aria-haspopup="menu"
+              aria-expanded=${openSub === idx}
+              onClick=${e => {
+                e.stopPropagation();
+                if (item.disabled) return;
+                if (confirming !== -1) setConfirming(-1);
+                setFocused(idx);
+                setOpenSub(cur => (cur === idx ? -1 : idx));
+              }}>
+              <span class="ctx-item-icon">${item.icon ? html`<${Svg} name=${item.icon} size=${14} />` : null}</span>
+              <span class="ctx-item-label">${item.label}</span>
+              <span class="ctx-sub-caret"><${Svg} name="chevron-right" size=${12} /></span>
+            </button>
+            ${openSub === idx && html`<${Submenu} key=${idx} items=${item.children} />`}
+          </div>`;
+        }
+        return html`<button key=${idx + "-" + item.label} type="button" role="menuitem"
+          class=${"ctx-item" + (item.danger ? " danger" : "") + (confirming === idx ? " confirming" : "") + (focused === idx ? " focused" : "")}
+          disabled=${!!item.disabled}
+          onPointerEnter=${e => {
+            setFocused(idx);
+            if (e.pointerType !== "touch") setOpenSub(-1);
+          }}
+          onClick=${e => {
+            e.stopPropagation();
+            if (confirming !== idx && confirming !== -1) setConfirming(-1);
+            activate(idx);
+          }}>
+          <span class="ctx-item-icon">${item.icon ? html`<${Svg} name=${item.icon} size=${14} />` : null}</span>
+          <span class="ctx-item-label">${confirming === idx ? `${item.label} — click again` : item.label}</span>
+        </button>`;
+      })}
     </div>`}
     ${prompt && html`<${PromptDialog} key=${prompt.title} prompt=${prompt} />`}
   `;
