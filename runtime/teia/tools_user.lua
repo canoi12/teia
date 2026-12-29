@@ -64,10 +64,14 @@ local function read_plain(dir_real, fname)
 end
 
 -- Checks everything that reaches the model or the core. Raises with a message for the model.
-local function check(spec)
+-- `taken`, when given, also refuses a name a built-in already uses; add-on tools pass none, since
+-- they are registered with a prefix and can never collide.
+function M.check_spec(spec, taken)
   if not valid_name(spec.name) then error("name must be lowercase letters, digits and _, starting with a letter, up to 40", 0) end
-  local existing = tools.get(spec.name)
-  if existing and not existing.user then error(spec.name .. " is a built-in tool; choose another name", 0) end
+  if taken then
+    local existing = taken.get(spec.name)
+    if existing and not existing.user then error(spec.name .. " is a built-in tool; choose another name", 0) end
+  end
   if type(spec.description) ~= "string" or not spec.description:match("%S") then error("description is required", 0) end
   if #spec.description > MAX_DESCRIPTION then error(("description is longer than %d bytes"):format(MAX_DESCRIPTION), 0) end
   if type(spec.parameters) ~= "table" then error("parameters must be an object", 0) end
@@ -87,6 +91,8 @@ local function check(spec)
     if type(k) ~= "string" or not spec.parameters[k] then error("required names an unknown parameter: " .. tostring(k), 0) end
   end
 end
+
+local function check(spec) return M.check_spec(spec, tools) end
 
 local function register(spec, code)
   tools.register({

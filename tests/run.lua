@@ -425,6 +425,23 @@ test("run_lua: memory and too many requests", function()
   assert(lua('local t = {} for i = 1, 1e4 do t[i] = ("x"):rep(1e7 + i) end').error:find("memory"))
   assert(lua('for i = 1, 3e4 do pcall(teia.agents) end').error:find("too many requests"))
 end)
+test("run_lua: job.allow names the methods a script may call", function()
+  local function go(code, allow)
+    return runlua.run({ code = code, allow = allow },
+      { cwd = core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return true end })
+  end
+  -- nil keeps today's behaviour: every method, read included.
+  local r = go('return tostring(#teia.list(".") > 0)')
+  eq(r.ok, true); eq(r.value, "true")
+  -- {} is pure: the child is told, the host method never runs.
+  r = go('return teia.list(".")', {})
+  eq(r.ok, nil); assert(r.error:find("may not call list", 1, true), r.error)
+  -- Only the named methods work; a set instead of a list works too.
+  r = go('local n = #teia.list("."); teia.spawn("sh", { prompt = "true" }); return tostring(n)', { "list" })
+  eq(r.ok, nil); assert(r.error:find("may not call spawn", 1, true), r.error)
+  r = go('return tostring(#teia.list(".") > 0)', { list = true })
+  eq(r.ok, true); eq(r.value, "true")
+end)
 end
 
 -- Real formats captured from each CLI.
@@ -11478,7 +11495,7 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
     eq(by_id["mismatch-id"].state, "problem")
     assert(by_id["mismatch-id"].problem:find("match folder", 1, true))
     eq(by_id["with-perms"].state, "problem")
-    assert(by_id["with-perms"].problem:find("no permission exists yet", 1, true))
+    assert(by_id["with-perms"].problem:find("unknown permission: fs (supported: project.read, delegate)", 1, true))
     eq(by_id["big-manifest"].state, "problem")
     assert(by_id["big-manifest"].problem:find("exceeds", 1, true))
     eq(by_id["big-view"].state, "problem")
@@ -11689,6 +11706,190 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
   rm_tree(outside)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
+
+test("addons: package tools in the manifest, caps and checksum", function()
+  local addons = require("teia.service.addons")
+  local config = require("teia.config")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-addon-tools-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/addons"))
+  config.dir = function() return tmp end
+
+  local function write_addon(folder, files)
+    local dir = tmp .. "/addons/" .. folder
+    assert(core.mkdir(dir))
+    for name, content in pairs(files) do util.write_file(dir .. "/" .. name, content) end
+    return dir
+  end
+  local function add_tool(dir, name, json, code, test)
+    if not core.stat(dir .. "/tools") then assert(core.mkdir(dir .. "/tools")) end
+    util.write_file(dir .. "/tools/" .. name .. ".json", json)
+    util.write_file(dir .. "/tools/" .. name .. ".lua", code or "return 1")
+    util.write_file(dir .. "/tools/" .. name .. ".test.lua", test or "assert(tool({}) == 1)")
+  end
+
+  local ok, err = xpcall(function()
+    local spec = '{"description":"Moves a card","parameters":{"card":{"type":"string","description":"id"}},"required":["card"]}'
+    local dir = write_addon("pkg", {
+      ["addon.json"] = '{"id":"pkg","title":"Pkg","permissions":["project.read"],"tools":["move_card"]}',
+      ["view.html"] = "<h1>Pkg</h1>",
+    })
+    add_tool(dir, "move_card", spec, "return args.card", 'assert(tool({ card = "a" }) == "a")')
+
+    write_addon("bad-type", { ["addon.json"] = '{"id":"bad-type","title":"B","tools":"x"}', ["view.html"] = "<p>x</p>" })
+    write_addon("bad-name", { ["addon.json"] = '{"id":"bad-name","title":"B","tools":["1move"]}', ["view.html"] = "<p>x</p>" })
+    write_addon("dup", { ["addon.json"] = '{"id":"dup","title":"B","tools":["a","a"]}', ["view.html"] = "<p>x</p>" })
+    local many = {}
+    for i = 1, 9 do many[i] = "tool_" .. i end
+    write_addon("many", { ["addon.json"] = core.json_encode({ id = "many", title = "B", tools = core.json_array(many) }), ["view.html"] = "<p>x</p>" })
+    write_addon("missing", { ["addon.json"] = '{"id":"missing","title":"B","tools":["ghost"]}', ["view.html"] = "<p>x</p>" })
+    local d_bad = write_addon("bad-access", { ["addon.json"] = '{"id":"bad-access","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    add_tool(d_bad, "t", '{"description":"x","parameters":{},"required":[],"access":"admin"}')
+    local d_spec = write_addon("bad-spec", { ["addon.json"] = '{"id":"bad-spec","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    add_tool(d_spec, "t", '{"parameters":{}}')
+    local d_bigj = write_addon("big-json", { ["addon.json"] = '{"id":"big-json","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    add_tool(d_bigj, "t", '{"description":"' .. ("x"):rep(4 * 1024 + 1) .. '","parameters":{},"required":[]}')
+    local d_bigl = write_addon("big-lua", { ["addon.json"] = '{"id":"big-lua","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    add_tool(d_bigl, "t", '{"description":"x","parameters":{},"required":[]}', ("x"):rep(16 * 1024 + 1))
+    local d_bigt = write_addon("big-test", { ["addon.json"] = '{"id":"big-test","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    add_tool(d_bigt, "t", '{"description":"x","parameters":{},"required":[]}', "return 1", ("x"):rep(16 * 1024 + 1))
+    if not util.is_windows then
+      local d_link = write_addon("tools-link", { ["addon.json"] = '{"id":"tools-link","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+      assert(core.mkdir(tmp .. "/outside-tools"))
+      assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside-tools", d_link .. "/tools")))
+    end
+
+    local by_id = {}
+    for _, item in ipairs(addons.list()) do by_id[item.id] = item end
+    assert(by_id["bad-type"].problem:find("tools must be a list", 1, true), by_id["bad-type"].problem)
+    assert(by_id["bad-name"].problem:find("invalid tool name", 1, true), by_id["bad-name"].problem)
+    assert(by_id["dup"].problem:find("duplicate tool", 1, true), by_id["dup"].problem)
+    assert(by_id["many"].problem:find("at most 8 tools", 1, true), by_id["many"].problem)
+    assert(by_id["missing"].problem:find("missing tools directory", 1, true), by_id["missing"].problem)
+    assert(by_id["bad-access"].problem:find("access must be one of", 1, true), by_id["bad-access"].problem)
+    assert(by_id["bad-spec"].problem:find("description is required", 1, true), by_id["bad-spec"].problem)
+    assert(by_id["big-json"].problem:find("exceeds the limit of 4096 bytes", 1, true), by_id["big-json"].problem)
+    assert(by_id["big-lua"].problem:find("exceeds the limit of 16384 bytes", 1, true), by_id["big-lua"].problem)
+    assert(by_id["big-test"].problem:find("exceeds the limit of 16384 bytes", 1, true), by_id["big-test"].problem)
+    if not util.is_windows then
+      assert(by_id["tools-link"].problem:find("tools directory is a link", 1, true), by_id["tools-link"].problem)
+    end
+    eq(by_id["pkg"].state, "pending")
+    eq(by_id["pkg"].problem, nil)
+
+    -- What each permission lets a tool call, before any sandbox is involved.
+    eq(table.concat(addons.allow_for({ "project.read" }), ","), "read,list,find,search")
+    eq(table.concat(addons.allow_for({ "delegate" }), ","), "spawn,cancel")
+    eq(#addons.allow_for({}), 0)
+
+    -- The review shows every tool file and the checksum covers them.
+    local rev = addons.review("pkg")
+    eq(#rev.tools, 1)
+    eq(rev.tools[1].name, "move_card")
+    eq(rev.tools[1].access, "write")
+    assert(rev.tools[1].json:find("Moves a card", 1, true), rev.tools[1].json)
+    eq(rev.tools[1].code, "return args.card")
+    eq(rev.tools[1].test, 'assert(tool({ card = "a" }) == "a")')
+    local file_names = {}
+    for _, f in ipairs(rev.files) do file_names[#file_names + 1] = f.name end
+    eq(table.concat(file_names, ","), "addon.json,view.html,tools/move_card.json,tools/move_card.lua,tools/move_card.test.lua")
+    local h0 = rev.checksum
+    util.write_file(dir .. "/tools/move_card.lua", "return 'changed'")
+    assert(addons.review("pkg").checksum ~= h0)
+    util.write_file(dir .. "/tools/move_card.lua", "return args.card")
+    eq(addons.review("pkg").checksum, h0)
+    util.write_file(dir .. "/view.html", "<h1>Pkg 2</h1>")
+    assert(addons.review("pkg").checksum ~= h0)
+    util.write_file(dir .. "/view.html", "<h1>Pkg</h1>")
+    eq(addons.review("pkg").checksum, h0)
+  end, debug.traceback)
+
+  store.set_setting("addons", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+if not util.is_macos and not util.is_windows then
+test("addons: package tools register, obey permissions and run their test", function()
+  local addons = require("teia.service.addons")
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-addon-run-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/addons"))
+  config.dir = function() return tmp end
+
+  local function write_addon(folder, manifest, spec, code, test)
+    local dir = tmp .. "/addons/" .. folder
+    assert(core.mkdir(dir))
+    util.write_file(dir .. "/addon.json", manifest)
+    util.write_file(dir .. "/view.html", "<p>x</p>")
+    assert(core.mkdir(dir .. "/tools"))
+    util.write_file(dir .. "/tools/probe.json", spec)
+    util.write_file(dir .. "/tools/probe.lua", code)
+    util.write_file(dir .. "/tools/probe.test.lua", test)
+    return dir
+  end
+  local probe = '{"description":"Reads a file","parameters":{"path":{"type":"string","description":"p"}},"required":["path"]}'
+
+  local ok, err = xpcall(function()
+    -- No permission: the test itself says read is refused, and the registered tool cannot read.
+    local pure = write_addon("pure", '{"id":"pure","title":"Pure","tools":["probe"]}', probe,
+      'return teia.read(args.path)',
+      'local ok, e = pcall(tool, { path = "addon.json" }); assert(not ok and tostring(e):find("may not call read"), tostring(e))')
+    local hp = addons.review("pure").checksum
+    eq(addons.approve("pure", hp).state, "approved")
+    local t = tools.get("pure__probe")
+    assert(t, "tool not registered")
+    eq(t.access, "write")
+    eq(t.capability, "write_project")
+    eq(t.bot, true); eq(t.web, true)
+    eq(table.concat(tools.GROUPS["addons_pure"], ","), "pure__probe")
+    eq(tools.ADDED["addons_pure"].name, "addons_pure")
+    local r, rok = tools.call("pure__probe", core.json_encode({ path = "addon.json" }),
+      { bot = true, cwd = pure, turn = Turn.new(), approve = function() return true end })
+    eq(rok, false); assert(r:find("may not call read", 1, true), r)
+
+    -- A failing test refuses the approval and registers nothing.
+    write_addon("fails", '{"id":"fails","title":"Fails","tools":["probe"]}',
+      '{"description":"x","parameters":{},"required":[]}', "return 1", "assert(tool({}) == 2)")
+    local hf = addons.review("fails").checksum
+    local okf, errf = pcall(addons.approve, "fails", hf)
+    eq(okf, false); eq(errf.status, 400)
+    assert(errf.message:find("failed its test", 1, true), errf.message)
+    assert(errf.message:find("assert", 1, true), errf.message)
+    eq(addons.get("fails").state, "pending")
+    eq(tools.get("fails__probe"), nil)
+
+    -- project.read lets the tool read, both in its test and when it runs.
+    local reader = write_addon("reader", '{"id":"reader","title":"Reader","permissions":["project.read"],"tools":["probe"]}',
+      probe, 'return teia.read(args.path)', 'assert(tool({ path = "addon.json" }):find("reader", 1, true))')
+    local hr = addons.review("reader").checksum
+    eq(addons.approve("reader", hr).state, "approved")
+    assert(tools.get("reader__probe"))
+    local rr, rok2 = tools.call("reader__probe", core.json_encode({ path = "addon.json" }),
+      { bot = true, cwd = reader, turn = Turn.new(), approve = function() return true end })
+    eq(rok2, true); assert(rr:find("reader", 1, true), rr)
+
+    -- Approving again with a stale checksum after the code changed is refused.
+    util.write_file(reader .. "/tools/probe.lua", "return 'changed'")
+    eq(addons.get("reader").state, "pending")
+    local ok_stale, err_stale = pcall(addons.approve, "reader", hr)
+    eq(ok_stale, false); eq(err_stale.status, 409)
+
+    -- Revoke drops the tool and its group.
+    addons.revoke("pure")
+    eq(tools.get("pure__probe"), nil)
+    eq(tools.GROUPS["addons_pure"], nil)
+  end, debug.traceback)
+
+  store.set_setting("addons", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+end
 
 -- Add-on skills get their own budget: they are appended after every other skill, never replacing one.
 test("skills: add-on skills have a separate budget", function()

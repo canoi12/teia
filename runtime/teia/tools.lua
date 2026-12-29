@@ -50,6 +50,22 @@ function M.register_group(g)
   if g.makes then M.MAKES[#M.MAKES + 1] = g.makes end
 end
 
+-- Drops a group that came from outside; the tools it named stay until their owner unregisters them.
+function M.unregister_group(name)
+  local g = M.ADDED[name]
+  if not g then return false end
+  M.GROUPS[name], M.ADDED[name] = nil, nil
+  for i = #M.GROUP_ORDER, 1, -1 do
+    if M.GROUP_ORDER[i] == name then table.remove(M.GROUP_ORDER, i) end
+  end
+  if g.makes then
+    for i, m in ipairs(M.MAKES) do
+      if m == g.makes then table.remove(M.MAKES, i); break end
+    end
+  end
+  return true
+end
+
 function M.group_names(groups)
   local out = {}
   for k in pairs(groups or M.GROUPS) do out[#out + 1] = k end

@@ -58,7 +58,8 @@ export function AddonsPane({ title, data, onError }) {
       <h3>${title}</h3>
     </div>
     <small class="settings-hint">Install by copying a folder to <code>${"<config dir>/addons/<id>/"}</code> with
-      addon.json, view.html and an optional SKILL.md, then review and approve it here. A change on disk asks again.</small>
+      addon.json, view.html, an optional SKILL.md and an optional tools/ folder, then review and approve it here.
+      A change on disk asks again.</small>
 
     ${addons === null
       ? html`<div class="settings-empty">Loading add-ons...</div>`
@@ -94,6 +95,12 @@ export function AddonsPane({ title, data, onError }) {
                 ${review.skill && html`<pre class="explorer-code">${review.skill}</pre>`}
                 ${review.view && html`<div class="settings-meta">view</div>`}
                 ${review.view && html`<pre class="explorer-code">${review.view}</pre>`}
+                ${(review.tools || []).map(t => html`<div key=${t.name}>
+                  <div class="settings-meta">${"tool " + t.name + " (" + t.access + ")"}</div>
+                  <pre class="explorer-code">${t.json}</pre>
+                  <pre class="explorer-code">${t.code}</pre>
+                  <pre class="explorer-code">${t.test}</pre>
+                </div>`)}
                 ${!review.problem && review.state !== "approved" && html`<button type="button" class="explorer-btn primary"
                   disabled=${!!busy} onClick=${() => act(a.id, "approve", { checksum: review.checksum })}>
                   Install what I reviewed

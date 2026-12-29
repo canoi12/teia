@@ -87,6 +87,20 @@ function Future:wait_done(timeout)
   end)
 end
 
+-- Waits for a future from wherever it is called: inside a task the scheduler suspends the coroutine,
+-- elsewhere (a request handler answering in the same request) the event loop runs until it is done.
+-- Returns the future's value.
+function M.wait(f)
+  if f.done then return f.value end
+  local co = coroutine.running()
+  if co and tasks[co] then
+    f:wait_done()
+  else
+    while not f.done and not core.stopping() do core.pump() end
+  end
+  return f.value
+end
+
 function M.sleep(seconds)
   suspend(function(wake) core.timer(seconds * 1000, wake) end)
 end

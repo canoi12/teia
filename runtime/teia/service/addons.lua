@@ -1,9 +1,13 @@
--- Local add-ons in <config dir>/addons/<id>/: manifest, view HTML, optional SKILL.md,
--- and explicit checksum-based approval stored in store.setting("addons").
+-- Local add-ons in <config dir>/addons/<id>/: manifest, view HTML, optional SKILL.md, optional
+-- package tools under tools/, and explicit checksum-based approval stored in store.setting("addons").
 local config = require("teia.config")
 local core = require("teia.core")
+local runlua = require("teia.runlua")
 local skills = require("teia.skills")
 local store = require("teia.store")
+local tools = require("teia.tools")
+local tools_user = require("teia.tools_user")
+local Turn = require("teia.turn")
 local util = require("teia.util")
 
 local M = {}
@@ -13,8 +17,25 @@ local MAX_MANIFEST = 8 * 1024
 -- A view this big still fits the page's frame (160 KB) beside its bridge, its meta tag and a document.
 local MAX_VIEW = 100 * 1024
 local MAX_SKILL = 64 * 1024
+local MAX_TOOLS = 8
+local MAX_TOOL_JSON, MAX_TOOL_LUA, MAX_TOOL_TEST = 4 * 1024, 16 * 1024, 16 * 1024
+local TEST_TIMEOUT = 60
 
 local ID_PAT = "^[a-z][a-z0-9_-]*$"
+local TOOL_NAME_PAT = "^[a-z][a-z0-9_]*$"
+local TOOL_ACCESS = { read = true, write = true, orchestrate = true }
+local ACCESS_CAPABILITY = { read = "read_project", write = "write_project", orchestrate = "run_command" }
+-- What each permission lets the tools of an add-on call. `agents` and `models` stay unreachable.
+local PERMISSIONS = {
+  ["project.read"] = { "read", "list", "find", "search" },
+  delegate = { "spawn", "cancel" },
+}
+-- Fixed order for the message the user reads, not the sorted order of the table above.
+local PERMISSION_ORDER = { "project.read", "delegate" }
+
+local function supported_permissions()
+  return table.concat(PERMISSION_ORDER, ", ")
+end
 
 local function root() return config.dir() .. "/addons" end
 
@@ -26,6 +47,10 @@ local function valid_plain_file(name)
   if type(name) ~= "string" or name == "" or #name > 120 or name:find("%z") then return false end
   if name == "." or name == ".." or name:find("[/\\]") then return false end
   return true
+end
+
+local function valid_tool_name(name)
+  return type(name) == "string" and #name <= 40 and name:match(TOOL_NAME_PAT) ~= nil
 end
 
 -- The files that make up an add-on, in a fixed order: manifest, view, skill when present. Each one is
@@ -91,6 +116,57 @@ local function read_confined(dir_real, fname, max_bytes, required)
   return s, nil
 end
 
+-- The `tools/` folder of an add-on, confined like the add-on folder itself.
+local function tools_dir(dir_real)
+  if util.is_link(dir_real, "tools") then return nil, "tools directory is a link" end
+  local full = dir_real .. "/tools"
+  local st = core.stat(full)
+  if not st then return nil, nil end
+  local real = core.realpath(full)
+  if not real or not util.same_path(real, full) or not util.inside(real, dir_real) or st.type ~= "dir" then
+    return nil, "tools path escapes addon directory"
+  end
+  return real, nil
+end
+
+-- Reads and validates the tools an add-on declares, in manifest order.
+local function scan_tools(dir_real, names)
+  local list = {}
+  if #names == 0 then return list end
+  local tdir, err = tools_dir(dir_real)
+  if err then return nil, err end
+  if not tdir then return nil, "missing tools directory" end
+  for _, name in ipairs(names) do
+    local item = { name = name, raw = {} }
+    local files = {
+      { kind = "json", fname = name .. ".json", max = MAX_TOOL_JSON },
+      { kind = "lua", fname = name .. ".lua", max = MAX_TOOL_LUA },
+      { kind = "test", fname = name .. ".test.lua", max = MAX_TOOL_TEST },
+    }
+    for _, f in ipairs(files) do
+      local data, e = read_confined(tdir, f.fname, f.max, true)
+      if not data then return nil, e or ("missing tool file: " .. f.fname) end
+      item.raw[f.kind] = data
+    end
+    local spec = core.json_decode(item.raw.json)
+    if type(spec) ~= "table" then return nil, ("tools/%s.json must be a JSON object"):format(name) end
+    spec.name = name
+    if spec.parameters == nil or spec.parameters == core.null then spec.parameters = {} end
+    if spec.required == nil or spec.required == core.null then spec.required = {} end
+    local access = spec.access
+    if access == nil or access == core.null then access = "write" end
+    if type(access) ~= "string" or not TOOL_ACCESS[access] then
+      return nil, ("tools/%s.json: access must be one of: read, write, orchestrate"):format(name)
+    end
+    local ok, e = pcall(tools_user.check_spec, spec)
+    if not ok then return nil, ("tools/%s.json: %s"):format(name, tostring(e)) end
+    item.spec, item.access = spec, access
+    item.code, item.test = util.utf8(item.raw.lua), util.utf8(item.raw.test)
+    list[#list + 1] = item
+  end
+  return list
+end
+
 local function load_approvals()
   local raw = store.setting("addons")
   if type(raw) ~= "string" or raw == "" then return {} end
@@ -132,6 +208,7 @@ local function parse_manifest(folder, raw)
     end
     view_file = m.view
   end
+  local permissions = {}
   if m.permissions ~= nil and m.permissions ~= core.null then
     if type(m.permissions) ~= "table" then
       return nil, "permissions must be a list"
@@ -139,8 +216,29 @@ local function parse_manifest(folder, raw)
     local n = 0
     for _ in pairs(m.permissions) do n = n + 1 end
     if n ~= #m.permissions then return nil, "permissions must be a list" end
-    if n > 0 then
-      return nil, "no permission exists yet; permissions must be empty"
+    local seen = {}
+    for i, p in ipairs(m.permissions) do
+      if not PERMISSIONS[p] then
+        return nil, ("unknown permission: %s (supported: %s)"):format(tostring(p), supported_permissions())
+      end
+      if seen[p] then return nil, "duplicate permission: " .. p end
+      seen[p] = true
+      permissions[i] = p
+    end
+  end
+  local tool_names = {}
+  if m.tools ~= nil and m.tools ~= core.null then
+    if type(m.tools) ~= "table" then return nil, "tools must be a list" end
+    local n = 0
+    for _ in pairs(m.tools) do n = n + 1 end
+    if n ~= #m.tools then return nil, "tools must be a list" end
+    if n > MAX_TOOLS then return nil, ("at most %d tools per add-on"):format(MAX_TOOLS) end
+    local seen = {}
+    for i, t in ipairs(m.tools) do
+      if not valid_tool_name(t) then return nil, "invalid tool name: " .. tostring(t) end
+      if seen[t] then return nil, "duplicate tool: " .. t end
+      seen[t] = true
+      tool_names[i] = t
     end
   end
   local skill_file, skill_explicit = "SKILL.md", false
@@ -156,6 +254,8 @@ local function parse_manifest(folder, raw)
     version = version,
     description = description,
     view_file = view_file,
+    permissions = permissions,
+    tools = tool_names,
     skill_file = skill_file,
     skill_explicit = skill_explicit,
   }, nil
@@ -205,11 +305,29 @@ local function scan_one(base_real, e, approvals)
   local skill_raw, s_err = read_confined(dir_real, meta.skill_file, MAX_SKILL, meta.skill_explicit)
   if s_err then return fail(s_err) end
 
+  local tool_list, t_err = scan_tools(dir_real, meta.tools)
+  if not tool_list then return fail(t_err) end
+  entry.permissions = core.json_array(meta.permissions)
+  entry.dir = dir_real
+  entry.tool_list = tool_list
+  entry.tool_review = core.json_array()
+  for _, t in ipairs(tool_list) do
+    entry.tool_review[#entry.tool_review + 1] = {
+      name = t.name, access = t.access,
+      json = util.utf8(t.raw.json), code = t.code, test = t.test,
+    }
+  end
+
   local parts = {
     { name = "addon.json", data = m_raw },
     { name = meta.view_file, data = view_raw },
   }
   if skill_raw then parts[#parts + 1] = { name = meta.skill_file, data = skill_raw } end
+  for _, t in ipairs(tool_list) do
+    parts[#parts + 1] = { name = "tools/" .. t.name .. ".json", data = t.raw.json }
+    parts[#parts + 1] = { name = "tools/" .. t.name .. ".lua", data = t.raw.lua }
+    parts[#parts + 1] = { name = "tools/" .. t.name .. ".test.lua", data = t.raw.test }
+  end
   entry.checksum = checksum_of(parts)
   entry.file_list = core.json_array()
   entry.files = {}
@@ -234,6 +352,51 @@ local function scan_one(base_real, e, approvals)
   return entry
 end
 
+-- Tools of an approved add-on are registered as `<addon>__<name>`, so they can never collide with
+-- a built-in, and grouped one group per add-on to give a bot.
+local registered_groups = {}
+
+local function group_of(id) return "addons_" .. id end
+local function tool_of(id, name) return id .. "__" .. name end
+
+-- The methods a tool of an add-on may call, from the permissions the user approved.
+function M.allow_for(permissions)
+  local names = {}
+  for _, p in ipairs(permissions or {}) do
+    for _, m in ipairs(PERMISSIONS[p] or {}) do names[#names + 1] = m end
+  end
+  return names
+end
+
+local function unregister_tools(id)
+  local group = registered_groups[id]
+  if not group then return end
+  local names = tools.GROUPS[group]
+  if names then
+    for _, name in ipairs(names) do tools.unregister(name) end
+  end
+  tools.unregister_group(group)
+  registered_groups[id] = nil
+end
+
+local function register_tools(e)
+  unregister_tools(e.id)
+  if e.problem or e.state ~= "approved" or not e.tool_list or #e.tool_list == 0 then return end
+  local allow = M.allow_for(e.permissions)
+  local names = {}
+  for _, t in ipairs(e.tool_list) do
+    local spec = t.spec
+    tools.register({
+      name = tool_of(e.id, t.name), description = spec.description, parameters = spec.parameters, required = spec.required,
+      access = t.access, capability = ACCESS_CAPABILITY[t.access], bot = true, web = true,
+      run = function(args, ctx) return runlua.text(runlua.run({ code = t.code, args = args, allow = allow }, ctx), ctx.max_output) end,
+    })
+    names[#names + 1] = tool_of(e.id, t.name)
+  end
+  tools.register_group({ name = group_of(e.id), tools = names })
+  registered_groups[e.id] = group_of(e.id)
+end
+
 local function sync_one(e)
   local rel = "addons/" .. e.id .. "/SKILL.md"
   if e.state == "approved" and e.skill_text then
@@ -241,9 +404,10 @@ local function sync_one(e)
   else
     skills.register(rel, nil)
   end
+  register_tools(e)
 end
 
-local function sync_skills(entries)
+local function sync_entries(entries)
   local active = {}
   for _, e in ipairs(entries) do
     sync_one(e)
@@ -254,6 +418,12 @@ local function sync_skills(entries)
     if s.builtin and s.path:match("^addons/.+/SKILL%.md$") and not active[s.path] then
       skills.register(s.path, nil)
     end
+  end
+  -- Drop tools and groups of add-ons that are gone.
+  local present = {}
+  for _, e in ipairs(entries) do present[e.id] = true end
+  for id in pairs(registered_groups) do
+    if not present[id] then unregister_tools(id) end
   end
 end
 
@@ -297,7 +467,7 @@ function M.scan()
   local base_real, err = confine_root()
   if err then util.raise(403, err) end
   if not base_real then
-    sync_skills({})
+    sync_entries({})
     return {}
   end
   local dirs = dirs_of(base_real)
@@ -310,7 +480,7 @@ function M.scan()
       entries[#entries + 1] = too_many_entry(dirs[i])
     end
   end
-  sync_skills(entries)
+  sync_entries(entries)
   return entries
 end
 
@@ -319,7 +489,7 @@ end
 function M.sync()
   local ok, err = pcall(M.scan)
   if not ok then
-    sync_skills({})
+    sync_entries({})
     return nil, err
   end
   return true
@@ -372,6 +542,7 @@ function M.review(id)
     state = e.state,
     checksum = e.checksum,
     files = e.file_list or core.json_array(),
+    tools = e.tool_review or core.json_array(),
     manifest = e.manifest_text,
     view = e.view_html,
     skill = e.skill_text,
@@ -381,6 +552,12 @@ end
 
 local function is_checksum(s)
   return type(s) == "string" and #s == 64 and s:match("^%x+$") ~= nil
+end
+
+-- The tools' tests run in the sandbox, in the add-on's own folder: the test needs no project of
+-- the user, and nothing there can start a worker (runlua refuses it for tests).
+local function test_context(e)
+  return { cwd = e.dir or core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return false end }
 end
 
 function M.approve(id, seen_checksum)
@@ -394,14 +571,28 @@ function M.approve(id, seen_checksum)
   if e.checksum ~= seen_checksum then
     util.raise(409, "the add-on changed on disk since it was shown; review it again")
   end
+  if e.tool_list and #e.tool_list > 0 then
+    if util.is_macos or util.is_windows then
+      util.raise(400, "cannot approve an add-on with tools: no sandbox is available on this platform")
+    end
+    local allow = M.allow_for(e.permissions)
+    for _, t in ipairs(e.tool_list) do
+      local r = runlua.run({ code = t.code, test = t.test, allow = allow, timeout = TEST_TIMEOUT }, test_context(e))
+      if not r.ok then
+        if type(r.error) == "string" and r.error:find("isolation unavailable", 1, true) then
+          util.raise(400, "cannot approve an add-on with tools: no sandbox is available on this platform (" .. r.error .. ")")
+        end
+        util.raise(400, ("tool %s failed its test; nothing was approved\n%s%s"):format(
+          t.name, r.output ~= "" and r.output .. "\n" or "", r.error))
+      end
+    end
+  end
   local approvals = load_approvals()
   approvals[id] = { checksum = e.checksum, version = e.version, permissions = e.permissions,
     files = e.files, at = core.now() }
   save_approvals(approvals)
   e.state = "approved"
-  if e.skill_text then
-    skills.register("addons/" .. id .. "/SKILL.md", e.skill_text)
-  end
+  sync_one(e)
   return public_entry(e)
 end
 
@@ -412,8 +603,8 @@ function M.revoke(id)
     approvals[id] = nil
     save_approvals(approvals)
   end
-  skills.register("addons/" .. id .. "/SKILL.md", nil)
   e.state = e.problem and "problem" or "pending"
+  sync_one(e)
   return public_entry(e)
 end
 

@@ -235,8 +235,14 @@ void teia_push_runtime(lua_State *L) {
   lua_setfield(L, -2, "runtime");
 }
 
+/* core.pump(): lets the event loop run one step. It is for the rare request handler that must wait
+ * outside a task (approving an add-on runs its tools' tests in the sandbox and answers in the same
+ * request); inside a task, Lua waits on a future instead. */
+static int l_pump(lua_State *L) { (void)L; uv_run(&teia.loop, UV_RUN_ONCE); return 0; }
+
 static const luaL_Reg core[] = {
   {"process", teia_process}, {"timer", l_timer}, {"stop", l_stop}, {"stopping", l_stopping},
+  {"pump", l_pump},
 #ifndef _WIN32
   {"restart", l_restart},
 #endif

@@ -11,6 +11,10 @@ Each add-on lives in its own directory under `<config dir>/addons/<id>/`:
   addon.json   # required manifest (<= 8 KB)
   view.html    # required HTML view (<= 100 KB; or the file named by "view")
   SKILL.md     # optional skill for the agent (<= 64 KB; or the file named by "skill")
+  tools/       # optional package tools, named in "tools"
+    <name>.json      # description, parameters, required, access (<= 4 KB)
+    <name>.lua       # its code (<= 16 KB)
+    <name>.test.lua  # its test, always required (<= 16 KB)
 ```
 
 Limits: at most 32 add-ons are loaded. A 33rd and those after it are still listed, but with `state = "problem"` and a message naming the limit, never silently dropped. Symlinks that leave `<config dir>/addons` or the add-on folder are rejected.
@@ -25,7 +29,8 @@ Limits: at most 32 add-ons are loaded. A 33rd and those after it are still liste
   "description": "Track tasks in a board backed by bot JSON documents.",
   "view": "view.html",
   "skill": "SKILL.md",
-  "permissions": []
+  "permissions": ["project.read"],
+  "tools": ["move_card", "list_cards"]
 }
 ```
 
@@ -35,15 +40,39 @@ Limits: at most 32 add-ons are loaded. A 33rd and those after it are still liste
 - `description` (optional): string, up to 500 bytes.
 - `view` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"view.html"`.
 - `skill` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"SKILL.md"` when that file exists.
-- `permissions` (optional): list of strings. No permission exists yet, so only `[]` is valid.
+- `permissions` (optional): list of strings, each one of `project.read` and `delegate`. Anything else is refused, naming the supported ones.
+- `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
 
 Unknown keys are ignored. A manifest or file that fails validation marks that add-on with `state = "problem"` and a `problem` message instead of breaking the listing.
 
 ## Approval
 
-New add-ons start in `pending` state. `GET /api/addons/<id>/review` shows what is about to be trusted without approving it: the manifest, the view and the skill as text, and the SHA-256 of each file. Approving an add-on stores the SHA-256 of its manifest, view, and skill together (and a per-file map) in the database and registers its skill (if present) at `@skills/addons/<id>/SKILL.md`. `POST /api/addons/<id>/approve` requires the `checksum` that was shown: a missing or malformed one is refused, and a checksum that no longer matches what is on disk is refused with `409`.
+New add-ons start in `pending` state. `GET /api/addons/<id>/review` shows what is about to be trusted without approving it: the manifest, the view, the skill and every tool file as text, and the SHA-256 of each file. Approving an add-on stores the SHA-256 of its manifest, view, skill and tool files together (and a per-file map) in the database and registers its skill (if present) at `@skills/addons/<id>/SKILL.md`. `POST /api/addons/<id>/approve` requires the `checksum` that was shown: a missing or malformed one is refused, and a checksum that no longer matches what is on disk is refused with `409`.
 
-Editing `addon.json`, the view, or the skill on disk changes the checksum, which returns the add-on to `pending`, drops its skill from `@skills/`, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
+Editing `addon.json`, the view, the skill, or any tool file on disk changes the checksum, which returns the add-on to `pending`, drops its skill from `@skills/`, unregisters its tools, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
+
+Before an add-on with tools is approved, every `test.lua` runs in the sandbox (`teia --sandbox`) with the same permissions the tool will have; an add-on with a failing test is not approved and the output is shown. The test runs with the add-on's own folder as the project, so it can read the files it ships and nothing of the user's, and it can never start a worker. On a platform without a sandbox an add-on with tools cannot be approved: untested code is never approved.
+
+## Package tools
+
+An add-on may bring its own agent tools. Each tool has three plain files in `tools/`, all confined by the same realpath and symlink rules as the add-on folder (the `tools/` folder itself may not be a link):
+
+- `tools/<name>.json`: `description`, `parameters`, `required`, exactly like a self-made tool's `tool.json`, plus `access` (`read`, `write` or `orchestrate`, default `write`).
+- `tools/<name>.lua`: the code of the tool. It gets the arguments in `args` and runs in the same isolated sandbox as `run_lua`.
+- `tools/<name>.test.lua`: its test, always required. It calls `tool(args)` and checks with `assert`.
+
+Limits: 4 KB for the JSON, 16 KB for the code and 16 KB for the test. At most 8 tools per add-on, each named `^[a-z][a-z0-9_]*$` and up to 40 characters.
+
+An approved add-on registers each tool as `<id>__<name>` (for example `kanban__move_card`), so it can never collide with a built-in, and puts them in one group per add-on, `addons_<id>`, which a bot can be given like any other group. The tool's `access` decides the capability it carries: `read` is `read_project`, `write` is `write_project` and `orchestrate` is `run_command`. The `models` and `agents` methods are never reachable.
+
+The `permissions` an add-on was approved with are what its tools may call; anything else fails in the script with a message such as `this script may not call read`. With no permission the tools are pure:
+
+| Permission | What a tool may call |
+|---|---|
+| `project.read` | `read`, `list`, `find`, `search` |
+| `delegate` | `spawn`, `cancel` |
+
+Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once.
 
 ## Agent tools and bot documents
 
@@ -55,7 +84,7 @@ The `addons` tool group gives bots three tools (only for approved add-ons):
 
 ## The page
 
-Settings → Add-ons lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md` and the view; installing sends the checksum of what is on screen, and a changed add-on asks for a new review.
+Settings → Add-ons lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md`, the view, and every tool file (its JSON, its code and its test); installing sends the checksum of what is on screen, and a changed add-on asks for a new review.
 
 An add-on window shows one document, `@me/docs/addons/<id>/<slug>.json` of a bot: opening that file in the bot's files, on the canvas, opens the window. A missing or empty file is `{}`. The window reads the file again every 2.5 s, so what the bot saves shows up.
 

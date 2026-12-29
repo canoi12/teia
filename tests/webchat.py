@@ -5170,6 +5170,50 @@ try:
         check(req("/api/addons/demo-addon/revoke", {})[0] == 200, "revoke at the end")
 
     @test
+    def addons_package_tools():
+        # A tool add-on: the review shows its files, and approving runs its test in the sandbox.
+        adir = os.path.join(conf, "addons", "tool-addon")
+        os.makedirs(adir, exist_ok=True)
+        put(os.path.join(adir, "addon.json"), json.dumps({
+            "id": "tool-addon", "title": "Tool Add-on", "permissions": [], "tools": ["move_card"],
+        }))
+        put(os.path.join(adir, "view.html"), "<h1>Tool</h1>")
+        tdir = os.path.join(adir, "tools")
+        os.makedirs(tdir, exist_ok=True)
+        put(os.path.join(tdir, "move_card.json"), json.dumps({
+            "description": "Moves a card",
+            "parameters": {"card": {"type": "string", "description": "Card id"}},
+            "required": ["card"],
+        }))
+        put(os.path.join(tdir, "move_card.lua"), 'return "moved " .. args.card')
+        put(os.path.join(tdir, "move_card.test.lua"), 'assert(tool({ card = "a" }) == "moved a")')
+
+        st, review = req("/api/addons/tool-addon/review")
+        check(st == 200 and [f["name"] for f in review["files"]] ==
+              ["addon.json", "view.html", "tools/move_card.json", "tools/move_card.lua", "tools/move_card.test.lua"],
+              review["files"])
+        check([t["name"] for t in review.get("tools", [])] == ["move_card"], review.get("tools"))
+        check(review["tools"][0]["access"] == "write"
+              and review["tools"][0]["code"] == 'return "moved " .. args.card'
+              and review["tools"][0]["test"].startswith("assert(tool("), review["tools"])
+        check(all(f["size"] > 0 and len(f["sha256"]) == 64 for f in review["files"]), review["files"])
+
+        st, app = req("/api/addons/tool-addon/approve", {"checksum": review["checksum"]})
+        if st == 400:
+            # A platform without teia --sandbox never approves untested code, and no group appears.
+            check("no sandbox is available" in app.get("error", ""), app)
+        else:
+            check(st == 200 and app["state"] == "approved", app)
+            st, groups = req("/api/tool-groups")
+            by_group = {g["name"]: g for g in groups["groups"]}
+            check("addons_tool-addon" in by_group
+                  and [t["name"] for t in by_group["addons_tool-addon"]["tools"]] == ["tool-addon__move_card"],
+                  by_group.get("addons_tool-addon"))
+            check(req("/api/addons/tool-addon/revoke", {})[0] == 200, "revoke the tool add-on")
+            st, groups = req("/api/tool-groups")
+            check("addons_tool-addon" not in {g["name"] for g in groups["groups"]}, "group gone after revoke")
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

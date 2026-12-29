@@ -17,7 +17,9 @@ local function str(v, name, optional)
   error(name .. " must be a string", 0)
 end
 
--- job = { code, args = table?, test = string?, timeout = seconds? }; see sandbox.lua.
+-- job = { code, args = table?, test = string?, timeout = seconds?, allow = list? }; see sandbox.lua.
+-- job.allow: only the named methods may be called; an empty list is a pure script (no capability at all).
+-- nil keeps every default method. Print, timer and the final notice are never part of it.
 -- job.workflow = { methods }: also gives the script `flow` (service/workflows.lua), whose requests go to methods.
 -- job.before_spawn(request), job.after_authorize(plan): called for each worker; either may refuse it.
 -- Returns { ok, output, value, error }.
@@ -109,6 +111,16 @@ function M.run(job, ctx)
 
   for name, fn in pairs(job.workflow and job.workflow.methods or {}) do methods[name] = fn end
 
+  -- The trusted side decides: a method that is not named never runs, whatever the child asked for.
+  local allowed
+  if type(job.allow) == "table" then
+    allowed = {}
+    for k, v in pairs(job.allow) do
+      if type(k) == "number" and type(v) == "string" then allowed[v] = true
+      elseif type(k) == "string" and v == true then allowed[k] = true end
+    end
+  end
+
   local function handle(line)
     if closed then return end
     local msg = core.json_decode(line)
@@ -130,6 +142,9 @@ function M.run(job, ctx)
     if msg.m == "timer" then
       local ms = math.max(0, math.min(tonumber(msg.ms) or 0, TIMEOUT * 1000))
       return core.timer(ms, function() reply({ id = msg.id }) end)
+    end
+    if allowed and not allowed[msg.m] then
+      return reply({ id = msg.id, error = "this script may not call " .. util.oneline(tostring(msg.m), 60) })
     end
     local fn = methods[msg.m]
     if not fn then return reply({ id = msg.id, error = "unknown request" }) end
@@ -163,9 +178,9 @@ function M.run(job, ctx)
   proc:write(core.json_encode({ code = util.utf8(job.code), args = job.args, workflow = job.workflow and true or nil,
     test = job.test and util.utf8(job.test) }) .. "\n")
   local off = ctx.turn:on_cancel(function() finish({ error = "cancelled by the user" }) end)
-  done:wait_done()
+  future.wait(done)
   off()
-  return done.value
+  return done.value or { error = "teia is stopping", output = "" }
 end
 
 -- What the model sees of a result. Raises on failure.
