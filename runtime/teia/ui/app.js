@@ -868,16 +868,10 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       setPlanPopoverBot(+request.board.split(":")[1]);
     } else if (request.plan) {
       act.openPlan(request.plan.bot, request.plan.slug, request.plan.title, request.plan.chatId);
-    } else if (request.newSketch) {
-      act.createSketch(+request.board.split(":")[1]);
     } else if (request.sketch) {
       act.openSketch(request.sketch.bot, request.sketch.slug, request.sketch.title);
-    } else if (request.newWidget) {
-      act.createWidget(+request.board.split(":")[1]);
     } else if (request.widget) {
       act.openWidget(request.widget.bot, request.widget.slug, request.widget.title);
-    } else if (request.newPlugin) {
-      act.createPluginDoc(+request.board.split(":")[1], request.newPlugin);
     } else if (request.plugin) {
       act.openPlugin(request.plugin);
     } else if (request.create) act.newChat(request.board, request.cwd);
@@ -1275,7 +1269,7 @@ function App() {
       setChosen(id);
       if (what) uncover();
       if (mode === "chat" && what) {
-        if (what.plan || what.newPlan || what.sketch || what.newSketch || what.widget || what.newWidget || what.newPlugin || what.plugin || what.block) {
+        if (what.canvas || what.plan || what.newPlan || what.sketch || what.widget || what.plugin || what.block) {
           localStorage.setItem("teia view", "canvas");
           setMode("canvas");
           setRequest({ ...what, workspace: id });
@@ -1396,7 +1390,7 @@ function App() {
       ${sidePanel === "phone" && html`<${PhonePanel} onClose=${() => setSidePanel(null)} />`}
       ${sidePanel === "settings" && html`<${SettingsPanel} onClose=${() => setSidePanel(null)} onSaved=${() => { invalidateVoiceStatus(); reloadAll(); }} />`}
     </main>
-    <${Palette} open=${paletteOpen} onClose=${() => setPaletteOpen(false)} home=${home} workspace=${workspace} mode=${mode}
+    <${Palette} open=${paletteOpen} onClose=${() => setPaletteOpen(false)} home=${home} workspace=${workspace} mode=${mode} act=${act}
       onSwitchMode=${switchMode}
       onSelectChat=${c => workspace && act.go(workspace.id, c)}
       onNewChat=${(board, cwd) => workspace && act.go(workspace.id, { board, create: true, cwd })}
@@ -1405,11 +1399,8 @@ function App() {
       onOpenPlan=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, plan: { bot: botId, slug, title } })}
       onNewPlan=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlan: true })}
       onOpenSketch=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, sketch: { bot: botId, slug, title } })}
-      onNewSketch=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newSketch: true })}
       onOpenWidget=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, widget: { bot: botId, slug, title } })}
-      onNewWidget=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newWidget: true })}
       onOpenPlugin=${(botId, type, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, plugin: { bot: botId, type, slug, title } })}
-      onNewPluginDoc=${(botId, type) => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlugin: type })}
       onOpenUsage=${() => setSidePanel("usage")}
       onOpenSkills=${() => setSidePanel("skills")}
       onOpenSettings=${() => setSidePanel("settings")}

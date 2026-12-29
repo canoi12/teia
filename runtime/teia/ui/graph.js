@@ -1,6 +1,7 @@
 // Living Organic Graph canvas: spring-simulated floating nodes, curved SVG edges, and floating action pills.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { openContextMenu, taskMenuItems } from "./contextmenu.js";
+import { botCatalog } from "./catalog.js";
 import { ownerOf } from "./conversation.js";
 import { copyText } from "./copy.js";
 import { Svg, useTheme } from "./theme.js";
@@ -636,16 +637,14 @@ export function CloseX({ node, act, cls = "cut g-close" }) {
     onClick=${e => { e.stopPropagation(); close(); }}><${CloseIcon} /></button>`;
 }
 
-export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, plugins } = {}) {
+export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, defaults } = {}) {
   if (!node) return [];
   switch (node.kind) {
     case "bot":
       return [
         { label: "New chat", icon: "chat-new", onSelect: () => act.newChat(node.key) },
         { label: "Create plan", icon: "plan", onSelect: () => setPlanPopoverBot && setPlanPopoverBot(node.id) },
-        { label: "New sketch", icon: "sketch", onSelect: () => act.createSketch(node.id) },
-        { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
-        ...(plugins || []).map(p => ({ label: "New " + (p.title || p.id), icon: "block-extension", onSelect: () => act.createPluginDoc(node.id, p.id, null) })),
+        ...botCatalog(defaults, act).map(e => ({ label: e.label, icon: e.icon, onSelect: () => e.onSelect(node.id) })),
         { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
         { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
         ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
@@ -759,7 +758,8 @@ export function canvasMenuItems(act, opts = {}) {
 
 export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, chats, ruleTypes, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
-  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, plugins: defaults && defaults.plugins }));
+  const createEntries = botCatalog(defaults, act);
+  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, defaults }));
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
     if (expanded) {
@@ -874,12 +874,10 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
               onClick=${e => { e.stopPropagation(); setPlanPopoverBot && setPlanPopoverBot(cur => cur === node.id ? null : node.id); }}>
               <${PlanIcon} /><span>+ Plan</span>
             </button>
-            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createSketch(node.id); }}>
-              <${SketchIcon} /><span>+ Sketch</span>
-            </button>
-            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createWidget(node.id); }}>
-              <${WidgetIcon} /><span>+ Widget</span>
-            </button>
+            ${createEntries.map(entry => html`<button key=${entry.id} type="button" class="g-bot-act-btn"
+              onClick=${e => { e.stopPropagation(); entry.onSelect(node.id); }}>
+              <${Svg} name=${entry.icon} /><span>+ ${entry.title}</span>
+            </button>`)}
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createBlock({ parent_key: node.key, kind: "note", title: "New note", body: "" }); }}>
               <${BlockKindIcon} kind="note" /><span>+ Block</span>
             </button>

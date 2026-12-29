@@ -9,6 +9,7 @@ import {
 import { PlanIcon } from "./plan.js";
 import { SketchIcon } from "./sketch.js";
 import { WidgetIcon } from "./widget.js";
+import { botCatalog } from "./catalog.js";
 
 const SearchIcon = () => html`<${Svg} name="search" size=${16} />`;
 
@@ -44,8 +45,8 @@ function matchScore(item, terms) {
 const GROUP_ORDER = ["Plans", "Sketches", "Widgets", "Plugins", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
 
 export function Palette({
-  open, onClose, home, workspace, mode,
-  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onNewSketch, onOpenWidget, onNewWidget, onOpenPlugin, onNewPluginDoc, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
+  open, onClose, home, workspace, mode, act,
+  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onOpenWidget, onOpenPlugin, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -132,6 +133,7 @@ export function Palette({
   }
 
   if (workspace) {
+    const createEntries = botCatalog(home, act);
     for (const b of workspace.bots) {
       for (const p of b.plans || []) {
         items.push({
@@ -189,30 +191,14 @@ export function Palette({
         icon: html`<${PlanIcon} />`,
         run: () => onNewPlan(b.id),
       });
-      items.push({
-        id: "bot-sketch:" + b.id,
-        group: "Bots",
-        title: `New sketch with ${b.name}`,
-        subtitle: "Create a structured JSON canvas sketch",
-        icon: html`<${SketchIcon} />`,
-        run: () => onNewSketch(b.id),
-      });
-      items.push({
-        id: "bot-widget:" + b.id,
-        group: "Bots",
-        title: `New widget with ${b.name}`,
-        subtitle: "Create an interactive HTML widget on the canvas",
-        icon: html`<${WidgetIcon} />`,
-        run: () => onNewWidget(b.id),
-      });
-      for (const p of (home.plugins || [])) {
+      for (const entry of createEntries) {
         items.push({
-          id: `bot-plugin:${b.id}:${p.id}`,
+          id: `bot-create:${b.id}:${entry.id}`,
           group: "Bots",
-          title: `New ${p.title || p.id} with ${b.name}`,
-          subtitle: `Create a document of ${p.id} on the canvas`,
-          icon: html`<${PluginDocIcon} />`,
-          run: () => onNewPluginDoc(b.id, p.id),
+          title: `${entry.label} with ${b.name}`,
+          subtitle: entry.description,
+          icon: html`<${Svg} name=${entry.icon} />`,
+          run: () => { onSelectBoard("bot:" + b.id, { canvas: true }); entry.onSelect(b.id); },
         });
       }
       items.push({

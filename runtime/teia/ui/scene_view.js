@@ -192,7 +192,7 @@ export function SceneView(props) {
     <div class="scene-world" ref=${world}>
       ${ready && !(scene.current && scene.current.labels === false) && elements.map(el => html`<div key=${"label " + el.id} data-at=${el.id}
           class=${`scene-label scene-${el.kind}` + (el.active ? " active" : "") + (el.selected ? " selected" : "")}
-          onContextMenu=${e => { const n = byKey.get(el.id); if (n) openContextMenu(e, nodeMenuItems(n, { act, setPlanPopoverBot, ruleTypes, plugins: defaults && defaults.plugins })); }}>
+          onContextMenu=${e => { const n = byKey.get(el.id); if (n) openContextMenu(e, nodeMenuItems(n, { act, setPlanPopoverBot, ruleTypes, defaults })); }}>
         <button type="button" class="scene-open" onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}>
           <b>${el.name}</b>
           ${(el.activity || el.status) && html`<small>${el.activity || el.status}</small>`}

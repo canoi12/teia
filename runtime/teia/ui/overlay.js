@@ -9,6 +9,7 @@ import { SketchWindow } from "./sketch.js";
 import { WidgetWindow } from "./widget.js";
 import { PluginWindow } from "./plugin.js";
 import { PdfWindow } from "./pdf.js";
+import { botCatalog } from "./catalog.js";
 
 // The artifact windows behind one modal kind each: a new type is one entry, not another branch.
 const ARTIFACT_MODALS = {
@@ -77,33 +78,31 @@ function ChatModal({ modal, workspace, home, tasks, closed, now, selected, catal
 }
 
 function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUpdateModal, onClose }) {
-  const [creating, setCreating] = useState(false); // false | "plan" | "sketch" | "widget"
+  const [creating, setCreating] = useState(false); // false | "plan" | the id of the entry being created
   const [goal, setGoal] = useState("");
-  const [sketchTitle, setSketchTitle] = useState("");
-  const [widgetTitle, setWidgetTitle] = useState("");
+  const [entryTitle, setEntryTitle] = useState("");
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const inputRef = useRef();
-  const sketchRef = useRef();
-  const widgetRef = useRef();
+  const titleRef = useRef();
   const agentModels = useAgentModels(agent);
   const acpAgents = (catalog && catalog.agents || []).filter(a => a.acp);
   const title = modal.title || (botObj && botObj.name) || "Files";
+  const createEntries = botCatalog(defaults, act);
+  const creatingEntry = creating && creating !== "plan" ? createEntries.find(e => e.id === creating) : null;
 
   useEffect(() => {
     setCreating(false);
     setGoal("");
-    setSketchTitle("");
-    setWidgetTitle("");
+    setEntryTitle("");
     setProblem("");
   }, [modal.scope, modal.id]);
 
   useEffect(() => {
     if (creating === "plan") requestAnimationFrame(() => inputRef.current && inputRef.current.focus({ preventScroll: true }));
-    if (creating === "sketch") requestAnimationFrame(() => sketchRef.current && sketchRef.current.focus({ preventScroll: true }));
-    if (creating === "widget") requestAnimationFrame(() => widgetRef.current && widgetRef.current.focus({ preventScroll: true }));
+    else if (creatingEntry) requestAnimationFrame(() => titleRef.current && titleRef.current.focus({ preventScroll: true }));
   }, [creating]);
 
   const submitPlan = async e => {
@@ -123,26 +122,20 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
     }
   };
 
-  const submitSketch = async e => {
-    if (e) e.preventDefault();
-    if (busy) return;
-    setBusy(true);
+  // A type that asks for a title opens its form; the rest create at once, with the modal as the way back.
+  const chooseEntry = entry => {
     setProblem("");
-    try {
-      await act.createSketch(modal.id, sketchTitle.trim(), modal);
-    } catch (err) {
-      setProblem(err.message);
-      setBusy(false);
-    }
+    if (entry.asksTitle) setCreating(c => c === entry.id ? false : entry.id);
+    else entry.onSelect(modal.id, modal);
   };
 
-  const submitWidget = async e => {
+  const submitEntry = async e => {
     if (e) e.preventDefault();
-    if (busy) return;
+    if (busy || !creatingEntry) return;
     setBusy(true);
     setProblem("");
     try {
-      await act.createWidget(modal.id, widgetTitle.trim(), modal);
+      await creatingEntry.create(modal.id, entryTitle.trim(), modal);
     } catch (err) {
       setProblem(err.message);
       setBusy(false);
@@ -183,31 +176,15 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       </div>
       ${problem && html`<div class="plan-popover-err">${problem}</div>`}
     </form>`}
-    ${creating === "sketch" && html`<form class="fg-create-plan" onSubmit=${submitSketch}
+    ${creatingEntry && html`<form class="fg-create-plan" onSubmit=${submitEntry}
         onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); } }}>
       <div class="plan-popover-head">
-        <strong>New sketch</strong>
+        <strong>${creatingEntry.label}</strong>
         <small>${title}</small>
       </div>
       <div class="plan-popover-controls">
-        <input ref=${sketchRef} type="text" class="fg-sketch-title-input" placeholder="Untitled sketch"
-          value=${sketchTitle} onInput=${e => { setProblem(""); setSketchTitle(e.currentTarget.value); }} />
-        <div class="fg-create-actions">
-          <button type="button" onClick=${() => setCreating(false)}>Cancel</button>
-          <button type="submit" class="plan-create-btn" disabled=${busy}>${busy ? "Creating..." : "Create"}</button>
-        </div>
-      </div>
-      ${problem && html`<div class="plan-popover-err">${problem}</div>`}
-    </form>`}
-    ${creating === "widget" && html`<form class="fg-create-plan" onSubmit=${submitWidget}
-        onKeyDown=${e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); } }}>
-      <div class="plan-popover-head">
-        <strong>New widget</strong>
-        <small>${title}</small>
-      </div>
-      <div class="plan-popover-controls">
-        <input ref=${widgetRef} type="text" class="fg-widget-title-input" placeholder="Untitled widget"
-          value=${widgetTitle} onInput=${e => { setProblem(""); setWidgetTitle(e.currentTarget.value); }} />
+        <input ref=${titleRef} type="text" class=${`fg-${creatingEntry.id}-title-input`} placeholder=${"Untitled " + creatingEntry.title.toLowerCase()}
+          value=${entryTitle} onInput=${e => { setProblem(""); setEntryTitle(e.currentTarget.value); }} />
         <div class="fg-create-actions">
           <button type="button" onClick=${() => setCreating(false)}>Cancel</button>
           <button type="submit" class="plan-create-btn" disabled=${busy}>${busy ? "Creating..." : "Create"}</button>
@@ -222,9 +199,9 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       onOpenPlan={(slug, name) => act.openPlan(modal.id, slug, name, undefined, modal)}
       onCreatePlan=${() => { setProblem(""); setCreating(c => c === "plan" ? false : "plan"); }}
       onOpenSketch={(slug, name) => act.openSketch(modal.id, slug, name, modal)}
-      onCreateSketch=${() => { setProblem(""); setCreating(c => c === "sketch" ? false : "sketch"); }}
       onOpenWidget={(slug, name) => act.openWidget(modal.id, slug, name, modal)}
-      onCreateWidget=${() => { setProblem(""); setCreating(c => c === "widget" ? false : "widget"); }}
+      createEntries=${createEntries}
+      onCreateEntry=${chooseEntry}
       onOpenPdf=${file => act.openPdf(file.scope, file.id, file.cwd, file.path, file.title, modal)}
       onOpenPlugin=${(type, slug) => act.openPlugin({ botId: modal.id, type, slug, back: modal })}
       onClose=${onClose} />

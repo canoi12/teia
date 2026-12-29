@@ -73,7 +73,8 @@ function tileIcon(kind) {
 
 export function FileGrid({
   scope, id, cwd, title, refreshKey = 0, initialPath = "", selectedPath,
-  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onCreateSketch, onOpenWidget, onCreateWidget, onOpenFile, onOpenPdf, onOpenPlugin, onClose,
+  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onOpenWidget, onOpenFile, onOpenPdf, onOpenPlugin, onClose,
+  createEntries = [], onCreateEntry,
 }) {
   const [path, setPath] = useState(initialPath);
   const [entries, setEntries] = useState(null);
@@ -230,8 +231,8 @@ export function FileGrid({
       </nav>
       <div class="fg-bar-actions">
         ${scope === "bot" && onCreatePlan && html`<button type="button" class="fg-new-plan" onClick=${onCreatePlan}>+ New plan</button>`}
-        ${scope === "bot" && onCreateSketch && html`<button type="button" class="fg-new-plan fg-new-sketch" onClick=${onCreateSketch}>+ New sketch</button>`}
-        ${scope === "bot" && onCreateWidget && html`<button type="button" class="fg-new-plan fg-new-widget" onClick=${onCreateWidget}>+ New widget</button>`}
+        ${scope === "bot" && createEntries.map(entry => html`<button key=${entry.id} type="button"
+          class=${`fg-new-plan fg-new-${entry.id}`} onClick=${() => onCreateEntry(entry)}>+ ${entry.label}</button>`)}
         <button type="button" class="icon head-btn" title="Refresh files" aria-label="Refresh files"
           onClick=${() => {
             setInnerRefresh(k => k + 1);

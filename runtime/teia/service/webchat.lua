@@ -390,7 +390,7 @@ function M.home()
   local types = core.json_array()
   for i, t in ipairs(block_types.list()) do
     types[i] = { id = t.id, title = t.title, modal = t.modal, doc = t.doc, tools = core.json_array(t.tools),
-      trust = t.trust, group = t.group, skill = t.skill }
+      trust = t.trust, group = t.group, skill = t.skill, icon = t.icon, description = t.description }
   end
   return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts"), block_types = types, plugins = plugins.approved() }
 end

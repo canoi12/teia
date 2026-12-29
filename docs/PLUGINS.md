@@ -6,6 +6,8 @@ Plugins let you install local views and agent skills under your configuration di
 
 teia ships a few built-in plugins. Widgets and sketches are the ones today: they come with the editor, are always trusted, and are never approved or revoked. Each is taught by a tool group (widgets and sketches) and its skill only reaches conversations that have that group. Settings → Plugins lists them above the installed ones as built in, read-only.
 
+The creation entries on the page (bot menus, the palette, the file browser) come from one catalog the server sends: the native block types and the approved installed plugins, one list for both. A new native plugin adds no page code beyond its own creation call in `runtime/teia/ui/catalog.js`.
+
 ## Folder layout
 
 Each plugin lives in its own directory under `<config dir>/plugins/<id>/`:

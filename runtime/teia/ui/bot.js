@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 import { BOT_COLORS, BOT_ICONS, BotAvatar, BotIconSvg, ConfirmDelete, botHue, formatSize, nameOf } from "./canvas.js";
 import { CopyButton } from "./copy.js";
+import { botCatalog } from "./catalog.js";
 import { FileTree } from "./filetree.js";
 import { Markdown } from "./markdown.js";
 import { botStyles, defaultBotStyle, dropBotStyle } from "./bot_styles.js";
@@ -242,6 +243,12 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const sketches = was.sketches || bot.sketches || [];
   const widgets = was.widgets || bot.widgets || [];
   const pluginDocs = was.plugin_docs || bot.plugin_docs || [];
+  // The creation buttons on the bot card come from the catalog; name them from there, not by hand.
+  const createEntries = botCatalog(defaults, act);
+  const createHint = (id, text) => {
+    const entry = createEntries.find(x => x.id === id);
+    return entry ? `${text} Use + ${entry.title} on the bot card.` : text;
+  };
   // Plans, sketches, widgets and plugin documents have their own lists, with Open and Delete.
   const listed = new Set([...plans, ...sketches, ...widgets, ...pluginDocs].map(item => item.path));
   const files = was.files.filter(f => !listed.has(f.path));
@@ -336,17 +343,17 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
         onRemove=${act.removePlan && (item => attempt(() => act.removePlan(bot.id, item.slug).then(refreshLists)))} />
     </details>
     <details class="bot-section"><summary>sketches · ${sketches.length}</summary>
-      <${AssetList} kind="sketch" items=${sketches} empty="No sketches yet. Use + Sketch on the bot card."
+      <${AssetList} kind="sketch" items=${sketches} empty=${createHint("sketch", "No sketches yet.")}
         onOpen=${act.openSketch && (item => act.openSketch(bot.id, item.slug, item.title))}
         onRemove=${act.removeSketch && (item => attempt(() => act.removeSketch(bot.id, item.slug).then(refreshLists)))} />
     </details>
     <details class="bot-section"><summary>widgets · ${widgets.length}</summary>
-      <${AssetList} kind="widget" items=${widgets} empty="No widgets yet. Use + Widget on the bot card."
+      <${AssetList} kind="widget" items=${widgets} empty=${createHint("widget", "No widgets yet.")}
         onOpen=${act.openWidget && (item => act.openWidget(bot.id, item.slug, item.title))}
         onRemove=${act.removeWidget && (item => attempt(() => act.removeWidget(bot.id, item.slug).then(refreshLists)))} />
     </details>
     <details class="bot-section"><summary>plugins · ${pluginDocs.length}</summary>
-      <${AssetList} kind="plugin document" items=${pluginDocs} empty="No plugin documents yet. Use + Plugin on the bot card, if a plugin is approved."
+      <${AssetList} kind="plugin document" items=${pluginDocs} empty="No plugin documents yet. Use a + button on the bot card, if a plugin is approved."
         onOpen=${act.openPlugin && (item => act.openPlugin({ botId: bot.id, type: item.type, slug: item.slug, title: item.title }))}
         onRemove=${act.removePluginDoc && (item => attempt(() => act.removePluginDoc(bot.id, item.type, item.slug).then(refreshLists)))} />
     </details>

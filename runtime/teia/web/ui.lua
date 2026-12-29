@@ -224,7 +224,7 @@ local function native_plugins()
     local id = t.plugin or t.id
     if t.trust == "native" and not seen[id] then
       seen[id] = true
-      out[#out + 1] = { id = id, title = t.title, description = t.description, group = t.group,
+      out[#out + 1] = { id = id, title = t.title, description = t.description, group = t.group, icon = t.icon,
         skill = t.skill, doc = t.doc, tools = core.json_array(t.tools) }
     end
   end

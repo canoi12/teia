@@ -17,7 +17,7 @@ local SKETCH_TYPES = { box = true, text = true, arrow = true }
 
 -- The artifact types this module owns, listed for the page: the doc pattern and the tools are here.
 block_types.register({
-  id = "widget", title = "Widget", modal = "widget",
+  id = "widget", title = "Widget", modal = "widget", icon = "widget",
   description = "Small interactive HTML documents a bot builds and shows.",
   doc = "docs/widgets/<slug>.html",
   tools = { "list_widgets", "read_widget", "save_widget", "edit_widget" },
@@ -25,7 +25,7 @@ block_types.register({
   trust = "native", group = "widgets", skill = "widgets/SKILL.md", plugin = "widgets",
 })
 block_types.register({
-  id = "sketch", title = "Sketch", modal = "sketch",
+  id = "sketch", title = "Sketch", modal = "sketch", icon = "sketch",
   description = "Simple diagrams a bot draws with boxes, text and arrows.",
   doc = "docs/sketches/<slug>.sketch.json",
   tools = { "list_sketches", "read_sketch", "save_sketch" },

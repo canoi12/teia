@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { openContextMenu } from "./contextmenu.js";
+import { botCatalog } from "./catalog.js";
 import { copyText } from "./copy.js";
 import { BranchIcon, ConfirmDelete, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
 
@@ -74,7 +75,7 @@ function WorktreeGroup({ board, wt, chats, active, go, renderChatRow }) {
 }
 
 // version changes when a conversation starts or ends, to reload without waiting.
-function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, plugins, act }) {
+function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, home, act }) {
   const [expanded, setExpanded] = useState(localStorage.getItem("fold " + board) !== "1");
   const [chats, setChats] = useState([]);
   useEffect(() => {
@@ -145,12 +146,14 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
       { label: "New conversation", icon: "chat-new", onSelect: () => go({ create: true }) },
     ];
     if (board.startsWith("bot:")) {
+      const botId = +board.slice(4);
       items.push(
         { label: "Bot settings", icon: "sliders", onSelect: () => go({ details: true }) },
         { label: "Create plan", icon: "plan", onSelect: () => go({ newPlan: true }) },
-        { label: "New sketch", icon: "sketch", onSelect: () => go({ newSketch: true }) },
-        { label: "New widget", icon: "widget", onSelect: () => go({ newWidget: true }) },
-        ...(plugins || []).map(p => ({ label: "New " + (p.title || p.id), icon: "block-extension", onSelect: () => go({ newPlugin: p.id }) })),
+        ...botCatalog(home, act).map(entry => ({
+          label: entry.label, icon: entry.icon,
+          onSelect: () => { go({ canvas: true }); entry.onSelect(botId); },
+        })),
       );
     } else if (board.startsWith("project:")) {
       const projId = board.slice(8);
@@ -274,7 +277,7 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       ${workspace.bots.map(b => {
         const mine = active.filter(a => a.bot === b.id);
         return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
-          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} plugins=${home.plugins} act=${act} />`;
+          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} home=${home} act=${act} />`;
       })}
       <div class="side-subhead">
         <h3>projects</h3>

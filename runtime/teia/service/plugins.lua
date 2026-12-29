@@ -574,8 +574,9 @@ end
 -- The tools of a plugin are grouped one group per plugin, to give a bot.
 local registered_groups = {}
 
--- The approved plugins as the page needs them, { id, title, checksum }, kept by the scans and syncs of this
--- module. /api/home is polled every two seconds and must never hash the files of every plugin for it.
+-- The approved plugins as the page needs them, { id, title, description, checksum }, kept by the scans
+-- and syncs of this module. /api/home is polled every two seconds and must never hash the files of every
+-- plugin for it.
 local approved = {}
 
 -- The editor group that carries the plugin documents is automatic only while a plugin is approved: with
@@ -587,7 +588,7 @@ end
 
 local function cache_approved(e)
   if e.state == "approved" and not e.problem and e.checksum then
-    approved[e.id] = { id = e.id, title = e.title, checksum = e.checksum }
+    approved[e.id] = { id = e.id, title = e.title, description = e.description, checksum = e.checksum }
   else
     approved[e.id] = nil
   end

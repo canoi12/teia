@@ -7,15 +7,19 @@ local M = {}
 local by_id, order = {}, {}
 local TRUSTS = { native = true, installed = true }
 
--- t: { id, title, modal, doc, tools = { ... }, max_bytes?, builtin?,
+-- t: { id, title, modal, doc, tools = { ... }, max_bytes?, builtin?, icon?,
 --      trust? = "native" | "installed", group?, skill?, plugin?, description? }
 -- trust defaults to "native". group is the tool group that teaches the type and gates its skill;
 -- skill is the skill path it ships, e.g. "widgets/SKILL.md"; plugin is the id of the native plugin
--- it belongs to when that differs from the type id.
+-- it belongs to when that differs from the type id. icon is the name the page resolves to an icon;
+-- the page falls back to a generic one when the name is unknown there.
 function M.register(t)
   assert(type(t) == "table" and type(t.id) == "string" and t.id ~= "", "a block type needs an id")
   assert(not by_id[t.id], "block type already registered: " .. t.id)
   t.trust = t.trust or "native"
+  if t.icon ~= nil then
+    assert(type(t.icon) == "string" and t.icon:match("^[%w%-]+$"), "a block type icon must be a plain name: " .. tostring(t.icon))
+  end
   assert(TRUSTS[t.trust], "block type trust must be native or installed: " .. t.id)
   by_id[t.id] = t
   order[#order + 1] = t.id

@@ -1029,10 +1029,12 @@ try:
         by = {t["id"]: t for t in bt}
         check(by["widget"] == {"id": "widget", "title": "Widget", "modal": "widget", "doc": "docs/widgets/<slug>.html",
                             "tools": ["list_widgets", "read_widget", "save_widget", "edit_widget"],
-                            "trust": "native", "group": "widgets", "skill": "widgets/SKILL.md"}, by["widget"])
+                            "trust": "native", "group": "widgets", "skill": "widgets/SKILL.md",
+                            "icon": "widget", "description": "Small interactive HTML documents a bot builds and shows."}, by["widget"])
         check(by["sketch"] == {"id": "sketch", "title": "Sketch", "modal": "sketch", "doc": "docs/sketches/<slug>.sketch.json",
                             "tools": ["list_sketches", "read_sketch", "save_sketch"],
-                            "trust": "native", "group": "sketches", "skill": "sketches/SKILL.md"}, by["sketch"])
+                            "trust": "native", "group": "sketches", "skill": "sketches/SKILL.md",
+                            "icon": "sketch", "description": "Simple diagrams a bot draws with boxes, text and arrows."}, by["sketch"])
         # Only data, no function and nothing of the registry internals: json.loads above would have failed otherwise.
         check("builtin" not in json.dumps(bt) and "max_bytes" not in json.dumps(bt), bt)
 
@@ -5155,7 +5157,7 @@ try:
         # Approve with the reviewed checksum -> approved and view returns { id, title, html, permissions }
         st, app = req("/api/plugins/demo-plugin/approve", {"checksum": checksum})
         check(st == 200 and app["state"] == "approved", app)
-        check(req("/api/home")[1]["plugins"] == [{"id": "demo-plugin", "title": "Demo Plugin", "checksum": checksum}],
+        check(req("/api/home")[1]["plugins"] == [{"id": "demo-plugin", "title": "Demo Plugin", "description": "Test plugin", "checksum": checksum}],
               "home lists the approved plugin")
         check(req("/api/plugins")[1]["native"] == native_before, "approving does not change the built-ins")
         st, view = req("/api/plugins/demo-plugin/view")
