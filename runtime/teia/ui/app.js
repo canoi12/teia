@@ -264,7 +264,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     setModal(m);
   };
   // A plugin window must not outlive the approval of the plugin it shows: home reports who is approved now,
-  // so a revoke here or in another tab, or a change on disk, closes the window instead of letting it save.
+  // so a revoke (here or in another tab, which syncs at once) closes the window instead of letting it save.
+  // A change on disk does not until a scan: home reads the module's approved cache, moved only by opening
+  // Settings -> Plugins, a package tool call, a rule check or this window's Reload, not by a file watcher.
   useEffect(() => {
     if (!modal || modal.kind !== "plugin" || !Array.isArray(home.plugins)) return;
     if (!home.plugins.some(p => p.id === modal.type)) setModal(null);
@@ -1074,7 +1076,9 @@ function App() {
   useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [scene]); // the looks of the bots depend on it
   useEffect(() => { api("/api/rule-types").then(r => setRuleTypes(r.types || []), () => {}); }, []); // an extension type per rule of an approved plugin
   // The approved plugins home reports decide who contributes rule types: refetch them only when the set
-  // changed, not on every two-second poll. A revoke in another tab or a change on disk lands here too.
+  // changed, not on every two-second poll. A revoke in another tab lands here on the next poll; a change on
+  // disk does not, because home reads the approved cache, which only a scan (Settings -> Plugins, a package
+  // tool call, a rule check or the window's Reload) moves, not a file watcher.
   const pluginSig = (home.plugins || []).map(p => p.id + ":" + (p.checksum || "")).join(",");
   const pluginSigRef = useRef(undefined);
   useEffect(() => {
