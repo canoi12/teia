@@ -5,7 +5,10 @@ import { api } from "./api.js";
 import { openContextMenu } from "./contextmenu.js";
 import { botCatalog } from "./catalog.js";
 import { copyText } from "./copy.js";
-import { BranchIcon, ConfirmDelete, Dot, Icon, nameOf, summary, wtLabel, wtTitle } from "./canvas.js";
+import {
+  BotAvatar, BranchIcon, ConfirmDelete, Dot, FolderIcon, Icon,
+  botHue, nameOf, shortModel, summary, wtLabel, wtTitle,
+} from "./canvas.js";
 
 const LIST_MS = 4000;
 
@@ -14,6 +17,32 @@ const PlusIcon = () => html`<${Svg} name="plus" size=${14} />`;
 const ChevronIcon = ({ open }) => html`<${Svg} name=${open ? "chevron-down" : "chevron-right"} size=${14} />`;
 
 const MoreIcon = () => html`<${Svg} name="more" size=${14} />`;
+
+const SearchIcon = () => html`<${Svg} name="search" size=${13} />`;
+
+const CloseIcon = () => html`<${Svg} name="close" size=${12} />`;
+
+function shortTime(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  if (isNaN(d)) return "";
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (d.toDateString() === yest.toDateString()) return "Yesterday";
+  const diffDays = (now - d) / 86400000;
+  if (diffDays > 0 && diffDays < 6) {
+    return d.toLocaleDateString([], { weekday: "short" });
+  }
+  return d.toLocaleDateString([], {
+    day: "numeric",
+    month: "short",
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: "2-digit" }),
+  });
+}
 
 // Inline form with one field. submit throws to keep the form open.
 function Ask({ open = true, field, placeholder, value, action, options, submit, act, onClose }) {
@@ -75,11 +104,13 @@ function WorktreeGroup({ board, wt, chats, active, go, renderChatRow }) {
 }
 
 // version changes when a conversation starts or ends, to reload without waiting.
-function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, home, act }) {
+function Board({ workspace, board, path, name, title, bot, worktrees, active, version, isOpen, query, home, act }) {
   const [expanded, setExpanded] = useState(localStorage.getItem("fold " + board) !== "1");
   const [chats, setChats] = useState([]);
+  const needle = (query || "").trim().toLowerCase();
+  const shouldLoad = expanded || !!needle;
   useEffect(() => {
-    if (!expanded) return;
+    if (!shouldLoad) return;
     let timer, stopped = false;
     const load = async () => {
       const r = await api(path).catch(() => null);
@@ -101,40 +132,61 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [expanded, version]);
+  }, [shouldLoad, version]);
   const fold = () => { localStorage.setItem("fold " + board, expanded ? "1" : ""); setExpanded(!expanded); };
   const state = id => (active.find(a => a.chat === id) || {}).activity;
+  const boardActivity = summary(active);
   const go = what => act.go(workspace, { board, ...what });
-  const renderChatRow = (c, cwd) => html`<div key=${c.id} class="side-chat-row"
-    onContextMenu=${e => openContextMenu(e, [
-      { label: "Open conversation", icon: "chat", onSelect: () => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) }) },
-      { sep: true },
-      {
-        label: "Delete conversation",
-        icon: "trash",
-        danger: true,
-        confirm: true,
-        onSelect: async () => {
-          if (await act.removeChat(c.id)) setChats(prev => prev.filter(x => x.id !== c.id));
+
+  const boardMatches = !needle
+    || (name || "").toLowerCase().includes(needle)
+    || (title || "").toLowerCase().includes(needle)
+    || (bot && bot.label && bot.label.toLowerCase().includes(needle))
+    || (bot && bot.model && bot.model.toLowerCase().includes(needle));
+  const visibleChats = needle && !boardMatches
+    ? chats.filter(c => (c.title || "").toLowerCase().includes(needle))
+    : chats;
+  if (needle && !boardMatches && visibleChats.length === 0) return null;
+
+  const isExpanded = expanded || (!!needle && visibleChats.length > 0);
+  const hasOpenChat = chats.some(c => isOpen(c.id));
+
+  const renderChatRow = (c, cwd) => {
+    const time = shortTime(c.updated_at);
+    const open = isOpen(c.id);
+    return html`<div key=${c.id} class=${"side-chat-row" + (open ? " open" : "")}
+      onContextMenu=${e => openContextMenu(e, [
+        { label: "Open conversation", icon: "chat", onSelect: () => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) }) },
+        { sep: true },
+        {
+          label: "Delete conversation",
+          icon: "trash",
+          danger: true,
+          confirm: true,
+          onSelect: async () => {
+            if (await act.removeChat(c.id)) setChats(prev => prev.filter(x => x.id !== c.id));
+          },
         },
-      },
-    ])}>
-    <button type="button" class=${"item" + (isOpen(c.id) ? " open" : "")} title=${c.title}
-      onClick=${() => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) })}>
-      <${Dot} activity=${state(c.id)} />${c.title || "(no text)"}
-    </button>
-    <${ConfirmDelete} cls="side-chat-del" resetKey=${c.id}
-      onConfirm=${async () => {
-        if (await act.removeChat(c.id)) setChats(prev => prev.filter(x => x.id !== c.id));
-      }} />
-  </div>`;
+      ])}>
+      <button type="button" class=${"item" + (open ? " open" : "")} title=${c.title || "(no text)"}
+        onClick=${() => go({ chat: c.id, title: c.title, ...(cwd ? { cwd } : {}) })}>
+        <${Dot} activity=${state(c.id)} />
+        <span class="side-chat-title">${c.title || "(no text)"}</span>
+        ${time && html`<span class="side-chat-time">${time}</span>`}
+      </button>
+      <${ConfirmDelete} cls="side-chat-del" resetKey=${c.id}
+        onConfirm=${async () => {
+          if (await act.removeChat(c.id)) setChats(prev => prev.filter(x => x.id !== c.id));
+        }} />
+    </div>`;
+  };
   const hasWorktrees = worktrees && worktrees.length > 0;
   let groups;
-  if (expanded && hasWorktrees) {
+  if (isExpanded && hasWorktrees) {
     let mainIdx = worktrees.findIndex(wt => wt.main);
     if (mainIdx < 0) mainIdx = 0;
     groups = worktrees.map(() => []);
-    for (const c of chats) {
+    for (const c of visibleChats) {
       let wi = c.cwd ? worktrees.findIndex(wt => wt.path === c.cwd) : -1;
       if (wi < 0) wi = mainIdx;
       groups[wi].push(c);
@@ -178,25 +230,72 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
     }
     openContextMenu(e, items);
   };
-  return html`<section>
-    <div class="row" onContextMenu=${boardMenu}>
-      <${Icon} label=${expanded ? "Hide the conversations" : "Show the conversations"} onClick=${fold}>
-        <${ChevronIcon} open=${expanded} />
+
+  if (bot) {
+    const hue = botHue(bot.id, bot.name, bot.color);
+    const sub = bot.label || (bot.model ? shortModel(bot.model) : "");
+    const latest = chats[0];
+    const latestTime = latest ? shortTime(latest.updated_at) : "";
+    return html`<section class=${"side-bot" + (hasOpenChat ? " active" : "")} style=${{ "--bot-hue": hue }}>
+      <div class="side-bot-card" onContextMenu=${boardMenu}>
+        <button type="button" class="side-bot-main" title=${bot.label ? `${bot.name} — ${bot.label}` : bot.name}
+          onClick=${() => go({})}>
+          <span class="side-avatar-wrap">
+            <${BotAvatar} name=${bot.name} id=${bot.id} color=${bot.color} avatar=${bot.avatar} avatarUrl=${bot.avatar_url} />
+            ${boardActivity && html`<i class=${"side-avatar-dot " + boardActivity} aria-hidden="true" />`}
+          </span>
+          <span class="side-bot-info">
+            <span class="side-bot-top">
+              <span class="side-bot-name">${bot.name}</span>
+              ${!isExpanded && latestTime && html`<span class="side-bot-time">${latestTime}</span>`}
+            </span>
+            <span class="side-bot-sub">
+              ${bot.label
+                ? html`<span class="side-bot-label">${bot.label}</span>`
+                : sub
+                  ? html`<span class="side-bot-model">${sub}</span>`
+                  : html`<span class="side-bot-model">${bot.projects.length} project${bot.projects.length === 1 ? "" : "s"}</span>`}
+            </span>
+          </span>
+        </button>
+        <div class="side-bot-actions">
+          <${Icon} cls="side-bot-btn" label="New conversation" onClick=${() => go({ create: true })}>
+            <${PlusIcon} />
+          </${Icon}>
+          <${Icon} cls="side-bot-btn" label=${isExpanded ? "Hide conversations" : "Show conversations"} onClick=${fold}>
+            <${ChevronIcon} open=${isExpanded} />
+          </${Icon}>
+        </div>
+      </div>
+      ${isExpanded && html`<div class="side-bot-chats">
+        ${visibleChats.map(c => renderChatRow(c))}
+        ${!visibleChats.length && html`<span class="item empty">no conversations yet</span>`}
+      </div>`}
+    </section>`;
+  }
+
+  return html`<section class="side-proj">
+    <div class="row side-proj-row" onContextMenu=${boardMenu}>
+      <${Icon} label=${isExpanded ? "Hide the conversations" : "Show the conversations"} onClick=${fold}>
+        <${ChevronIcon} open=${isExpanded} />
       </${Icon}>
-      <button class="name" title=${title} onClick=${() => go({})}>
-        ${!expanded && html`<${Dot} activity=${summary(active)} />`}${name}</button>
+      <button class="name side-proj-name" title=${title} onClick=${() => go({})}>
+        <span class="side-proj-icon"><${FolderIcon} /></span>
+        ${!isExpanded && html`<${Dot} activity=${boardActivity} />`}
+        <span class="side-proj-label">${name}</span>
+      </button>
       <${Icon} label="New conversation" onClick=${() => go({ create: true })}>
         <${PlusIcon} />
       </${Icon}>
     </div>
-    ${expanded && hasWorktrees && worktrees.map((wt, wi) => html`<${WorktreeGroup} key=${wt.path}
+    ${isExpanded && hasWorktrees && worktrees.map((wt, wi) => html`<${WorktreeGroup} key=${wt.path}
       board=${board} wt=${wt} chats=${groups[wi]} active=${active} go=${go} renderChatRow=${renderChatRow} />`)}
-    ${expanded && !hasWorktrees && chats.map(c => renderChatRow(c))}
-    ${expanded && !hasWorktrees && !chats.length && html`<span class="item">no conversations yet</span>`}
+    ${isExpanded && !hasWorktrees && visibleChats.map(c => renderChatRow(c))}
+    ${isExpanded && !hasWorktrees && !visibleChats.length && html`<span class="item empty">no conversations yet</span>`}
   </section>`;
 }
 
-function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
+function Workspace({ workspace, home, current, isOpen, chatListVersion, query, act }) {
   const { id, name } = workspace, active = home.active.filter(a => a.workspace === id);
   const [expanded, setExpanded] = useState(() => {
     const saved = localStorage.getItem("fold workspace:" + id);
@@ -232,7 +331,8 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
   };
   // By id, not by last use: things must not move under the pointer.
   const projects = workspace.projects.map(p => home.projects.find(q => q.id === p)).filter(Boolean);
-  return html`<div class=${"workspace" + (current ? " current" : "") + (expanded ? " expanded" : "")}>
+  const showBody = expanded || !!query.trim();
+  return html`<div class=${"workspace" + (current ? " current" : "") + (showBody ? " expanded" : "")}>
     <div class="row" onContextMenu=${e => openContextMenu(e, [
       { label: expanded ? "Collapse" : "Expand", icon: expanded ? "chevron-down" : "chevron-right", onSelect: toggle },
       { label: "New bot", icon: "bot-bot", onSelect: () => { if (!current) act.go(id); expand(); setAddingBot(true); } },
@@ -244,7 +344,7 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       ] : []),
     ])}>
       <${Icon} label=${expanded ? "Collapse workspace" : "Expand workspace"} onClick=${toggle}>
-        <${ChevronIcon} open=${expanded} />
+        <${ChevronIcon} open=${showBody} />
       </${Icon}>
       <button class="name" aria-current=${current ? "true" : undefined} title=${name}
         onClick=${() => { if (!current) { act.go(id); expand(); } else toggle(); }}>
@@ -259,7 +359,7 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       ${home.workspaces.length > 1 && html`<button class="danger" onClick=${remove}>Remove workspace</button>
         <small>Conversations, tasks and files are kept.</small>`}
     </div>`}
-    ${expanded && html`
+    ${showBody && html`
       <div class="side-subhead">
         <h3>bots</h3>
         <${Icon} label="New bot" active=${addingBot}
@@ -274,11 +374,14 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
           await act.reload();
           act.go(id, { board: "bot:" + r.id, details: true });
         }} />
-      ${workspace.bots.map(b => {
-        const mine = active.filter(a => a.bot === b.id);
-        return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
-          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} home=${home} act=${act} />`;
-      })}
+      <div class="side-bots-list">
+        ${workspace.bots.map(b => {
+          const mine = active.filter(a => a.bot === b.id);
+          return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
+            name=${b.name} title=${b.name} bot=${b} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion}
+            isOpen=${isOpen} query=${query} home=${home} act=${act} />`;
+        })}
+      </div>
       <div class="side-subhead">
         <h3>projects</h3>
         <${Icon} label="Add project" active=${addingProject}
@@ -297,20 +400,29 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       ${projects.map(p => {
         const mine = active.filter(a => !a.bot && a.project === p.id);
         return html`<${Board} key=${"project:" + p.id} workspace=${id} board=${"project:" + p.id} path=${`/api/workspaces/${id}/projects/${p.id}/chats`}
-          name=${nameOf(p.path)} title=${p.path} worktrees=${p.worktrees} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} act=${act} />`;
+          name=${nameOf(p.path)} title=${p.path} worktrees=${p.worktrees} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion}
+          isOpen=${isOpen} query=${query} act=${act} />`;
       })}`}
   </div>`;
 }
 
-export function Sidebar({ home, current, open, isOpen, chatListVersion = 0, act }) {
+export function Sidebar({ home, current, open, fullMobile = false, isOpen, chatListVersion = 0, act }) {
   const [addingWorkspace, setAddingWorkspace] = useState(false);
-  return html`<nav class=${"side" + (open ? " open" : "")} aria-label="Workspaces">
+  const [query, setQuery] = useState("");
+  return html`<nav class=${"side" + (open ? " open" : "") + (fullMobile ? " mobile-home" : "")} aria-label="Workspaces">
     <div class="side-head">
       <h2>workspaces</h2>
       <${Icon} label="New workspace" active=${addingWorkspace}
         onClick=${() => { if (addingWorkspace) act.problem(""); setAddingWorkspace(v => !v); }}>
         <${PlusIcon} />
       </${Icon}>
+    </div>
+    <div class="side-search">
+      <${SearchIcon} />
+      <input type="search" value=${query} placeholder="Filter bots, projects, chats..." aria-label="Filter conversations"
+        onInput=${e => setQuery(e.currentTarget.value)} />
+      ${query && html`<button type="button" class="side-search-clear" aria-label="Clear filter"
+        onClick=${() => setQuery("")}><${CloseIcon} /></button>`}
     </div>
     <${Ask} open=${addingWorkspace} field="Workspace name" placeholder="name" action="Create" act=${act}
       onClose=${() => setAddingWorkspace(false)}
@@ -320,6 +432,6 @@ export function Sidebar({ home, current, open, isOpen, chatListVersion = 0, act 
         act.go(r.id);
       }} />
     ${home.workspaces.map(w => html`<${Workspace} key=${w.id} workspace=${w} home=${home} current=${w.id === current}
-      isOpen=${isOpen} chatListVersion=${chatListVersion} act=${act} />`)}
+      isOpen=${isOpen} chatListVersion=${chatListVersion} query=${query} act=${act} />`)}
   </nav>`;
 }

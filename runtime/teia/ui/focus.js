@@ -49,7 +49,10 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
               <div class="focus-card-head">
                 <${BotAvatar} name=${b.name} id=${b.id} color=${b.color} avatar=${b.avatar} avatarUrl=${b.avatar_url} />
                 <div class="focus-card-meta">
-                  <b title=${b.name}>${b.name}</b>
+                  <div class="focus-card-title-row">
+                    <b title=${b.name}>${b.name}</b>
+                    ${b.label && html`<span class="bot-label-pill" title=${b.label}>${b.label}</span>`}
+                  </div>
                   <small title=${sub}>${sub}</small>
                 </div>
                 <${Icon} cls="head-btn" label=${b.name + " settings"} onClick=${() => onBotSettings("bot:" + b.id)}>
@@ -110,7 +113,7 @@ function EmptyState({ workspace, projects, onNewChat, onBotSettings }) {
 
 export function FocusView({
   workspace, home, tasks, closed, onWatch, now, catalog, refreshModels,
-  activeChat, request, onDone, onFocusChat, onNewChat, onCreated, onTitle, onRemoveChat, ask, reload, onProblem,
+  activeChat, request, onDone, onFocusChat, onBack, onNewChat, onCreated, onTitle, onRemoveChat, ask, reload, onProblem,
 }) {
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
@@ -241,7 +244,7 @@ export function FocusView({
 
   let body;
   if (!activeChat) {
-    body = html`<div class="focus">
+    body = html`<div class="focus focus-idle">
       <${EmptyState} workspace=${workspace} projects=${projects} onNewChat=${onNewChat}
         onBotSettings=${board => selectPanel(board)} />
     </div>`;
@@ -249,6 +252,7 @@ export function FocusView({
     body = html`<div class="focus">
       <${Conversation} window=${activeChat.key} id=${activeChat.id} title=${activeChat.title} cwd=${activeChat.cwd} owner=${owner}
         headClass="focus-head" filesOpen=${!!explorer} settingsOpen=${selected === activeChat.board}
+        onBack=${onBack}
         onFiles=${() => { if (!explorer) setSelected(null); setExplorer(explorer ? null : owner.files); }}
         onSettings=${() => selectPanel(s => s === activeChat.board ? null : activeChat.board)}
         last=${html`<${Icon} cls="head-btn" label="New conversation"

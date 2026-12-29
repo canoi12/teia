@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 24
+local VERSION = 25
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS canvas (
   PRIMARY KEY (workspace_id, key));
 CREATE TABLE IF NOT EXISTS bots (
   id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, policy TEXT, created_at INTEGER NOT NULL);
+  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, policy TEXT, label TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_projects (
   bot_id INTEGER NOT NULL REFERENCES bots(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   PRIMARY KEY (bot_id, project_id));
@@ -193,6 +193,13 @@ local function upgrade(h)
         "cost_estimated REAL", "context_used INTEGER", "context_size INTEGER" }) do
         if not has[col:match("^%S+")] then h:exec("ALTER TABLE tasks ADD COLUMN " .. col) end
       end
+    end
+    if version > 0 and version < 25 then
+      local has_label = false
+      for _, col in ipairs(h:query("PRAGMA table_info(bots)")) do
+        if col.name == "label" then has_label = true; break end
+      end
+      if not has_label then h:exec("ALTER TABLE bots ADD COLUMN label TEXT") end
     end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
@@ -420,15 +427,15 @@ function M.unplace_project(project, workspace)
 end
 
 -- A bot lives in one workspace. dir names the directory with its soul and memory; see bots.lua.
-function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style, policy FROM bots ORDER BY id") end
-function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style, policy FROM bots WHERE id = ?", id)[1] end
+function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style, policy, label FROM bots ORDER BY id") end
+function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style, policy, label FROM bots WHERE id = ?", id)[1] end
 function M.bot_dir_used(dir) return conn():query("SELECT 1 FROM bots WHERE dir = ?", dir)[1] ~= nil end
 function M.create_bot(workspace, name, dir, policy)
   conn():query("INSERT INTO bots (workspace_id, name, dir, policy, created_at) VALUES (?, ?, ?, ?, ?)", workspace, name, dir, policy, core.now())
   return db:last_id()
 end
-function M.update_bot(id, name, model, color, avatar, style, policy)
-  conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ?, policy = ? WHERE id = ?", name, model, color, avatar, style, policy, id)
+function M.update_bot(id, name, model, color, avatar, style, policy, label)
+  conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ?, policy = ?, label = ? WHERE id = ?", name, model, color, avatar, style, policy, label, id)
 end
 -- Its conversations keep the id, which is never used again, so nothing else can continue them.
 -- They keep their settings, connected to nothing: ids of conversations are used again.
@@ -556,7 +563,8 @@ end
 local function chats(where, a, b, limit)
   return conn():query([[SELECT * FROM (SELECT id, cwd, model, engine,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
-      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c WHERE ]] .. where .. [[)
+      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last,
+      (SELECT max(at) FROM messages WHERE chat_id = c.id) AS updated_at FROM chats c WHERE ]] .. where .. [[)
     WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], a, b, limit)
 end
 function M.chats(cwd, workspace, limit)
@@ -574,7 +582,8 @@ function M.chats_in(cwds, workspace, limit)
   args[#args + 1] = limit
   return conn():query([[SELECT * FROM (SELECT id, cwd, model, engine,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
-      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last FROM chats c
+      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last,
+      (SELECT max(at) FROM messages WHERE chat_id = c.id) AS updated_at FROM chats c
       WHERE bot_id IS NULL AND cwd IN (]] .. table.concat(marks, ",") .. [[) AND ifnull(workspace_id, ?) = ?)
     WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?]], unpack(args))
 end

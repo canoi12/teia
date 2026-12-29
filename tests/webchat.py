@@ -1290,6 +1290,11 @@ try:
         check(home_bots and home_bots[0].get("color") == "#ff55aa", home_bots)
         check(save(color="")[0] == 200 and req("/api/bots/%d" % a)[1].get("color") is None, "color reset")
         check(save(color="#2dd4bf")[0] == 200 and req("/api/bots/%d" % a)[1].get("color") == "#2dd4bf", "color set")
+        check(save(label="  Orchestrator\n")[0] == 200 and req("/api/bots/%d" % a)[1].get("label") == "Orchestrator", "label trimmed")
+        home_bots = [x for w in req("/api/home")[1]["workspaces"] for x in w["bots"] if x["id"] == a]
+        check(home_bots and home_bots[0].get("label") == "Orchestrator", home_bots)
+        check(save(label="   ")[0] == 200 and req("/api/bots/%d" % a)[1].get("label") is None, "label cleared")
+        check(save(label="Frontend")[0] == 200 and req("/api/bots/%d" % a)[1].get("label") == "Frontend", "label set")
         png = "data:image/png;base64,iVBORw0KGgo="
         check(save(avatar="image")[0] == 400, "image needs upload first")
         check(save(avatar="letter")[0] == 200 and req("/api/bots/%d" % a)[1].get("avatar") == "letter", "avatar letter")
@@ -1322,6 +1327,7 @@ try:
         shutil.rmtree(own_theme); check(save(style="web")[0] == 200, "back")
         check(save(soul="lost", was={"soul": ""})[0] == 409 and save(soul="x")[0] == 409, "stale")
         for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "},
+                    {"label": 3}, {"label": "x" * 65},
                     {"color": 3}, {"color": "red"}, {"color": "#fff"}, {"color": "#zzzzzz"},
                     {"avatar": 3}, {"avatar": "emoji"},
                     {"avatar_url": "data:image/svg+xml;base64,PHN2Zz4="},
@@ -1404,8 +1410,10 @@ try:
         check(file("/remove", old)[0] == 200 and not os.path.exists(own + "/" + old), "deleted from the page")
         check("error" in call(a, "delete_own_file", path="@me/soul.md"), "not the soul")
         # Conversations of a bot are only its own, and the terminal does not pick them up.
-        titles = [x["title"] for x in req("/api/bots/%d/chats" % a)[1]["chats"]]
+        bot_chats = req("/api/bots/%d/chats" % a)[1]["chats"]
+        titles = [x["title"] for x in bot_chats]
         check("hello" in titles and len(req("/api/bots/%d/chats" % b)[1]["chats"]) == 5, titles)
+        check(all(isinstance(x.get("updated_at"), int) and x["updated_at"] > 0 for x in bot_chats), bot_chats)
         check("hello" not in [x["title"] for x in req("/api/workspaces/1/projects/%d/chats" % one)[1]["chats"]], "not of the project")
         req("/api/workspaces/1/layout", {"items": {"chat:%d" % c: {"open": True}, "bot:%d" % a: {"x": 1}}})
         l = req("/api/workspaces/1/layout")[1]

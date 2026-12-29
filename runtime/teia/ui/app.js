@@ -1113,6 +1113,7 @@ function App() {
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
   const focusChat = workspace ? focusByWs[workspace.id] || null : null;
+  useBack(mode === "chat" && !!workspace && !!focusChat && isPhone(), () => setFocusChat(workspace.id, null));
 
   // On a small screen, what lies over a conversation goes away when one is asked for.
   const uncover = () => {
@@ -1357,13 +1358,14 @@ function App() {
     <main style=${asideWidth ? { "--aside-w": asideWidth + "px" } : undefined}>
       ${workspace && mode === "chat" && html`
         ${listOpen && html`<div class="side-shade" onClick=${() => setListOpen(false)} />`}
-        <${Sidebar} home=${home} current=${workspace.id} act=${listAct} open=${listOpen} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
+        <${Sidebar} home=${home} current=${workspace.id} act=${listAct} open=${listOpen} fullMobile=${!focusChat} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
         <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
           closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}
           catalog=${catalog} refreshModels=${() => loadModels(true)}
           activeChat=${focusChat}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onFocusChat=${chatObj => setFocusChat(workspace.id, chatObj)}
+          onBack=${() => setFocusChat(workspace.id, null)}
           onNewChat=${(board, cwd) => setFocusChat(workspace.id, { key: "new:" + ++windows, id: null, board, title: "", cwd })}
           onCreated=${(key, chatId) => {
             setFocusByWs(prev => {

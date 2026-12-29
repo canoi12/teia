@@ -367,7 +367,7 @@ function M.home()
     end
     local ok_bp, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
     table.insert(by_id[b.workspace_id].bots, {
-      id = b.id, name = b.name, model = b.model, color = b.color,
+      id = b.id, name = b.name, label = b.label, model = b.model, color = b.color,
       avatar = b.avatar, style = b.style,
       avatar_url = avatar_url,
       policy = ok_bp and bot_policy or nil,
@@ -449,7 +449,7 @@ function M.bot(id)
   for i, p in ipairs(store.bot_projects(id)) do projects[i] = p.id end
   local ok_p, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
   local out = {
-    id = id, name = b.name, model = b.model, color = b.color,
+    id = id, name = b.name, label = b.label, model = b.model, color = b.color,
     avatar = b.avatar, style = b.style,
     avatar_url = b.avatar == "image" and bot_assets.read_avatar(b) or nil,
     policy = ok_p and bot_policy or nil,
@@ -550,6 +550,13 @@ function M.update_bot(id, b)
     if type(b.style) ~= "string" then refuse(400, "style must be a string") end
     style = b.style ~= "" and b.style or nil
   end
+  local label = old.label
+  if b.label ~= nil then
+    if type(b.label) ~= "string" then refuse(400, "label must be a string") end
+    local trimmed = b.label:gsub("[%c]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if #trimmed > 64 then refuse(400, "label can have up to 64 bytes") end
+    label = trimmed ~= "" and trimmed or nil
+  end
   for _, what in ipairs({ "soul", "memory" }) do
     local text = b[what]
     if text ~= nil then
@@ -568,7 +575,7 @@ function M.update_bot(id, b)
   for what, text in pairs(texts) do bots.write(old, what, text) end
   if avatar_write then bot_assets.write_avatar(old, avatar_write)
   elseif avatar_clear then bot_assets.remove_avatar(old) end
-  store.update_bot(id, name, ref, color, avatar, style, bot_policy)
+  store.update_bot(id, name, ref, color, avatar, style, bot_policy, label)
   if home_cache[id] then home_cache[id].docs = {} end
   return M.bot(id)
 end
@@ -698,7 +705,11 @@ end
 local function list(rows)
   local out = core.json_array()
   for i, c in ipairs(rows) do
-    out[i] = { id = c.id, cwd = util.utf8(c.cwd), title = short(c.first), model = c.model, engine = c.engine, activity = activity(turns[c.id]) }
+    out[i] = {
+      id = c.id, cwd = util.utf8(c.cwd), title = short(c.first),
+      model = c.model, engine = c.engine, updated_at = c.updated_at,
+      activity = activity(turns[c.id]),
+    }
   end
   return { chats = out }
 end

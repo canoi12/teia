@@ -10,7 +10,7 @@ import { botStyles, defaultBotStyle, dropBotStyle } from "./bot_styles.js";
 import { ModelPicker } from "./picker.js";
 import { isLight, loadTheme, tint, useTheme } from "./theme.js";
 
-const FIELDS = ["name", "color", "avatar", "avatar_url", "style", "model", "soul", "memory"];
+const FIELDS = ["name", "label", "color", "avatar", "avatar_url", "style", "model", "soul", "memory"];
 
 // The plans, sketches, widgets or plugin documents of the bot. Without onOpen or onRemove the row
 // does not offer it. Both receive the whole item, so a plugin document can name its plugin too.
@@ -256,11 +256,15 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   return html`<aside>
     <h2 class="bot-panel-head">
       <${BotAvatar} name=${previewName} id=${bot.id} color=${value("color")} avatar=${curAvatar} avatarUrl=${curAvatarUrl} />
-      <span>${bot.name}</span>
+      <span class="bot-panel-title">
+        <span>${bot.name}</span>
+        ${value("label") && html`<small class="bot-label-pill">${value("label")}</small>`}
+      </span>
       <button class="icon" aria-label="Close" onClick=${onClose}>×</button>
     </h2>
     <form id=${formId} class="fields" onSubmit=${save}>
       <label>name<input value=${value("name")} onInput=${edit("name")} /></label>
+      <label>label<input value=${value("label")} maxLength=${64} placeholder="Short role or tag (e.g. Orchestrator, Frontend)" onInput=${edit("label")} /></label>
       <div class="field-group">
         <span class="field-label">avatar</span>
         <div class="bot-avatars" role="radiogroup" aria-label="Bot avatar">
