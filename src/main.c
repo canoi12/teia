@@ -252,6 +252,7 @@ static int open_core(lua_State *L) {
   teia_db_init(L);
   teia_http_init(L);
   teia_fs_init(L);
+  teia_hash_init(L);
   teia_serve_init(L);
   lua_pushinteger(L, teia.depth); lua_setfield(L, -2, "depth");
   lua_pushliteral(L, TEIA_VERSION); lua_setfield(L, -2, "version");

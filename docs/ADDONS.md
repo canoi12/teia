@@ -13,7 +13,7 @@ Each add-on lives in its own directory under `<config dir>/addons/<id>/`:
   SKILL.md     # optional skill for the agent (<= 64 KB; or the file named by "skill")
 ```
 
-Limits: at most 32 add-ons are scanned. Symlinks that leave `<config dir>/addons` or the add-on folder are rejected.
+Limits: at most 32 add-ons are loaded. A 33rd and those after it are still listed, but with `state = "problem"` and a message naming the limit, never silently dropped. Symlinks that leave `<config dir>/addons` or the add-on folder are rejected.
 
 ## Manifest (`addon.json`)
 
@@ -41,9 +41,9 @@ Unknown keys are ignored. A manifest or file that fails validation marks that ad
 
 ## Approval
 
-New add-ons start in `pending` state. Approving an add-on stores a checksum of its manifest, view, and skill in the database and registers its skill (if present) at `@skills/addons/<id>/SKILL.md`.
+New add-ons start in `pending` state. `GET /api/addons/<id>/review` shows what is about to be trusted without approving it: the manifest, the view and the skill as text, and the SHA-256 of each file. Approving an add-on stores the SHA-256 of its manifest, view, and skill together (and a per-file map) in the database and registers its skill (if present) at `@skills/addons/<id>/SKILL.md`. `POST /api/addons/<id>/approve` requires the `checksum` that was shown: a missing or malformed one is refused, and a checksum that no longer matches what is on disk is refused with `409`.
 
-Editing `addon.json`, the view, or the skill on disk changes the checksum, which returns the add-on to `pending`, drops its skill from `@skills/`, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect.
+Editing `addon.json`, the view, or the skill on disk changes the checksum, which returns the add-on to `pending`, drops its skill from `@skills/`, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
 
 ## Agent tools and bot documents
 
@@ -55,7 +55,7 @@ The `addons` tool group gives bots three tools (only for approved add-ons):
 
 ## The page
 
-Settings → Add-ons lists what is installed, and installs (approves) or revokes each one.
+Settings → Add-ons lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md` and the view; installing sends the checksum of what is on screen, and a changed add-on asks for a new review.
 
 An add-on window shows one document, `@me/docs/addons/<id>/<slug>.json` of a bot: opening that file in the bot's files, on the canvas, opens the window. A missing or empty file is `{}`. The window reads the file again every 2.5 s, so what the bot saves shows up.
 

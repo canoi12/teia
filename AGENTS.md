@@ -86,7 +86,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills (built-in and user, the `pdf` one included), provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
-| `runtime/teia/ui/drag.js`, `screen.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger |
+| `runtime/teia/ui/drag.js`, `screen.js`, `back.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger; the back button closing what lies over the page |
 | `runtime/teia/ui/settings_panel.js`, `settings_*.js` | Settings: the list of tabs, and one component for each; what they share is in `settings_fields.js` |
 | `runtime/teia/tuning.lua` | Context limit, compaction point and temperature saved for each provider and model |
 | `runtime/teia/ui/canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | Shared icons and helpers, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
@@ -99,7 +99,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/index.html`, `app.css`, `api.js` | The page's shell and styles; its requests to the server and its token |
 | `runtime/teia/ui/contextmenu.js`, `picker.js`, `markdown.js` | Right-click menu and prompt modal; choosing the agent and model; Markdown built as elements, never markup |
 | `runtime/teia/ui/sketch.js`, `widget.js`, `artifact_shell.js`, `voice.js` | Windows of a sketch and of a sandboxed widget, each with its chat; the shared side-chat base (state, tabs, body); the microphone button |
-| `runtime/teia/ui/addon.js`, `settings_addons.js` | The window of an add-on (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that installs and revokes add-ons |
+| `runtime/teia/ui/addon.js`, `settings_addons.js` | The window of an add-on (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that reviews each add-on (manifest, files with SHA-256, skill and view) before installing or revoking it |
 | `runtime/teia/ui/pdf.js` | The PDF window: a same-origin iframe with the browser's own viewer, reload and open in a new tab |
 | `runtime/teia/boot.lua` | Command line |
 | `runtime/teia/mcp.lua` | `teia mcp`: MCP server over stdio; stdout carries only the protocol |
@@ -143,10 +143,11 @@ Changes that touch these need a test that tries to break them.
 - A workflow runs in the process of `run_lua`, with its rules. A bot cannot start one. `flow.fetch` only reads the sites
   of its settings over https and follows no redirect; workers of a run that began by itself are always asked.
 - Add-ons (`service/addons.lua`, guide `docs/ADDONS.md`) are read only from `<config dir>/addons/<id>/`, and never
-  through a link. Approval is the checksum of the manifest, the view and the skill in `store.setting("addons")`: any
-  change on disk returns one to `pending`, drops its skill from `@skills/` and refuses its view and its tools. Only the
-  page approves or revokes. Documents of an add-on are `@me/docs/addons/<id>/<slug>.json`, written by `save_addon` alone,
-  under `write_home`.
+  through a link. Approval is the SHA-256 of an unambiguous serialization of the manifest, the view and the skill (plus a
+  per-file map) in `store.setting("addons")`: any change on disk returns one to `pending`, drops its skill from `@skills/`
+  and refuses its view and its tools. Approving requires the checksum the user reviewed; a phone may read the list, the
+  review and the view but never approve or revoke. Only the page approves or revokes. Documents of an add-on are
+  `@me/docs/addons/<id>/<slug>.json`, written by `save_addon` alone, under `write_home`.
 - A step that started a worker or a conversation never runs again by itself after a crash: the user decides.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.

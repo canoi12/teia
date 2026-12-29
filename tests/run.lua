@@ -11373,6 +11373,15 @@ test("policy.READ_ONLY and chat ask --read-only --edit conflict", function()
   throws("cannot be used together", chat.ask, { "ask", "--read-only", "--edit", "hi" })
 end)
 
+test("core.sha256: known vectors and binary safety", function()
+  eq(core.sha256(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  eq(core.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  -- A NUL byte and non-ASCII bytes prove it hashes the length, not up to the first NUL.
+  local s = "a\0b" .. string.char(0xff, 0x80) .. "c"
+  eq(core.sha256(s), "d14761861494fc8717b7b5bf89f37fa17b046f2a843406f214d5284bf791ce19")
+  assert(core.sha256("a\0b") ~= core.sha256("a"))
+end)
+
 test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function()
   local addons = require("teia.service.addons")
   require("teia.service.addon_tools")
@@ -11488,13 +11497,63 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
     eq(has_skill("addons/good-one/SKILL.md"), false)
     local ok_v, err_v = pcall(addons.view, "good-one")
     eq(ok_v, false); eq(err_v.status, 403)
-    local ok_p, err_p = pcall(addons.approve, "broken-json")
+    -- Approving a broken add-on refuses, whatever the checksum says.
+    local ok_p, err_p = pcall(addons.approve, "broken-json", ("0"):rep(64))
     eq(ok_p, false); eq(err_p.status, 400)
+    assert(err_p.message:find("problem", 1, true))
 
-    -- Approve -> approved, view returns HTML, skill appears in skills.list().
-    local app = addons.approve("good-one")
+    -- The checksum covers every file: any of the three changes it, and restoring it comes back.
+    local review0 = addons.review("good-one")
+    eq(review0.state, "pending")
+    eq(#review0.files, 3)
+    eq(review0.files[1].name, "addon.json")
+    eq(review0.files[2].name, "view.html")
+    eq(review0.files[3].name, "SKILL.md")
+    local h0 = review0.checksum
+    eq(#h0, 64); assert(h0:match("^%x+$"))
+    eq(review0.files[1].sha256, core.sha256('{"id":"good-one","title":"Good One","version":"1.0","description":"Demo add-on","permissions":[]}'))
+    assert(review0.manifest:find("Good One", 1, true) and review0.view == "<h1>Good One</h1>" and review0.skill:find("# Good One", 1, true))
+    util.write_file(tmp .. "/addons/good-one/SKILL.md", "---\nname: good-one\ndescription: Changed\n---\n# Changed\n")
+    assert(addons.review("good-one").checksum ~= h0)
+    util.write_file(tmp .. "/addons/good-one/SKILL.md", "---\nname: good-one\ndescription: Schema for good-one\n---\n# Good One\n")
+    eq(addons.review("good-one").checksum, h0)
+    util.write_file(tmp .. "/addons/good-one/addon.json", '{"id":"good-one","title":"Good One","version":"1.1","description":"Demo add-on","permissions":[]}')
+    assert(addons.review("good-one").checksum ~= h0)
+    util.write_file(tmp .. "/addons/good-one/addon.json", '{"id":"good-one","title":"Good One","version":"1.0","description":"Demo add-on","permissions":[]}')
+    eq(addons.review("good-one").checksum, h0)
+
+    -- The checksum the user looked at is required: missing/short -> 400, stale -> 409.
+    local ok_miss, err_miss = pcall(addons.approve, "good-one")
+    eq(ok_miss, false); eq(err_miss.status, 400)
+    local ok_short, err_short = pcall(addons.approve, "good-one", "abc")
+    eq(ok_short, false); eq(err_short.status, 400)
+    local ok_wrong, err_wrong = pcall(addons.approve, "good-one", ("0"):rep(64))
+    eq(ok_wrong, false); eq(err_wrong.status, 409)
+    assert(err_wrong.message:find("changed on disk", 1, true))
+
+    -- Approve with the reviewed checksum -> approved, view returns HTML, skill appears.
+    local app = addons.approve("good-one", h0)
     eq(app.state, "approved")
     eq(addons.view("good-one"), "<h1>Good One</h1>")
+    eq(has_skill("addons/good-one/SKILL.md"), true)
+
+    -- The record keeps the checksum, version, permissions, per-file hashes and the time.
+    local stored = core.json_decode(store.setting("addons"))["good-one"]
+    eq(stored.checksum, h0)
+    eq(stored.version, "1.0")
+    eq(type(stored.permissions), "table")
+    eq(type(stored.files), "table")
+    eq(stored.files["addon.json"], review0.files[1].sha256)
+    eq(stored.files["view.html"], review0.files[2].sha256)
+    eq(stored.files["SKILL.md"], review0.files[3].sha256)
+    assert(type(stored.at) == "number")
+
+    -- An old record (no per-file map) no longer matches: the add-on shows as pending.
+    store.set_setting("addons", core.json_encode({ ["good-one"] = { checksum = h0, at = 1 } }))
+    eq(addons.get("good-one").state, "pending")
+    eq(has_skill("addons/good-one/SKILL.md"), false)
+    store.set_setting("addons", core.json_encode({ ["good-one"] = stored }))
+    eq(addons.get("good-one").state, "approved")
     eq(has_skill("addons/good-one/SKILL.md"), true)
 
     -- Bot tools: list_addons, read_addon, save_addon.
@@ -11584,27 +11643,79 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
     local ok_v2, err_v2 = pcall(addons.view, "good-one")
     eq(ok_v2, false); eq(err_v2.status, 403)
 
+    -- The startup sync brings an approved skill back and drops a changed one.
+    eq(addons.approve("good-one", addons.review("good-one").checksum).state, "approved")
+    eq(has_skill("addons/good-one/SKILL.md"), true)
+    skills.register("addons/good-one/SKILL.md", nil) -- as a fresh process would start
+    eq(has_skill("addons/good-one/SKILL.md"), false)
+    eq(addons.sync(), true)
+    eq(has_skill("addons/good-one/SKILL.md"), true)
+    util.write_file(tmp .. "/addons/good-one/view.html", "<h1>Changed again</h1>")
+    eq(addons.sync(), true)
+    eq(has_skill("addons/good-one/SKILL.md"), false)
+
     -- Re-approve then revoke -> pending and skill gone.
-    eq(addons.approve("good-one").state, "approved")
+    eq(addons.approve("good-one", addons.review("good-one").checksum).state, "approved")
     eq(has_skill("addons/good-one/SKILL.md"), true)
     eq(addons.revoke("good-one").state, "pending")
     eq(has_skill("addons/good-one/SKILL.md"), false)
     eq(call("list_addons", {}), "(no approved add-ons yet)")
 
-    -- Cap of 32 add-ons.
+    -- Cap of 32 add-ons: the 33rd and later are listed as a problem, not silently dropped.
+    local before = #addons.list()
     for i = 1, 35 do
       write_addon(("z-%02d"):format(i), {
         ["addon.json"] = ('{"id":"z-%02d","title":"Z %d"}'):format(i, i),
         ["view.html"] = "<p>ok</p>",
       })
     end
-    eq(#addons.list(), 32)
+    local listed = addons.list()
+    eq(#listed, before + 35)
+    local too_many = 0
+    for _, item in ipairs(listed) do
+      if item.problem and item.problem:find("too many add-ons", 1, true) then
+        too_many = too_many + 1
+        assert(item.problem:find("32", 1, true), item.problem)
+      end
+    end
+    assert(too_many >= 1)
+    eq(too_many, before + 35 - 32)
+    eq(#listed - too_many, 32)
   end, debug.traceback)
 
   store.set_setting("addons", "")
   config.dir = orig_dir
   rm_tree(tmp)
   rm_tree(outside)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+-- Add-on skills get their own budget: they are appended after every other skill, never replacing one.
+test("skills: add-on skills have a separate budget", function()
+  local skills = require("teia.skills")
+  local made = {}
+  local function add(rel)
+    skills.register(rel, "---\nname: " .. rel .. "\ndescription: d\n---\n# x\n")
+    made[#made + 1] = rel
+  end
+  local ok, err = xpcall(function()
+    for i = 1, 40 do add(("zz-budget-%02d/SKILL.md"):format(i)) end
+    for i = 1, 20 do add(("addons/budget-%02d/SKILL.md"):format(i)) end
+    local plain, addon, found = 0, 0, {}
+    for _, s in ipairs(skills.list()) do
+      if s.path:sub(1, 7) == "addons/" then
+        addon = addon + 1
+      else
+        plain = plain + 1
+        found[s.path] = true
+      end
+    end
+    -- Every non-add-on stays; the add-on list is capped on its own.
+    for i = 1, 40 do eq(found[("zz-budget-%02d/SKILL.md"):format(i)], true) end
+    assert(plain >= 46, plain)
+    eq(addon, 8)
+  end, debug.traceback)
+  for _, rel in ipairs(made) do skills.register(rel, nil) end
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 

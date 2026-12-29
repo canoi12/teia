@@ -15,7 +15,7 @@ add_custom_target(teia_runtime
           -P "${CMAKE_SOURCE_DIR}/cmake/runtime.cmake"
   COMMENT "Copying the runtime tree" VERBATIM)
 
-add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c src/tls.c)
+add_executable(teia src/main.c src/process.c src/json.c src/db.c src/http.c src/fs.c src/sandbox.c src/serve.c src/tls.c src/hash.c)
 target_include_directories(teia PRIVATE src)
 target_compile_definitions(teia PRIVATE _GNU_SOURCE TEIA_VERSION="${PROJECT_VERSION}-alpha.1")
 set_target_properties(teia PROPERTIES C_STANDARD 11 C_EXTENSIONS ON

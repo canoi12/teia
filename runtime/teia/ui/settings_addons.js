@@ -3,11 +3,15 @@ import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 
 const PILLS = { approved: "settings-pill ok", pending: "settings-pill muted", problem: "settings-pill muted" };
+const short = (h) => (h ? h.slice(0, 12) : "");
 
 export function AddonsPane({ title, data, onError }) {
   const [addons, setAddons] = useState(null);
   const [busy, setBusy] = useState("");
+  const [open, setOpen] = useState("");
+  const [review, setReview] = useState(null);
   const seq = useRef(0);
+  const rseq = useRef(0);
 
   const load = async () => {
     const mine = ++seq.current;
@@ -21,14 +25,30 @@ export function AddonsPane({ title, data, onError }) {
   // data changes when Settings is refreshed.
   useEffect(() => { load(); }, [data]);
 
-  const act = async (id, what) => {
+  const show = async (id) => {
+    if (open === id) { setOpen(""); setReview(null); return; }
+    setOpen(id);
+    setReview(null);
+    onError("");
+    const mine = ++rseq.current;
+    try {
+      const r = await api(`/api/addons/${encodeURIComponent(id)}/review`);
+      if (rseq.current === mine) setReview(r);
+    } catch (e) {
+      if (rseq.current === mine) onError(e.message);
+    }
+  };
+
+  const act = async (id, what, body) => {
     setBusy(id);
     onError("");
     try {
-      await api(`/api/addons/${encodeURIComponent(id)}/${what}`, {});
+      await api(`/api/addons/${encodeURIComponent(id)}/${what}`, body);
     } catch (e) {
       onError(e.message);
     }
+    setOpen("");
+    setReview(null);
     await load();
     setBusy("");
   };
@@ -38,7 +58,7 @@ export function AddonsPane({ title, data, onError }) {
       <h3>${title}</h3>
     </div>
     <small class="settings-hint">Install by copying a folder to <code>${"<config dir>/addons/<id>/"}</code> with
-      addon.json, view.html and an optional SKILL.md, then approve it here. A change on disk asks again.</small>
+      addon.json, view.html and an optional SKILL.md, then review and approve it here. A change on disk asks again.</small>
 
     ${addons === null
       ? html`<div class="settings-empty">Loading add-ons...</div>`
@@ -51,14 +71,35 @@ export function AddonsPane({ title, data, onError }) {
             <code>${a.id}</code>
             ${a.version && html`<span class="settings-count">${a.version}</span>`}
             <span class=${PILLS[a.state] || "settings-pill muted"}>${a.state}</span>
-            ${a.state !== "problem" && html`<button type="button"
-              class=${"explorer-btn settings-item-count" + (a.state === "approved" ? "" : " primary")}
-              disabled=${!!busy} onClick=${() => act(a.id, a.state === "approved" ? "revoke" : "approve")}>
-              ${a.state === "approved" ? "Revoke" : "Install"}
-            </button>`}
+            <button type="button" class="explorer-btn settings-item-count" disabled=${!!busy} onClick=${() => show(a.id)}>
+              ${open === a.id ? "Close" : "Review"}
+            </button>
+            ${a.state === "approved" && html`<button type="button" class="explorer-btn" disabled=${!!busy}
+              onClick=${() => act(a.id, "revoke")}>Revoke</button>`}
           </div>
           ${a.description && html`<div class="settings-item-desc">${a.description}</div>`}
           ${a.problem && html`<div class="settings-err">${a.problem}</div>`}
+          ${open === a.id && html`<div>
+            ${review === null
+              ? html`<div class="settings-empty">Loading review...</div>`
+              : html`<div>
+                ${review.problem && html`<div class="settings-err">${review.problem}</div>`}
+                ${review.description && html`<div class="settings-item-desc">${review.description}</div>`}
+                <div class="settings-meta">${"checksum " + short(review.checksum)}</div>
+                ${(review.files || []).map(f => html`<div key=${f.name} class="settings-meta">
+                  ${f.name + " — " + f.size + " bytes — " + short(f.sha256)}</div>`)}
+                <div class="settings-meta">manifest</div>
+                <pre class="explorer-code">${review.manifest || ""}</pre>
+                ${review.skill && html`<div class="settings-meta">SKILL.md</div>`}
+                ${review.skill && html`<pre class="explorer-code">${review.skill}</pre>`}
+                ${review.view && html`<div class="settings-meta">view</div>`}
+                ${review.view && html`<pre class="explorer-code">${review.view}</pre>`}
+                ${!review.problem && review.state !== "approved" && html`<button type="button" class="explorer-btn primary"
+                  disabled=${!!busy} onClick=${() => act(a.id, "approve", { checksum: review.checksum })}>
+                  Install what I reviewed
+                </button>`}
+              </div>`}
+          </div>`}
         </div>`)}
       </div>`}
   </div>`;

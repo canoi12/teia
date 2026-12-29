@@ -5,6 +5,8 @@ local util = require("teia.util")
 
 local M = {}
 local MAX_FILE, MAX_SKILLS = 64 * 1024, 50
+-- Add-on skills come last and only up to their own small budget, so they never push another out.
+local MAX_ADDON_SKILLS = 8
 
 local BUILTINS = {
   ["orchestration/SKILL.md"] = [[---
@@ -253,8 +255,14 @@ function M.list()
   local out = {}
   for _, item in pairs(by_path) do out[#out + 1] = item end
   table.sort(out, function(a, b) return a.path < b.path end)
-  while #out > MAX_SKILLS do out[#out] = nil end
-  return out
+  local plain, addon = {}, {}
+  for _, item in ipairs(out) do
+    if item.path:sub(1, 7) == "addons/" then addon[#addon + 1] = item else plain[#plain + 1] = item end
+  end
+  while #plain > MAX_SKILLS do plain[#plain] = nil end
+  while #addon > MAX_ADDON_SKILLS do addon[#addon] = nil end
+  for _, item in ipairs(addon) do plain[#plain + 1] = item end
+  return plain
 end
 
 function M.read_info(path)

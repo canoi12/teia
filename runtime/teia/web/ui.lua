@@ -281,6 +281,7 @@ local GET = {
     return call_api(skills.read_info, q.path)
   end },
   { "^/api/addons$", function() return { addons = addons.list() } end },
+  { "^/api/addons/([%w_-]+)/review$", function(_, id) return addons.review(id) end },
   { "^/api/addons/([%w_-]+)/view$", function(_, id)
     local html = addons.view(id)
     local item = addons.get(id)
@@ -321,7 +322,7 @@ local POST = {
   { "^/api/phones/code$", function(b) return phones.new_code(b.host, b.login) end },
   { "^/api/phones/(%d+)/remove$", function(_, id) return phones.remove(tonumber(id)) end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
-  { "^/api/addons/([%w_-]+)/approve$", function(_, id) return addons.approve(id) end },
+  { "^/api/addons/([%w_-]+)/approve$", function(b, id) return addons.approve(id, b.checksum) end },
   { "^/api/addons/([%w_-]+)/revoke$", function(_, id) return addons.revoke(id) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
@@ -548,7 +549,8 @@ local function handle(request, hosts, token, codes, lan_host)
     if not phones.known(remote, headers["x-teia-token"]) then return fail(403) end
     -- A phone does not give access to others, here or there: what it has ends when it is removed.
     if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key")
-      or path == "/api/reload" then
+      or path == "/api/reload"
+      or path:match("^/api/addons/[%w_-]+/approve$") or path:match("^/api/addons/[%w_-]+/revoke$") then
       return response(403, "json", core.json_encode({ error = "only on the computer" }))
     end
   elseif method == "POST" and path == "/api/token" then
@@ -597,6 +599,7 @@ function M.start(arg, lasting)
   ui_files.check()
   worker.interactive = true -- the page shows what they ask
   store.reap() -- fail now, not on the first request, if the database cannot be opened
+  addons.sync() -- approved add-on skills are there from the start, also after a restart
   local saved = lasting and core.json_decode(store.setting("daemon") or "")
   local token, hosts, codes = type(saved) == "table" and saved.token or util.random_hex(), {}, {}
   function new_code(ms)

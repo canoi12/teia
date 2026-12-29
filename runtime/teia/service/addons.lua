@@ -1,6 +1,5 @@
 -- Local add-ons in <config dir>/addons/<id>/: manifest, view HTML, optional SKILL.md,
 -- and explicit checksum-based approval stored in store.setting("addons").
-local bit = require("bit")
 local config = require("teia.config")
 local core = require("teia.core")
 local skills = require("teia.skills")
@@ -29,21 +28,19 @@ local function valid_plain_file(name)
   return true
 end
 
--- Two seeded FNV-1a passes so any change on disk invalidates approval. 16777619 = 403 + 2^24:
--- the product is split so it stays exact in a double (a whole one loses its low bits).
-local function fnv(h, b)
-  h = bit.bxor(h, b)
-  return (h * 403 + bit.band(h, 255) * 16777216) % 4294967296
-end
-
-local function hash_text(s)
-  local h1, h2 = 0x811c9dc5, 0x9e3779b9
-  for i = 1, #s do
-    local b = s:byte(i)
-    h1 = fnv(h1, b)
-    h2 = fnv(h2, b)
+-- The files that make up an add-on, in a fixed order: manifest, view, skill when present. Each one is
+-- fed as its name, its byte length in decimal and its bytes, NUL-separated: a NUL inside a file cannot
+-- shift a boundary, and the bytes hashed are the bytes read and shown.
+local function checksum_of(parts)
+  local buf = {}
+  for _, f in ipairs(parts) do
+    buf[#buf + 1] = f.name
+    buf[#buf + 1] = "\0"
+    buf[#buf + 1] = tostring(#f.data)
+    buf[#buf + 1] = "\0"
+    buf[#buf + 1] = f.data
   end
-  return ("%08x%08x"):format(h1, h2)
+  return core.sha256(table.concat(buf))
 end
 
 local function confine_root()
@@ -208,13 +205,28 @@ local function scan_one(base_real, e, approvals)
   local skill_raw, s_err = read_confined(dir_real, meta.skill_file, MAX_SKILL, meta.skill_explicit)
   if s_err then return fail(s_err) end
 
+  local parts = {
+    { name = "addon.json", data = m_raw },
+    { name = meta.view_file, data = view_raw },
+  }
+  if skill_raw then parts[#parts + 1] = { name = meta.skill_file, data = skill_raw } end
+  entry.checksum = checksum_of(parts)
+  entry.file_list = core.json_array()
+  entry.files = {}
+  for _, f in ipairs(parts) do
+    local h = core.sha256(f.data)
+    entry.file_list[#entry.file_list + 1] = { name = f.name, size = #f.data, sha256 = h }
+    entry.files[f.name] = h
+  end
+
   entry.skill = skill_raw ~= nil
+  entry.manifest_text = util.utf8(m_raw)
   entry.view_html = util.utf8(view_raw)
   entry.skill_text = skill_raw and util.utf8(skill_raw) or nil
-  entry.checksum = hash_text(m_raw .. "\0" .. view_raw .. "\0" .. (skill_raw or ""))
 
   local rec = approvals[id]
-  if type(rec) == "table" and rec.checksum == entry.checksum then
+  -- An old record (no per-file map, or a checksum of the old kind) simply no longer matches.
+  if type(rec) == "table" and type(rec.files) == "table" and rec.checksum == entry.checksum then
     entry.state = "approved"
   else
     entry.state = "pending"
@@ -222,16 +234,20 @@ local function scan_one(base_real, e, approvals)
   return entry
 end
 
+local function sync_one(e)
+  local rel = "addons/" .. e.id .. "/SKILL.md"
+  if e.state == "approved" and e.skill_text then
+    skills.register(rel, e.skill_text)
+  else
+    skills.register(rel, nil)
+  end
+end
+
 local function sync_skills(entries)
   local active = {}
   for _, e in ipairs(entries) do
-    local rel = "addons/" .. e.id .. "/SKILL.md"
-    if e.state == "approved" and e.skill_text then
-      skills.register(rel, e.skill_text)
-      active[rel] = true
-    else
-      skills.register(rel, nil)
-    end
+    sync_one(e)
+    active["addons/" .. e.id .. "/SKILL.md"] = true
   end
   -- Drop skills for add-ons that were removed from disk.
   for _, s in ipairs(skills.list()) do
@@ -255,13 +271,7 @@ local function public_entry(e)
   return out
 end
 
-function M.scan()
-  local base_real, err = confine_root()
-  if err then util.raise(403, err) end
-  if not base_real then
-    sync_skills({})
-    return {}
-  end
+local function dirs_of(base_real)
   local dirs = {}
   for _, e in ipairs(core.scandir(base_real) or {}) do
     if e.name:sub(1, 1) ~= "." and (e.type == "dir" or e.type == "link") then
@@ -269,13 +279,50 @@ function M.scan()
     end
   end
   table.sort(dirs, function(a, b) return a.name < b.name end)
+  return dirs
+end
+
+-- The add-ons beyond the cap are listed, but as a problem: the 33rd is not silently dropped.
+local function too_many_entry(e)
+  local id = util.utf8(e.name)
+  return {
+    id = id, title = id, version = "", description = "",
+    permissions = core.json_array(), skill = false,
+    state = "problem",
+    problem = ("too many add-ons: at most %d are loaded"):format(MAX_ADDONS),
+  }
+end
+
+function M.scan()
+  local base_real, err = confine_root()
+  if err then util.raise(403, err) end
+  if not base_real then
+    sync_skills({})
+    return {}
+  end
+  local dirs = dirs_of(base_real)
   local approvals = load_approvals()
   local entries = {}
-  for i = 1, math.min(#dirs, MAX_ADDONS) do
-    entries[#entries + 1] = scan_one(base_real, dirs[i], approvals)
+  for i = 1, #dirs do
+    if i <= MAX_ADDONS then
+      entries[#entries + 1] = scan_one(base_real, dirs[i], approvals)
+    else
+      entries[#entries + 1] = too_many_entry(dirs[i])
+    end
   end
   sync_skills(entries)
   return entries
+end
+
+-- The editor calls this at startup, so an approved skill is there before anything scans. A broken
+-- addons directory still drops every add-on skill: it must not keep a stale one alive.
+function M.sync()
+  local ok, err = pcall(M.scan)
+  if not ok then
+    sync_skills({})
+    return nil, err
+  end
+  return true
 end
 
 function M.list()
@@ -286,12 +333,27 @@ function M.list()
   return out
 end
 
-local function find_entry(id)
-  if not valid_id(id) then return nil end
-  for _, e in ipairs(M.scan()) do
-    if e.id == id then return e end
+-- Reads only the named add-on: it does not hash every folder to answer for one.
+local function scan_named(base_real, id, approvals)
+  local dirs = dirs_of(base_real)
+  for i, e in ipairs(dirs) do
+    if e.name == id then
+      if i > MAX_ADDONS then return too_many_entry(e) end
+      return scan_one(base_real, e, approvals)
+    end
   end
   return nil
+end
+
+local function find_entry(id)
+  if not valid_id(id) then return nil end
+  local base_real, err = confine_root()
+  if err then util.raise(403, err) end
+  if not base_real then return nil end
+  local e = scan_named(base_real, id, load_approvals())
+  -- Reading one add-on keeps its own skill in step, so a change on disk drops it here too.
+  if e then sync_one(e) end
+  return e
 end
 
 function M.get(id)
@@ -299,13 +361,42 @@ function M.get(id)
   return e and public_entry(e) or nil
 end
 
-function M.approve(id)
+function M.review(id)
+  local e = find_entry(id) or util.raise(404, "add-on not found: " .. tostring(id))
+  return {
+    id = e.id,
+    title = e.title,
+    version = e.version,
+    description = e.description,
+    permissions = e.permissions,
+    state = e.state,
+    checksum = e.checksum,
+    files = e.file_list or core.json_array(),
+    manifest = e.manifest_text,
+    view = e.view_html,
+    skill = e.skill_text,
+    problem = e.problem,
+  }
+end
+
+local function is_checksum(s)
+  return type(s) == "string" and #s == 64 and s:match("^%x+$") ~= nil
+end
+
+function M.approve(id, seen_checksum)
+  if not is_checksum(seen_checksum) then
+    util.raise(400, "a 64-character hex checksum of the reviewed add-on is required")
+  end
   local e = find_entry(id) or util.raise(404, "add-on not found: " .. tostring(id))
   if e.problem then
     util.raise(400, "cannot approve add-on with problem: " .. e.problem)
   end
+  if e.checksum ~= seen_checksum then
+    util.raise(409, "the add-on changed on disk since it was shown; review it again")
+  end
   local approvals = load_approvals()
-  approvals[id] = { checksum = e.checksum, at = core.now() }
+  approvals[id] = { checksum = e.checksum, version = e.version, permissions = e.permissions,
+    files = e.files, at = core.now() }
   save_approvals(approvals)
   e.state = "approved"
   if e.skill_text then

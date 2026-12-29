@@ -5081,33 +5081,55 @@ try:
     def addons_api():
         addons_dir = os.path.join(conf, "addons", "demo-addon")
         os.makedirs(addons_dir, exist_ok=True)
-        put(os.path.join(addons_dir, "addon.json"), json.dumps({
+        manifest = json.dumps({
             "id": "demo-addon",
             "title": "Demo Add-on",
             "version": "1.0",
             "description": "Test add-on",
             "permissions": [],
-        }))
+        })
+        put(os.path.join(addons_dir, "addon.json"), manifest)
         put(os.path.join(addons_dir, "view.html"), "<h1>Demo</h1>")
+        put(os.path.join(addons_dir, "SKILL.md"), "---\nname: demo-addon\ndescription: Demo.\n---\n# Demo\n")
 
-        # Token required for all four routes
+        # Token required for every route
         check(req("/api/addons", headers={"X-Teia-Token": None})[0] == 403, "list token")
+        check(req("/api/addons/demo-addon/review", headers={"X-Teia-Token": None})[0] == 403, "review token")
         check(req("/api/addons/demo-addon/approve", {}, headers={"X-Teia-Token": None})[0] == 403, "approve token")
         check(req("/api/addons/demo-addon/revoke", {}, headers={"X-Teia-Token": None})[0] == 403, "revoke token")
         check(req("/api/addons/demo-addon/view", headers={"X-Teia-Token": None})[0] == 403, "view token")
 
         # Unknown id returns 404
+        check(req("/api/addons/missing-addon/review")[0] == 404, "unknown review")
         check(req("/api/addons/missing-addon/view")[0] == 404, "unknown view")
-        check(req("/api/addons/missing-addon/approve", {})[0] == 404, "unknown approve")
+        check(req("/api/addons/missing-addon/approve", {"checksum": "0" * 64})[0] == 404, "unknown approve")
         check(req("/api/addons/missing-addon/revoke", {})[0] == 404, "unknown revoke")
 
-        # Listed as pending, view refused before approval
+        # Listed as pending; the review needs no approval; view refused before approval
         st, listed = req("/api/addons")
         check(st == 200 and len(listed["addons"]) == 1 and listed["addons"][0]["state"] == "pending", listed)
         check(req("/api/addons/demo-addon/view")[0] == 403, "view refused while pending")
+        st, review = req("/api/addons/demo-addon/review")
+        check(st == 200 and review["id"] == "demo-addon" and review["title"] == "Demo Add-on"
+              and review["version"] == "1.0" and review["state"] == "pending", review)
+        check(review["checksum"] and len(review["checksum"]) == 64, review)
+        check([f["name"] for f in review["files"]] == ["addon.json", "view.html", "SKILL.md"], review["files"])
+        check(all(f["size"] > 0 and len(f["sha256"]) == 64 for f in review["files"]), review["files"])
+        check(review["manifest"] == manifest and review["view"] == "<h1>Demo</h1>" and "# Demo" in review["skill"], review)
+        checksum = review["checksum"]
 
-        # Approve -> approved and view returns { id, title, html }
-        st, app = req("/api/addons/demo-addon/approve", {})
+        # The checksum the user looked at is required; a wrong one is stale.
+        check(req("/api/addons/demo-addon/approve", {})[0] == 400, "approve without the checksum")
+        check(req("/api/addons/demo-addon/approve", {"checksum": "abc"})[0] == 400, "short checksum")
+        check(req("/api/addons/demo-addon/approve", {"checksum": "0" * 64})[0] == 409, "stale checksum")
+        check(req("/api/addons/demo-addon/view")[0] == 403, "still pending")
+        put(os.path.join(addons_dir, "view.html"), "<h1>Changed</h1>")
+        check(req("/api/addons/demo-addon/approve", {"checksum": checksum})[0] == 409, "changed on disk")
+        put(os.path.join(addons_dir, "view.html"), "<h1>Demo</h1>")
+        checksum = req("/api/addons/demo-addon/review")[1]["checksum"]
+
+        # Approve with the reviewed checksum -> approved and view returns { id, title, html }
+        st, app = req("/api/addons/demo-addon/approve", {"checksum": checksum})
         check(st == 200 and app["state"] == "approved", app)
         st, view = req("/api/addons/demo-addon/view")
         check(st == 200 and view == {"id": "demo-addon", "title": "Demo Add-on", "html": "<h1>Demo</h1>"}, view)
@@ -5117,6 +5139,18 @@ try:
         check(st == 200 and rev["state"] == "pending", rev)
         check(req("/api/addons/demo-addon/view")[0] == 403, "view refused after revoke")
 
+        # A phone may read the list and the review, but never approve or revoke.
+        ts = "note.tail1.ts.net"
+        code = req("/api/phones/code", {"host": ts, "login": "me@example.com"})[1]["code"]
+        phone = {"Host": ts, "Tailscale-User-Login": "me@example.com", "Origin": "https://" + ts}
+        st, pair = req("/api/token", {}, headers={**phone, "X-Teia-Phone-Code": code, "X-Teia-Phone-Name": "Pixel"})
+        phone_key = pair["token"]
+        with_phone = {**phone, "X-Teia-Token": phone_key}
+        check(st == 200 and req("/api/addons", headers=with_phone)[0] == 200, "phone lists add-ons")
+        check(req("/api/addons/demo-addon/review", headers=with_phone)[0] == 200, "phone reviews")
+        check(req("/api/addons/demo-addon/approve", {"checksum": checksum}, headers=with_phone)[0] == 403, "phone cannot approve")
+        check(req("/api/addons/demo-addon/revoke", {}, headers=with_phone)[0] == 403, "phone cannot revoke")
+
         # The side chat of the add-on window.
         bot = req("/api/workspaces/1/bots", {"name": "Addon bot"})[1]["id"]
         ask = "/api/bots/%d/addons/demo-addon/main/ask" % bot
@@ -5124,7 +5158,8 @@ try:
         check(req(ask, words, headers={"X-Teia-Token": None})[0] == 403, "ask token")
         check(req(ask, words)[0] == 403, "ask refused while unapproved")
         check(req("/api/bots/%d/addons/missing-addon/main/ask" % bot, words)[0] == 404, "ask unknown add-on")
-        check(req("/api/addons/demo-addon/approve", {})[0] == 200, "approve again")
+        checksum = req("/api/addons/demo-addon/review")[1]["checksum"]
+        check(req("/api/addons/demo-addon/approve", {"checksum": checksum})[0] == 200, "approve again")
         check(req(ask, {})[0] == 400 and req(ask, {"instruction": "x", "action": {"name": " "}})[0] == 400, "ask body")
         st, asked = req(ask, words)
         check(st == 200 and asked["chat_id"] and asked["slug"] == "main" and asked["type"] == "demo-addon", (st, asked))

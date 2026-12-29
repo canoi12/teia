@@ -55,6 +55,7 @@ void teia_http_close(void);
 void teia_serve_init(lua_State *L);    /* core.serve */
 void teia_serve_close(void);
 void teia_fs_init(lua_State *L);       /* core.stat, scandir, realpath, mkdir, replace_file, stdin... */
+void teia_hash_init(lua_State *L);     /* core.sha256 */
 
 static inline uint64_t teia_ms(lua_Number ms) {
   return !(ms > 0) ? 0 : ms >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)ms;
