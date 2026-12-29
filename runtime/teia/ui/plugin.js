@@ -33,9 +33,15 @@ function parseDoc(text) {
   return JSON.parse(text);
 }
 
-function wrapPluginHtml(rawHtml, plugin, data, state) {
+function wrapPluginHtml(rawHtml, plugin, data, state, permissions) {
   const meta = `<meta http-equiv="Content-Security-Policy" content="${INNER_CSP}" />`;
-  const bridge = `<script>(function(){var A=${safeJson(plugin)};var D=${safeJson(data)};var S=${safeJson(state)};var pending={};var listeners=[];var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}function post(m){try{window.parent.postMessage(m,"*");return true}catch(e){return false}}window.addEventListener("message",function(e){var m=e.data;if(e.source!==window.parent||!m||typeof m!=="object")return;if(m.type==="teia:plugin:saved"){var p=pending[m.id];if(!p)return;delete pending[m.id];if(m.result&&m.result.ok)D=p.next;p.resolve(m.result)}else if(m.type==="teia:plugin:data"){D=m.data;listeners.forEach(function(fn){try{fn(cl(D))}catch(err){console.error(err)}})}});window.teia={plugin:A,data:function(){return cl(D)},onData:function(fn){if(typeof fn==="function")listeners.push(fn)},saveData:function(next){return new Promise(function(resolve){var text;try{text=JSON.stringify(next)}catch(e){}if(typeof text!=="string"){resolve({ok:false,error:"the data is not JSON"});return}var id="s"+(++seq)+"_"+Date.now();pending[id]={resolve:resolve,next:JSON.parse(text)};if(!post({type:"teia:plugin:save",id:id,text:text})){delete pending[id];resolve({ok:false,error:"cannot reach the window"})}})},getState:function(){return cl(S)},saveState:function(d){S=cl(d);post({type:"teia:plugin:state",state:S});return cl(S)},ask:function(t){post({type:"teia:plugin:ask",text:String(t==null?"":t)})},action:function(n,p){post({type:"teia:plugin:action",name:String(n==null?"":n),payload:cl(p)})}}})();<\/script>`;
+  // Only a plugin granted `chat.ask` gets the side-chat functions; the view of any other has no way to
+  // ask or act through the bridge, and the message handler below ignores those messages too.
+  const canAsk = Array.isArray(permissions) && permissions.includes("chat.ask");
+  const askApi = canAsk
+    ? `,ask:function(t){post({type:"teia:plugin:ask",text:String(t==null?"":t)})},action:function(n,p){post({type:"teia:plugin:action",name:String(n==null?"":n),payload:cl(p)})}`
+    : "";
+  const bridge = `<script>(function(){var A=${safeJson(plugin)};var D=${safeJson(data)};var S=${safeJson(state)};var pending={};var listeners=[];var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}function post(m){try{window.parent.postMessage(m,"*");return true}catch(e){return false}}window.addEventListener("message",function(e){var m=e.data;if(e.source!==window.parent||!m||typeof m!=="object")return;if(m.type==="teia:plugin:saved"){var p=pending[m.id];if(!p)return;delete pending[m.id];if(m.result&&m.result.ok)D=p.next;p.resolve(m.result)}else if(m.type==="teia:plugin:data"){D=m.data;listeners.forEach(function(fn){try{fn(cl(D))}catch(err){console.error(err)}})}});window.teia={plugin:A,data:function(){return cl(D)},onData:function(fn){if(typeof fn==="function")listeners.push(fn)},saveData:function(next){return new Promise(function(resolve){var text;try{text=JSON.stringify(next)}catch(e){}if(typeof text!=="string"){resolve({ok:false,error:"the data is not JSON"});return}var id="s"+(++seq)+"_"+Date.now();pending[id]={resolve:resolve,next:JSON.parse(text)};if(!post({type:"teia:plugin:save",id:id,text:text})){delete pending[id];resolve({ok:false,error:"cannot reach the window"})}})},getState:function(){return cl(S)},saveState:function(d){S=cl(d);post({type:"teia:plugin:state",state:S});return cl(S)}${askApi}}})();<\/script>`;
   const inject = meta + FRAME_SCROLLBAR + bridge;
   const src = String(rawHtml || "");
   if (/<head\b[^>]*>/i.test(src)) return src.replace(/<head\b[^>]*>/i, m => m + inject);
@@ -81,7 +87,11 @@ export function PluginWindow({
   const chatRef = useRef(chat);
   chatRef.current = chat;
   const pendingAskRef = useRef(new Set());
+  const canAskRef = useRef(false); // the plugin may use teia.ask / teia.action through the bridge
   const dispatchRef = useRef();
+  // Set every render: the handler below reads the ref, so it never acts on an ask/action the plugin was
+  // not granted, even though its listener is registered once.
+  canAskRef.current = !!(view && Array.isArray(view.permissions) && view.permissions.includes("chat.ask"));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -146,7 +156,7 @@ export function PluginWindow({
     if (!view || !docReady) return;
     genRef.current += 1;
     framedRef.current = textRef.current;
-    const wrapped = wrapPluginHtml(view.html, { type, slug, title }, dataRef.current, loadState(stateKey(botId, type, slug)));
+    const wrapped = wrapPluginHtml(view.html, { type, slug, title }, dataRef.current, loadState(stateKey(botId, type, slug)), view.permissions);
     let cancelled = false;
     api("/api/widget-frames", { html: wrapped }).then(
       r => { if (!cancelled) setFrameUrl(r.url || ""); },
@@ -294,6 +304,7 @@ export function PluginWindow({
       }
 
       if (msg.type === "teia:plugin:ask") {
+        if (!canAskRef.current) return;
         const text = typeof msg.text === "string" ? msg.text.trim() : "";
         if (!text || text.length > MAX_BRIDGE_TEXT) return;
         dispatchRef.current(text, null);
@@ -301,6 +312,7 @@ export function PluginWindow({
       }
 
       if (msg.type === "teia:plugin:action") {
+        if (!canAskRef.current) return;
         const name = typeof msg.name === "string" ? msg.name.trim() : "";
         if (!name || name.length > 120) return;
         let payload = "";

@@ -21,6 +21,7 @@ local MAX_SKILL = 64 * 1024
 local MAX_TOOLS = 8
 local MAX_TOOL_JSON, MAX_TOOL_LUA, MAX_TOOL_TEST = 4 * 1024, 16 * 1024, 16 * 1024
 local TEST_TIMEOUT = 60
+local RULE_TIMEOUT = 2 -- what a rule runs with at runtime too
 local MAX_RULES = 4
 local MAX_RULE_FILE = 16 * 1024
 local MAX_RULE_TITLE = 120
@@ -37,12 +38,15 @@ local RULE_EVENTS = { delegate = true }
 local TOOL_ACCESS = { read = true, write = true, orchestrate = true }
 local ACCESS_CAPABILITY = { read = "read_project", write = "write_project", orchestrate = "run_command" }
 -- What each permission lets the tools of a plugin call. `agents` and `models` stay unreachable.
+-- `chat.ask` grants no sandbox method: it is what lets the view of the window call `teia.ask` and
+-- `teia.action` through the bridge, nothing of a tool.
 local PERMISSIONS = {
   ["project.read"] = { "read", "list", "find", "search" },
   delegate = { "spawn", "cancel" },
+  ["chat.ask"] = {},
 }
 -- Fixed order for the message the user reads, not the sorted order of the table above.
-local PERMISSION_ORDER = { "project.read", "delegate" }
+local PERMISSION_ORDER = { "project.read", "delegate", "chat.ask" }
 
 local function supported_permissions()
   return table.concat(PERMISSION_ORDER, ", ")
@@ -828,6 +832,75 @@ local function test_context(e)
   return { cwd = e.dir or core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return false end }
 end
 
+-- The settings of a rule start from the defaults the manifest declares, one fresh copy each time. The
+-- same shape plugin_rules.lua computes for the runtime instance.
+local function rule_defaults(fields)
+  local out = {}
+  for _, f in ipairs(fields) do
+    if f.type == "list" then
+      local arr = core.json_array()
+      for i, v in ipairs(f.default) do arr[i] = v end
+      out[f.key] = arr
+    else
+      out[f.key] = f.default
+    end
+  end
+  return out
+end
+
+-- A synthetic delegation that satisfies the documented contract, so a rule is checked with valid input.
+local function rule_test_args(e, rule)
+  return {
+    api = 1,
+    event = "delegate",
+    settings = rule_defaults(rule.settings),
+    worker = {
+      agent = "teia", model = "test", effort = "medium",
+      mode = "read", cwd = e.dir or core.cwd(), prompt = "approval check",
+    },
+    context = { workspace = 1, by_user = false },
+  }
+end
+
+-- The same judgement plugin_rules.judge applies at runtime, as a yes/no: allow, or deny with a reason.
+local function rule_answer_ok(r)
+  if not r.ok then return false, r.error or "unknown error" end
+  local decoded = type(r.value) == "string" and core.json_decode(r.value) or nil
+  if type(decoded) ~= "table" then
+    return false, 'expected { decision = "allow" } or { decision = "deny", reason = "..." }'
+  end
+  if decoded.decision == "allow" then return true end
+  if decoded.decision == "deny" then
+    local reason = decoded.reason
+    if type(reason) == "string" and reason:match("%S") then return true end
+    return false, "a deny needs a non-empty reason"
+  end
+  return false, ('answered "%s"; expected { decision = "allow" } or { decision = "deny", reason = "..." }'):format(
+    tostring(decoded.decision))
+end
+
+-- A rule that cannot answer the synthetic delegation is refused now, never approved only to fail closed on
+-- every real one. On a platform with no sandbox there is no way to check it, so the plugin is refused.
+local function approve_rules(e)
+  if not e.rule_list or #e.rule_list == 0 then return end
+  if util.is_macos or util.is_windows then
+    util.raise(400, "cannot approve a plugin with rules: no sandbox is available on this platform")
+  end
+  for _, r in ipairs(e.rule_list) do
+    local result = runlua.run({
+      code = r.code, args = rule_test_args(e, r), allow = {}, timeout = RULE_TIMEOUT,
+    }, test_context(e))
+    local ok, why = rule_answer_ok(result)
+    if not ok then
+      if type(result.error) == "string" and result.error:find("isolation unavailable", 1, true) then
+        util.raise(400, "cannot approve a plugin with rules: no sandbox is available on this platform (" .. result.error .. ")")
+      end
+      util.raise(400, ("rule %s/%s gave no usable answer; nothing was approved\n%s%s"):format(
+        e.id, r.id, result.output ~= "" and result.output .. "\n" or "", why))
+    end
+  end
+end
+
 function M.approve(id, seen_checksum)
   if not is_checksum(seen_checksum) then
     util.raise(400, "a 64-character hex checksum of the reviewed plugin is required")
@@ -855,6 +928,7 @@ function M.approve(id, seen_checksum)
       end
     end
   end
+  approve_rules(e)
   local approvals = load_approvals()
   approvals[id] = { checksum = e.checksum, version = e.version, permissions = e.permissions,
     files = e.files, at = core.now() }

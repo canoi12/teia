@@ -287,7 +287,7 @@ local GET = {
   { "^/api/plugins/([%w_-]+)/view$", function(_, id)
     local html = plugins.view(id)
     local item = plugins.get(id)
-    return { id = item.id, title = item.title, html = html }
+    return { id = item.id, title = item.title, html = html, permissions = item.permissions }
   end },
   { "^/api/tools$", function() return { tools = core.json_array(tools_user.list_ui()) } end },
   { "^/api/tools/read$", function() return call_api(tools_user.read_source, nil) end },

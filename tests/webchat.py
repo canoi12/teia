@@ -5086,7 +5086,7 @@ try:
             "title": "Demo Plugin",
             "version": "1.0",
             "description": "Test plugin",
-            "permissions": [],
+            "permissions": ["chat.ask"],
         })
         put(os.path.join(plugins_dir, "plugin.json"), manifest)
         put(os.path.join(plugins_dir, "view.html"), "<h1>Demo</h1>")
@@ -5128,16 +5128,31 @@ try:
         put(os.path.join(plugins_dir, "view.html"), "<h1>Demo</h1>")
         checksum = req("/api/plugins/demo-plugin/review")[1]["checksum"]
 
-        # Approve with the reviewed checksum -> approved and view returns { id, title, html }
+        # Approve with the reviewed checksum -> approved and view returns { id, title, html, permissions }
         st, app = req("/api/plugins/demo-plugin/approve", {"checksum": checksum})
         check(st == 200 and app["state"] == "approved", app)
         st, view = req("/api/plugins/demo-plugin/view")
-        check(st == 200 and view == {"id": "demo-plugin", "title": "Demo Plugin", "html": "<h1>Demo</h1>"}, view)
+        check(st == 200 and view == {"id": "demo-plugin", "title": "Demo Plugin", "html": "<h1>Demo</h1>",
+                                     "permissions": ["chat.ask"]}, view)
 
         # Revoke -> pending and view refused again
         st, rev = req("/api/plugins/demo-plugin/revoke", {})
         check(st == 200 and rev["state"] == "pending", rev)
         check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused after revoke")
+
+        # A manifest with an unknown permission is a problem, and approving it names the supported ones.
+        bad_dir = os.path.join(conf, "plugins", "bad-perm")
+        os.makedirs(bad_dir, exist_ok=True)
+        put(os.path.join(bad_dir, "plugin.json"), json.dumps({
+            "id": "bad-perm", "title": "Bad", "permissions": ["chat.read"],
+        }))
+        put(os.path.join(bad_dir, "view.html"), "<h1>Bad</h1>")
+        st, review = req("/api/plugins/bad-perm/review")
+        check(st == 200 and "unknown permission" in review.get("problem", "")
+              and "project.read, delegate, chat.ask" in review["problem"], review)
+        st, app = req("/api/plugins/bad-perm/approve", {"checksum": "0" * 64})
+        check(st == 400 and "unknown permission" in app.get("error", "")
+              and "project.read, delegate, chat.ask" in app["error"], app)
 
         # A phone may read the list and the review, but never approve or revoke.
         ts = "note.tail1.ts.net"
@@ -5168,6 +5183,21 @@ try:
         check("Plugin `Demo Plugin` (demo-plugin)" in said and "@me/docs/plugins/demo-plugin/main.json" in said
               and "add a card" in said, said)
         check(req("/api/plugins/demo-plugin/revoke", {})[0] == 200, "revoke at the end")
+
+        # The side chat by hand is not the bridge: a plugin without chat.ask still answers it.
+        plain_dir = os.path.join(conf, "plugins", "plain-plugin")
+        os.makedirs(plain_dir, exist_ok=True)
+        put(os.path.join(plain_dir, "plugin.json"), json.dumps({
+            "id": "plain-plugin", "title": "Plain Plugin", "permissions": [],
+        }))
+        put(os.path.join(plain_dir, "view.html"), "<h1>Plain</h1>")
+        st, plain = req("/api/plugins/plain-plugin/review")
+        check(st == 200 and req("/api/plugins/plain-plugin/approve", {"checksum": plain["checksum"]})[0] == 200,
+              "approve plain")
+        st, asked = req("/api/bots/%d/plugins/plain-plugin/main/ask" % bot, {"instruction": "read the board"})
+        check(st == 200 and asked["chat_id"] and asked["type"] == "plain-plugin", (st, asked))
+        finish(asked["chat_id"])
+        check(req("/api/plugins/plain-plugin/revoke", {})[0] == 200, "revoke plain")
 
     @test
     def rule_types():

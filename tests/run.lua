@@ -11505,7 +11505,7 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     eq(by_id["mismatch-id"].state, "problem")
     assert(by_id["mismatch-id"].problem:find("match folder", 1, true))
     eq(by_id["with-perms"].state, "problem")
-    assert(by_id["with-perms"].problem:find("unknown permission: fs (supported: project.read, delegate)", 1, true))
+    assert(by_id["with-perms"].problem:find("unknown permission: fs (supported: project.read, delegate, chat.ask)", 1, true))
     eq(by_id["unknown-key"].state, "problem")
     assert(by_id["unknown-key"].problem == 'unknown key "author" in plugin.json', by_id["unknown-key"].problem)
     eq(by_id["null-key"].state, "problem")
@@ -11983,6 +11983,60 @@ test("plugins: a vanished folder drops its approval and everything it registered
   rm_tree(tmp)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
+
+test("plugins: approving a plugin runs its rules in the sandbox", function()
+  local plugins = require("teia.service.plugins")
+  local config = require("teia.config")
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-rule-approve-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function write_rule_plugin(folder, code)
+    local dir = tmp .. "/plugins/" .. folder
+    assert(core.mkdir(dir))
+    assert(core.mkdir(dir .. "/rules"))
+    util.write_file(dir .. "/plugin.json", core.json_encode({
+      id = folder, title = folder,
+      rules = { { id = "check", title = "Check", on = "delegate", run = "check.lua" } },
+    }))
+    util.write_file(dir .. "/view.html", "<p>x</p>")
+    util.write_file(dir .. "/rules/check.lua", code)
+    return dir
+  end
+
+  local ok, err = xpcall(function()
+    -- A rule that gives no usable answer is refused, names the rule, and is not approved.
+    write_rule_plugin("no-answer", "return 42")
+    local ok1, e1 = pcall(plugins.approve, "no-answer", plugins.review("no-answer").checksum)
+    eq(ok1, false); eq(e1.status, 400)
+    assert(e1.message:find("no-answer/check", 1, true), e1.message)
+    eq(plugins.get("no-answer").state, "pending")
+
+    -- A Lua syntax error is refused too.
+    write_rule_plugin("bad-syntax", "return {")
+    local ok2, e2 = pcall(plugins.approve, "bad-syntax", plugins.review("bad-syntax").checksum)
+    eq(ok2, false); eq(e2.status, 400)
+    assert(e2.message:find("bad-syntax/check", 1, true), e2.message)
+    eq(plugins.get("bad-syntax").state, "pending")
+
+    -- A deny without a reason is not the contract either.
+    write_rule_plugin("deny-empty", "return { decision = 'deny' }")
+    local ok3, e3 = pcall(plugins.approve, "deny-empty", plugins.review("deny-empty").checksum)
+    eq(ok3, false); eq(e3.status, 400)
+    eq(plugins.get("deny-empty").state, "pending")
+
+    -- A deny with a reason is a legitimate rule: the plugin is approved.
+    write_rule_plugin("deny-rule", "return { decision = 'deny', reason = 'no' }")
+    eq(plugins.approve("deny-rule", plugins.review("deny-rule").checksum).state, "approved")
+    plugins.revoke("deny-rule")
+  end, debug.traceback)
+
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
 end
 
 test("plugin rules: manifest, checksum, types and the delegation check", function()
@@ -12073,21 +12127,24 @@ test("plugin rules: manifest, checksum, types and the delegation check", functio
     util.write_file(dir .. "/rules/limit.lua", rule_code)
     eq(plugins.review("kanban").checksum, h0)
 
-    -- Not registered while pending; approving registers the type, revoking drops it.
+    -- Not registered while pending. On a platform with a sandbox, approving registers the type and
+    -- revoking drops it; one without cannot approve a plugin with rules at all (checked below).
     eq(extensions.spec("kanban/limit"), nil)
-    eq(plugins.approve("kanban", h0).state, "approved")
-    local spec = extensions.spec("kanban/limit")
-    assert(spec, "rule type not registered")
-    eq(spec.title, "Card limit"); eq(spec.plugin, "kanban"); eq(spec.builtin, false); eq(spec.workspace, true)
-    eq(#spec.fields, 6)
-    local d = spec.defaults()
-    eq(d.mode, "allow"); eq(d.max, 3); eq(d.strict, false); eq(d.action, "block"); eq(d.tags[1], "a")
-    eq(spec.check(d).max, 3)
-    throws("unknown setting", spec.check, { mode = "allow", label = "x", max = 1, strict = false, action = "block", tags = {}, extra = true })
-    throws("is missing", spec.check, { mode = "allow" })
-    throws("must be a number", spec.check, { mode = "allow", label = "x", max = "3", strict = false, action = "block", tags = {} })
-    eq(plugins.revoke("kanban").state, "pending")
-    eq(extensions.spec("kanban/limit"), nil)
+    if not util.is_macos and not util.is_windows then
+      eq(plugins.approve("kanban", h0).state, "approved")
+      local spec = extensions.spec("kanban/limit")
+      assert(spec, "rule type not registered")
+      eq(spec.title, "Card limit"); eq(spec.plugin, "kanban"); eq(spec.builtin, false); eq(spec.workspace, true)
+      eq(#spec.fields, 6)
+      local d = spec.defaults()
+      eq(d.mode, "allow"); eq(d.max, 3); eq(d.strict, false); eq(d.action, "block"); eq(d.tags[1], "a")
+      eq(spec.check(d).max, 3)
+      throws("unknown setting", spec.check, { mode = "allow", label = "x", max = 1, strict = false, action = "block", tags = {}, extra = true })
+      throws("is missing", spec.check, { mode = "allow" })
+      throws("must be a number", spec.check, { mode = "allow", label = "x", max = "3", strict = false, action = "block", tags = {} })
+      eq(plugins.revoke("kanban").state, "pending")
+      eq(extensions.spec("kanban/limit"), nil)
+    end
 
     -- Register refuses a duplicate; a built-in can never be replaced or dropped; a plain type can be.
     throws("already registered", extensions.register,

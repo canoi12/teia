@@ -146,7 +146,8 @@ Changes that touch these need a test that tries to break them.
   through a link. Approval is the SHA-256 of an unambiguous serialization of the manifest, the view, the skill, the tool
   files and the rule files (plus a per-file map) in `store.setting("plugins")`: any change on disk returns one to
   `pending`, drops its skill from `@skills/` and refuses its view and its tools (a package tool re-checks the plugin on
-  disk on every call). Approving requires the checksum the user reviewed; a phone may read the list, the review and the
+  disk on every call). Approving requires the checksum the user reviewed, and runs the test of every tool and every rule
+  in the sandbox first: a platform without one cannot approve a plugin that has either. A phone may read the list, the review and the
   view but never approve or revoke. Only the page approves or revokes. Documents of a plugin are
   `@me/docs/plugins/<id>/<slug>.json`, written by `save_plugin` alone, under `write_home`.
 - Delegation rules of an approved plugin run pure in `run_lua` and answer a table (`{ decision = "allow" }` or

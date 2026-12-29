@@ -54,7 +54,7 @@ Limits: at most 32 plugins are loaded. A 33rd and those after it are still liste
 - `description` (optional): string, up to 500 bytes.
 - `view` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"view.html"`.
 - `skill` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"SKILL.md"` when that file exists.
-- `permissions` (optional): list of strings, each one of `project.read` and `delegate`. Anything else is refused, naming the supported ones.
+- `permissions` (optional): list of strings, each one of `project.read`, `delegate` and `chat.ask`. Anything else is refused, naming the supported ones.
 - `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
 - `rules` (optional): list of up to 4 rules; see [Rules](#rules).
 
@@ -67,6 +67,8 @@ New plugins start in `pending` state. `GET /api/plugins/<id>/review` shows what 
 Editing `plugin.json`, the view, the skill, a tool file or a rule file on disk changes the checksum, which returns the plugin to `pending`, drops its skill from `@skills/`, unregisters its tools, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. A package tool re-checks its plugin on disk on every call, so a change is refused and dropped even before anything reads the list. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
 
 Before a plugin with tools is approved, every `test.lua` runs in the sandbox (`teia --sandbox`) with the same permissions the tool will have; a plugin with a failing test is not approved and the output is shown. The test runs with the plugin's own folder as the project, so it can read the files it ships and nothing of the user's, and it can never start a worker. On a platform without a sandbox a plugin with tools cannot be approved: untested code is never approved.
+
+A plugin with rules is checked the same way. Every `rules/<file>.lua` runs once in the sandbox (`allow = {}`, the same 2 second timeout it runs with at runtime) with a synthetic delegation and the defaults of its declared settings, and it must answer exactly `{ decision = "allow" }` or `{ decision = "deny", reason = "..." }`. Anything else — a runtime error, a timeout, no answer, an unknown decision or a deny without a reason — refuses the approval with the rule named, so a rule that could only fail closed on every real delegation is never installed. On a platform without a sandbox a plugin with rules cannot be approved either.
 
 ## Package tools
 
@@ -82,10 +84,11 @@ An approved plugin registers each tool as `<id>__<name>` (for example `kanban__m
 
 The `permissions` a plugin was approved with are what its tools may call; anything else fails in the script with a message such as `this script may not call read`. With no permission the tools are pure:
 
-| Permission | What a tool may call |
+| Permission | What it allows |
 |---|---|
-| `project.read` | `read`, `list`, `find`, `search` |
-| `delegate` | `spawn`, `cancel` |
+| `project.read` | a tool may call `read`, `list`, `find`, `search` |
+| `delegate` | a tool may call `spawn`, `cancel` |
+| `chat.ask` | a tool gains nothing; the view may call `teia.ask` / `teia.action` |
 
 Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once. Before a tool runs, it re-reads its plugin from disk: one that is pending, revoked, broken or changed at all does not run its code, drops its skill, tools and rules, and the error names the plugin to review again under Settings → Plugins. That is one scan per call, the same price a delegation rule pays.
 
@@ -172,8 +175,10 @@ It exists before the view's scripts run. It is not the widget bridge: no files, 
 - `teia.saveData(next)`: writes the whole document; `next` is an object or an array of at most 64 KB as JSON. Resolves `{ ok, error? }`. It is refused while the file on disk is not valid JSON.
 - `teia.onData(fn)`: `fn(data)` runs when the document changed on disk (not after your own `saveData`). The view decides what to redraw.
 - `teia.getState()`, `teia.saveState(obj)`: small view state (32 KB), kept in the browser for each bot, plugin and document.
-- `teia.ask(text)`: opens the side chat and sends `text` to the bot.
-- `teia.action(name, payload?)`: sends a named action, with an optional JSON payload, to the side chat.
+- `teia.ask(text)`: opens the side chat and sends `text` to the bot. Only defined when the plugin was approved with `chat.ask`.
+- `teia.action(name, payload?)`: sends a named action, with an optional JSON payload, to the side chat. Only defined when the plugin was approved with `chat.ask`.
+
+`chat.ask` is the whole difference: without it the bridge does not define `teia.ask` or `teia.action` at all (calling one is a `TypeError`), and the window ignores `teia:plugin:ask` / `teia:plugin:action` coming from the frame. The side chat the user opens and types in by hand is not the bridge and needs no permission.
 
 `ask` and `action` take up to 16000 characters, and an action name up to 120.
 
