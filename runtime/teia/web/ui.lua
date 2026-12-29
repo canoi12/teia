@@ -284,11 +284,7 @@ local GET = {
   { "^/api/plugins$", function() return { plugins = plugins.list() } end },
   { "^/api/rule%-types$", function() return { types = extensions.types() } end },
   { "^/api/plugins/([%w_-]+)/review$", function(_, id) return plugins.review(id) end },
-  { "^/api/plugins/([%w_-]+)/view$", function(_, id)
-    local html = plugins.view(id)
-    local item = plugins.get(id)
-    return { id = item.id, title = item.title, html = html, permissions = item.permissions }
-  end },
+  { "^/api/plugins/([%w_-]+)/view$", function(_, id) return plugins.view(id) end },
   { "^/api/tools$", function() return { tools = core.json_array(tools_user.list_ui()) } end },
   { "^/api/tools/read$", function() return call_api(tools_user.read_source, nil) end },
   { "^/api/tools/read%?(.*)$", function(_, qs)

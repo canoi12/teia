@@ -11597,7 +11597,8 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     -- The page reads the approved set from home, without a scan.
     local cached = plugins.approved()
     eq(#cached, 1); eq(cached[1].id, "good-one"); eq(cached[1].title, "Good One"); eq(cached[1].checksum, h0)
-    eq(plugins.view("good-one"), "<h1>Good One</h1>")
+    local pv = plugins.view("good-one")
+    eq(pv.id, "good-one"); eq(pv.title, "Good One"); eq(pv.html, "<h1>Good One</h1>"); eq(#pv.permissions, 0)
     eq(has_skill("plugins/good-one/SKILL.md"), true)
 
     -- The record keeps the checksum, version, permissions, per-file hashes and the time.

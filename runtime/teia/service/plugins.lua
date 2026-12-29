@@ -1000,12 +1000,14 @@ function M.revoke(id)
   return public_entry(e)
 end
 
+-- The whole answer the page's frame needs, from one scan: the plugin could change or vanish between a
+-- separate view read and a get, serving the new permissions with the old approved HTML.
 function M.view(id)
   local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   if e.state ~= "approved" then
     util.raise(403, "plugin is not approved: " .. id)
   end
-  return e.view_html
+  return { id = e.id, title = e.title, html = e.view_html, permissions = e.permissions }
 end
 
 function M.docPath(id, slug)
