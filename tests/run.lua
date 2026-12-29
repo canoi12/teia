@@ -11815,6 +11815,7 @@ if not util.is_macos and not util.is_windows then
 test("plugins: package tools register, obey permissions and run their test", function()
   local plugins = require("teia.service.plugins")
   local config = require("teia.config")
+  local skills = require("teia.skills")
   local tools = require("teia.tools")
   local orig_dir = config.dir
   local tmp = tmp_root .. "/teia-test-plugin-run-" .. util.random_hex()
@@ -11833,6 +11834,11 @@ test("plugins: package tools register, obey permissions and run their test", fun
     return dir
   end
   local probe = '{"description":"Reads a file","parameters":{"path":{"type":"string","description":"p"}},"required":["path"]}'
+
+  local function has_skill(rel)
+    for _, s in ipairs(skills.list()) do if s.path == rel then return true end end
+    return false
+  end
 
   local ok, err = xpcall(function()
     -- No permission: the test itself says read is refused, and the registered tool cannot read.
@@ -11866,12 +11872,26 @@ test("plugins: package tools register, obey permissions and run their test", fun
     -- project.read lets the tool read, both in its test and when it runs.
     local reader = write_plugin("reader", '{"id":"reader","title":"Reader","permissions":["project.read"],"tools":["probe"]}',
       probe, 'return teia.read(args.path)', 'assert(tool({ path = "plugin.json" }):find("reader", 1, true))')
+    util.write_file(reader .. "/SKILL.md", "---\nname: reader\ndescription: Reader\n---\n# Reader\n")
     local hr = plugins.review("reader").checksum
     eq(plugins.approve("reader", hr).state, "approved")
     assert(tools.get("reader__probe"))
+    eq(has_skill("plugins/reader/SKILL.md"), true)
     local rr, rok2 = tools.call("reader__probe", core.json_encode({ path = "plugin.json" }),
       { bot = true, cwd = reader, turn = Turn.new(), approve = function() return true end })
     eq(rok2, true); assert(rr:find("reader", 1, true), rr)
+
+    -- A change on disk is re-read by the next call, before anyone reads the plugin: the tool refuses,
+    -- drops the skill and the tools it registered, and names the plugin to review again.
+    util.write_file(reader .. "/tools/probe.lua", "return 'changed'")
+    local changed, changed_ok = tools.call("reader__probe", core.json_encode({ path = "plugin.json" }),
+      { bot = true, cwd = reader, turn = Turn.new(), approve = function() return true end })
+    eq(changed_ok, false)
+    assert(changed:find("reader", 1, true), changed)
+    assert(changed:find("review", 1, true), changed)
+    eq(tools.get("reader__probe"), nil)
+    eq(tools.GROUPS["plugins_reader"], nil)
+    eq(has_skill("plugins/reader/SKILL.md"), false)
 
     -- Approving again with a stale checksum after the code changed is refused.
     util.write_file(reader .. "/tools/probe.lua", "return 'changed'")

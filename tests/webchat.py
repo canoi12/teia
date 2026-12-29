@@ -5254,6 +5254,31 @@ try:
             check("plugins_tool-plugin" not in {g["name"] for g in groups["groups"]}, "group gone after revoke")
 
     @test
+    def plugins_review_previous():
+        # The review carries the approval on file, so the page can mark what an update asks beyond it.
+        adir = os.path.join(conf, "plugins", "prev-plugin")
+        os.makedirs(adir, exist_ok=True)
+        put(os.path.join(adir, "plugin.json"), json.dumps({
+            "id": "prev-plugin", "title": "Prev Plugin", "permissions": ["project.read"],
+        }))
+        put(os.path.join(adir, "view.html"), "<h1>Prev</h1>")
+
+        st, review = req("/api/plugins/prev-plugin/review")
+        check(st == 200 and review.get("previous") is None, review)
+        st, app = req("/api/plugins/prev-plugin/approve", {"checksum": review["checksum"]})
+        check(st == 200 and app["state"] == "approved", app)
+
+        # A change on disk returns it to pending, and the review still reports what was approved.
+        put(os.path.join(adir, "view.html"), "<h1>Prev changed</h1>")
+        st, review = req("/api/plugins/prev-plugin/review")
+        check(st == 200 and review["state"] == "pending", review)
+        check(review.get("previous") and review["previous"].get("permissions") == ["project.read"],
+              review.get("previous"))
+        check(review["previous"].get("checksum") and review["previous"].get("version") == "",
+              review.get("previous"))
+        check(req("/api/plugins/prev-plugin/revoke", {})[0] == 200, "revoke")
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

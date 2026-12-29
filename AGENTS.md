@@ -143,16 +143,18 @@ Changes that touch these need a test that tries to break them.
 - A workflow runs in the process of `run_lua`, with its rules. A bot cannot start one. `flow.fetch` only reads the sites
   of its settings over https and follows no redirect; workers of a run that began by itself are always asked.
 - Plugins (`service/plugins.lua`, guide `docs/PLUGINS.md`) are read only from `<config dir>/plugins/<id>/`, and never
-  through a link. Approval is the SHA-256 of an unambiguous serialization of the manifest, the view and the skill (plus a
-  per-file map) in `store.setting("plugins")`: any change on disk returns one to `pending`, drops its skill from `@skills/`
-  and refuses its view and its tools. Approving requires the checksum the user reviewed; a phone may read the list, the
-  review and the view but never approve or revoke. Only the page approves or revokes. Documents of a plugin are
+  through a link. Approval is the SHA-256 of an unambiguous serialization of the manifest, the view, the skill, the tool
+  files and the rule files (plus a per-file map) in `store.setting("plugins")`: any change on disk returns one to
+  `pending`, drops its skill from `@skills/` and refuses its view and its tools (a package tool re-checks the plugin on
+  disk on every call). Approving requires the checksum the user reviewed; a phone may read the list, the review and the
+  view but never approve or revoke. Only the page approves or revokes. Documents of a plugin are
   `@me/docs/plugins/<id>/<slug>.json`, written by `save_plugin` alone, under `write_home`.
-- Delegation rules of an approved plugin run pure in `run_lua` and may only refuse a plan (`error("reason", 0)`),
-  never change it; one that is missing an answer, errors or times out refuses. The plugin is re-read before each run
-  and must still be approved with the same checksum, or the rule refuses and names the block to turn off. A rule is
-  not a security boundary: it does not apply to `teia chat`, `teia mcp`, `run_lua` scripts or the subagents an
-  external CLI starts on its own. At most 4 active rules per delegation; any active rule forces `o.alone`.
+- Delegation rules of an approved plugin run pure in `run_lua` and answer a table (`{ decision = "allow" }` or
+  `{ decision = "deny", reason = "..." }`); they may only refuse a plan, never change it, and one that is missing an
+  answer, errors or times out refuses. The plugin is re-read before each run and must still be approved with the same
+  checksum, or the rule refuses and names the block to turn off. A rule is not a security boundary: it does not apply to
+  `teia chat`, `teia mcp`, `run_lua` scripts or the subagents an external CLI starts on its own. At most 4 active rules
+  per delegation; any active rule forces `o.alone`.
 - A step that started a worker or a conversation never runs again by itself after a crash: the user decides.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.

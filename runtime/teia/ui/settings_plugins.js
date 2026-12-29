@@ -4,6 +4,11 @@ import { api } from "./api.js";
 
 const PILLS = { approved: "settings-pill ok", pending: "settings-pill muted", problem: "settings-pill muted" };
 const short = (h) => (h ? h.slice(0, 12) : "");
+// A permission the approved record did not have yet: the page marks what an update asks beyond it.
+const isNewPermission = (review, p) => {
+  const prev = review.previous;
+  return !!(prev && Array.isArray(prev.permissions) && !prev.permissions.includes(p));
+};
 
 export function PluginsPane({ title, data, onError }) {
   const [plugins, setPlugins] = useState(null);
@@ -89,6 +94,9 @@ export function PluginsPane({ title, data, onError }) {
                 <div class="settings-meta">${"checksum " + short(review.checksum)}</div>
                 ${(review.files || []).map(f => html`<div key=${f.name} class="settings-meta">
                   ${f.name + " — " + f.size + " bytes — " + short(f.sha256)}</div>`)}
+                ${(review.permissions || []).length > 0 && html`<div class="settings-meta">permissions</div>`}
+                ${(review.permissions || []).map(p => html`<div key=${p} class="settings-meta">
+                  ${p}${isNewPermission(review, p) && html` <span class="settings-pill muted">new</span>`}</div>`)}
                 <div class="settings-meta">manifest</div>
                 <pre class="explorer-code">${review.manifest || ""}</pre>
                 ${review.skill && html`<div class="settings-meta">SKILL.md</div>`}
@@ -100,6 +108,13 @@ export function PluginsPane({ title, data, onError }) {
                   <pre class="explorer-code">${t.json}</pre>
                   <pre class="explorer-code">${t.code}</pre>
                   <pre class="explorer-code">${t.test}</pre>
+                </div>`)}
+                ${(review.rules || []).map(r => html`<div key=${r.id}>
+                  <div class="settings-meta">${"rule " + r.title + " (" + r.id + ", on " + r.on + ")"}</div>
+                  <div class="settings-meta">${r.file}</div>
+                  ${(r.settings || []).map(f => html`<div key=${f.key} class="settings-meta">
+                    ${"settings " + f.key + " (" + f.type + (f.label ? ", " + f.label : "") + ", default " + JSON.stringify(f.default) + ")"}</div>`)}
+                  <pre class="explorer-code">${r.code}</pre>
                 </div>`)}
                 ${!review.problem && review.state !== "approved" && html`<button type="button" class="explorer-btn primary"
                   disabled=${!!busy} onClick=${() => act(a.id, "approve", { checksum: review.checksum })}>

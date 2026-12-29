@@ -62,9 +62,9 @@ Unknown keys are ignored. A manifest or file that fails validation marks that pl
 
 ## Approval
 
-New plugins start in `pending` state. `GET /api/plugins/<id>/review` shows what is about to be trusted without approving it: the manifest, the view, the skill and every tool file as text, and the SHA-256 of each file. Approving a plugin stores the SHA-256 of its manifest, view, skill and tool files together (and a per-file map) in the database and registers its skill (if present) at `@skills/plugins/<id>/SKILL.md`. `POST /api/plugins/<id>/approve` requires the `checksum` that was shown: a missing or malformed one is refused, and a checksum that no longer matches what is on disk is refused with `409`.
+New plugins start in `pending` state. `GET /api/plugins/<id>/review` shows what is about to be trusted without approving it: the permissions it asks for, the manifest, the view, the skill, every tool file and every rule file (with the declared settings fields) as text, and the SHA-256 of each file. When the plugin was approved before, the review also carries `previous`: the stored record (`checksum`, `version`, `permissions`, `at`), so the page can mark a permission that the approved version did not have as new. Approving a plugin stores the SHA-256 of its manifest, view, skill, tool files and rule files together (and a per-file map) in the database and registers its skill (if present) at `@skills/plugins/<id>/SKILL.md`. `POST /api/plugins/<id>/approve` requires the `checksum` that was shown: a missing or malformed one is refused, and a checksum that no longer matches what is on disk is refused with `409`.
 
-Editing `plugin.json`, the view, the skill, or any tool file on disk changes the checksum, which returns the plugin to `pending`, drops its skill from `@skills/`, unregisters its tools, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
+Editing `plugin.json`, the view, the skill, a tool file or a rule file on disk changes the checksum, which returns the plugin to `pending`, drops its skill from `@skills/`, unregisters its tools, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. A package tool re-checks its plugin on disk on every call, so a change is refused and dropped even before anything reads the list. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
 
 Before a plugin with tools is approved, every `test.lua` runs in the sandbox (`teia --sandbox`) with the same permissions the tool will have; a plugin with a failing test is not approved and the output is shown. The test runs with the plugin's own folder as the project, so it can read the files it ships and nothing of the user's, and it can never start a worker. On a platform without a sandbox a plugin with tools cannot be approved: untested code is never approved.
 
@@ -87,7 +87,7 @@ The `permissions` a plugin was approved with are what its tools may call; anythi
 | `project.read` | `read`, `list`, `find`, `search` |
 | `delegate` | `spawn`, `cancel` |
 
-Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once.
+Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once. Before a tool runs, it re-reads its plugin from disk: one that is pending, revoked, broken or changed at all does not run its code, drops its skill, tools and rules, and the error names the plugin to review again under Settings → Plugins. That is one scan per call, the same price a delegation rule pays.
 
 ## Rules
 
@@ -155,7 +155,7 @@ The `plugins` tool group gives bots three tools (only for approved plugins):
 
 ## The page
 
-Settings → Plugins lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md`, the view, every tool file (its JSON, its code and its test) and every rule file (its code and its settings schema); installing sends the checksum of what is on screen, and a changed plugin asks for a new review.
+Settings → Plugins lists what is installed. Each entry can be expanded to review the permissions it asks for (a permission the approved version did not have is marked `new`), the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md`, the view, every tool file (its JSON, its code and its test) and every rule file (its title, id, hook, file, declared settings fields and code); installing sends the checksum of what is on screen, and a changed plugin asks for a new review.
 
 A plugin window shows one document, `@me/docs/plugins/<id>/<slug>.json` of a bot: opening that file in the bot's files, on the canvas, opens the window. A missing or empty file is `{}`. The window reads the file again every 2.5 s, so what the bot saves shows up.
 

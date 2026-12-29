@@ -560,18 +560,28 @@ local function register_tools(e)
   unregister_tools(e.id)
   if e.problem or e.state ~= "approved" or not e.tool_list or #e.tool_list == 0 then return end
   local allow = M.allow_for(e.permissions)
+  local id, checksum = e.id, e.checksum
   local names = {}
   for _, t in ipairs(e.tool_list) do
     local spec = t.spec
     tools.register({
-      name = tool_of(e.id, t.name), description = spec.description, parameters = spec.parameters, required = spec.required,
+      name = tool_of(id, t.name), description = spec.description, parameters = spec.parameters, required = spec.required,
       access = t.access, capability = ACCESS_CAPABILITY[t.access], bot = true, web = true,
-      run = function(args, ctx) return runlua.text(runlua.run({ code = t.code, args = args, allow = allow }, ctx), ctx.max_output) end,
+      run = function(args, ctx)
+        -- A tool must never run code a change on disk has already invalidated: re-read the plugin on every
+        -- call, exactly as a delegation rule does, and drop everything it registered when it no longer matches.
+        local st = M.status(id)
+        if not st or st.state ~= "approved" or st.problem or st.checksum ~= checksum then
+          pcall(M.sync)
+          error(("plugin %s changed on disk and is no longer approved; review it again under Settings > Plugins"):format(id), 0)
+        end
+        return runlua.text(runlua.run({ code = t.code, args = args, allow = allow }, ctx), ctx.max_output)
+      end,
     })
-    names[#names + 1] = tool_of(e.id, t.name)
+    names[#names + 1] = tool_of(id, t.name)
   end
-  tools.register_group({ name = group_of(e.id), tools = names })
-  registered_groups[e.id] = group_of(e.id)
+  tools.register_group({ name = group_of(id), tools = names })
+  registered_groups[id] = group_of(id)
 end
 
 local function sync_one(e)
@@ -712,6 +722,14 @@ function M.get(id)
   return e and public_entry(e) or nil
 end
 
+-- The approval record on file for one plugin, defensively: an old record may lack a permission list, and
+-- the page only marks what was approved before when it can compare the two.
+local function previous_approval(id)
+  local rec = load_approvals()[id]
+  if type(rec) ~= "table" or type(rec.permissions) ~= "table" then return nil end
+  return { checksum = rec.checksum, version = rec.version, permissions = rec.permissions, at = rec.at }
+end
+
 function M.review(id)
   local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   return {
@@ -729,7 +747,20 @@ function M.review(id)
     view = e.view_html,
     skill = e.skill_text,
     problem = e.problem,
+    previous = previous_approval(e.id),
   }
+end
+
+-- The approval state alone, read from disk and never synced. A package tool calls this before running its
+-- code, so a plugin changed behind the user's back refuses instead of running one it never approved.
+function M.status(id)
+  if not valid_id(id) then return nil end
+  local base_real, err = confine_root()
+  if err then util.raise(403, err) end
+  if not base_real then return nil end
+  local e = scan_named(base_real, id, load_approvals())
+  if not e then return nil end
+  return { state = e.state, checksum = e.checksum, problem = e.problem }
 end
 
 -- What a delegation check needs of one plugin: its approval state, the checksum it is compared against,
