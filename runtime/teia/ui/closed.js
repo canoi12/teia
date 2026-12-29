@@ -5,6 +5,7 @@ import { api } from "./api.js";
 import { openContextMenu, taskMenuItems } from "./contextmenu.js";
 import { Svg } from "./theme.js";
 import { CloseIcon, ConfirmDelete, agentClass, color, measures, shortModel } from "./canvas.js";
+import { useBack } from "./back.js";
 
 const FADE = 15; // the last seconds, when the card fades
 
@@ -87,6 +88,7 @@ export function ClosedPanel({ group, now, onOpen, onReopen, onDelete, onDeleteAl
 // A question with a few answers. ask: { title, text, options: [{ id, label, danger }], done(id or null) }
 export function Choice({ ask }) {
   const first = useRef();
+  useBack(true, () => ask.done(null));
   useEffect(() => {
     first.current.focus();
     const onKey = e => {

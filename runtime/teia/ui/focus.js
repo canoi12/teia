@@ -14,6 +14,7 @@ import {
   nameOf, shortModel, wtLabel, wtTitle,
 } from "./canvas.js";
 import { isPhone } from "./screen.js";
+import { useBack } from "./back.js";
 
 const PlusIcon = () => html`<${Svg} name="plus" size=${15} />`;
 
@@ -114,6 +115,8 @@ export function FocusView({
   const [selected, setSelected] = useState(null);
   const [explorer, setExplorer] = useState(null);
   const [again, setAgain] = useState(null);
+  useBack(!!selected, () => setSelected(null));
+  useBack(!!explorer, () => setExplorer(null));
   const projects = workspace.projects.map(pid => home.projects.find(p => p.id === pid)).filter(Boolean);
 
   const watched = selected && selected.startsWith("task:") ? selected.slice(5) : "";

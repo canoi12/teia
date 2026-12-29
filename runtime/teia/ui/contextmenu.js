@@ -1,6 +1,7 @@
 // Right-click context menu and lightweight prompt modal for the web UI.
 import { html, useEffect, useLayoutEffect, useRef, useState } from "./vendor/preact.js";
 import { copyText } from "./copy.js";
+import { useBack } from "./back.js";
 import { Svg } from "./theme.js";
 
 let menuState = null;
@@ -93,6 +94,7 @@ function PromptDialog({ prompt }) {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const inputRef = useRef(null);
+  useBack(true, () => { if (busy) return true; closePromptModal(); return false; });
 
   useEffect(() => {
     setValue(prompt.defaultValue || "");
@@ -153,6 +155,7 @@ export function ContextMenuHost() {
   const [focused, setFocused] = useState(-1);
   const [confirming, setConfirming] = useState(-1);
   const menuRef = useRef(null);
+  useBack(!!menu, () => closeContextMenu());
 
   useEffect(() => {
     const onMenu = next => setMenu(next);

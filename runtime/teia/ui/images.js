@@ -1,6 +1,7 @@
 // Images in messages: pasted, dropped or chosen, made small, sent to teia in pieces, and shown.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { useBack } from "./back.js";
 import { Svg } from "./theme.js";
 
 const MAX = 6, SIDE = 2000, PIECE = 180000; // a piece fits in one request; images.lua has the limits
@@ -132,6 +133,7 @@ export function ImagePicks({ list, onRemove }) {
 export function Pictures({ ids }) {
   const [full, setFull] = useState("");
   const dialog = useRef();
+  useBack(!!full, () => dialog.current.close());
   useEffect(() => { if (full) dialog.current.showModal(); }, [full]);
   return html`<div class="msg-images">
     ${ids.map(id => html`<button type="button" key=${id} class="image-thumb" aria-label="Open image" onClick=${() => setFull(id)}><${Picture} id=${id} /></button>`)}

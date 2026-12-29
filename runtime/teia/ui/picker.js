@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useLayoutEffect, useRef } from "./vendor/preact.js";
 import { Svg, hasIcon } from "./theme.js";
 import { api } from "./api.js";
+import { useBack } from "./back.js";
 
 const MAX_SHOW = 120;
 const agentCache = new Map(); // agent name -> { models, providers, default, listable }
@@ -16,6 +17,7 @@ const ModelIcon = () => html`<${Svg} name="model" size=${14} />`;
 export const ChevronIcon = () => html`<${Svg} name="chevron-down" size=${12} />`;
 
 export function usePopoverClose(open, setOpen, rootRef) {
+  useBack(!!open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const onDown = e => {

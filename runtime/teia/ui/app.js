@@ -4,6 +4,7 @@ import { html, render, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme, useTheme } from "./theme.js";
 import { REMOTE, api } from "./api.js";
 import { drag } from "./drag.js";
+import { useBack } from "./back.js";
 import { fitKeyboard, isNarrow, isPhone } from "./screen.js";
 import { Dot, nameOf, summary, zoomAt } from "./canvas.js";
 import { ChevronIcon, usePopoverClose } from "./picker.js";
@@ -261,6 +262,10 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     }
     setModal(m);
   };
+  // True when it went back to the window before, as its arrow does: a layer is still open.
+  useBack(!!modal, () => { if (modal && modal.back) { openModal(modal.back); return true; } setModal(null); return false; });
+  useBack(!!selected, () => setSelected(null)); // on a phone the panel takes the whole screen
+  useBack(!!explorer, () => setExplorer(null));
   const view = useRef(), graphRef = useRef(), top = useRef(0), first = useRef(!storedCamera(cameraKey)), syncedInitial = useRef(false);
   const cameraRef = useRef(camera), pendingFocusRef = useRef(null);
   cameraRef.current = camera;
@@ -1055,6 +1060,9 @@ function App() {
   const [chatListVersion, setChatListVersion] = useState(0);
   const [listOpen, setListOpen] = useState(true); // the sidebar where it covers the conversation: small screens
   const [sidePanel, setSidePanel] = useState(null); // null | "usage" | "skills" | "phone" | "settings"
+  useBack(!!sidePanel, () => setSidePanel(null));
+  useBack(paletteOpen, () => setPaletteOpen(false));
+  useBack(mode === "chat" && listOpen && isNarrow(), () => setListOpen(false)); // only there it covers the conversation
   const [asideWidth, setAsideWidth] = useState(() => {
     try {
       const v = parseInt(localStorage.getItem("teia.asideWidth"), 10);
