@@ -578,12 +578,20 @@ local registered_groups = {}
 -- module. /api/home is polled every two seconds and must never hash the files of every plugin for it.
 local approved = {}
 
+-- The editor group that carries the plugin documents is automatic only while a plugin is approved: with
+-- none there is nothing for a bot to read or save, and its schema tokens would be paid for nothing.
+local function update_auto()
+  local g = tools.ADDED["plugins"]
+  if g then g.auto = next(approved) ~= nil end
+end
+
 local function cache_approved(e)
   if e.state == "approved" and not e.problem and e.checksum then
     approved[e.id] = { id = e.id, title = e.title, checksum = e.checksum }
   else
     approved[e.id] = nil
   end
+  update_auto()
 end
 
 local function group_of(id) return "plugins_" .. id end
@@ -638,7 +646,7 @@ local function register_tools(e)
     })
     names[#names + 1] = tool_of(id, t.name)
   end
-  tools.register_group({ name = group_of(id), tools = names, auto = true })
+  tools.register_group({ name = group_of(id), tools = names, auto = true, plugin = id })
   registered_groups[id] = group_of(id)
 end
 
@@ -663,6 +671,7 @@ end
 -- Everything one plugin registered, dropped together: its skill, its tools and group, its rule types.
 local function forget_plugin(id)
   approved[id] = nil
+  update_auto()
   local rel = registered_skills[id]
   if rel then skills.register(rel, nil) end
   registered_skills[id] = nil
@@ -691,6 +700,7 @@ local function sync_entries(entries)
   end
   -- A plugin may contribute only rule types: drop those that are gone too.
   plugin_rules.prune(entries)
+  update_auto()
 end
 
 local function public_entry(e)

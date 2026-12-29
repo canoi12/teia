@@ -39,17 +39,34 @@ local AUTO_SETS = {
 -- With a model that is not loaded the window is unknown: bots go without the costly groups added to the agent.
 local UNLOADED = { project = AUTO_SETS.project[1], bot = AUTO_SETS.bot[1] }
 
--- For a bot, first the largest set with the groups added to the agent, if any wants that.
+-- For a bot, first the largest set with the groups added to the agent, if any wants that. A per-plugin
+-- group, one per approved plugin, is the first thing to go: a plugin with tools must never take the
+-- built-in groups (widgets, the plugin documents) out of Auto.
 local function auto_sets(kind)
-  local sets, first = AUTO_SETS[kind], nil
+  local sets = AUTO_SETS[kind]
   if kind ~= "bot" then return sets end
+  local builtin, plugins = {}, {}
   for _, name in ipairs(tools.GROUP_ORDER) do
-    if tools.ADDED[name] and tools.ADDED[name].auto then
-      first = first or { unpack(sets[1]) }
-      first[#first + 1] = name
+    local g = tools.ADDED[name]
+    if g and g.auto then
+      if g.plugin then plugins[#plugins + 1] = name else builtin[#builtin + 1] = name end
     end
   end
-  return first and { first, unpack(sets) } or sets
+  local function extend(names)
+    local out = { unpack(sets[1]) }
+    for _, name in ipairs(names) do out[#out + 1] = name end
+    return out
+  end
+  local out = {}
+  if #builtin > 0 or #plugins > 0 then
+    local first = extend(builtin)
+    for _, name in ipairs(plugins) do first[#first + 1] = name end
+    out[#out + 1] = first
+  end
+  -- Without the per-plugin groups; sets[1] alone is the next fallback among the sets below.
+  if #builtin > 0 and #plugins > 0 then out[#out + 1] = extend(builtin) end
+  for _, set in ipairs(sets) do out[#out + 1] = set end
+  return out
 end
 
 -- Notes a tool adds around a result that already fits its budget.
