@@ -125,7 +125,8 @@ export function SettingsPanel({ onClose, onSaved }) {
   };
   useEffect(() => { load(); }, []);
 
-  const store = res => { setData(res); if (onSaved) onSaved(); };
+  // A pane may save something that is not the settings (a plugin approval): then no new data arrives.
+  const store = res => { if (res !== undefined) setData(res); if (onSaved) onSaved(); };
   const { Pane, title } = TABS.find(t => t.id === tab) || TABS[0];
 
   return html`<aside class="wide settings-panel">

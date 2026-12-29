@@ -468,6 +468,11 @@ const ruleSpecOf = (block, ruleTypes) => {
   return (type && (ruleTypes || []).find(t => t.name === type)) || null;
 };
 
+// An extension that is a plugin rule: not one of the built-in hand-written forms. One whose type is not in
+// the known rule types (its plugin is gone) can only be turned off or deleted.
+const isRuleBlock = block => !!block && block.kind === "extension" && !!block.meta && block.meta.type !== "model-filter" && block.meta.type !== "workflow";
+const isLostRule = (block, ruleTypes) => isRuleBlock(block) && !ruleSpecOf(block, ruleTypes);
+
 // One menu entry per rule type a plugin contributes. Its own title, and the extension icon.
 const pluginRuleItems = (ruleTypes, onOpen) => (ruleTypes || [])
   .filter(t => t.plugin)
@@ -718,8 +723,9 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) 
       ];
     case "block": {
       const items = [];
-      if (node.block.kind === "extension" && isConnected(node.block)) items.push({ label: isPaused(node.block) ? "Turn on" : "Turn off", icon: isPaused(node.block) ? "play" : "stop", onSelect: () => act.toggleExtension(node.block) });
-      if (node.block.kind === "extension") items.push({ label: "Duplicate", icon: "copy", onSelect: () => act.duplicateExtension(node.block) });
+      const extension = node.block.kind === "extension", lost = isLostRule(node.block, ruleTypes);
+      if (extension && isConnected(node.block) && (!lost || !isPaused(node.block))) items.push({ label: isPaused(node.block) ? "Turn on" : "Turn off", icon: isPaused(node.block) ? "play" : "stop", onSelect: () => act.toggleExtension(node.block) });
+      if (extension) { if (!lost) items.push({ label: "Duplicate", icon: "copy", onSelect: () => act.duplicateExtension(node.block) }); }
       else if (act.startChatFromBlock) items.push({ label: "Start chat from block", icon: "chat-new", onSelect: () => act.startChatFromBlock(node.block) });
       if (act.removeBlock) items.push({ label: "Delete block", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeBlock(node.block.id) });
       return items;
@@ -731,13 +737,15 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) 
 
 export function canvasMenuItems(act, opts = {}) {
   const items = [];
+  // The canvas menu attaches what it creates to the whole workspace: "all:<id>", not nothing.
+  const all = opts.workspaceId ? "all:" + opts.workspaceId : "";
   if (act.createBot) items.push({ label: "New bot", icon: "bot-bot", onSelect: () => act.createBot() });
   if (act.addProject) items.push({ label: "Add project", icon: "project", onSelect: () => act.addProject() });
   if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
-  if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter") });
+  if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", all) });
   if (act.openExtension) items.push({ label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") });
   for (const t of (opts.ruleTypes || []).filter(t => t.plugin)) {
-    if (act.openExtension) items.push({ label: t.title, icon: "block-extension", onSelect: () => act.openExtension(t.name) });
+    if (act.openExtension) items.push({ label: t.title, icon: "block-extension", onSelect: () => act.openExtension(t.name, all) });
   }
   items.push({ sep: true });
   if (act.fitView) items.push({ label: "See everything", icon: "fit-view", onSelect: () => act.fitView() });
@@ -1090,7 +1098,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             <span class="g-block-inline-icon"><${BlockKindIcon} kind=${kind} workflow=${workflow} /></span>
             <span class="g-block-inline-title" title=${bl.title || "Untitled"}>${bl.title || "Untitled"}</span>
             <div class="g-block-inline-actions">
-              ${extension && isConnected(bl) && html`<button type="button" class=${"ext-switch" + (paused ? "" : " on")} role="switch" aria-checked=${!paused} aria-label="Turned on"
+              ${extension && isConnected(bl) && (!isLostRule(bl, ruleTypes) || !paused) && html`<button type="button" class=${"ext-switch" + (paused ? "" : " on")} role="switch" aria-checked=${!paused} aria-label="Turned on"
                 title=${paused ? "Turn on" : "Turn off, without losing its settings"} onClick=${e => { e.stopPropagation(); act.toggleExtension(bl); }}>${paused ? "Off" : "On"}</button>`}
               <${ConfirmDelete} cls="icon head-btn" label="Delete block" resetKey=${bl.id}
                 onConfirm=${() => act.removeBlock(bl.id)} />
@@ -1102,7 +1110,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             ${workflow ? html`<${WorkflowPanel} key=${bl.id} block=${bl} bots=${bots} flow=${node.flow} act=${act} />`
               : !extension ? null
               : meta.type === "model-filter" ? html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`
-              : ruleSpec ? html`<${RuleForm} key=${bl.id} block=${bl} spec=${ruleSpec} fields=${ruleSpec.fields} act=${act} />`
+              : ruleSpec ? html`<${RuleForm} key=${bl.id} block=${bl} spec=${ruleSpec} fields=${ruleSpec.fields} bots=${bots} chats=${chats} act=${act} />`
               : html`<p class="hint">The plugin that made this rule is not installed or not approved, so it does nothing. Turn it off, or install the plugin again.</p>`}
             ${(meta.tag || meta.source) && html`<div class="g-block-tags">
               ${meta.tag && html`<span class="g-block-tag">${String(meta.tag)}</span>`}
@@ -1514,7 +1522,7 @@ export function GraphCanvas({
     .filter(k => (part(nodePart(k)) || {}).bare).map(k => " bare-" + k).join("");
 
   return html`<div class=${"view graph-view" + (fxReady ? " fx-ready" : "")} ref=${view} onPointerDown=${down}
-      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { ruleTypes }))}
+      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { ruleTypes, workspaceId }))}
       onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; }}>
     <canvas class="graph-fx" ref=${fxCanvasRef} aria-hidden="true" />
     <div ref=${worldRef} class=${"world" + bare} style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>

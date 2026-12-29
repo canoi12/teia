@@ -11,6 +11,7 @@ local MAX_DOC = 64 * 1024
 tools.register_group({
   name = "plugins",
   tools = { "list_plugins", "read_plugin", "save_plugin" },
+  auto = true,
 })
 
 local function call_or_error(fn, ...)

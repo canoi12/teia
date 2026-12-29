@@ -5108,6 +5108,7 @@ try:
         # Listed as pending; the review needs no approval; view refused before approval
         st, listed = req("/api/plugins")
         check(st == 200 and len(listed["plugins"]) == 1 and listed["plugins"][0]["state"] == "pending", listed)
+        check(req("/api/home")[1]["plugins"] == [], "home carries only approved plugins")
         check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused while pending")
         st, review = req("/api/plugins/demo-plugin/review")
         check(st == 200 and review["id"] == "demo-plugin" and review["title"] == "Demo Plugin"
@@ -5131,6 +5132,8 @@ try:
         # Approve with the reviewed checksum -> approved and view returns { id, title, html, permissions }
         st, app = req("/api/plugins/demo-plugin/approve", {"checksum": checksum})
         check(st == 200 and app["state"] == "approved", app)
+        check(req("/api/home")[1]["plugins"] == [{"id": "demo-plugin", "title": "Demo Plugin", "checksum": checksum}],
+              "home lists the approved plugin")
         st, view = req("/api/plugins/demo-plugin/view")
         check(st == 200 and view == {"id": "demo-plugin", "title": "Demo Plugin", "html": "<h1>Demo</h1>",
                                      "permissions": ["chat.ask"]}, view)
@@ -5138,6 +5141,7 @@ try:
         # Revoke -> pending and view refused again
         st, rev = req("/api/plugins/demo-plugin/revoke", {})
         check(st == 200 and rev["state"] == "pending", rev)
+        check(req("/api/home")[1]["plugins"] == [], "a revoked plugin leaves home")
         check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused after revoke")
 
         # A manifest with an unknown permission is a problem, and approving it names the supported ones.
@@ -5276,6 +5280,7 @@ try:
             check(st == 200 and app["state"] == "approved", app)
             st, groups = req("/api/tool-groups")
             by_group = {g["name"]: g for g in groups["groups"]}
+            check("plugins" in by_group, by_group)
             check("plugins_tool-plugin" in by_group
                   and [t["name"] for t in by_group["plugins_tool-plugin"]["tools"]] == ["tool-plugin__move_card"],
                   by_group.get("plugins_tool-plugin"))

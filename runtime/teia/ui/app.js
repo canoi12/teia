@@ -262,6 +262,12 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
     }
     setModal(m);
   };
+  // A plugin window must not outlive the approval of the plugin it shows: home reports who is approved now,
+  // so a revoke here or in another tab, or a change on disk, closes the window instead of letting it save.
+  useEffect(() => {
+    if (!modal || modal.kind !== "plugin" || !Array.isArray(home.plugins)) return;
+    if (!home.plugins.some(p => p.id === modal.type)) setModal(null);
+  }, [modal, home.plugins]);
   // True when it went back to the window before, as its arrow does: a layer is still open.
   useBack(!!modal, () => { if (modal && modal.back) { openModal(modal.back); return true; } setModal(null); return false; });
   useBack(!!selected, () => setSelected(null)); // on a phone the panel takes the whole screen
@@ -1048,6 +1054,16 @@ function App() {
   const { scene } = useTheme();
   useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [scene]); // the looks of the bots depend on it
   useEffect(() => { api("/api/rule-types").then(r => setRuleTypes(r.types || []), () => {}); }, []); // an extension type per rule of an approved plugin
+  // The approved plugins home reports decide who contributes rule types: refetch them only when the set
+  // changed, not on every two-second poll. A revoke in another tab or a change on disk lands here too.
+  const pluginSig = (home.plugins || []).map(p => p.id + ":" + (p.checksum || "")).join(",");
+  const pluginSigRef = useRef(undefined);
+  useEffect(() => {
+    if (pluginSigRef.current === undefined) { pluginSigRef.current = pluginSig; return; }
+    if (pluginSigRef.current === pluginSig) return;
+    pluginSigRef.current = pluginSig;
+    api("/api/rule-types").then(r => setRuleTypes(r.types || []), () => {});
+  }, [pluginSig]);
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));

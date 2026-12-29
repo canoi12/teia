@@ -68,6 +68,16 @@ local function read_meta(r)
   return meta
 end
 
+-- seen: what get or get_any gave before the user was asked. If it changed since then nothing is written, so
+-- that an answer never undoes an edit made meanwhile.
+local function check_seen(seen, r)
+  for _, k in ipairs(seen and { "title", "body", "meta", "parent_key" } or {}) do
+    if seen[k] ~= r[k] then
+      refuse(409, ('"%s" changed while waiting for approval; nothing was saved. Read it again and redo the change on what it is now'):format(util.utf8(r.title)))
+    end
+  end
+end
+
 -- The one of a type that is on at "bot:N", "chat:N" or "all:N", read on every use: { id, title, settings } or nil.
 -- One that cannot be read is an error: a rule that broke must not look like no rule.
 function M.of(parent_key, type_name)
@@ -162,10 +172,20 @@ end
 function M.update(id, b, seen)
   local r = store.block(id)
   local meta = r and r.kind == "extension" and settings_of(r) or {}
-  local t = types[meta.type] or refuse(404, "extension not found")
-  for _, k in ipairs(seen and { "title", "body", "meta", "parent_key" } or {}) do
-    if seen[k] ~= r[k] then refuse(409, ('"%s" changed while waiting for approval; nothing was saved. Read it again and redo the change on what it is now'):format(util.utf8(r.title))) end
+  local t = types[meta.type]
+  -- A rule whose type is gone (its plugin was revoked or changed) can only be turned off: only { off = true }
+  -- is accepted, keeping its type, settings, title, text and place, so it stays paused if the plugin comes back.
+  if not t then
+    if not (r and r.kind == "extension" and type(meta.type) == "string" and type(b) == "table") then refuse(404, "extension not found") end
+    for k in pairs(b) do if k ~= "off" then refuse(404, "extension not found") end end
+    if b.off ~= true then refuse(404, "extension not found") end
+    check_seen(seen, r)
+    local paused = {}
+    for k, v in pairs(meta) do paused[k] = v end
+    paused.off = true
+    return blocks.update(id, { meta = paused }, true)
   end
+  check_seen(seen, r)
   if b.off ~= nil and type(b.off) ~= "boolean" then refuse(400, "off must be true or false") end
   local was_off, off = meta.off == true, b.off
   if off == nil then off = was_off end

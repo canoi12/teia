@@ -10,7 +10,7 @@ const isNewPermission = (review, p) => {
   return !!(prev && Array.isArray(prev.permissions) && !prev.permissions.includes(p));
 };
 
-export function PluginsPane({ title, data, onError }) {
+export function PluginsPane({ title, data, onError, onSaved }) {
   const [plugins, setPlugins] = useState(null);
   const [busy, setBusy] = useState("");
   const [open, setOpen] = useState("");
@@ -49,6 +49,7 @@ export function PluginsPane({ title, data, onError }) {
     onError("");
     try {
       await api(`/api/plugins/${encodeURIComponent(id)}/${what}`, body);
+      onSaved();
     } catch (e) {
       onError(e.message);
     }

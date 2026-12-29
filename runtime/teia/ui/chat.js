@@ -341,10 +341,15 @@ const TOOL_SECTIONS = [
 
 const GROUP_IDS = TOOL_GROUPS.map(g => g.id);
 
-// [] follows Settings; ["all"] is every tool and stands alone.
-export function normalizeGroups(list) {
+// [] follows Settings; ["all"] is every tool and stands alone. extra: the groups the server reported
+// beyond the built-in list (the plugin groups of this moment), kept in the selection in that order.
+export function normalizeGroups(list, extra) {
   const set = new Set(Array.isArray(list) ? list : []);
-  return set.has("all") ? ["all"] : GROUP_IDS.filter(id => set.has(id));
+  if (set.has("all")) return ["all"];
+  return [
+    ...GROUP_IDS.filter(id => set.has(id)),
+    ...(Array.isArray(extra) ? extra : []).filter(id => set.has(id)),
+  ];
 }
 
 export function sameGroups(a, b) {
@@ -385,7 +390,18 @@ function ComposerMenu({
   const permOptions = noAsk ? APPROVAL_OPTIONS.map(o => ({ ...o, desc: NO_ASK_DESCS[o.value] || o.desc })) : APPROVAL_OPTIONS;
   const curPerm = permOptions.find(o => o.value === approvalMode) || permOptions[0];
 
-  const selected = normalizeGroups(toolGroups);
+  const extraIds = costs ? costs.groups.map(g => g.name).filter(n => !GROUP_IDS.includes(n)) : [];
+  const selected = normalizeGroups(toolGroups, extraIds);
+  // Every group the server reports outside the built-in list, offered in one section of its own.
+  const dynamicGroups = (costs ? costs.groups : []).filter(g => !GROUP_IDS.includes(g.name)).map(g => ({
+    id: g.name,
+    label: g.name.startsWith("plugins_") ? g.name.slice("plugins_".length) : g.name,
+    desc: g.tools.map(t => t.name).join(", "),
+    botOnly: g.tools.length > 0 && g.tools.every(t => t.bot_only),
+  }));
+  const sections = dynamicGroups.length
+    ? [...TOOL_SECTIONS, { label: "Other", groups: dynamicGroups, dynamic: true }]
+    : TOOL_SECTIONS;
   const preset = TOOL_PRESETS.find(p => sameGroups(p.groups, selected));
   const inUse = activeToolGroups && activeToolGroups.length ? activeToolGroups
     : costs && costs.default !== "auto" ? (costs.default === "all" ? ["all"] : costs.default) : null;
@@ -403,11 +419,12 @@ function ComposerMenu({
     const set = new Set(selected.includes("all") ? [] : selected);
     if (set.has(id)) set.delete(id);
     else set.add(id);
-    onChangeTools(normalizeGroups([...set]));
+    onChangeTools(normalizeGroups([...set], extraIds));
   };
 
   const openPopover = () => {
-    setExpanded(Object.fromEntries(TOOL_SECTIONS.map(s => [s.label, s.groups.some(id => selected.includes(id))])));
+    setExpanded(Object.fromEntries(sections.map(s => [s.label,
+      s.groups.some(g => selected.includes(typeof g === "string" ? g : g.id))])));
     setHint("");
     setOpen(o => !o);
   };
@@ -482,9 +499,11 @@ function ComposerMenu({
         </div>
         <div class="tools-desc" title=${describe(shown)}>${describe(shown)}</div>
         <div class="popover-sep" />
-        ${TOOL_SECTIONS.map(section => {
-          const groups = TOOL_GROUPS.filter(g => section.groups.includes(g.id)
-            && (selected.includes(g.id) || !g.extra && (isBot || !g.botOnly)));
+        ${sections.map(section => {
+          const groups = section.dynamic
+            ? section.groups.filter(g => selected.includes(g.id) || (isBot || !g.botOnly))
+            : TOOL_GROUPS.filter(g => section.groups.includes(g.id)
+                && (selected.includes(g.id) || !g.extra && (isBot || !g.botOnly)));
           if (!groups.length) return null;
           const chosen = groups.filter(g => selected.includes(g.id)).map(g => g.id);
           const isOpen = !!expanded[section.label];

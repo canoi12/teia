@@ -9938,7 +9938,7 @@ test("agent: auto picks the tools by the window", function()
       project = { [4096] = "basic", [8192] = "basic", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
       -- A bot carries more tools: with the blocks group grown by show_pdf, all no longer fits 32768; read_pdf
       -- also keeps dispatch,search,bot as the fit at 16384 until plans fits at 32768.
-      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot", [32768] = "dispatch,search,bot,plans,widgets", [0] = "all" },
+      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot", [32768] = "dispatch,search,bot,plans,widgets,plugins", [0] = "all" },
     }
     for kind, windows in pairs(want) do
       for window, groups in pairs(windows) do
@@ -10068,6 +10068,7 @@ test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuse
   eq(table.concat(tools.GROUPS.sketches, ","), "list_sketches,read_sketch,save_sketch")
   eq(table.concat(tools.GROUPS.blocks, ","), "list_blocks,save_block,show_pdf")
   eq(table.concat(tools.GROUPS.plugins, ","), "list_plugins,read_plugin,save_plugin") -- plugins group added by plugin_tools
+  eq(tools.ADDED.plugins.auto, true) -- a bot gets it under Auto too
   eq(tools.resolve_groups({ "widgets" }).names.save_widget, true)
   eq(tools.resolve_groups({ "plugins" }).names.save_plugin, true)
   assert(mcp.GROUPS.plans)
@@ -10285,7 +10286,7 @@ test("agent: auto gives a bot the widget tools when they fit", function()
       if seen[#seen] ~= used(s) then seen[#seen + 1] = used(s) end
     end
     eq(table.concat(seen, " | "),
-      "search,bot | dispatch,search,bot | dispatch,search,bot,plans | dispatch,search,bot,plans,widgets | all")
+      "search,bot | dispatch,search,bot | dispatch,search,bot,plans | dispatch,search,bot,plans,widgets,plugins | all")
   end)
 end)
 
@@ -11372,6 +11373,34 @@ test("extensions: turned off where they are, and edits made while a bot waits fo
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+test("extensions: a rule whose type is gone can only be turned off", function()
+  local blocks, extensions = require("teia.service.blocks"), require("teia.service.extensions")
+  local ws = store.create_workspace("gone-rule-" .. util.random_hex())
+  local made = blocks.create(ws, { parent_key = "all:" .. ws, title = "Gone",
+    meta = { type = "gone/rule", settings = { max = 5, action = "block" } } }, true)
+  local before = store.block(made.id)
+  local seen = { title = before.title, body = before.body, meta = before.meta, parent_key = before.parent_key }
+  -- Revoking the plugin dropped its type; turning the block off still works and keeps the rest of its meta,
+  -- so it stays paused if the plugin comes back.
+  extensions.update(made.id, { off = true }, seen)
+  local after = store.block(made.id)
+  eq(core.json_decode(after.meta).type, "gone/rule")
+  eq(core.json_decode(after.meta).settings.max, 5)
+  eq(core.json_decode(after.meta).settings.action, "block")
+  eq(core.json_decode(after.meta).off, true)
+  eq(after.parent_key, "all:" .. ws)
+  -- Nothing else on an unknown type: not on again, not renamed, not re-targeted, not with settings added.
+  throws("extension not found", extensions.update, made.id, { off = false })
+  throws("extension not found", extensions.update, made.id, { title = "x" })
+  throws("extension not found", extensions.update, made.id, { settings = { max = 1 } })
+  throws("extension not found", extensions.update, made.id, { parent_key = "bot:1" })
+  throws("extension not found", extensions.update, made.id, { off = true, title = "x" })
+  -- The re-check of what was read before the user was asked still guards the write.
+  throws("changed while waiting", extensions.update, made.id, { off = true },
+    { title = before.title, body = before.body, meta = before.meta, parent_key = before.parent_key })
+  blocks.remove(made.id)
+end)
+
 test("policy.READ_ONLY and chat ask --read-only --edit conflict", function()
   local policy = require("teia.policy")
   local chat = require("teia.chat")
@@ -11565,6 +11594,9 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     -- Approve with the reviewed checksum -> approved, view returns HTML, skill appears.
     local app = plugins.approve("good-one", h0)
     eq(app.state, "approved")
+    -- The page reads the approved set from home, without a scan.
+    local cached = plugins.approved()
+    eq(#cached, 1); eq(cached[1].id, "good-one"); eq(cached[1].title, "Good One"); eq(cached[1].checksum, h0)
     eq(plugins.view("good-one"), "<h1>Good One</h1>")
     eq(has_skill("plugins/good-one/SKILL.md"), true)
 
@@ -11670,6 +11702,7 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     -- Changing a file on disk turns it back to pending, drops skill, and refuses view.
     util.write_file(tmp .. "/plugins/good-one/view.html", "<h1>Edited</h1>")
     eq(plugins.get("good-one").state, "pending")
+    eq(#plugins.approved(), 0) -- a change on disk takes it out of home at once
     eq(has_skill("plugins/good-one/SKILL.md"), false)
     local ok_v2, err_v2 = pcall(plugins.view, "good-one")
     eq(ok_v2, false); eq(err_v2.status, 403)
@@ -11684,12 +11717,15 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     util.write_file(tmp .. "/plugins/good-one/view.html", "<h1>Changed again</h1>")
     eq(plugins.sync(), true)
     eq(has_skill("plugins/good-one/SKILL.md"), false)
+    eq(#plugins.approved(), 0)
 
     -- Re-approve then revoke -> pending and skill gone.
     eq(plugins.approve("good-one", plugins.review("good-one").checksum).state, "approved")
     eq(has_skill("plugins/good-one/SKILL.md"), true)
+    eq(#plugins.approved(), 1)
     eq(plugins.revoke("good-one").state, "pending")
     eq(has_skill("plugins/good-one/SKILL.md"), false)
+    eq(#plugins.approved(), 0)
     eq(call("list_plugins", {}), "(no approved plugins yet)")
 
     -- Cap of 32 plugins: the 33rd and later are listed as a problem, not silently dropped.
@@ -11924,6 +11960,7 @@ test("plugins: package tools register, obey permissions and run their test", fun
     eq(t.bot, true); eq(t.web, true)
     eq(table.concat(tools.GROUPS["plugins_pure"], ","), "pure__probe")
     eq(tools.ADDED["plugins_pure"].name, "plugins_pure")
+    eq(tools.ADDED["plugins_pure"].auto, true) -- a bot gets the plugin group under Auto too
     local r, rok = tools.call("pure__probe", core.json_encode({ path = "plugin.json" }),
       { bot = true, cwd = pure, turn = Turn.new(), approve = function() return true end })
     eq(rok, false); assert(r:find("may not call read", 1, true), r)

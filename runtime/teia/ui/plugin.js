@@ -106,13 +106,18 @@ export function PluginWindow({
   };
 
   const readDoc = async () => {
+    // Through the files API, not the 500-file listing: a big bot must not hide this document.
+    let r;
     try {
-      const r = await api(`/api/bots/${botId}/files`, { path });
-      return typeof r.text === "string" ? r.text : "";
+      r = await api(`/api/fs/read?scope=bot&id=${botId}&path=${encodeURIComponent(path)}`);
     } catch (err) {
-      if (err.status === 404) return "";
-      throw err;
+      if (err.status === 404) return ""; // genuinely missing: an empty document, as before
+      throw new Error(`Cannot read @me/${path}: ${err.message}`);
     }
+    if (typeof r.text === "string") return r.text;
+    if (r.too_large) throw new Error(`Cannot read @me/${path}: it is larger than 256 KB`);
+    if (r.binary) throw new Error(`Cannot read @me/${path}: it is not text`);
+    throw new Error(`Cannot read @me/${path}: the server gave no text`);
   };
 
   // Takes what is on disk. False when it is not a document.

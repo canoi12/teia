@@ -570,6 +570,18 @@ end
 -- The tools of a plugin are grouped one group per plugin, to give a bot.
 local registered_groups = {}
 
+-- The approved plugins as the page needs them, { id, title, checksum }, kept by the scans and syncs of this
+-- module. /api/home is polled every two seconds and must never hash the files of every plugin for it.
+local approved = {}
+
+local function cache_approved(e)
+  if e.state == "approved" and not e.problem and e.checksum then
+    approved[e.id] = { id = e.id, title = e.title, checksum = e.checksum }
+  else
+    approved[e.id] = nil
+  end
+end
+
 local function group_of(id) return "plugins_" .. id end
 
 -- The methods a tool of a plugin may call, from the permissions the user approved.
@@ -616,7 +628,7 @@ local function register_tools(e)
     })
     names[#names + 1] = tool_of(id, t.name)
   end
-  tools.register_group({ name = group_of(id), tools = names })
+  tools.register_group({ name = group_of(id), tools = names, auto = true })
   registered_groups[id] = group_of(id)
 end
 
@@ -625,6 +637,7 @@ end
 local registered_skills = {}
 
 local function sync_one(e)
+  cache_approved(e)
   local rel = "plugins/" .. e.id .. "/SKILL.md"
   if e.state == "approved" and e.skill_text then
     skills.register(rel, e.skill_text)
@@ -639,6 +652,7 @@ end
 
 -- Everything one plugin registered, dropped together: its skill, its tools and group, its rule types.
 local function forget_plugin(id)
+  approved[id] = nil
   local rel = registered_skills[id]
   if rel then skills.register(rel, nil) end
   registered_skills[id] = nil
@@ -651,6 +665,11 @@ local function sync_entries(entries)
   for _, e in ipairs(entries) do
     sync_one(e)
     present[e.id] = true
+  end
+  -- The cache holds one entry per id seen, not only those that registered a skill, tool or rule: drop the
+  -- ones no longer present, so an approved plugin with none of them leaves home too.
+  for id in pairs(approved) do
+    if not present[id] then approved[id] = nil end
   end
   -- Drop skills, tools, groups and rule types of plugins that were removed from disk. The skill is named
   -- by the plugin's own registry, so one past MAX_PLUGIN_SKILLS is dropped too.
@@ -699,6 +718,17 @@ local function too_many_entry(e)
     state = "problem",
     problem = ("too many plugins: at most %d are loaded"):format(MAX_PLUGINS),
   }
+end
+
+-- The approved plugins the page reads from /api/home: { id, title, checksum } each, in a stable order.
+-- Filled by the scans and syncs above; it reads no file itself.
+function M.approved()
+  local ids = {}
+  for id in pairs(approved) do ids[#ids + 1] = id end
+  table.sort(ids)
+  local out = core.json_array()
+  for _, id in ipairs(ids) do out[#out + 1] = approved[id] end
+  return out
 end
 
 function M.scan()

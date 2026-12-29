@@ -1,6 +1,7 @@
 // The form of a rule type a plugin contributes. It has no hand-written form: one control per field the
 // plugin declared, saved whole through the extension block. Nothing is stored until Save.
 import { html, useState } from "./vendor/preact.js";
+import { isConnected } from "./extensions.js";
 
 const settingsOf = block => (block.meta && typeof block.meta.settings === "object" && block.meta.settings) || {};
 
@@ -53,20 +54,34 @@ function Field({ f, value, disabled, onChange }) {
     <span class="muted" title="This page does not know how to edit this kind of field">${asText(value)}</span></div>`;
 }
 
-export function RuleForm({ block, spec, fields, act }) {
+export function RuleForm({ block, spec, fields, bots = [], chats = {}, act }) {
   const list = Array.isArray(fields) ? fields : (spec && spec.fields) || [];
   const saved = shown(list, settingsOf(block));
   const [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [problem, setProblem] = useState("");
+  const savedParent = isConnected(block) ? (block.parent_key || "") : "";
+  const [target, setTarget] = useState(null); // null: its place has not been edited
   const values = draft || saved;
   const set = (key, v) => { setDraft({ ...values, [key]: v }); setProblem(""); };
+  const parent = target === null ? savedParent : target;
+  const places = [
+    ...bots.map(b => [`bot:${b.id}`, `Every conversation of ${b.name}`]),
+    ...Object.entries(chats).filter(([key]) => /^chat:\d+$/.test(key)).map(([key, c]) => [key, `Conversation: ${(c && c.title) || key.slice(5)}`]),
+  ];
+  if (parent && !parent.startsWith("all:") && !places.some(([key]) => key === parent)) places.push([parent, "A conversation that is closed"]);
+  const choose = value => { setTarget(value === savedParent ? null : value); setProblem(""); };
+  const discard = () => { setDraft(null); setTarget(null); setProblem(""); };
+  const edited = () => draft !== null || target !== null;
   const save = async e => {
     e.preventDefault();
-    if (!draft || busy) return;
+    if (!edited() || busy) return;
     setBusy(true);
     setProblem("");
     try {
-      await act.updateExtension(block.id, { settings: collect(list, draft) });
-      setDraft(null);
+      await act.updateExtension(block.id, {
+        ...(draft !== null ? { settings: collect(list, draft) } : {}),
+        ...(target !== null ? { parent_key: target } : {}),
+      });
+      discard();
     } catch (err) {
       setProblem(err.message);
     } finally {
@@ -74,12 +89,19 @@ export function RuleForm({ block, spec, fields, act }) {
     }
   };
   return html`<form class="ext-form rule-form" onSubmit=${save}>
+    <label class="ext-field"><span>Works on</span>
+      <select value=${parent} disabled=${busy} onChange=${e => choose(e.currentTarget.value)}>
+        <option value="">Nothing (off)</option>
+        <option value=${"all:" + block.workspace_id}>The whole workspace</option>
+        ${places.map(([key, label]) => html`<option key=${key} value=${key}>${label}</option>`)}
+      </select>
+    </label>
     ${list.length === 0 && html`<p class="hint">This rule has nothing to set. It runs with its declared defaults.</p>`}
     ${list.map(f => html`<${Field} key=${f.key} f=${f} value=${values[f.key]} disabled=${busy} onChange=${v => set(f.key, v)} />`)}
     ${problem && html`<div class="problem" role="alert">${problem}</div>`}
     <div class="approval-actions">
-      <button type="submit" class="allow" disabled=${busy || !draft}>${busy ? "Saving..." : "Save"}</button>
-      ${draft && html`<button type="button" disabled=${busy} onClick=${() => { setDraft(null); setProblem(""); }}>Discard</button>`}
+      <button type="submit" class="allow" disabled=${busy || !edited()}>${busy ? "Saving..." : "Save"}</button>
+      ${edited() && html`<button type="button" disabled=${busy} onClick=${discard}>Discard</button>`}
     </div>
   </form>`;
 }

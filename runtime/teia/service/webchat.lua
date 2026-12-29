@@ -18,6 +18,7 @@ local images = require("teia.images")
 local llm = require("teia.llm")
 local models_mod = require("teia.models")
 local policy = require("teia.policy")
+local plugins = require("teia.service.plugins")
 local prefs = require("teia.prefs")
 local store = require("teia.store")
 local tools = require("teia.tools")
@@ -374,7 +375,7 @@ function M.home()
   for i, t in ipairs(block_types.list()) do
     types[i] = { id = t.id, title = t.title, modal = t.modal, doc = t.doc, tools = core.json_array(t.tools) }
   end
-  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts"), block_types = types }
+  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts"), block_types = types, plugins = plugins.approved() }
 end
 
 local function name_of(name)

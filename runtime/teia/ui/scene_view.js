@@ -187,7 +187,7 @@ export function SceneView(props) {
   const spot = key => ({ ...(places.current.get(key) || { x: 200, y: 200 }) });
   const actionNode = actionKey && byKey.get(actionKey), planNode = planPopoverBot && byKey.get("bot:" + planPopoverBot);
   return html`<div class="view graph-view scene-view" ref=${view} onPointerDown=${down}
-      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { isScene: true, ruleTypes }))}>
+      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { isScene: true, ruleTypes, workspaceId }))}>
     <div class="scene-stage" ref=${stage}></div>
     <div class="scene-world" ref=${world}>
       ${ready && !(scene.current && scene.current.labels === false) && elements.map(el => html`<div key=${"label " + el.id} data-at=${el.id}
