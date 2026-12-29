@@ -3404,6 +3404,9 @@ try:
         # Skills CRUD
         st, sl = req("/api/skills")
         check(st == 200 and any(s["path"] == "planning/SKILL.md" and s["builtin"] for s in sl["skills"]), sl)
+        w = next(s for s in sl["skills"] if s["path"] == "widgets/SKILL.md")
+        check(w.get("groups") == ["widgets"], w)
+        check(next(s for s in sl["skills"] if s["path"] == "teia-self/SKILL.md").get("groups") is None, sl)
         check(req("/api/skills/read?path=missing.md")[0] == 404, "missing skill returns 404")
 
         st, sr = req("/api/skills/read?path=" + q("planning/SKILL.md"))
@@ -4906,6 +4909,10 @@ try:
         check("tool_groups" not in v and v["active_tool_groups"] == ["basic"], v)
         check(sent() == {t["name"] for t in groups["basic"]}, sent())
         check(any("using the basic tools" in l for l in v["log"]), v["log"])
+        # Auto does not pay for the skills of the groups it dropped.
+        sys = requests[-1]["messages"][0]["content"]
+        check("@skills/widgets/SKILL.md" not in sys and "@skills/sketches/SKILL.md" not in sys, sys)
+        check("@skills/pdf/SKILL.md" in sys, sys)
         send("everything", cid, model="small/m1", tool_groups=["all"])
         v = finish(cid)
         check(v["tool_groups"] == ["all"] and "active_tool_groups" not in v and "run_lua" in sent(), v)
@@ -4962,8 +4969,12 @@ try:
         r = suggest("commands")
         by = {i["name"]: i for i in r[1]["items"]}
         check(by["shout"]["kind"] == "skill" and by["shout"]["description"] == "Loud." and by["read_file"]["kind"] == "tool" and "save_plan" not in by, r)
+        check("widgets" not in by and "sketches" not in by, by)
         few = names(suggest("commands", tool_groups=["search"]))
         check("shout" in few and "read_file" in few and "run_command" not in few, few)
+        check("widgets" not in few and "sketches" not in few and "pdf" in few, few)
+        v = finish(send("/widgets hello"))
+        check(requests[-1]["messages"][-1]["content"] == "/widgets hello", "a skill of an absent group is no command")
         id = send("/shout hello")
         v = finish(id)
         said = requests[-1]["messages"][-1]["content"]

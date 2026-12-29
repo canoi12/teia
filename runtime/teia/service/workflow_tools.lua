@@ -136,4 +136,4 @@ flow.step("keep", function()
 end)
 return ideas
 ```
-]=])
+]=], { groups = { "workflows" } })

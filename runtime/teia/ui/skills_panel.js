@@ -214,6 +214,7 @@ export function SkillsPanel({ onClose }) {
               <small class="skill-path">${s.path}</small>
             </div>
             ${s.description && html`<div class="skill-desc">${s.description}</div>`}
+            ${s.groups && s.groups.length > 0 && html`<div class="skill-groups">Tool group${s.groups.length > 1 ? "s" : ""}: ${s.groups.join(", ")}</div>`}
           </button>`;
         })}
       </div>

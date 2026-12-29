@@ -51,7 +51,7 @@ description: Create, read, and edit Teia structured JSON wireframes/diagrams (@m
 1. Preserve existing element `id`s when modifying a sketch so arrows (`from`/`to`) never break.
 2. Keep boxes well-spaced (`40–60px` gaps) and non-overlapping; organize flows left-to-right or top-to-bottom on positive coordinates (`x >= 32, y >= 32`).
 3. Use color semantically (e.g. `blue` for UI/frontend, `emerald` for backend/APIs, `amber` for data/storage, `purple` for agents/bots, `slate` for notes/containers).
-]])
+]], { groups = { "sketches" } })
 
 skills.register("widgets/SKILL.md", [[---
 name: widgets
@@ -133,4 +133,4 @@ The host injects `window.teia` (also accessible as `teia`) before your scripts r
   document.getElementById("git-btn").onclick = () => execCmd("git status -sb");
 </script>
 ```
-]])
+]], { groups = { "widgets" } })

@@ -139,6 +139,38 @@ function M.allowed(t, filter)
   return filter.names[t.name] == true
 end
 
+-- The names of the tool groups in play for a conversation, for the skills that belong to one.
+-- allowed: what tools.resolve_groups/visible shaped, or nil for every group the surface offers.
+-- A group whose tools are all bot-only is not offered outside a bot.
+function M.active_groups(allowed, is_bot)
+  local set = {}
+  if allowed == nil then
+    for name, spec in pairs(M.GROUPS) do
+      if type(spec) ~= "table" then
+        set[name] = true
+      else
+        local bot_only = true
+        for _, tool_name in ipairs(spec) do
+          local t = tools[tool_name]
+          if t and not t.bot then bot_only = false break end
+        end
+        if is_bot or not bot_only then set[name] = true end
+      end
+    end
+    return set
+  end
+  if allowed.user then set.user = true end
+  for name, spec in pairs(M.GROUPS) do
+    if type(spec) == "table" and not set[name] then
+      for _, tool_name in ipairs(spec) do
+        if allowed.names and allowed.names[tool_name] then set[name] = true break end
+      end
+    end
+  end
+  for _, name in ipairs(allowed.list or {}) do set[name] = true end
+  return set
+end
+
 -- t = { name, description, parameters = {name = {type, description, ...}}, required = {...},
 --       run = function(args, ctx) -> text, access, bot = true? }   bot: only offered to bots
 -- access: "read", "write" or "orchestrate". Every built-in declares it; self-made tools do not.

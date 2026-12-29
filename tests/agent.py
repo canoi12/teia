@@ -154,6 +154,8 @@ def simple_answer():
     h, b = requests[-1]
     check(h["Authorization"] == "Bearer k123" and b["stream"] is True and b["model"] == "fake", h)
     check({t["function"]["name"] for t in b["tools"]} == {"read_file", "read_pdf", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge", "edit_file", "write_file", "run_command", "delegate", "read_task", "list_tasks", "cancel_task", "delete_task", "manage_agents", "list_models", "run_lua", "save_tool"}, b["tools"])
+    sys = b["messages"][0]["content"]
+    check("@skills/orchestration/SKILL.md" in sys, sys)
 
 @test
 def ask_read_only():
@@ -173,6 +175,8 @@ def ask_read_only():
     sys_msg = b["messages"][0]["content"]
     check("Your role in this conversation is reader:" in sys_msg, sys_msg)
     check("You can make direct edits" not in sys_msg and "run_command" not in sys_msg, sys_msg)
+    # The skill of a group this conversation dropped is not in the prompt.
+    check("@skills/pdf/SKILL.md" in sys_msg and "@skills/orchestration/SKILL.md" not in sys_msg, sys_msg)
 
     # Invented run_command / edit_file come back as "policy denies ..." with no approval event.
     for tool_name, args in [("run_command", {"command": "echo nope"}), ("edit_file", {"path": "src/a.lua", "old_text": "one", "new_text": "ONE"})]:

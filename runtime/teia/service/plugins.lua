@@ -658,7 +658,10 @@ local function sync_one(e)
   cache_approved(e)
   local rel = "plugins/" .. e.id .. "/SKILL.md"
   if e.state == "approved" and e.skill_text then
-    skills.register(rel, e.skill_text)
+    -- The skill is only in conversations that carry the plugin documents or that plugin's own tools.
+    local groups = { "plugins" }
+    if e.tool_list and #e.tool_list > 0 then groups[#groups + 1] = group_of(e.id) end
+    skills.register(rel, e.skill_text, { groups = groups })
     registered_skills[e.id] = rel
   else
     skills.register(rel, nil)

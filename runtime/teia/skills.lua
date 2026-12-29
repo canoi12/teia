@@ -115,7 +115,7 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 2. **New Lua module**: add `runtime/teia/<name>.lua` (or `runtime/teia/service/<name>.lua` for the editor and `runtime/teia/web/<name>.lua` for the web server; the build copies it beside the binary); keep modules small and focused. To iterate without a rebuild, `TEIA_RUNTIME=$PWD/runtime build/teia ...` loads the Lua from disk and `teia --check` loads everything before a reload; rebuild before finishing, because the tests use the copy in `build/runtime`. The agent (`runtime/teia/`) must never require `teia.service.*` or `teia.web.*`, nor the service `teia.web.*` (`tests/layers.py`).
 3. **New Web UI JS file**: add it to `runtime/teia/ui/` (the build copies the directory beside the binary) and to the asset checks (`tests/ui.py`), and import it with a relative path. NEVER use `innerHTML` or `dangerouslySetInnerHTML`.
    To change or extend the page of this user only (no rebuild), write the file under `~/.config/teia/runtime/teia/ui/`, which wins over the shipped one; a look for bots is one file in `themes/teia/bots/` there, a theme of colors is one JSON file in `themes/<scene>/colors/` (`themes/teia/colors/` for the usual canvas), and a scene with drawings of its own is `themes/<name>/`; the user then chooses them in Settings. See "Changing the Interface" in `docs/WEB_UI.md`.
-4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`. Service layers register theirs with `skills.register(rel, text)` (see `service/extensions_guide.lua` and `service/canvas_tools.lua`).
+4. **New global skill**: add a built-in entry in `runtime/teia/skills.lua` or save a user skill in `~/.config/teia/skills/<name>/SKILL.md`. Service layers register theirs with `skills.register(rel, text, { groups = { ... } })`; the skill only reaches a conversation that has one of those tool groups (see `service/extensions_guide.lua` and `service/canvas_tools.lua`).
 5. **Model-facing tools**: each declares `capability` in `tools.register`; without it a policy can never deny the tool. `write_prompt_state` gates what reaches later prompts (memory, skills) and what saves things that run later (`save_tool`, and the editor's tools for extensions and workflows), and can never be `allow` (`docs/CONFIGURATION.md`, "Permission Policy").
 6. **Tool groups for other agents**: group tools with `tools.register_group` (`tools.lua`) and expose them with `teia mcp --groups` (`docs/CLI.md`).
 
@@ -128,8 +128,20 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 ]],
 }
 
+-- The tool groups each built-in skill belongs to, any-of. A skill without an entry is always on,
+-- like a user skill. The service layers add theirs with opts.groups; keeping this apart leaves the
+-- BUILTINS literals above as plain text.
+local BUILTIN_GROUPS = {
+  ["orchestration/SKILL.md"] = { "dispatch", "orchestration", "lua" },
+  ["planning/SKILL.md"] = { "search", "plans" },
+  ["pdf/SKILL.md"] = { "search" },
+}
+
 -- For who adds tools to the agent: the skill that teaches them. rel: "name/SKILL.md".
-function M.register(rel, text) BUILTINS[rel] = text end
+function M.register(rel, text, opts)
+  BUILTINS[rel] = text
+  BUILTIN_GROUPS[rel] = text ~= nil and opts and opts.groups or nil
+end
 
 function M.dir() return config.dir() .. "/skills" end
 
@@ -156,6 +168,15 @@ local function check_rel(rel)
   if type(rel) ~= "string" or rel == "" or #rel > 80 or rel:find("%z") then error("invalid skill path", 0) end
   if not rel:match("^[%w_-]+%.md$") and not rel:match("^[%w_-]+/SKILL%.md$") then error("invalid skill path", 0) end
   return rel
+end
+
+local function active(item, active_groups)
+  if not item.groups then return true end
+  if active_groups == nil or active_groups == true then return true end
+  for _, g in ipairs(item.groups) do
+    if active_groups[g] then return true end
+  end
+  return false
 end
 
 local function check_skills_dir(create)
@@ -215,7 +236,8 @@ local function read_user(real, rel)
   return util.utf8(s)
 end
 
-function M.list()
+function M.list(opts)
+  opts = opts or {}
   local dir = M.dir()
   local conf_real, root = core.realpath(config.dir()), core.realpath(dir)
   if is_link(config.dir(), "skills") or (root and conf_real and not util.same_path(root, conf_real .. "/skills")) then root = nil end
@@ -228,6 +250,8 @@ function M.list()
       by_path[rel] = {
         name = name, path = rel, description = desc,
         builtin = false, overridden = BUILTINS[rel] ~= nil, realpath = real,
+        -- An override keeps the groups of the built-in: a widget skill stays a widget skill.
+        groups = BUILTINS[rel] and BUILTIN_GROUPS[rel] or nil,
       }
     end
   end
@@ -249,11 +273,14 @@ function M.list()
   for rel, text in pairs(BUILTINS) do
     if not by_path[rel] then
       local name, desc = parse_meta(text, rel)
-      by_path[rel] = { name = name, path = rel, description = desc, builtin = true, overridden = false, realpath = nil }
+      by_path[rel] = { name = name, path = rel, description = desc, builtin = true, overridden = false,
+        realpath = nil, groups = BUILTIN_GROUPS[rel] }
     end
   end
   local out = {}
-  for _, item in pairs(by_path) do out[#out + 1] = item end
+  for _, item in pairs(by_path) do
+    if active(item, opts.active_groups) then out[#out + 1] = item end
+  end
   table.sort(out, function(a, b) return a.path < b.path end)
   local plain, plugin = {}, {}
   for _, item in ipairs(out) do
@@ -279,11 +306,12 @@ function M.read_info(path)
       local real = core.realpath(full)
       if not real or not inside(real, root) then error("skill path escapes skills directory", 0) end
       local is_builtin = BUILTINS[rel] ~= nil
-      return { path = rel, text = read_user(real, rel), builtin = is_builtin, overridden = is_builtin }
+      return { path = rel, text = read_user(real, rel), builtin = is_builtin, overridden = is_builtin,
+        groups = is_builtin and BUILTIN_GROUPS[rel] or nil }
     end
   end
   if BUILTINS[rel] then
-    return { path = rel, text = BUILTINS[rel], builtin = true, overridden = false }
+    return { path = rel, text = BUILTINS[rel], builtin = true, overridden = false, groups = BUILTIN_GROUPS[rel] }
   end
   error("no such skill: " .. rel, 0)
 end
@@ -360,9 +388,9 @@ function M.remove(rel)
   return { ok = true, path = rel, reset_to_builtin = BUILTINS[rel] ~= nil }
 end
 
-function M.prompt_block()
+function M.prompt_block(opts)
   local lines = { "Global skills (read with read_file when relevant before acting):" }
-  for _, s in ipairs(M.list()) do
+  for _, s in ipairs(M.list(opts)) do
     lines[#lines + 1] = ("- @skills/%s: %s"):format(util.oneline(s.path, 100), util.oneline(s.description, 200))
   end
   return table.concat(lines, "\n")

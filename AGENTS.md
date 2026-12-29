@@ -84,7 +84,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
 | `runtime/teia/service/pdf_api.lua` | Short-lived URLs for the PDFs the explorer shows in the browser's own viewer; display only |
 | `runtime/teia/service/voice_live.lua`, `whisper_server.lua` | Text while the person speaks (pieces, pauses, careful rereading); the whisper-server that keeps the model loaded |
-| `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills (built-in and user, the `pdf` one included), provider/agent model discovery |
+| `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills (built-in and user, the `pdf` one included, each attached to the tool groups it belongs to), provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
 | `runtime/teia/ui/drag.js`, `screen.js`, `back.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger; the back button closing what lies over the page |
 | `runtime/teia/ui/settings_panel.js`, `settings_*.js` | Settings: the list of tabs, and one component for each; what they share is in `settings_fields.js` |

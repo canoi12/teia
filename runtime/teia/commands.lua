@@ -28,7 +28,7 @@ function M.list(ctx)
   for _, s in ipairs(ctx.bot and bots.skills(ctx.bot) or {}) do
     add({ name = name_of(s.path), description = s.description, kind = "skill", path = "@me/" .. s.path })
   end
-  for _, s in ipairs(skills.list()) do
+  for _, s in ipairs(skills.list({ active_groups = tools.active_groups(ctx.allowed_tools, ctx.bot ~= nil) })) do
     add({ name = name_of(s.path), description = s.description, kind = "skill", path = "@skills/" .. s.path })
   end
   for _, spec in ipairs(tools.specs(ctx)) do

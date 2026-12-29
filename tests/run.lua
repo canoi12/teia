@@ -4738,6 +4738,69 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
   if not ok then error(err, 0) end
 end)
 
+-- A skill belongs to the tool groups that teach it: a conversation without them does not see it,
+-- and an override of a built-in keeps them.
+test("skills: active groups filter the list and survive a user override", function()
+  local config = require("teia.config")
+  require("teia.service.canvas_tools")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local util = require("teia.util")
+
+  local tmp = tmp_root .. "/teia-test-skill-groups-" .. util.random_hex()
+  local conf = tmp .. "/conf"
+  assert(core.mkdir(conf))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+
+  local function by_path(list)
+    local set = {}
+    for _, s in ipairs(list) do set[s.path] = s end
+    return set
+  end
+
+  local ok, err = xpcall(function()
+    -- Unfiltered: every built-in, each with the groups it carries (nil: always on).
+    local all = by_path(skills.list())
+    assert(all["widgets/SKILL.md"] and all["sketches/SKILL.md"] and all["pdf/SKILL.md"])
+    eq(all["widgets/SKILL.md"].groups[1], "widgets")
+    eq(all["sketches/SKILL.md"].groups[1], "sketches")
+    eq(all["pdf/SKILL.md"].groups[1], "search")
+    eq(all["teia-self/SKILL.md"].groups, nil)
+
+    -- allowed == nil: every group the surface offers; bot-only groups are not offered outside a bot.
+    local project = tools.active_groups(nil, false)
+    eq(project.bot, nil); eq(project.plans, nil); eq(project.search, true)
+    local bot = tools.active_groups(nil, true)
+    assert(bot.bot and bot.plans, "a bot gets the bot-only groups")
+
+    -- A conversation that chose only the search group: the widgets skill is not there.
+    local filter = tools.choose({ "search" })
+    local only_search = tools.active_groups(filter, false)
+    eq(only_search.widgets, nil); eq(only_search.sketches, nil); eq(only_search.search, true)
+    local seen = by_path(skills.list({ active_groups = only_search }))
+    assert(seen["pdf/SKILL.md"], "pdf belongs to search")
+    eq(seen["widgets/SKILL.md"], nil, "widgets is not in this conversation")
+    eq(seen["sketches/SKILL.md"], nil, "sketches is not in this conversation")
+    local block = skills.prompt_block({ active_groups = only_search })
+    assert(block:find("@skills/pdf/SKILL.md", 1, true), block)
+    eq(block:find("@skills/widgets/SKILL.md", 1, true), nil, "the model does not pay for a dropped group")
+
+    -- An override keeps the built-in's groups: it does not leak into a conversation without them.
+    assert(core.mkdir(conf .. "/skills/widgets"))
+    util.write_file(conf .. "/skills/widgets/SKILL.md", "---\nname: widgets\ndescription: Mine.\n---\n# Mine\n")
+    eq(by_path(skills.list({ active_groups = only_search }))["widgets/SKILL.md"], nil,
+      "an override is still the widgets skill")
+    local unfiltered = by_path(skills.list())["widgets/SKILL.md"]
+    assert(unfiltered and unfiltered.overridden, "the override is listed when unfiltered")
+    eq(unfiltered.groups[1], "widgets")
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("tools_user: list_ui, read_source, remove, and symlink security", function()
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -9934,11 +9997,11 @@ end)
 test("agent: auto picks the tools by the window", function()
   with_auto(function(run, bot)
     local want = {
-      -- read_pdf joined the search group: search,code,user no longer fits 8192, so basic is used there.
-      project = { [4096] = "basic", [8192] = "basic", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
-      -- A bot carries more tools: with the blocks group grown by show_pdf, all no longer fits 32768; read_pdf
-      -- also keeps dispatch,search,bot as the fit at 16384 until plans fits at 32768.
-      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot", [32768] = "dispatch,search,bot,plans,widgets", [0] = "all" },
+      -- Skills of dropped groups no longer cost the prompt, so search,code,user fits 8192 again.
+      project = { [4096] = "basic", [8192] = "search,code,user", [16384] = "search,code,user", [32768] = "all", [0] = "all" },
+      -- A bot carries more tools, but without the workflow/plugin skills until their groups are chosen:
+      -- plans fits 16384, and the widgets group fits 32768.
+      bot = { [4096] = "search,bot", [8192] = "search,bot", [16384] = "dispatch,search,bot,plans", [32768] = "dispatch,search,bot,plans,widgets", [0] = "all" },
     }
     for kind, windows in pairs(want) do
       for window, groups in pairs(windows) do
@@ -10189,7 +10252,7 @@ test("agent: the AGENTS.md of the project goes in every request, within its limi
       assert(text and #text <= max and #text > max - 40, tostring(text and #text))
       assert(text:find("rule %d%d%d%d: é$"), text:sub(-40))
       assert(system:find("read the rest with read_file", 1, true), system)
-      eq(used(s), ({ [4096] = "basic", [8192] = "basic" })[window] or "all") -- read_pdf: 8192 is now basic
+      eq(used(s), ({ [4096] = "basic", [8192] = "search,code,user" })[window] or "all") -- dropping the skills of absent groups made 8192 fit search,code,user
     end
     eq(prompt({ groups = { "dispatch" } }):find("read the rest", 1, true), nil)
 
@@ -12508,6 +12571,40 @@ test("skills: plugin skills have a separate budget", function()
     for i = 1, 40 do eq(found[("zz-budget-%02d/SKILL.md"):format(i)], true) end
     assert(plain >= 46, plain)
     eq(plugin, 8)
+  end, debug.traceback)
+  for _, rel in ipairs(made) do skills.register(rel, nil) end
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+-- An inactive plugin skill is filtered out before the budget is spent, so an active one is not lost.
+test("skills: plugin skill budget counts only active skills", function()
+  local skills = require("teia.skills")
+  local made = {}
+  local function add(rel, groups)
+    skills.register(rel, "---\nname: " .. rel .. "\ndescription: d\n---\n# x\n", groups and { groups = groups })
+    made[#made + 1] = rel
+  end
+  local ok, err = xpcall(function()
+    for i = 1, 10 do add(("plugins/aa-idle-%02d/SKILL.md"):format(i), { "idle" }) end
+    for i = 1, 8 do add(("plugins/zz-on-%02d/SKILL.md"):format(i), { "on" }) end
+    -- Without a filter the inactive ones sort first and spend the 8-skill plugin budget.
+    local all, idle = 0, 0
+    for _, s in ipairs(skills.list()) do
+      if s.path:sub(1, 8) == "plugins/" then
+        all = all + 1
+        if s.path:find("aa%-idle") then idle = idle + 1 end
+      end
+    end
+    eq(all, 8); assert(idle > 0, "the inactive skills sort first")
+    -- For a conversation with only the "on" group the inactive are gone and the active ones fit.
+    local on = 0
+    for _, s in ipairs(skills.list({ active_groups = { on = true } })) do
+      if s.path:sub(1, 8) == "plugins/" then
+        assert(s.path:find("zz%-on"), s.path)
+        on = on + 1
+      end
+    end
+    eq(on, 8)
   end, debug.traceback)
   for _, rel in ipairs(made) do skills.register(rel, nil) end
   if not ok then error(type(err) == "table" and err.message or err, 0) end

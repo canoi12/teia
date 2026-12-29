@@ -147,7 +147,7 @@ local function system_prompt(self, allowed, ctx, project)
   end
   if has("read_file") then
     lines[#lines + 1] = ""
-    lines[#lines + 1] = skills.prompt_block()
+    lines[#lines + 1] = skills.prompt_block({ active_groups = tools.active_groups(allowed, self.bot ~= nil) })
   end
   if has("delegate") or has("read_task") then
     if self.delegate_agent then

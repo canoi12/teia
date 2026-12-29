@@ -4,4 +4,4 @@ local util = require("teia.util")
 
 skills.register("extensions/SKILL.md",
   "---\nname: extensions\ndescription: Model filters and workflows: read and edit them from chat\n---\n\n"
-    .. util.runtime_file("extensions.md"))
+    .. util.runtime_file("extensions.md"), { groups = { "extensions", "workflows" } })
