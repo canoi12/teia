@@ -1028,9 +1028,11 @@ try:
         check([t["id"] for t in bt] == ["sketch", "widget"], bt)
         by = {t["id"]: t for t in bt}
         check(by["widget"] == {"id": "widget", "title": "Widget", "modal": "widget", "doc": "docs/widgets/<slug>.html",
-                            "tools": ["list_widgets", "read_widget", "save_widget", "edit_widget"]}, by["widget"])
+                            "tools": ["list_widgets", "read_widget", "save_widget", "edit_widget"],
+                            "trust": "native", "group": "widgets", "skill": "widgets/SKILL.md"}, by["widget"])
         check(by["sketch"] == {"id": "sketch", "title": "Sketch", "modal": "sketch", "doc": "docs/sketches/<slug>.sketch.json",
-                            "tools": ["list_sketches", "read_sketch", "save_sketch"]}, by["sketch"])
+                            "tools": ["list_sketches", "read_sketch", "save_sketch"],
+                            "trust": "native", "group": "sketches", "skill": "sketches/SKILL.md"}, by["sketch"])
         # Only data, no function and nothing of the registry internals: json.loads above would have failed otherwise.
         check("builtin" not in json.dumps(bt) and "max_bytes" not in json.dumps(bt), bt)
 
@@ -5119,6 +5121,16 @@ try:
         # Listed as pending; the review needs no approval; view refused before approval
         st, listed = req("/api/plugins")
         check(st == 200 and len(listed["plugins"]) == 1 and listed["plugins"][0]["state"] == "pending", listed)
+        # Built-in plugins ride along read-only, apart from the installed ones.
+        native_before = listed["native"]
+        native = {p["id"]: p for p in native_before}
+        check(set(native) == {"sketches", "widgets"}, native_before)
+        check(native["widgets"]["title"] == "Widget" and native["widgets"]["group"] == "widgets"
+              and native["widgets"]["skill"] == "widgets/SKILL.md" and native["widgets"]["doc"] == "docs/widgets/<slug>.html"
+              and native["widgets"]["tools"] == ["list_widgets", "read_widget", "save_widget", "edit_widget"]
+              and native["widgets"]["description"], native["widgets"])
+        check(native["sketches"]["group"] == "sketches" and native["sketches"]["skill"] == "sketches/SKILL.md"
+              and native["sketches"]["tools"] == ["list_sketches", "read_sketch", "save_sketch"], native["sketches"])
         check(req("/api/home")[1]["plugins"] == [], "home carries only approved plugins")
         check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused while pending")
         st, review = req("/api/plugins/demo-plugin/review")
@@ -5145,6 +5157,7 @@ try:
         check(st == 200 and app["state"] == "approved", app)
         check(req("/api/home")[1]["plugins"] == [{"id": "demo-plugin", "title": "Demo Plugin", "checksum": checksum}],
               "home lists the approved plugin")
+        check(req("/api/plugins")[1]["native"] == native_before, "approving does not change the built-ins")
         st, view = req("/api/plugins/demo-plugin/view")
         check(st == 200 and view == {"id": "demo-plugin", "title": "Demo Plugin", "html": "<h1>Demo</h1>",
                                      "permissions": ["chat.ask"]}, view)
@@ -5153,6 +5166,7 @@ try:
         st, rev = req("/api/plugins/demo-plugin/revoke", {})
         check(st == 200 and rev["state"] == "pending", rev)
         check(req("/api/home")[1]["plugins"] == [], "a revoked plugin leaves home")
+        check(req("/api/plugins")[1]["native"] == native_before, "revoking does not change the built-ins")
         check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused after revoke")
 
         # A manifest with an unknown permission is a problem, and approving it names the supported ones.

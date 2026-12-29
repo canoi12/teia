@@ -1,4 +1,5 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
+local block_types = require("teia.service.block_types")
 local plugins = require("teia.service.plugins")
 local core = require("teia.core")
 local extensions = require("teia.service.extensions")
@@ -215,6 +216,21 @@ local function update_bot(id, b)
   return with_look(webchat.update_bot(id, b))
 end
 
+-- The built-in plugins are the native artifact types: always trusted, shown read-only next to the
+-- installed ones. One entry per native plugin (types sharing an id collapse).
+local function native_plugins()
+  local out, seen = core.json_array(), {}
+  for _, t in ipairs(block_types.list()) do
+    local id = t.plugin or t.id
+    if t.trust == "native" and not seen[id] then
+      seen[id] = true
+      out[#out + 1] = { id = id, title = t.title, description = t.description, group = t.group,
+        skill = t.skill, doc = t.doc, tools = core.json_array(t.tools) }
+    end
+  end
+  return out
+end
+
 -- Lua patterns for a path -> function(body, captures...) returning a table. POST may start work.
 local GET = {
   { "^/api/home$", home },
@@ -281,7 +297,7 @@ local GET = {
     local q = parse_query(qs)
     return call_api(skills.read_info, q.path)
   end },
-  { "^/api/plugins$", function() return { plugins = plugins.list() } end },
+  { "^/api/plugins$", function() return { plugins = plugins.list(), native = native_plugins() } end },
   { "^/api/rule%-types$", function() return { types = extensions.types() } end },
   { "^/api/plugins/([%w_-]+)/review$", function(_, id) return plugins.review(id) end },
   { "^/api/plugins/([%w_-]+)/view$", function(_, id) return plugins.view(id) end },

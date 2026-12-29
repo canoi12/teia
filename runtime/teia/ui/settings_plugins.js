@@ -13,6 +13,7 @@ const isNewPermission = (review, p) => {
 
 export function PluginsPane({ title, data, onError, onSaved }) {
   const [plugins, setPlugins] = useState(null);
+  const [native, setNative] = useState([]);
   const [busy, setBusy] = useState("");
   const [open, setOpen] = useState("");
   const [review, setReview] = useState(null);
@@ -23,7 +24,10 @@ export function PluginsPane({ title, data, onError, onSaved }) {
     const mine = ++seq.current;
     try {
       const r = await api("/api/plugins");
-      if (seq.current === mine) setPlugins(Array.isArray(r.plugins) ? r.plugins : []);
+      if (seq.current === mine) {
+        setPlugins(Array.isArray(r.plugins) ? r.plugins : []);
+        setNative(Array.isArray(r.native) ? r.native : []);
+      }
     } catch (e) {
       if (seq.current === mine) { setPlugins([]); onError(e.message); }
     }
@@ -70,10 +74,24 @@ export function PluginsPane({ title, data, onError, onSaved }) {
       plugin.json, view.html, an optional SKILL.md and an optional tools/ folder, then review and approve it here.
       A change on disk asks again.</small>
 
+    ${native.length > 0 && html`<div class="settings-list">
+      ${native.map(n => html`<div key=${n.id} class="settings-item">
+        <div class="settings-item-head">
+          <b>${n.title}</b>
+          <code>${n.id}</code>
+          <span class="settings-pill ok">built in</span>
+        </div>
+        ${n.description && html`<div class="settings-item-desc">${n.description}</div>`}
+        ${n.group && html`<div class="settings-meta">${"tool group " + n.group}</div>`}
+        ${n.skill && html`<div class="settings-meta">${"skill " + n.skill}</div>`}
+        <div class="settings-meta">Ships with teia; always trusted, never approved or revoked.</div>
+      </div>`)}
+    </div>`}
+
     ${plugins === null
       ? html`<div class="settings-empty">Loading plugins...</div>`
       : plugins.length === 0
-      ? html`<div class="settings-empty">No plugins found.</div>`
+      ? html`<div class="settings-empty">No installed plugins found.</div>`
       : html`<div class="settings-list">
         ${plugins.map(a => html`<div key=${a.id} class="settings-item">
           <div class="settings-item-head">
