@@ -24,6 +24,7 @@ import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
 import { ModelFilterForm, extensionSummary, isConnected, isPaused } from "./extensions.js";
 import { WorkflowPanel, workflowSummary } from "./workflow.js";
+import { RuleForm } from "./rule_form.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 
 export function buildGraph({
@@ -459,6 +460,18 @@ const CollapseIcon = () => html`<${Svg} name="minus" size=${14} />`;
 
 const BLOCK_ICONS = ["checklist", "link", "media", "card", "extension"];
 const isWorkflow = block => block.kind === "extension" && !!block.meta && block.meta.type === "workflow";
+
+// The declared spec of an extension type the page has no hand-written form for: a rule of an add-on. Nil
+// for the built-ins and for a type whose add-on was removed.
+const ruleSpecOf = (block, ruleTypes) => {
+  const type = block && block.meta && block.meta.type;
+  return (type && (ruleTypes || []).find(t => t.name === type)) || null;
+};
+
+// One menu entry per rule type an add-on contributes. Its own title, and the extension icon.
+const addonRuleItems = (ruleTypes, onOpen) => (ruleTypes || [])
+  .filter(t => t.addon)
+  .map(t => ({ label: t.title, icon: "block-extension", onSelect: () => onOpen(t.name) }));
 const BlockKindIcon = ({ kind, workflow }) => {
   const name = workflow ? "workflow" : kind === "pdf" ? "file" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note");
   return html`<${Svg} name=${name} size=${13} />`;
@@ -616,7 +629,7 @@ export function CloseX({ node, act, cls = "cut g-close" }) {
     onClick=${e => { e.stopPropagation(); close(); }}><${CloseIcon} /></button>`;
 }
 
-export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
+export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) {
   if (!node) return [];
   switch (node.kind) {
     case "bot":
@@ -627,6 +640,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
         { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
         { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
         { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
+        ...addonRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
         { sep: true },
         { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "bot", id: node.id, title: node.name }) },
         { label: "Open soul", icon: "soul", onSelect: () => act.openDoc(node.id, "soul") },
@@ -676,6 +690,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot } = {}) {
       if (node.chatId) {
         items.push(
           { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
+          ...addonRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
           { sep: true },
           { label: "Delete conversation", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeChat(node.chatId) }
         );
@@ -721,6 +736,9 @@ export function canvasMenuItems(act, opts = {}) {
   if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
   if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter") });
   if (act.openExtension) items.push({ label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") });
+  for (const t of (opts.ruleTypes || []).filter(t => t.addon)) {
+    if (act.openExtension) items.push({ label: t.title, icon: "block-extension", onSelect: () => act.openExtension(t.name) });
+  }
   items.push({ sep: true });
   if (act.fitView) items.push({ label: "See everything", icon: "fit-view", onSelect: () => act.fitView() });
   if (act.tidy) items.push({ label: "Tidy up", icon: "tidy-up", onSelect: () => act.tidy() });
@@ -728,9 +746,9 @@ export function canvasMenuItems(act, opts = {}) {
   return items;
 }
 
-export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, chats, act, camera }) {
+export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, chats, ruleTypes, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
-  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot }));
+  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes }));
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
     if (expanded) {
@@ -1041,6 +1059,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const meta = (bl.meta && typeof bl.meta === "object") ? bl.meta : {};
     const accentColor = typeof meta.color === "string" && /^#[0-9a-f]{6}$/i.test(meta.color) ? meta.color : null;
     const kind = bl.kind || "note", workflow = isWorkflow(bl);
+    // An add-on rule: a spec the page reads from /api/rule-types. Nil for a built-in or one whose add-on is gone.
+    const ruleSpec = kind === "extension" && !workflow && meta.type !== "model-filter" ? ruleSpecOf(bl, ruleTypes) : null;
     const items = kind === "checklist" && Array.isArray(meta.items) ? meta.items : null;
     const doneCount = items ? items.filter(it => it && typeof it === "object" && it.done).length : 0;
     const safeUrl = typeof meta.url === "string" && /^https?:\/\//i.test(meta.url) ? meta.url : null;
@@ -1080,7 +1100,10 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           </div>
           <div class="g-block-inline-body" onPointerDown=${e => e.stopPropagation()} onWheel=${e => e.stopPropagation()}>
             ${workflow ? html`<${WorkflowPanel} key=${bl.id} block=${bl} bots=${bots} flow=${node.flow} act=${act} />`
-              : extension && html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`}
+              : !extension ? null
+              : meta.type === "model-filter" ? html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`
+              : ruleSpec ? html`<${RuleForm} key=${bl.id} block=${bl} spec=${ruleSpec} fields=${ruleSpec.fields} act=${act} />`
+              : html`<p class="hint">The add-on that made this rule is not installed or not approved, so it does nothing. Turn it off, or install the add-on again.</p>`}
             ${(meta.tag || meta.source) && html`<div class="g-block-tags">
               ${meta.tag && html`<span class="g-block-tag">${String(meta.tag)}</span>`}
               ${meta.source && html`<span class="g-block-tag muted">${String(meta.source)}</span>`}
@@ -1122,7 +1145,9 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <div class="g-block-title">${bl.title || "Untitled"}</div>
         ${items
           ? html`<div class="g-block-preview">${doneCount}/${items.length} done</div>`
-          : kind === "extension" ? html`<div class="g-block-preview">${workflow ? workflowSummary(bl, node.flow) : extensionSummary(bl)}</div>`
+          : kind === "extension" ? html`<div class="g-block-preview">${workflow ? workflowSummary(bl, node.flow)
+              : ruleSpec ? `${ruleSpec.addon} · ${ruleSpec.title}`
+              : meta.type && meta.type !== "model-filter" ? "The add-on is not installed" : extensionSummary(bl)}</div>`
           : (bl.body ? html`<div class="g-block-preview">${bl.body}</div>` : null)}
       </div>
     </div>`;
@@ -1225,7 +1250,7 @@ export function GraphCanvas({
   hiddenArtifacts = {}, closed, approvalMode = "ask",
   again = null, onChat, order = {},
   planPopoverBot, setPlanPopoverBot, spread = 1,
-  defaults, catalog, refreshModels, camera, setCamera, act,
+  defaults, catalog, refreshModels, camera, setCamera, ruleTypes, act,
 }) {
   const simRef = useRef(null);
   if (!simRef.current) simRef.current = createSim(spread);
@@ -1489,7 +1514,7 @@ export function GraphCanvas({
     .filter(k => (part(nodePart(k)) || {}).bare).map(k => " bare-" + k).join("");
 
   return html`<div class=${"view graph-view" + (fxReady ? " fx-ready" : "")} ref=${view} onPointerDown=${down}
-      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act))}
+      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { ruleTypes }))}
       onScroll=${e => { e.currentTarget.scrollLeft = e.currentTarget.scrollTop = 0; }}>
     <canvas class="graph-fx" ref=${fxCanvasRef} aria-hidden="true" />
     <div ref=${worldRef} class=${"world" + bare} style=${{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
@@ -1526,7 +1551,7 @@ export function GraphCanvas({
           again=${again} onChat=${onChat}
           planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot}
           defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
-          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} chats=${chats} camera=${camera} act=${act} />` : null;
+          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} chats=${chats} ruleTypes=${ruleTypes} camera=${camera} act=${act} />` : null;
       })}
     </div>
     ${activeNode && activePos && !planBot && !(activeNode.kind === "bot" && expandedBots[activeNode.key]) && html`<${ActionPill} node=${activeNode} pos=${activePos} camera=${camera} viewEl=${view.current}

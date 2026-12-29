@@ -22,7 +22,7 @@ export function SceneView(props) {
   const {
     def, view, graphRef, workspaceId, bots, projects, tasks, chats, blocks, active, flows, planRuns, saved, now, selected,
     expandedChats, expandedTasks, expandedBots, expandedProjects, expandedWidgets, expandedBlocks, hiddenArtifacts, closed,
-    approvalMode, again, onChat, order, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, act,
+    approvalMode, again, onChat, order, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, ruleTypes, act,
   } = props;
   const theme = useTheme();
   const stage = useRef(), world = useRef(), wireRef = useRef(), scene = useRef(null), latest = useRef(), places = useRef(new Map()), offsets = useRef(new Map());
@@ -187,12 +187,12 @@ export function SceneView(props) {
   const spot = key => ({ ...(places.current.get(key) || { x: 200, y: 200 }) });
   const actionNode = actionKey && byKey.get(actionKey), planNode = planPopoverBot && byKey.get("bot:" + planPopoverBot);
   return html`<div class="view graph-view scene-view" ref=${view} onPointerDown=${down}
-      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { isScene: true }))}>
+      onContextMenu=${e => openContextMenu(e, canvasMenuItems(act, { isScene: true, ruleTypes }))}>
     <div class="scene-stage" ref=${stage}></div>
     <div class="scene-world" ref=${world}>
       ${ready && !(scene.current && scene.current.labels === false) && elements.map(el => html`<div key=${"label " + el.id} data-at=${el.id}
           class=${`scene-label scene-${el.kind}` + (el.active ? " active" : "") + (el.selected ? " selected" : "")}
-          onContextMenu=${e => { const n = byKey.get(el.id); if (n) openContextMenu(e, nodeMenuItems(n, { act, setPlanPopoverBot })); }}>
+          onContextMenu=${e => { const n = byKey.get(el.id); if (n) openContextMenu(e, nodeMenuItems(n, { act, setPlanPopoverBot, ruleTypes })); }}>
         <button type="button" class="scene-open" onClick=${() => openNode(byKey.get(el.id), act, setActionKey, setPlanPopoverBot)}>
           <b>${el.name}</b>
           ${(el.activity || el.status) && html`<small>${el.activity || el.status}</small>`}
@@ -204,7 +204,7 @@ export function SceneView(props) {
         <${GraphNode} node=${n} pos=${{ x: 0, y: 0, r: n.r }} now=${now} selected=${n.key === selected} actionActive=${false}
           expanded=${true} zOrder=${0} workspaceId=${workspaceId} bots=${bots} projects=${projects} again=${again} onChat=${onChat}
           planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels} chats=${chats}
-          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} camera=${UNMOVED} act=${act} />
+          approvalMode=${approvalMode} hiddenArtifacts=${hiddenArtifacts} ruleTypes=${ruleTypes} camera=${UNMOVED} act=${act} />
       </div>`)}
     </div>
     <svg class="scene-wire" aria-hidden="true"><path ref=${wireRef} /></svg>

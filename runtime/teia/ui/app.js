@@ -204,7 +204,7 @@ function AsideResizeHandle({ onResize, onReset }) {
     onPointerDown=${onPointerDown} onDblClick=${onReset} />`;
 }
 
-function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels, request, onDone, onOpen, onFocusChat, onChatTitle, onRemoveChat, choose, onWatch, ask, reload, onProblem, onAsideResize, onAsideReset }) {
+function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels, ruleTypes, request, onDone, onOpen, onFocusChat, onChatTitle, onRemoveChat, choose, onWatch, ask, reload, onProblem, onAsideResize, onAsideReset }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save } = useLayout(id, onProblem);
   const seenBlocks = useRef(workspace.blocks);
@@ -893,7 +893,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
         approvalMode=${home.approval_mode || "ask"}
         again=${again} onChat=${openTaskChat} order=${order}
         planPopoverBot=${planPopoverBot} setPlanPopoverBot=${setPlanPopoverBot} spread=${spread}
-        defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
+        defaults=${home} catalog=${catalog} refreshModels=${refreshModels} ruleTypes=${ruleTypes}
         camera=${camera} setCamera=${setCamera} act=${act} />
       ${saved && !workspace.projects.length && !workspace.bots.length && html`<p class="welcome">Add a project to this workspace to start, and a bot to work on it.</p>`}
       <div class="tools">
@@ -1044,8 +1044,10 @@ function App() {
   const [asking, setAsking] = useState(null);
   const choose = q => new Promise(resolve => setAsking({ ...q, done: id => { setAsking(null); resolve(id); } }));
   const [home, , setHome] = usePoll("/api/home", 2000, { workspaces: [], projects: [], active: [], flows: [] });
+  const [ruleTypes, setRuleTypes] = useState([]);
   const { scene } = useTheme();
   useEffect(() => { api("/api/home").then(setHome).catch(() => {}); }, [scene]); // the looks of the bots depend on it
+  useEffect(() => { api("/api/rule-types").then(r => setRuleTypes(r.types || []), () => {}); }, []); // an extension type per rule of an approved add-on
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
   const [problem, setProblem] = useState("");
   const [chosen, setChosen] = useState(+localStorage.getItem("workspace"));
@@ -1174,9 +1176,10 @@ function App() {
   };
 
   const reloadAll = async () => {
-    const [h, s] = await Promise.all([api("/api/home"), api(statePath())]);
+    const [h, s, r] = await Promise.all([api("/api/home"), api(statePath()), api("/api/rule-types")]);
     setHome(h);
     setState(s);
+    setRuleTypes(r.types || []);
   };
   const onChatRemoved = async chatId => {
     clearFocusedChat(chatId);
@@ -1341,7 +1344,7 @@ function App() {
       ${workspace && mode === "canvas" && html`
         <${Workspace} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
           closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}
-          catalog=${catalog} refreshModels=${() => loadModels(true)}
+          catalog=${catalog} refreshModels=${() => loadModels(true)} ruleTypes=${ruleTypes}
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onOpen=${setOpen} onFocusChat=${setFocusChat} onChatTitle=${updateChatTitle} onRemoveChat=${act.removeChat} choose=${choose}
           ask=${act.ask} reload=${act.reload} onProblem=${setProblem}
