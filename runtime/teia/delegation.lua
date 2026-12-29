@@ -109,13 +109,54 @@ function M.plan(t, ctx)
   return o
 end
 
--- Whoever runs the agent may have a say in its workers. All three may be nil.
--- kinds(ctx) lists the kinds of task to tell apart, { { name, when }, ... }; delegate then asks for one.
+-- Whoever runs the agent may have a say in its workers. kinds and choose are single slots, set by
+-- service/model_filter.lua: kinds(ctx) lists the kinds of task to tell apart, { { name, when }, ... };
 -- choose(tasks, ctx) gets the requests of one call together before they are planned and returns them, maybe
--- with another agent and model. gate(o, ctx) sees each plan; o.alone = true keeps an aranha worker from
--- starting others. Both may wait, and refuse with error("reason", 0), told to who asked. ctx.by_user: the
--- user started it on the page. Neither lets anything through: the policy and the questions below still apply.
-M.kinds, M.choose, M.gate = nil, nil, nil
+-- with another agent and model. Both may wait, and refuse with error("reason", 0), told to who asked.
+M.kinds, M.choose = nil, nil
+
+-- Gates and checks are named registries, so several may contribute to a plan. A gate sees each plan at the
+-- start and may set o.alone = true (which keeps an aranha worker from starting others) or refuse it. A check
+-- sees the plan once its cwd is resolved and the policy has run, never approved anything for the user, and may
+-- only refuse. ctx.by_user: the user started it on the page. Neither lets anything through: the policy and the
+-- questions below still apply. Registration is idempotent, so calling it again replaces that id's function.
+local gates, gate_order = {}, {}
+function M.register_gate(id, fn)
+  assert(type(id) == "string" and id ~= "" and type(fn) == "function", "invalid gate")
+  if not gates[id] then gate_order[#gate_order + 1] = id end
+  gates[id] = fn
+end
+function M.unregister_gate(id)
+  if not gates[id] then return false end
+  gates[id] = nil
+  for i, v in ipairs(gate_order) do if v == id then table.remove(gate_order, i); break end end
+  return true
+end
+local function run_gates(o, ctx)
+  for _, id in ipairs(gate_order) do
+    local fn = gates[id]
+    if fn then fn(o, ctx) end
+  end
+end
+
+local checks, check_order = {}, {}
+function M.register_check(id, fn)
+  assert(type(id) == "string" and id ~= "" and type(fn) == "function", "invalid check")
+  if not checks[id] then check_order[#check_order + 1] = id end
+  checks[id] = fn
+end
+function M.unregister_check(id)
+  if not checks[id] then return false end
+  checks[id] = nil
+  for i, v in ipairs(check_order) do if v == id then table.remove(check_order, i); break end end
+  return true
+end
+local function run_checks(o, ctx)
+  for _, id in ipairs(check_order) do
+    local fn = checks[id]
+    if fn then fn(o, ctx) end
+  end
+end
 
 -- Every request of a model goes through here before M.plan.
 function M.requests(tasks, ctx)
@@ -127,7 +168,7 @@ local function who(o) return o.agent .. (o.asked_effort and o.effort and (" (eff
 
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
-  if M.gate then M.gate(o, ctx) end
+  run_gates(o, ctx)
   local pol = policy.for_ctx(ctx)
   local is_edit = o.mode == "edit"
   local prof = worker.profile(o.agent)
@@ -151,6 +192,7 @@ function M.authorize(o, ctx)
     end
     o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
     if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
+    run_checks(o, ctx)
     local ask_cmd = cmd_decision == "ask"
     if decision == "ask" or ask_cmd then
       local q = is_edit
@@ -170,6 +212,7 @@ function M.authorize(o, ctx)
   end
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
   if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
+  run_checks(o, ctx)
   local q = non_sep
     and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(who(o), o.cwd, o.prompt)
     or ("Allow %s to edit files in %s?\n%s"):format(who(o), o.cwd, o.prompt)

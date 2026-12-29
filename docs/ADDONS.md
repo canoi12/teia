@@ -15,6 +15,8 @@ Each add-on lives in its own directory under `<config dir>/addons/<id>/`:
     <name>.json      # description, parameters, required, access (<= 4 KB)
     <name>.lua       # its code (<= 16 KB)
     <name>.test.lua  # its test, always required (<= 16 KB)
+  rules/       # optional delegation rules, named in "rules"
+    <file>.lua       # one rule's code (<= 16 KB)
 ```
 
 Limits: at most 32 add-ons are loaded. A 33rd and those after it are still listed, but with `state = "problem"` and a message naming the limit, never silently dropped. Symlinks that leave `<config dir>/addons` or the add-on folder are rejected.
@@ -30,7 +32,19 @@ Limits: at most 32 add-ons are loaded. A 33rd and those after it are still liste
   "view": "view.html",
   "skill": "SKILL.md",
   "permissions": ["project.read"],
-  "tools": ["move_card", "list_cards"]
+  "tools": ["move_card", "list_cards"],
+  "rules": [
+    {
+      "id": "limit",
+      "title": "Card limit",
+      "on": "delegate",
+      "run": "limit.lua",
+      "settings": [
+        { "key": "max", "type": "number", "default": 3 },
+        { "key": "action", "type": "select", "options": ["block", "warn"], "default": "block" }
+      ]
+    }
+  ]
 }
 ```
 
@@ -42,6 +56,7 @@ Limits: at most 32 add-ons are loaded. A 33rd and those after it are still liste
 - `skill` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"SKILL.md"` when that file exists.
 - `permissions` (optional): list of strings, each one of `project.read` and `delegate`. Anything else is refused, naming the supported ones.
 - `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
+- `rules` (optional): list of up to 4 rules; see [Rules](#rules).
 
 Unknown keys are ignored. A manifest or file that fails validation marks that add-on with `state = "problem"` and a `problem` message instead of breaking the listing.
 
@@ -74,6 +89,60 @@ The `permissions` an add-on was approved with are what its tools may call; anyth
 
 Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once.
 
+## Rules
+
+A rule lets an approved add-on refuse an agent delegation. A rule is advice, not an authority: the policy, the questions to the user and the outside-project checks of `delegation.lua` still decide after it, and a rule can only refuse, never allow something the policy would not.
+
+```json
+"rules": [
+  {
+    "id": "limit",
+    "title": "Card limit",
+    "on": "delegate",
+    "run": "limit.lua",
+    "settings": [
+      { "key": "max", "type": "number", "default": 3 },
+      { "key": "action", "type": "select", "options": ["block", "warn"], "default": "block" }
+    ]
+  }
+]
+```
+
+- `id` (required): `^[a-z][a-z0-9_]*$`, up to 40 characters, unique in the add-on.
+- `title` (required): non-empty string, up to 120 bytes.
+- `on` (required): the hook. The only one for now is `"delegate"`, run before a worker starts; anything else is refused.
+- `run` (required): plain file name (no `/`, `\`, or `..`) inside the add-on's `rules/` folder, up to 16 KB, read and hashed like any other contributed file. The folder and the files are confined by the same realpath and symlink rules as `tools/`.
+- `settings` (optional, may be empty): list of field declarations `{ key, type, label?, default? }`:
+  - `key` (required): `^[a-z][a-z0-9_]*$`, unique.
+  - `type` (required): `text`, `boolean`, `number`, `select`, or `list` (a list of strings).
+  - `label` (optional): text up to 120 bytes, shown in the form.
+  - `default` (required in practice): `""`, `false`, `0`, the first option, or `[]`. A `select` also needs `options` (a list of 1 to 20 strings) and its default must be one of them.
+
+Every rule of an approved add-on becomes a canvas extension type named `<addon-id>/<rule-id>` (for example `kanban/limit`). The type is registered when the add-on is approved and dropped when it is pending, revoked, changed on disk or a problem; a built-in type is never replaced. The user connects it to a bot, to one conversation or to the whole workspace, exactly like the Model filter or a Workflow; there is no chat tool for these types. `GET /api/rule-types` lists every registered type with its `name`, `title`, `fields`, the `addon` that contributed it, and `builtin`.
+
+### The sandbox contract
+
+Just before a worker is authorized, the active rules of the conversation, of its bot and of the whole workspace run, each in the `run_lua` sandbox: pure code (`allow = {}`), a timeout of 2 seconds, no files, no commands, no other worker. At most 4 rules apply to one delegation; more refuse it and name the limit. If any rule is active, the worker is forced alone (`o.alone`), because its own workers would be out of reach of the rules. Off instances (`meta.off`) are skipped.
+
+The script reads `args` and returns a table:
+
+```lua
+-- args = {
+--   api = 1,
+--   event = "delegate",
+--   settings = { ... },              -- the rule's settings for this instance
+--   worker = { agent, model, effort, mode, cwd, prompt },
+--   context = { bot, chat, workspace, by_user },
+-- }
+return { decision = "allow" }
+-- or
+return { decision = "deny", reason = "..." }   -- reason <= 200 bytes
+```
+
+The rule is fail-closed. Anything that is not exactly `{ decision = "allow" }` refuses the worker: a missing or malformed answer, a runtime error, a timeout, a non-table value, or a denial. The message names the rule (`<addon>/<rule>`), the block id and what went wrong, so the user can turn the block off or fix the add-on. Before running, the add-on is re-read and must still be approved with the same checksum; one that became pending, revoked or broken is refused rather than silently skipped.
+
+A rule is **not** a security boundary. It is not consulted by `teia chat`, by `teia mcp`, by `run_lua` scripts, or by the subagents an external CLI (ACP) starts on its own: it guards the delegations teia itself authorizes. It also does not replace the policy or the approval question.
+
 ## Agent tools and bot documents
 
 The `addons` tool group gives bots three tools (only for approved add-ons):
@@ -84,7 +153,7 @@ The `addons` tool group gives bots three tools (only for approved add-ons):
 
 ## The page
 
-Settings → Add-ons lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md`, the view, and every tool file (its JSON, its code and its test); installing sends the checksum of what is on screen, and a changed add-on asks for a new review.
+Settings → Add-ons lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md`, the view, every tool file (its JSON, its code and its test) and every rule file (its code and its settings schema); installing sends the checksum of what is on screen, and a changed add-on asks for a new review.
 
 An add-on window shows one document, `@me/docs/addons/<id>/<slug>.json` of a bot: opening that file in the bot's files, on the canvas, opens the window. A missing or empty file is `{}`. The window reads the file again every 2.5 s, so what the bot saves shows up.
 

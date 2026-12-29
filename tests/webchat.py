@@ -5170,6 +5170,46 @@ try:
         check(req("/api/addons/demo-addon/revoke", {})[0] == 200, "revoke at the end")
 
     @test
+    def rule_types():
+        # The built-in extension types are listed, without an add-on owner.
+        st, listed = req("/api/rule-types")
+        check(st == 200, listed)
+        by_name = {t["name"]: t for t in listed["types"]}
+        check(by_name["model-filter"]["builtin"] is True and by_name["workflow"]["builtin"] is True, by_name)
+        check(by_name["model-filter"]["fields"] == [], by_name["model-filter"])
+
+        # An add-on rule becomes a type with its fields while it is approved, and is gone after revoke.
+        adir = os.path.join(conf, "addons", "rule-addon")
+        os.makedirs(os.path.join(adir, "rules"), exist_ok=True)
+        put(os.path.join(adir, "addon.json"), json.dumps({
+            "id": "rule-addon", "title": "Rule Add-on",
+            "rules": [{"id": "limit", "title": "Card limit", "on": "delegate", "run": "limit.lua",
+                       "settings": [
+                           {"key": "max", "type": "number", "default": 3},
+                           {"key": "action", "type": "select", "options": ["block", "warn"], "default": "block"},
+                       ]}],
+        }))
+        put(os.path.join(adir, "view.html"), "<h1>Rule</h1>")
+        put(os.path.join(adir, "rules", "limit.lua"), "return { decision = 'allow' }")
+
+        st, review = req("/api/addons/rule-addon/review")
+        check(st == 200 and [f["name"] for f in review["files"]] ==
+              ["addon.json", "view.html", "rules/limit.lua"], review["files"])
+        check([r["id"] for r in review["rules"]] == ["limit"], review.get("rules"))
+        check(review["rules"][0]["file"] == "rules/limit.lua"
+              and [f["key"] for f in review["rules"][0]["settings"]] == ["max", "action"], review["rules"])
+        check("rule-addon/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "not pending")
+
+        st, app = req("/api/addons/rule-addon/approve", {"checksum": review["checksum"]})
+        check(st == 200 and app["state"] == "approved", app)
+        item = next(t for t in req("/api/rule-types")[1]["types"] if t["name"] == "rule-addon/limit")
+        check(item["title"] == "Card limit" and item["addon"] == "rule-addon" and item["builtin"] is False, item)
+        check([f["key"] for f in item["fields"]] == ["max", "action"], item["fields"])
+
+        check(req("/api/addons/rule-addon/revoke", {})[0] == 200, "revoke")
+        check("rule-addon/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "gone after revoke")
+
+    @test
     def addons_package_tools():
         # A tool add-on: the review shows its files, and approving runs its test in the sandbox.
         adir = os.path.join(conf, "addons", "tool-addon")

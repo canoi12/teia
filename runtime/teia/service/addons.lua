@@ -2,6 +2,7 @@
 -- package tools under tools/, and explicit checksum-based approval stored in store.setting("addons").
 local config = require("teia.config")
 local core = require("teia.core")
+local addon_rules = require("teia.service.addon_rules")
 local runlua = require("teia.runlua")
 local skills = require("teia.skills")
 local store = require("teia.store")
@@ -20,9 +21,19 @@ local MAX_SKILL = 64 * 1024
 local MAX_TOOLS = 8
 local MAX_TOOL_JSON, MAX_TOOL_LUA, MAX_TOOL_TEST = 4 * 1024, 16 * 1024, 16 * 1024
 local TEST_TIMEOUT = 60
+local MAX_RULES = 4
+local MAX_RULE_FILE = 16 * 1024
+local MAX_RULE_TITLE = 120
+local MAX_RULE_LABEL = 120
+local MAX_RULE_TEXT = 500
+local MAX_RULE_OPTIONS = 20
 
 local ID_PAT = "^[a-z][a-z0-9_-]*$"
 local TOOL_NAME_PAT = "^[a-z][a-z0-9_]*$"
+local RULE_ID_PAT = "^[a-z][a-z0-9_]*$"
+local RULE_FIELD_PAT = "^[a-z][a-z0-9_]*$"
+local RULE_FIELD_TYPES = { text = true, boolean = true, number = true, select = true, list = true }
+local RULE_EVENTS = { delegate = true }
 local TOOL_ACCESS = { read = true, write = true, orchestrate = true }
 local ACCESS_CAPABILITY = { read = "read_project", write = "write_project", orchestrate = "run_command" }
 -- What each permission lets the tools of an add-on call. `agents` and `models` stay unreachable.
@@ -51,6 +62,126 @@ end
 
 local function valid_tool_name(name)
   return type(name) == "string" and #name <= 40 and name:match(TOOL_NAME_PAT) ~= nil
+end
+
+local function is_list(t)
+  if type(t) ~= "table" then return false end
+  local n = 0
+  for _ in pairs(t) do n = n + 1 end
+  return n == #t
+end
+
+-- A settings declaration of one rule: { key, type, label?, default? } (select adds options). Every field must
+-- have a valid default, so a rule that was installed can always be turned on with settings that work.
+local function parse_rule_settings(raw)
+  if raw == nil or raw == core.null then return core.json_array() end
+  if not is_list(raw) then return nil, "settings must be a list" end
+  local out, seen = core.json_array(), {}
+  for i, f in ipairs(raw) do
+    if type(f) ~= "table" then return nil, "each settings field must be an object" end
+    local key = f.key
+    if type(key) ~= "string" or #key < 1 or #key > 40 or not key:match(RULE_FIELD_PAT) then
+      return nil, "invalid settings field key"
+    end
+    if seen[key] then return nil, "duplicate settings field: " .. key end
+    seen[key] = true
+    local ftype = f.type
+    if type(ftype) ~= "string" or not RULE_FIELD_TYPES[ftype] then
+      return nil, ("settings field %s: type must be one of: boolean, list, number, select, text"):format(key)
+    end
+    local field = { key = key, type = ftype }
+    local label = f.label
+    if label ~= nil and label ~= core.null then
+      if type(label) ~= "string" or #label > MAX_RULE_LABEL then
+        return nil, ("settings field %s: label must be a string up to %d bytes"):format(key, MAX_RULE_LABEL)
+      end
+      field.label = util.utf8(label)
+    end
+    local default = f.default
+    if ftype == "text" then
+      if default == nil or default == core.null then default = "" end
+      if type(default) ~= "string" or #default > MAX_RULE_TEXT then
+        return nil, ("settings field %s: default must be a string up to %d bytes"):format(key, MAX_RULE_TEXT)
+      end
+      field.default = util.utf8(default)
+    elseif ftype == "boolean" then
+      if default == nil or default == core.null then default = false end
+      if type(default) ~= "boolean" then
+        return nil, ("settings field %s: default must be true or false"):format(key)
+      end
+      field.default = default
+    elseif ftype == "number" then
+      if default == nil or default == core.null then default = 0 end
+      if type(default) ~= "number" or default ~= default then
+        return nil, ("settings field %s: default must be a number"):format(key)
+      end
+      field.default = default
+    elseif ftype == "select" then
+      local options = f.options
+      if not is_list(options) then
+        return nil, ("settings field %s: select needs a list of options"):format(key)
+      end
+      if #options < 1 or #options > MAX_RULE_OPTIONS then
+        return nil, ("settings field %s: options must have 1 to %d entries"):format(key, MAX_RULE_OPTIONS)
+      end
+      local opts = core.json_array()
+      for j, o in ipairs(options) do
+        if type(o) ~= "string" or #o > MAX_RULE_TEXT then
+          return nil, ("settings field %s: each option must be a string up to %d bytes"):format(key, MAX_RULE_TEXT)
+        end
+        opts[j] = util.utf8(o)
+      end
+      if default == nil or default == core.null then default = opts[1] end
+      local found = false
+      for _, o in ipairs(opts) do if o == default then found = true end end
+      if not found then return nil, ("settings field %s: default must be one of its options"):format(key) end
+      field.options, field.default = opts, default
+    else -- list
+      if default == nil or default == core.null then default = core.json_array() end
+      if not is_list(default) then return nil, ("settings field %s: default must be a list"):format(key) end
+      local arr = core.json_array()
+      for j, v in ipairs(default) do
+        if type(v) ~= "string" or #v > MAX_RULE_TEXT then
+          return nil, ("settings field %s: each item must be a string up to %d bytes"):format(key, MAX_RULE_TEXT)
+        end
+        arr[j] = util.utf8(v)
+      end
+      field.default = arr
+    end
+    out[i] = field
+  end
+  return out
+end
+
+local function parse_rules(raw)
+  if raw == nil or raw == core.null then return core.json_array() end
+  if not is_list(raw) then return nil, "rules must be a list" end
+  if #raw > MAX_RULES then return nil, ("at most %d rules per add-on"):format(MAX_RULES) end
+  local out, seen = core.json_array(), {}
+  for i, r in ipairs(raw) do
+    if type(r) ~= "table" then return nil, "each rule must be an object" end
+    local id = r.id
+    if type(id) ~= "string" or #id < 1 or #id > 40 or not id:match(RULE_ID_PAT) then
+      return nil, "invalid rule id"
+    end
+    if seen[id] then return nil, "duplicate rule: " .. id end
+    seen[id] = true
+    local title = r.title
+    if type(title) ~= "string" or not title:match("%S") or #title > MAX_RULE_TITLE then
+      return nil, ("rule %s: title must be a non-empty string up to %d bytes"):format(id, MAX_RULE_TITLE)
+    end
+    local on = r.on
+    if type(on) ~= "string" or not RULE_EVENTS[on] then
+      return nil, ("rule %s: on must be delegate, the only hook there is"):format(id)
+    end
+    if not valid_plain_file(r.run) then
+      return nil, ("rule %s: run must be a plain file name inside rules/"):format(id)
+    end
+    local settings, serr = parse_rule_settings(r.settings)
+    if not settings then return nil, ("rule %s: %s"):format(id, serr) end
+    out[i] = { id = id, title = util.utf8(title), on = on, file = r.run, settings = settings }
+  end
+  return out
 end
 
 -- The files that make up an add-on, in a fixed order: manifest, view, skill when present. Each one is
@@ -167,6 +298,36 @@ local function scan_tools(dir_real, names)
   return list
 end
 
+-- The `rules/` folder of an add-on, confined like the add-on folder itself.
+local function rules_dir(dir_real)
+  if util.is_link(dir_real, "rules") then return nil, "rules directory is a link" end
+  local full = dir_real .. "/rules"
+  local st = core.stat(full)
+  if not st then return nil, nil end
+  local real = core.realpath(full)
+  if not real or not util.same_path(real, full) or not util.inside(real, dir_real) or st.type ~= "dir" then
+    return nil, "rules path escapes addon directory"
+  end
+  return real, nil
+end
+
+-- Reads the rule files an add-on declares, in manifest order. The code stays as bytes for the checksum and
+-- is sanitized for the sandbox.
+local function scan_rules(dir_real, specs)
+  local list = {}
+  if #specs == 0 then return list end
+  local rdir, err = rules_dir(dir_real)
+  if err then return nil, err end
+  if not rdir then return nil, "missing rules directory" end
+  for _, spec in ipairs(specs) do
+    local data, e = read_confined(rdir, spec.file, MAX_RULE_FILE, true)
+    if not data then return nil, e or ("missing rule file: " .. spec.file) end
+    list[#list + 1] = { id = spec.id, title = spec.title, on = spec.on, file = spec.file,
+      settings = spec.settings, raw = data, code = util.utf8(data) }
+  end
+  return list
+end
+
 local function load_approvals()
   local raw = store.setting("addons")
   if type(raw) ~= "string" or raw == "" then return {} end
@@ -248,6 +409,8 @@ local function parse_manifest(folder, raw)
     end
     skill_file, skill_explicit = m.skill, true
   end
+  local rule_specs, r_err = parse_rules(m.rules)
+  if not rule_specs then return nil, r_err end
   return {
     id = folder,
     title = util.utf8(m.title),
@@ -258,6 +421,7 @@ local function parse_manifest(folder, raw)
     tools = tool_names,
     skill_file = skill_file,
     skill_explicit = skill_explicit,
+    rules = rule_specs,
   }, nil
 end
 
@@ -307,6 +471,8 @@ local function scan_one(base_real, e, approvals)
 
   local tool_list, t_err = scan_tools(dir_real, meta.tools)
   if not tool_list then return fail(t_err) end
+  local rule_list, r_err = scan_rules(dir_real, meta.rules)
+  if not rule_list then return fail(r_err) end
   entry.permissions = core.json_array(meta.permissions)
   entry.dir = dir_real
   entry.tool_list = tool_list
@@ -315,6 +481,14 @@ local function scan_one(base_real, e, approvals)
     entry.tool_review[#entry.tool_review + 1] = {
       name = t.name, access = t.access,
       json = util.utf8(t.raw.json), code = t.code, test = t.test,
+    }
+  end
+  entry.rule_list = rule_list
+  entry.rule_review = core.json_array()
+  for _, r in ipairs(rule_list) do
+    entry.rule_review[#entry.rule_review + 1] = {
+      id = r.id, title = r.title, on = r.on, file = "rules/" .. r.file,
+      settings = r.settings, code = r.code,
     }
   end
 
@@ -327,6 +501,9 @@ local function scan_one(base_real, e, approvals)
     parts[#parts + 1] = { name = "tools/" .. t.name .. ".json", data = t.raw.json }
     parts[#parts + 1] = { name = "tools/" .. t.name .. ".lua", data = t.raw.lua }
     parts[#parts + 1] = { name = "tools/" .. t.name .. ".test.lua", data = t.raw.test }
+  end
+  for _, r in ipairs(rule_list) do
+    parts[#parts + 1] = { name = "rules/" .. r.file, data = r.raw }
   end
   entry.checksum = checksum_of(parts)
   entry.file_list = core.json_array()
@@ -405,6 +582,7 @@ local function sync_one(e)
     skills.register(rel, nil)
   end
   register_tools(e)
+  addon_rules.sync_one(e)
 end
 
 local function sync_entries(entries)
@@ -425,6 +603,8 @@ local function sync_entries(entries)
   for id in pairs(registered_groups) do
     if not present[id] then unregister_tools(id) end
   end
+  -- Keep the rule extension types and the delegation check in step with what is approved.
+  addon_rules.prune(entries)
 end
 
 local function public_entry(e)
@@ -435,6 +615,7 @@ local function public_entry(e)
     description = e.description,
     permissions = e.permissions,
     skill = e.skill,
+    rules = e.rule_list and #e.rule_list or 0,
     state = e.state,
   }
   if e.problem then out.problem = e.problem end
@@ -543,11 +724,28 @@ function M.review(id)
     checksum = e.checksum,
     files = e.file_list or core.json_array(),
     tools = e.tool_review or core.json_array(),
+    rules = e.rule_review or core.json_array(),
     manifest = e.manifest_text,
     view = e.view_html,
     skill = e.skill_text,
     problem = e.problem,
   }
+end
+
+-- What a delegation check needs of one add-on: its approval state, the checksum it is compared against,
+-- and the rule code to run. It scans but does not sync, so a check never changes what is registered.
+function M.rules(id)
+  if not valid_id(id) then return nil end
+  local base_real, err = confine_root()
+  if err then util.raise(403, err) end
+  if not base_real then return nil end
+  local e = scan_named(base_real, id, load_approvals())
+  if not e then return nil end
+  local rules = {}
+  for _, r in ipairs(e.rule_list or {}) do
+    rules[#rules + 1] = { id = r.id, title = r.title, on = r.on, settings = r.settings, code = r.code }
+  end
+  return { state = e.state, checksum = e.checksum, problem = e.problem, rules = rules }
 end
 
 local function is_checksum(s)

@@ -77,7 +77,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`, `block_types.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks; the registry of artifact types the page can show |
-| `runtime/teia/service/addons.lua`, `addon_tools.lua`, `docs/ADDONS.md` | Local add-ons under `<config dir>/addons/<id>/` (manifest, view, skill, checksum approval, package tools under `tools/`); bot tools for add-on documents; the add-ons guide |
+| `runtime/teia/service/addons.lua`, `addon_rules.lua`, `addon_tools.lua`, `docs/ADDONS.md` | Local add-ons under `<config dir>/addons/<id>/` (manifest, view, skill, rules, checksum approval, package tools under `tools/`); delegation rules contributed by an add-on and run in the sandbox; bot tools for add-on documents; the add-ons guide |
 | `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/EXTENSIONS.md`, shipped as the `extensions` skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
@@ -148,6 +148,11 @@ Changes that touch these need a test that tries to break them.
   and refuses its view and its tools. Approving requires the checksum the user reviewed; a phone may read the list, the
   review and the view but never approve or revoke. Only the page approves or revokes. Documents of an add-on are
   `@me/docs/addons/<id>/<slug>.json`, written by `save_addon` alone, under `write_home`.
+- Delegation rules of an approved add-on run pure in `run_lua` and may only refuse a plan (`error("reason", 0)`),
+  never change it; one that is missing an answer, errors or times out refuses. The add-on is re-read before each run
+  and must still be approved with the same checksum, or the rule refuses and names the block to turn off. A rule is
+  not a security boundary: it does not apply to `teia chat`, `teia mcp`, `run_lua` scripts or the subagents an
+  external CLI starts on its own. At most 4 active rules per delegation; any active rule forces `o.alone`.
 - A step that started a worker or a conversation never runs again by itself after a crash: the user decides.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.

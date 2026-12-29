@@ -81,7 +81,7 @@ local function last_slot(schedule)
   end
 end
 
-extensions.register({ name = NAME, title = "Workflow", many = true, bots = true, check = check, body = check_code,
+extensions.register({ name = NAME, title = "Workflow", builtin = true, many = true, bots = true, check = check, body = check_code,
   tool_hint = "use read_workflow and save_workflow",
   defaults = function() return { sites = {} } end,
   -- A time that passed before it was saved does not count.

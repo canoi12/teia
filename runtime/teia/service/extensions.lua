@@ -14,6 +14,9 @@ local refuse = util.raise
 --   body = function(text) -> text or refuses?      it also has a text, such as code
 --   many = true?      several can be connected to the same place; bots = true?      only to bots
 --   workspace = true?      it can be connected to a whole workspace, as "all:N"
+--   fields = { { key, type, label?, default?, options? }, ... }?      so the page can build its form
+--   addon = string?      the add-on that contributed the type; absent means a built-in
+--   builtin = true?      a built-in type cannot be unregistered or replaced
 --   saved = function(block)?
 --   describe = function(settings, body) -> string?      pure legible rendering for chat tools and write approvals
 --   tool_write = true | { check = function(settings, old_settings) -> settings or refuses }?      allow chat tool writes (requires describe)
@@ -23,7 +26,17 @@ function M.register(t)
   assert(type(t.name) == "string" and t.title and t.defaults and t.check, "invalid extension")
   assert(t.describe == nil or type(t.describe) == "function", "describe must be a function")
   if t.tool_write then assert(type(t.describe) == "function", "tool_write requires describe") end
+  if types[t.name] then error(("extension type already registered: %s"):format(t.name), 0) end
   types[t.name] = t
+end
+
+-- Drops a type. A built-in can never be unregistered: only add-ons contribute replaceable types.
+function M.unregister(name)
+  local t = types[name]
+  if not t then return false end
+  if t.builtin then error(("cannot unregister built-in extension type: %s"):format(name), 0) end
+  types[name] = nil
+  return true
 end
 
 function M.spec(name)
@@ -32,7 +45,10 @@ end
 
 function M.types()
   local out = {}
-  for _, t in pairs(types) do out[#out + 1] = { name = t.name, title = t.title } end
+  for _, t in pairs(types) do
+    out[#out + 1] = { name = t.name, title = t.title, fields = t.fields or core.json_array(),
+      addon = t.addon, builtin = t.builtin == true }
+  end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out
 end

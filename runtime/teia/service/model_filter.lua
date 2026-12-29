@@ -132,7 +132,7 @@ local function change_note(old_settings, new_settings)
   return 'clears "always" on: ' .. table.concat(cleared, ", ")
 end
 
-extensions.register({ name = NAME, title = "Model filter", check = check, describe = describe,
+extensions.register({ name = NAME, title = "Model filter", builtin = true, check = check, describe = describe,
   tool_write = { check = check_tool_write }, change_note = change_note, workspace = true,
   defaults = function()
     return { types = {
@@ -303,7 +303,7 @@ function delegation.choose(tasks, ctx)
 end
 
 -- The last word, over the plan itself: whatever got here must be in the list.
-function delegation.gate(o, ctx)
+delegation.register_gate("model-filter", function(o, ctx)
   local f = active(ctx)
   if not f then return end
   for _, k in ipairs(f.types) do
@@ -315,6 +315,6 @@ function delegation.gate(o, ctx)
     end
   end
   error(("the model filter does not list %s%s"):format(o.agent, (o.model and " with " .. o.model or "") .. (o.asked_effort and " at effort " .. o.asked_effort or "")), 0)
-end
+end)
 
 return M

@@ -1,6 +1,7 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
 local addons = require("teia.service.addons")
 local core = require("teia.core")
+local extensions = require("teia.service.extensions")
 local files_api = require("teia.service.files_api")
 local images_api = require("teia.service.images_api")
 local pdf_api = require("teia.service.pdf_api")
@@ -281,6 +282,7 @@ local GET = {
     return call_api(skills.read_info, q.path)
   end },
   { "^/api/addons$", function() return { addons = addons.list() } end },
+  { "^/api/rule%-types$", function() return { types = extensions.types() } end },
   { "^/api/addons/([%w_-]+)/review$", function(_, id) return addons.review(id) end },
   { "^/api/addons/([%w_-]+)/view$", function(_, id)
     local html = addons.view(id)

@@ -10113,14 +10113,15 @@ test("delegation: the gate refuses a worker before any question", function()
   local ctx = { cwd = core.cwd(), turn = Turn.new(), notify = function() end, chat = 7,
     approve = function() asked = asked + 1; return true end }
   local o = { agent = "aranha", mode = "edit", cwd = core.cwd(), prompt = "p", model = "f/m" }
-  local before = delegation.gate
-  delegation.gate = function(plan, c) seen = { plan.model, c.chat }; error("model not in the list; use f/n", 0) end
+  local id = "test-gate-" .. util.random_hex()
+  delegation.register_gate(id, function(plan, c) seen = { plan.model, c.chat }; error("model not in the list; use f/n", 0) end)
   local ok, err = pcall(delegation.authorize, o, ctx)
   eq(ok, false); eq(err, "model not in the list; use f/n"); eq(asked, 0)
   eq(seen[1], "f/m"); eq(seen[2], 7)
-  delegation.gate = function() return true end -- letting it through answers nothing for the user
+  delegation.unregister_gate(id)
+  delegation.register_gate(id, function() return true end) -- letting it through answers nothing for the user
   eq(delegation.authorize(o, ctx), true); eq(asked, 1)
-  delegation.gate = before
+  delegation.unregister_gate(id)
 end)
 
 test("agent: the prompt names only the families whose tools are offered", function()
@@ -11890,6 +11891,168 @@ test("addons: package tools register, obey permissions and run their test", func
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 end
+
+test("addon rules: manifest, checksum, types and the delegation check", function()
+  local addons = require("teia.service.addons")
+  require("teia.service.addon_rules")
+  require("teia.service.model_filter")
+  local config = require("teia.config")
+  local delegation = require("teia.delegation")
+  local extensions = require("teia.service.extensions")
+  local policy = require("teia.policy")
+  local Turn = require("teia.turn")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-addon-rules-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/addons"))
+  config.dir = function() return tmp end
+
+  local function write_addon(folder, files)
+    local dir = tmp .. "/addons/" .. folder
+    assert(core.mkdir(dir))
+    for name, content in pairs(files) do
+      local sub = name:match("^(.-)/")
+      if sub and not core.stat(dir .. "/" .. sub) then assert(core.mkdir(dir .. "/" .. sub)) end
+      util.write_file(dir .. "/" .. name, content)
+    end
+    return dir
+  end
+  local function manifest(id, extra)
+    local m = { id = id, title = id }
+    for k, v in pairs(extra or {}) do m[k] = v end
+    return core.json_encode(m)
+  end
+
+  local rule_settings = {
+    { key = "mode", type = "text", default = "allow" },
+    { key = "label", type = "text", default = "limit" },
+    { key = "max", type = "number", default = 3 },
+    { key = "strict", type = "boolean", default = false },
+    { key = "action", type = "select", options = { "block", "warn" }, default = "block" },
+    { key = "tags", type = "list", default = { "a" } },
+  }
+  local rule_code = "local s = args.settings\n" ..
+    "if s.mode == 'allow' then return { decision = 'allow' } end\n" ..
+    "if s.mode == 'deny' then return { decision = 'deny', reason = 'refused by ' .. s.label } end\n" ..
+    "if s.mode == 'garbage' then return 42 end\n" ..
+    "error('rule exploded on purpose')"
+
+  local ok, err = xpcall(function()
+    local dir = write_addon("kanban", {
+      ["addon.json"] = core.json_encode({ id = "kanban", title = "Kanban", version = "1.0",
+        rules = { { id = "limit", title = "Card limit", on = "delegate", run = "limit.lua", settings = rule_settings } } }),
+      ["view.html"] = "<h1>Kanban</h1>",
+      ["rules/limit.lua"] = rule_code,
+    })
+
+    write_addon("bad-rule-id", { ["addon.json"] = manifest("bad-rule-id", { rules = { { id = "1bad", title = "x", on = "delegate", run = "a.lua" } } }), ["view.html"] = "<p>x</p>" })
+    write_addon("bad-on", { ["addon.json"] = manifest("bad-on", { rules = { { id = "r", title = "x", on = "start", run = "a.lua" } } }), ["view.html"] = "<p>x</p>" })
+    write_addon("missing-run", { ["addon.json"] = manifest("missing-run", { rules = { { id = "r", title = "x", on = "delegate", run = "ghost.lua" } } }), ["view.html"] = "<p>x</p>" })
+    write_addon("bad-settings", { ["addon.json"] = manifest("bad-settings", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "nope" } } } } }), ["view.html"] = "<p>x</p>" })
+    write_addon("bad-select", { ["addon.json"] = manifest("bad-select", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "select", options = { "a", "b" }, default = "c" } } } } }), ["view.html"] = "<p>x</p>" })
+    local many = core.json_array()
+    for i = 1, 5 do many[i] = { id = "r" .. i, title = "x", on = "delegate", run = "a.lua" } end
+    write_addon("many-rules", { ["addon.json"] = manifest("many-rules", { rules = many }), ["view.html"] = "<p>x</p>" })
+
+    local by_id = {}
+    for _, item in ipairs(addons.list()) do by_id[item.id] = item end
+    assert(by_id["bad-rule-id"].problem:find("invalid rule id", 1, true), by_id["bad-rule-id"].problem)
+    assert(by_id["bad-on"].problem:find("on must be delegate", 1, true), by_id["bad-on"].problem)
+    assert(by_id["missing-run"].problem:find("missing rules directory", 1, true), by_id["missing-run"].problem)
+    assert(by_id["bad-settings"].problem:find("type must be one of", 1, true), by_id["bad-settings"].problem)
+    assert(by_id["bad-select"].problem:find("default must be one of its options", 1, true), by_id["bad-select"].problem)
+    assert(by_id["many-rules"].problem:find("at most 4 rules", 1, true), by_id["many-rules"].problem)
+
+    local rev = addons.review("kanban")
+    eq(#rev.rules, 1)
+    eq(rev.rules[1].id, "limit"); eq(rev.rules[1].file, "rules/limit.lua"); eq(rev.rules[1].code, rule_code)
+    eq(rev.rules[1].settings[1].key, "mode")
+    local names = {}
+    for _, f in ipairs(rev.files) do names[#names + 1] = f.name end
+    eq(table.concat(names, ","), "addon.json,view.html,rules/limit.lua")
+    local h0 = rev.checksum
+    util.write_file(dir .. "/rules/limit.lua", "return { decision = 'allow' }")
+    assert(addons.review("kanban").checksum ~= h0)
+    util.write_file(dir .. "/rules/limit.lua", rule_code)
+    eq(addons.review("kanban").checksum, h0)
+
+    -- Not registered while pending; approving registers the type, revoking drops it.
+    eq(extensions.spec("kanban/limit"), nil)
+    eq(addons.approve("kanban", h0).state, "approved")
+    local spec = extensions.spec("kanban/limit")
+    assert(spec, "rule type not registered")
+    eq(spec.title, "Card limit"); eq(spec.addon, "kanban"); eq(spec.builtin, false); eq(spec.workspace, true)
+    eq(#spec.fields, 6)
+    local d = spec.defaults()
+    eq(d.mode, "allow"); eq(d.max, 3); eq(d.strict, false); eq(d.action, "block"); eq(d.tags[1], "a")
+    eq(spec.check(d).max, 3)
+    throws("unknown setting", spec.check, { mode = "allow", label = "x", max = 1, strict = false, action = "block", tags = {}, extra = true })
+    throws("is missing", spec.check, { mode = "allow" })
+    throws("must be a number", spec.check, { mode = "allow", label = "x", max = "3", strict = false, action = "block", tags = {} })
+    eq(addons.revoke("kanban").state, "pending")
+    eq(extensions.spec("kanban/limit"), nil)
+
+    -- Register refuses a duplicate; a built-in can never be replaced or dropped; a plain type can be.
+    throws("already registered", extensions.register,
+      { name = "model-filter", title = "x", defaults = function() return {} end, check = function(s) return s end })
+    throws("cannot unregister", extensions.unregister, "model-filter")
+    local tn = "temp-" .. util.random_hex()
+    extensions.register({ name = tn, title = "Temp", defaults = function() return {} end, check = function(s) return s end })
+    assert(extensions.spec(tn))
+    eq(extensions.unregister(tn), true)
+    eq(extensions.spec(tn), nil)
+
+    if not util.is_macos and not util.is_windows then
+      eq(addons.approve("kanban", addons.review("kanban").checksum).state, "approved")
+      local ws = store.create_workspace("rule-ws-" .. util.random_hex())
+      local bot_id = store.create_bot(ws, "RuleBot", "rule-bot-" .. util.random_hex())
+      local chat_id = store.create_chat(core.cwd(), "m", ws)
+      local fields = { mode = "deny", label = "no cards", max = 1, strict = false, action = "block", tags = {} }
+      local inst = extensions.create(ws, { type = "kanban/limit", parent_key = "chat:" .. chat_id, settings = fields })
+      local asked = 0
+      local ctx = { cwd = core.cwd(), chat = chat_id, bot = store.bot(bot_id), workspace = ws,
+        turn = Turn.new(), notify = function() end, approve = function() asked = asked + 1; return true end }
+      local function authorize()
+        local o = { agent = "aranha", mode = "edit", cwd = core.cwd(), prompt = "p" }
+        local a, e = pcall(delegation.authorize, o, ctx)
+        return a, e, o
+      end
+      local function set(mode)
+        fields = { mode = mode, label = "no cards", max = 1, strict = false, action = "block", tags = {} }
+        extensions.update(inst.id, { settings = fields })
+      end
+
+      asked = 0
+      local a, e, o = authorize()
+      eq(a, false); eq(asked, 0) -- the rule refuses before the question is asked
+      assert(tostring(e):find("refused by no cards", 1, true), tostring(e))
+      assert(tostring(e):find("kanban/limit", 1, true), tostring(e))
+      assert(tostring(e):find("#" .. inst.id, 1, true), tostring(e))
+      eq(o.alone, true)
+
+      asked = 0
+      set("allow"); a, e, o = authorize(); eq(a, true); eq(o.alone, true); eq(asked, 1)
+      set("garbage"); asked = 0; a, e = authorize(); eq(a, false); eq(asked, 0); assert(tostring(e):find("gave no answer", 1, true), tostring(e))
+      set("error"); a, e = authorize(); eq(a, false); assert(tostring(e):find("rule exploded", 1, true), tostring(e))
+
+      -- With a policy the check still runs, before the question and after the cwd is resolved.
+      set("deny"); ctx.policy = policy.preset("ask"); asked = 0
+      a, e = authorize(); eq(a, false); eq(asked, 0); assert(tostring(e):find("refused by no cards", 1, true), tostring(e))
+      ctx.policy = nil
+
+      -- Revoking drops the type and the check: the same plan goes through.
+      addons.revoke("kanban")
+      eq(extensions.spec("kanban/limit"), nil)
+      a, e, o = authorize(); eq(a, true)
+    end
+  end, debug.traceback)
+
+  store.set_setting("addons", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  addons.sync() -- drop any rule type left in the registry
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
 
 -- Add-on skills get their own budget: they are appended after every other skill, never replacing one.
 test("skills: add-on skills have a separate budget", function()
