@@ -12270,6 +12270,7 @@ test("plugin rules: manifest, checksum, types and the delegation check", functio
     write_plugin("bad-select", { ["plugin.json"] = manifest("bad-select", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "select", options = { "a", "b" }, default = "c" } } } } }), ["view.html"] = "<p>x</p>" })
     write_plugin("unknown-rule", { ["plugin.json"] = manifest("unknown-rule", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", when = "x" } } }), ["view.html"] = "<p>x</p>" })
     write_plugin("unknown-field", { ["plugin.json"] = manifest("unknown-field", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "text", placeholder = "y" } } } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("options-text", { ["plugin.json"] = manifest("options-text", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "text", options = { "a" } } } } } }), ["view.html"] = "<p>x</p>" })
     local many = core.json_array()
     for i = 1, 5 do many[i] = { id = "r" .. i, title = "x", on = "delegate", run = "a.lua" } end
     write_plugin("many-rules", { ["plugin.json"] = manifest("many-rules", { rules = many }), ["view.html"] = "<p>x</p>" })
@@ -12283,6 +12284,7 @@ test("plugin rules: manifest, checksum, types and the delegation check", functio
     assert(by_id["bad-select"].problem:find("default must be one of its options", 1, true), by_id["bad-select"].problem)
     assert(by_id["unknown-rule"].problem == 'unknown key "when" in rule "r" in plugin.json', by_id["unknown-rule"].problem)
     assert(by_id["unknown-field"].problem:find('unknown key "placeholder" in settings field "x"', 1, true), by_id["unknown-field"].problem)
+    assert(by_id["options-text"].problem == "settings field x: options is only allowed for a select field", by_id["options-text"].problem)
     assert(by_id["many-rules"].problem:find("at most 4 rules", 1, true), by_id["many-rules"].problem)
 
     local rev = plugins.review("kanban")

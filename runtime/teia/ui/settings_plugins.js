@@ -117,7 +117,8 @@ export function PluginsPane({ title, data, onError, onSaved }) {
                   <div class="settings-meta">${"rule " + r.title + " (" + r.id + ", on " + r.on + ")"}</div>
                   <div class="settings-meta">${r.file}</div>
                   ${(r.settings || []).map(f => html`<div key=${f.key} class="settings-meta">
-                    ${"settings " + f.key + " (" + f.type + (f.label ? ", " + f.label : "") + ", default " + JSON.stringify(f.default) + ")"}</div>`)}
+                    ${"settings " + f.key + " (" + f.type + (f.label ? ", " + f.label : "") + ", default " + JSON.stringify(f.default)
+                      + (Array.isArray(f.options) && f.options.length ? ", options " + f.options.join(", ") : "") + ")"}</div>`)}
                   <pre class="explorer-code">${r.code}</pre>
                 </div>`)}
                 ${!review.problem && review.state !== "approved" && html`<button type="button" class="explorer-btn primary"

@@ -113,6 +113,9 @@ local function parse_rule_settings(raw)
     if type(ftype) ~= "string" or not RULE_FIELD_TYPES[ftype] then
       return nil, ("settings field %s: type must be one of: boolean, list, number, select, text"):format(key)
     end
+    if f.options ~= nil and ftype ~= "select" then
+      return nil, ("settings field %s: options is only allowed for a select field"):format(key)
+    end
     local field = { key = key, type = ftype }
     local label = f.label
     if label ~= nil and label ~= core.null then
@@ -905,7 +908,7 @@ local function rule_test_args(e, rule)
     event = "delegate",
     settings = rule_defaults(rule.settings),
     worker = {
-      agent = "teia", model = "test", effort = "medium",
+      agent = "aranha", model = "test", effort = "medium",
       mode = "read", cwd = e.dir or core.cwd(), prompt = "approval check",
     },
     context = { workspace = 1, by_user = false },
