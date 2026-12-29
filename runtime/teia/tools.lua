@@ -4,6 +4,27 @@ local policy = require("teia.policy")
 local util = require("teia.util")
 local M = {}
 local tools, order = {}, {}
+local checks, check_order = {}, {}
+
+function M.register_check(id, fn)
+  assert(type(id) == "string" and id ~= "" and type(fn) == "function", "invalid check")
+  if not checks[id] then check_order[#check_order + 1] = id end
+  checks[id] = fn
+end
+
+function M.unregister_check(id)
+  if not checks[id] then return false end
+  checks[id] = nil
+  for i, v in ipairs(check_order) do if v == id then table.remove(check_order, i); break end end
+  return true
+end
+
+local function run_checks(name, args, ctx)
+  for _, id in ipairs(check_order) do
+    local fn = checks[id]
+    if fn then fn(name, args, ctx) end
+  end
+end
 local ACCESS = { read = true, write = true, orchestrate = true }
 local TOOL_CAPABILITY = {
   read_file = "read_project",
@@ -349,7 +370,7 @@ function M.call(name, raw, ctx)
     return "error: the arguments are not a valid JSON object; send one object with: " .. signature(t), false
   end
   for k, v in pairs(args) do if v == core.null then args[k] = nil end end
-  local ok, r = xpcall(function() check(t, args); return t.run(args, ctx) end, function(e) return tostring(e) end)
+  local ok, r = xpcall(function() check(t, args); run_checks(name, args, ctx); return t.run(args, ctx) end, function(e) return tostring(e) end)
   if not ok then
     local refused = r:find("^the user did not authorize") and "\nDo not repeat it; ask the user what to do instead." or ""
     return "error: " .. r .. enum_hint(t, args) .. refused, false

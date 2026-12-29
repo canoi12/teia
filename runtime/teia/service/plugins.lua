@@ -35,7 +35,7 @@ local TOOL_NAME_PAT = "^[a-z][a-z0-9_]*$"
 local RULE_ID_PAT = "^[a-z][a-z0-9_]*$"
 local RULE_FIELD_PAT = "^[a-z][a-z0-9_]*$"
 local RULE_FIELD_TYPES = { text = true, boolean = true, number = true, select = true, list = true }
-local RULE_EVENTS = { delegate = true }
+local RULE_EVENTS = { delegate = true, tool_call = true }
 local TOOL_ACCESS = { read = true, write = true, orchestrate = true }
 local ACCESS_CAPABILITY = { read = "read_project", write = "write_project", orchestrate = "run_command" }
 -- What each permission lets the tools of a plugin call. `agents` and `models` stay unreachable.
@@ -201,7 +201,7 @@ local function parse_rules(raw)
     end
     local on = r.on
     if type(on) ~= "string" or not RULE_EVENTS[on] then
-      return nil, ("rule %s: on must be delegate, the only hook there is"):format(id)
+      return nil, ("rule %s: on must be delegate or tool_call"):format(id)
     end
     if not valid_plain_file(r.run) then
       return nil, ("rule %s: run must be a plain file name inside rules/"):format(id)
@@ -915,8 +915,17 @@ local function rule_defaults(fields)
   return out
 end
 
--- A synthetic delegation that satisfies the documented contract, so a rule is checked with valid input.
+-- A synthetic event payload that satisfies the documented contract, so a rule is checked with valid input.
 local function rule_test_args(e, rule)
+  if rule.on == "tool_call" then
+    return {
+      api = 1,
+      event = "tool_call",
+      settings = rule_defaults(rule.settings),
+      tool = { name = "read_file", args = { path = "README.md" } },
+      context = { workspace = 1, by_user = false },
+    }
+  end
   return {
     api = 1,
     event = "delegate",

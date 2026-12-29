@@ -119,7 +119,7 @@ A rule lets an approved plugin refuse an agent delegation. A rule is advice, not
 
 - `id` (required): `^[a-z][a-z0-9_]*$`, up to 40 characters, unique in the plugin.
 - `title` (required): non-empty string, up to 120 bytes.
-- `on` (required): the hook. The only one for now is `"delegate"`, run before a worker starts; anything else is refused.
+- `on` (required): the hook: `"delegate"` (runs before a worker starts) or `"tool_call"` (runs before any model tool executes, receiving `tool = { name, args }` in `args`); anything else is refused.
 - `run` (required): plain file name (no `/`, `\`, or `..`) inside the plugin's `rules/` folder, up to 16 KB, read and hashed like any other contributed file. The folder and the files are confined by the same realpath and symlink rules as `tools/`.
 - `settings` (optional, may be empty): list of field declarations `{ key, type, label?, default? }`:
   - `key` (required): `^[a-z][a-z0-9_]*$`, unique.

@@ -132,7 +132,7 @@ local function change_note(old_settings, new_settings)
   return 'clears "always" on: ' .. table.concat(cleared, ", ")
 end
 
-extensions.register({ name = NAME, title = "Model filter", builtin = true, check = check, describe = describe,
+extensions.register({ name = NAME, title = "Model filter", builtin = true, hook = "delegate", check = check, describe = describe,
   tool_write = { check = check_tool_write }, change_note = change_note, workspace = true,
   defaults = function()
     return { types = {

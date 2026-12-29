@@ -12552,6 +12552,108 @@ test("plugin rules: a changed plugin drops what it registered when a rule refuse
   plugins.sync()
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
+
+test("plugin rules: tool_call hook approves, denies, respects off, and drops on disk change", function()
+  local plugins = require("teia.service.plugins")
+  require("teia.service.plugin_rules")
+  require("teia.service.model_filter")
+  require("teia.service.workflows")
+  local config = require("teia.config")
+  local extensions = require("teia.service.extensions")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-tool-rule-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local dir = tmp .. "/plugins/guard"
+  assert(core.mkdir(dir))
+  assert(core.mkdir(dir .. "/rules"))
+  util.write_file(dir .. "/plugin.json", core.json_encode({
+    id = "guard", title = "Guard",
+    rules = {
+      {
+        id = "gate", title = "Tool gate", on = "tool_call", run = "gate.lua",
+        settings = { { key = "mode", type = "text", default = "allow" } },
+      },
+    },
+  }))
+  util.write_file(dir .. "/view.html", "<p>guard</p>")
+  util.write_file(dir .. "/rules/gate.lua",
+    "if args.event ~= 'tool_call' then error('expected tool_call') end\n" ..
+    "if type(args.tool) ~= 'table' or type(args.tool.name) ~= 'string' or type(args.tool.args) ~= 'table' then error('missing tool') end\n" ..
+    "if args.settings.mode == 'deny' then return { decision = 'deny', reason = 'blocked by test rule' } end\n" ..
+    "return { decision = 'allow' }\n")
+
+  local ran = 0
+  tools.register({
+    name = "guard_probe_tool",
+    description = "probe tool for tool_call rule",
+    parameters = { x = { type = "number", description = "x" } },
+    required = {},
+    run = function()
+      ran = ran + 1
+      return "probe-ok"
+    end,
+  })
+
+  local ok, err = xpcall(function()
+    eq(plugins.approve("guard", plugins.review("guard").checksum).state, "approved")
+
+    local hooks = {}
+    for _, t in ipairs(extensions.types()) do hooks[t.name] = t.hook end
+    eq(hooks["guard/gate"], "tool_call")
+    eq(hooks["model-filter"], "delegate")
+    eq(hooks["workflow"], "workflow")
+
+    local ws = store.create_workspace("guard-ws-" .. util.random_hex())
+    local bot_id = store.create_bot(ws, "GuardBot", "guard-bot-" .. util.random_hex())
+    local chat_id = store.create_chat(core.cwd(), "m", ws)
+    local inst = extensions.create(ws, {
+      type = "guard/gate",
+      parent_key = "chat:" .. chat_id,
+      settings = { mode = "deny" },
+    })
+    local ctx = {
+      cwd = core.cwd(), chat = chat_id, bot = store.bot(bot_id), workspace = ws,
+      turn = Turn.new(), notify = function() end, approve = function() return true end,
+    }
+
+    local res, ok_call = tools.call("guard_probe_tool", '{"x":1}', ctx)
+    eq(ok_call, false)
+    assert(res:find("blocked by test rule", 1, true), res)
+    eq(ran, 0)
+
+    extensions.update(inst.id, { settings = { mode = "allow" } })
+    res, ok_call = tools.call("guard_probe_tool", '{"x":1}', ctx)
+    eq(ok_call, true)
+    eq(res, "probe-ok")
+    eq(ran, 1)
+
+    extensions.update(inst.id, { off = true, settings = { mode = "deny" } })
+    res, ok_call = tools.call("guard_probe_tool", '{"x":1}', ctx)
+    eq(ok_call, true)
+    eq(res, "probe-ok")
+    eq(ran, 2)
+
+    extensions.update(inst.id, { off = false, settings = { mode = "allow" } })
+    util.write_file(dir .. "/rules/gate.lua", "return { decision = 'allow' }")
+    res, ok_call = tools.call("guard_probe_tool", '{"x":1}', ctx)
+    eq(ok_call, false)
+    assert(res:find("no longer approved", 1, true), res)
+    eq(ran, 2)
+    eq(extensions.spec("guard/gate"), nil)
+  end, debug.traceback)
+
+  tools.unregister("guard_probe_tool")
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  plugins.sync()
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
 end
 
 -- Plugin skills get their own budget: they are appended after every other skill, never replacing one.

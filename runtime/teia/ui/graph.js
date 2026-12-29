@@ -478,7 +478,7 @@ const isLostRule = (block, ruleTypes) => isRuleBlock(block) && !ruleSpecOf(block
 // One menu entry per rule type a plugin contributes. Its own title, and the extension icon.
 const pluginRuleItems = (ruleTypes, onOpen) => (ruleTypes || [])
   .filter(t => t.plugin)
-  .map(t => ({ label: t.title, icon: "block-extension", onSelect: () => onOpen(t.name) }));
+  .map(t => ({ label: `${t.title}${t.hook ? ` (${t.hook})` : ""}`, icon: "block-extension", onSelect: () => onOpen(t.name) }));
 const BlockKindIcon = ({ kind, workflow }) => {
   const name = workflow ? "workflow" : kind === "pdf" ? "file" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note");
   return html`<${Svg} name=${name} size=${13} />`;
@@ -1135,7 +1135,10 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const accentColor = typeof meta.color === "string" && /^#[0-9a-f]{6}$/i.test(meta.color) ? meta.color : null;
     const kind = bl.kind || "note", workflow = isWorkflow(bl);
     // A plugin rule: a spec the page reads from /api/rule-types. Nil for a built-in or one whose plugin is gone.
-    const ruleSpec = kind === "extension" && !workflow && meta.type !== "model-filter" ? ruleSpecOf(bl, ruleTypes) : null;
+    const spec = kind === "extension" ? ruleSpecOf(bl, ruleTypes) : null;
+    const ruleSpec = !workflow && meta.type !== "model-filter" ? spec : null;
+    const hookName = kind === "extension" ? (spec?.hook || (workflow ? "workflow" : meta.type === "model-filter" ? "delegate" : null)) : null;
+    const hookBadge = hookName ? (hookName === "workflow" ? "workflow" : "on: " + hookName) : null;
     const items = kind === "checklist" && Array.isArray(meta.items) ? meta.items : null;
     const doneCount = items ? items.filter(it => it && typeof it === "object" && it.done).length : 0;
     const safeUrl = typeof meta.url === "string" && /^https?:\/\//i.test(meta.url) ? meta.url : null;
@@ -1164,6 +1167,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           <div class="g-block-inline-bar">
             <span class="g-block-inline-icon"><${BlockKindIcon} kind=${kind} workflow=${workflow} /></span>
             <span class="g-block-inline-title" title=${bl.title || "Untitled"}>${bl.title || "Untitled"}</span>
+            ${hookBadge && html`<span class=${"g-hook-badge hook-" + hookName}>${hookBadge}</span>`}
             <div class="g-block-inline-actions">
               ${extension && isConnected(bl) && (!isLostRule(bl, ruleTypes) || !paused) && html`<button type="button" class=${"ext-switch" + (paused ? "" : " on")} role="switch" aria-checked=${!paused} aria-label="Turned on"
                 title=${paused ? "Turn on" : "Turn off, without losing its settings"} onClick=${e => { e.stopPropagation(); act.toggleExtension(bl); }}>${paused ? "Off" : "On"}</button>`}
@@ -1215,6 +1219,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <${Seal}><${BlockKindIcon} kind=${kind} workflow=${workflow} /><//>
         <div class="g-block-head">
           <span class="g-block-kind">${workflow ? "workflow" : kind}</span>
+          ${hookBadge && html`<span class=${"g-hook-badge hook-" + hookName}>${hookBadge}</span>`}
           ${pillText && html`<span class="g-block-tag">${String(pillText)}</span>`}
         </div>
         <div class="g-block-title">${bl.title || "Untitled"}</div>

@@ -17,6 +17,7 @@ local refuse = util.raise
 --   fields = { { key, type, label?, default?, options? }, ... }?      so the page can build its form
 --   plugin = string?      the plugin that contributed the type; absent means a built-in
 --   builtin = true?      a built-in type cannot be unregistered or replaced
+--   hook = string?      when the extension runs (e.g. "delegate", "tool_call", "workflow")
 --   saved = function(block)?
 --   describe = function(settings, body) -> string?      pure legible rendering for chat tools and write approvals
 --   tool_write = true | { check = function(settings, old_settings) -> settings or refuses }?      allow chat tool writes (requires describe)
@@ -25,6 +26,7 @@ local refuse = util.raise
 function M.register(t)
   assert(type(t.name) == "string" and t.title and t.defaults and t.check, "invalid extension")
   assert(t.describe == nil or type(t.describe) == "function", "describe must be a function")
+  assert(t.hook == nil or type(t.hook) == "string", "hook must be a string")
   if t.tool_write then assert(type(t.describe) == "function", "tool_write requires describe") end
   if types[t.name] then error(("extension type already registered: %s"):format(t.name), 0) end
   types[t.name] = t
@@ -47,7 +49,7 @@ function M.types()
   local out = {}
   for _, t in pairs(types) do
     out[#out + 1] = { name = t.name, title = t.title, fields = t.fields or core.json_array(),
-      plugin = t.plugin, builtin = t.builtin == true }
+      plugin = t.plugin, builtin = t.builtin == true, hook = t.hook }
   end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out

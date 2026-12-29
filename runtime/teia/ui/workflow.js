@@ -33,15 +33,23 @@ export function WorkflowAsk({ flow, ask, act }) {
   </div>`;
 }
 
-function Step({ step, onChat }) {
+function Step({ step, index, onChat }) {
+  const live = step.status === "running" || step.status === "waiting";
   return html`<li class="flow-step" style=${{ "--state": COLORS[step.status] }}>
-    <details>
-      <summary><span class="focus-task-dot"></span><span class="flow-step-name">${step.name}</span><small class="muted">${STATES[step.status]}</small></summary>
-      ${step.error && html`<div class="problem">${step.error}</div>`}
-      ${step.value && html`<pre tabindex="0">${step.value}</pre>`}
-      ${!step.error && !step.value && html`<small class="muted">${step.status === "done" ? "It gave no result." : "No result yet."}</small>`}
-      ${step.chat && html`<button type="button" class="link" onClick=${() => onChat(step)}>Open the conversation</button>`}
-    </details>
+    <div class="flow-step-rail" aria-hidden="true">
+      <span class=${"flow-step-node" + (live ? " live" : "")}>${index}</span>
+    </div>
+    <div class="flow-step-card">
+      <details>
+        <summary><span class="flow-step-name">${step.name}</span><span class="flow-step-badge">${STATES[step.status] || step.status}</span></summary>
+        <div class="flow-step-detail">
+          ${step.error && html`<div class="problem">${step.error}</div>`}
+          ${step.value && html`<pre tabindex="0">${step.value}</pre>`}
+          ${!step.error && !step.value && html`<small class="muted">${step.status === "done" ? "It gave no result." : "No result yet."}</small>`}
+          ${step.chat && html`<button type="button" class="link" onClick=${() => onChat(step)}>Open the conversation</button>`}
+        </div>
+      </details>
+    </div>
   </li>`;
 }
 
@@ -130,7 +138,7 @@ export function WorkflowPanel({ block, bots, flow, act }) {
       <div class="flow-state" role="status" style=${{ "--state": COLORS[last.status] }}><span class="focus-task-dot"></span><b>${STATES[last.status]}</b>
         <small class="muted">${clock(last.started_at)}${last.started_by === "schedule" ? ", by itself" : ""}</small></div>
       ${last.asks.map(a => html`<${WorkflowAsk} key=${a.id} flow=${last} ask=${a} act=${answering} />`)}
-      ${last.steps.length > 0 && html`<ol class="flow-steps">${last.steps.map(s => html`<${Step} key=${s.id} step=${s}
+      ${last.steps.length > 0 && html`<ol class="flow-steps">${last.steps.map((s, idx) => html`<${Step} key=${s.id} step=${s} index=${idx + 1}
         onChat=${step => act.openChat("bot:" + bot, step.chat, step.name)} />`)}</ol>`}
       ${last.error && html`<div class="problem">${last.error}</div>`}
       ${last.value && html`<div class="flow-result"><small class="muted">Result</small><pre tabindex="0">${last.value}</pre></div>`}

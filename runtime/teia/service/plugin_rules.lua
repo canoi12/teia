@@ -8,6 +8,7 @@ local delegation = require("teia.delegation")
 local extensions = require("teia.service.extensions")
 local runlua = require("teia.runlua")
 local store = require("teia.store")
+local tools = require("teia.tools")
 local util = require("teia.util")
 
 local M = {}
@@ -20,7 +21,7 @@ local MAX_REASON = 200
 
 local by_plugin = {} -- plugin id -> list of type names it registered
 local registered = {} -- type name -> { plugin, rule, checksum, run }
-local check_on = false
+local check_on = { delegate = false, tool_call = false }
 
 local function is_list(t)
   if type(t) ~= "table" then return false end
@@ -118,6 +119,7 @@ local function register_type(name, info)
     title = r.title,
     plugin = info.plugin,
     builtin = false,
+    hook = r.on,
     workspace = true,
     fields = r.settings,
     defaults = function() return defaults_of(r.settings) end,
@@ -138,22 +140,24 @@ local function scope_of(ctx)
   return bot_id, chat_id, workspace_id
 end
 
--- Every active instance of every approved rule type that applies here, one per target. An instance that is
--- off is skipped; one that cannot be read is carried as broken, so it refuses instead of looking like no rule.
-local function active_instances(ctx)
+-- Every active instance of every approved rule type for this event that applies here, one per target. An instance
+-- that is off is skipped; one that cannot be read is carried as broken, so it refuses instead of looking like no rule.
+local function active_instances(ctx, event)
   local bot_id, chat_id, workspace_id = scope_of(ctx)
   local parents = {}
   if chat_id then parents[#parents + 1] = "chat:" .. chat_id end
   if bot_id then parents[#parents + 1] = "bot:" .. bot_id end
   if workspace_id then parents[#parents + 1] = "all:" .. workspace_id end
   local list = {}
-  for name in pairs(registered) do
-    for _, pk in ipairs(parents) do
-      local ok, inst = pcall(extensions.of, pk, name)
-      if not ok then
-        list[#list + 1] = { type = name, broken = true, why = type(inst) == "table" and inst.message or tostring(inst) }
-      elseif inst then
-        list[#list + 1] = { id = inst.id, type = name, settings = inst.settings }
+  for name, info in pairs(registered) do
+    if info.run.on == event then
+      for _, pk in ipairs(parents) do
+        local ok, inst = pcall(extensions.of, pk, name)
+        if not ok then
+          list[#list + 1] = { type = name, broken = true, why = type(inst) == "table" and inst.message or tostring(inst) }
+        elseif inst then
+          list[#list + 1] = { id = inst.id, type = name, settings = inst.settings }
+        end
       end
     end
   end
@@ -164,8 +168,8 @@ local function active_instances(ctx)
   return list, bot_id, chat_id, workspace_id
 end
 
--- The answer of one rule: nil lets the worker through; a string is the refusal told to the model and the user.
-local function judge(inst, r)
+-- The answer of one rule: nil lets the action through; a string is the refusal told to the model and the user.
+local function judge(inst, r, what)
   if not r.ok then
     return ("plugin rule %s (#%d) failed: %s; turn it off on the canvas or fix the plugin"):format(
       inst.type, inst.id, util.oneline(util.utf8(tostring(r.error or "unknown error")), 160))
@@ -180,9 +184,9 @@ local function judge(inst, r)
   if decision == "deny" then
     local reason = decoded.reason
     if type(reason) ~= "string" or reason:match("^%s*$") then
-      return ("plugin rule %s (#%d) refused the worker without a reason"):format(inst.type, inst.id)
+      return ("plugin rule %s (#%d) refused %s without a reason"):format(inst.type, inst.id, what)
     end
-    return ("plugin rule %s (#%d) refused the worker: %s"):format(inst.type, inst.id, util.oneline(util.utf8(reason), MAX_REASON))
+    return ("plugin rule %s (#%d) refused %s: %s"):format(inst.type, inst.id, what, util.oneline(util.utf8(reason), MAX_REASON))
   end
   return ("plugin rule %s (#%d) answered %q; expected { decision = \"allow\" } or { decision = \"deny\", reason = \"...\" }"):format(
     inst.type, inst.id, util.oneline(tostring(decision), 40))
@@ -190,7 +194,7 @@ end
 
 -- Reads the rule again from the plugin and runs it in the sandbox, pure and with a short timeout. A plugin
 -- that is no longer approved at the same checksum is refused: a rule that cannot be read never looks like none.
-local function run_one(inst, o, ctx, bot_id, chat_id, workspace_id)
+local function run_one(inst, event, payload, what, ctx, bot_id, chat_id, workspace_id)
   if inst.broken then
     return ("plugin rule %s cannot be read here; turn it off on the canvas or review the plugin again"):format(inst.type)
   end
@@ -215,45 +219,77 @@ local function run_one(inst, o, ctx, bot_id, chat_id, workspace_id)
     pcall(plugins.sync)
     return ("plugin rule %s (#%d) is no longer in the plugin; turn it off on the canvas"):format(inst.type, inst.id)
   end
+  local args = {
+    api = 1,
+    event = event,
+    settings = inst.settings,
+    context = { bot = bot_id, chat = chat_id, workspace = workspace_id, by_user = ctx.by_user == true },
+  }
+  if event == "delegate" then
+    args.worker = {
+      agent = payload.agent, model = payload.model, effort = payload.effort,
+      mode = payload.mode, cwd = payload.cwd, prompt = payload.prompt,
+    }
+  else
+    args.tool = { name = payload.name, args = payload.args }
+  end
   local r = runlua.run({
     code = rule.code,
-    args = {
-      api = 1,
-      event = "delegate",
-      settings = inst.settings,
-      worker = { agent = o.agent, model = o.model, effort = o.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt },
-      context = { bot = bot_id, chat = chat_id, workspace = workspace_id, by_user = ctx.by_user == true },
-    },
+    args = args,
     allow = {},
     timeout = RULE_TIMEOUT,
   }, ctx)
-  return judge(inst, r)
+  return judge(inst, r, what)
 end
 
 local function check(o, ctx)
-  local list, bot_id, chat_id, workspace_id = active_instances(ctx)
+  local list, bot_id, chat_id, workspace_id = active_instances(ctx, "delegate")
   if #list == 0 then return end
   o.alone = true -- its own workers would be out of reach of the rules
   if #list > MAX_INSTANCES then
     error(("too many plugin rules apply here (%d, at most %d run); turn some of them off on the canvas"):format(#list, MAX_INSTANCES), 0)
   end
   for _, inst in ipairs(list) do
-    local why = run_one(inst, o, ctx, bot_id, chat_id, workspace_id)
+    local why = run_one(inst, "delegate", o, "the worker", ctx, bot_id, chat_id, workspace_id)
+    if why then error(why, 0) end
+  end
+end
+
+local function check_tool(tool_name, tool_args, ctx)
+  local bot_id, chat_id, workspace_id = scope_of(ctx)
+  if not chat_id and not bot_id and not workspace_id then return end
+  local list = active_instances(ctx, "tool_call")
+  if #list == 0 then return end
+  if #list > MAX_INSTANCES then
+    error(("too many plugin rules apply here (%d, at most %d run); turn some of them off on the canvas"):format(#list, MAX_INSTANCES), 0)
+  end
+  local what = "tool " .. tostring(tool_name)
+  local payload = { name = tool_name, args = tool_args }
+  for _, inst in ipairs(list) do
+    local why = run_one(inst, "tool_call", payload, what, ctx, bot_id, chat_id, workspace_id)
     if why then error(why, 0) end
   end
 end
 
 local function sync_check()
-  local any = false
-  for _, names in pairs(by_plugin) do
-    if #names > 0 then any = true; break end
+  local any_delegate, any_tool = false, false
+  for _, info in pairs(registered) do
+    if info.run.on == "delegate" then any_delegate = true
+    elseif info.run.on == "tool_call" then any_tool = true end
   end
-  if any and not check_on then
+  if any_delegate and not check_on.delegate then
     delegation.register_check("plugins", check)
-    check_on = true
-  elseif not any and check_on then
+    check_on.delegate = true
+  elseif not any_delegate and check_on.delegate then
     delegation.unregister_check("plugins")
-    check_on = false
+    check_on.delegate = false
+  end
+  if any_tool and not check_on.tool_call then
+    tools.register_check("plugins", check_tool)
+    check_on.tool_call = true
+  elseif not any_tool and check_on.tool_call then
+    tools.unregister_check("plugins")
+    check_on.tool_call = false
   end
 end
 

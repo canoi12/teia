@@ -216,8 +216,23 @@ local function update_bot(id, b)
   return with_look(webchat.update_bot(id, b))
 end
 
--- The built-in plugins are the native artifact types: always trusted, shown read-only next to the
--- installed ones. One entry per native plugin (types sharing an id collapse).
+local BUILTIN_EXT_META = {
+  ["model-filter"] = {
+    description = "Intercepts worker delegations so you choose or restrict agent, model and effort by task kind.",
+    group = "extensions",
+    skill = "extensions/SKILL.md",
+    hook = "delegate",
+  },
+  workflow = {
+    description = "Runs durable multi-step Lua scripts on a bot, on demand or on a schedule.",
+    group = "extensions",
+    skill = "extensions/SKILL.md",
+    hook = "workflow",
+  },
+}
+
+-- The built-in plugins are the native artifact types and built-in extensions: always trusted, shown
+-- read-only next to the installed ones. One entry per native plugin (types sharing an id collapse).
 local function native_plugins()
   local out, seen = core.json_array(), {}
   for _, t in ipairs(block_types.list()) do
@@ -226,6 +241,18 @@ local function native_plugins()
       seen[id] = true
       out[#out + 1] = { id = id, title = t.title, description = t.description, group = t.group, icon = t.icon,
         skill = t.skill, doc = t.doc, tools = core.json_array(t.tools) }
+    end
+  end
+  for _, t in ipairs(extensions.types()) do
+    if t.builtin == true and not seen[t.name] then
+      seen[t.name] = true
+      local meta = BUILTIN_EXT_META[t.name]
+      if meta then
+        out[#out + 1] = { id = t.name, title = t.title, description = meta.description,
+          group = meta.group, skill = meta.skill, hook = t.hook or meta.hook }
+      else
+        out[#out + 1] = { id = t.name, title = t.title, hook = t.hook }
+      end
     end
   end
   return out

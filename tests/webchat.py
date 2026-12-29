@@ -5179,7 +5179,8 @@ try:
         # Built-in plugins ride along read-only, apart from the installed ones.
         native_before = listed["native"]
         native = {p["id"]: p for p in native_before}
-        check(set(native) == {"sketches", "widgets"}, native_before)
+        check(set(native) == {"sketches", "widgets", "model-filter", "workflow"}, native_before)
+        check(native["model-filter"]["hook"] == "delegate" and native["workflow"]["hook"] == "workflow", native_before)
         check(native["widgets"]["title"] == "Widget" and native["widgets"]["group"] == "widgets"
               and native["widgets"]["skill"] == "widgets/SKILL.md" and native["widgets"]["doc"] == "docs/widgets/<slug>.html"
               and native["widgets"]["tools"] == ["list_widgets", "read_widget", "save_widget", "edit_widget"]

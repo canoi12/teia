@@ -71,7 +71,7 @@ export function PluginsPane({ title, data, onError, onSaved }) {
       <h3>${title}</h3>
     </div>
     <small class="settings-hint">Install by copying a folder to <code>${"<config dir>/plugins/<id>/"}</code> with
-      plugin.json, view.html, an optional SKILL.md and an optional tools/ folder, then review and approve it here.
+      plugin.json, view.html, and an optional SKILL.md, tools/ or rules/ folder, then review and approve it here.
       A change on disk asks again.</small>
 
     ${native.length > 0 && html`<div class="settings-list">
@@ -80,6 +80,7 @@ export function PluginsPane({ title, data, onError, onSaved }) {
           <b>${n.title}</b>
           <code>${n.id}</code>
           <span class="settings-pill ok">built in</span>
+          ${n.hook && html`<span class="settings-pill muted">${"on: " + n.hook}</span>`}
         </div>
         ${n.description && html`<div class="settings-item-desc">${n.description}</div>`}
         ${n.group && html`<div class="settings-meta">${"tool group " + n.group}</div>`}
