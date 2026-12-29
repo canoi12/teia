@@ -85,6 +85,7 @@ export function PluginsPane({ title, data, onError, onSaved }) {
         ${n.description && html`<div class="settings-item-desc">${n.description}</div>`}
         ${n.group && html`<div class="settings-meta">${"tool group " + n.group}</div>`}
         ${n.skill && html`<div class="settings-meta">${"skill " + n.skill}</div>`}
+        ${Array.isArray(n.rules) && n.rules.length > 0 && html`<div class="settings-meta">${"rules (" + n.rules.length + "): " + n.rules.join(", ")}</div>`}
         <div class="settings-meta">Ships with teia; always trusted, never approved or revoked.</div>
       </div>`)}
     </div>`}

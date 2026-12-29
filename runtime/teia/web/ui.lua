@@ -217,12 +217,6 @@ local function update_bot(id, b)
 end
 
 local BUILTIN_EXT_META = {
-  ["model-filter"] = {
-    description = "Intercepts worker delegations so you choose or restrict agent, model and effort by task kind.",
-    group = "extensions",
-    skill = "extensions/SKILL.md",
-    hook = "delegate",
-  },
   workflow = {
     description = "Runs durable multi-step Lua scripts on a bot, on demand or on a schedule.",
     group = "extensions",
@@ -243,17 +237,38 @@ local function native_plugins()
         skill = t.skill, doc = t.doc, tools = core.json_array(t.tools) }
     end
   end
+  local guardrail_rules = core.json_array()
+  local has_model_filter = false
   for _, t in ipairs(extensions.types()) do
-    if t.builtin == true and not seen[t.name] then
-      seen[t.name] = true
-      local meta = BUILTIN_EXT_META[t.name]
-      if meta then
-        out[#out + 1] = { id = t.name, title = t.title, description = meta.description,
-          group = meta.group, skill = meta.skill, hook = t.hook or meta.hook }
-      else
-        out[#out + 1] = { id = t.name, title = t.title, hook = t.hook }
+    if t.builtin == true then
+      if t.name == "model-filter" then
+        has_model_filter = true
+      elseif t.plugin == "guardrails" then
+        guardrail_rules[#guardrail_rules + 1] = t.name
+      elseif not seen[t.name] then
+        seen[t.name] = true
+        local meta = BUILTIN_EXT_META[t.name]
+        if meta then
+          out[#out + 1] = { id = t.name, title = t.title, description = meta.description,
+            group = meta.group, skill = meta.skill, hook = t.hook or meta.hook }
+        else
+          out[#out + 1] = { id = t.name, title = t.title, hook = t.hook }
+        end
       end
     end
+  end
+  if has_model_filter or #guardrail_rules > 0 then
+    if has_model_filter then
+      table.insert(guardrail_rules, 1, "model-filter")
+    end
+    out[#out + 1] = {
+      id = "guardrails",
+      title = "Guardrails",
+      description = "Built-in flow controls and safety rules for delegations and tool calls.",
+      group = "extensions",
+      skill = "extensions/SKILL.md",
+      rules = guardrail_rules,
+    }
   end
   return out
 end

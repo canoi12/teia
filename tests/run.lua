@@ -12654,6 +12654,164 @@ test("plugin rules: tool_call hook approves, denies, respects off, and drops on 
   plugins.sync()
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
+
+test("guardrails: model-guard, protected-paths, command-safety, and prompt-gate", function()
+  require("teia.service.guardrails")
+  require("teia.tools_fs")
+  require("teia.tools_code")
+  local delegation = require("teia.delegation")
+  local extensions = require("teia.service.extensions")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+
+  local by_name = {}
+  for _, t in ipairs(extensions.types()) do by_name[t.name] = t end
+  local expected = {
+    ["guardrails/model-guard"] = "delegate",
+    ["guardrails/protected-paths"] = "tool_call",
+    ["guardrails/command-safety"] = "tool_call",
+    ["guardrails/prompt-gate"] = "delegate",
+  }
+  for name, hook in pairs(expected) do
+    local t = by_name[name]
+    assert(t, "missing extension type: " .. name)
+    eq(t.builtin, true)
+    eq(t.plugin, "guardrails")
+    eq(t.hook, hook)
+  end
+
+  local tmp = tmp_root .. "/teia-test-guardrails-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/src"))
+  assert(core.mkdir(tmp .. "/third_party"))
+  util.write_file(tmp .. "/src/main.c", "int main(void) { return 0; }\n")
+  util.write_file(tmp .. "/third_party/foo.c", "int foo(void) { return 1; }\n")
+  util.write_file(tmp .. "/.env", "SECRET=1\n")
+
+  local ws = store.create_workspace("guardrails-ws-" .. util.random_hex())
+  local bot_id = store.create_bot(ws, "GuardrailsBot", "guardrails-bot-" .. util.random_hex())
+  local chat_id = store.create_chat(tmp, "m", ws)
+  local ctx = {
+    cwd = tmp, chat = chat_id, bot = store.bot(bot_id), workspace = ws,
+    turn = Turn.new(), notify = function() end, approve = function() return true end,
+  }
+
+  local ok, err = xpcall(function()
+    -- guardrails/model-guard
+    local mg = extensions.create(ws, {
+      type = "guardrails/model-guard",
+      parent_key = "chat:" .. chat_id,
+      settings = {
+        blocked_models = { "opus" },
+        blocked_agents = { "codex" },
+        read_only_agents = { "claude" },
+      },
+    })
+    local d_ok, d_err = pcall(delegation.authorize, {
+      agent = "aranha", model = "claude-opus-4", mode = "edit", cwd = tmp, prompt = "do work",
+    }, ctx)
+    eq(d_ok, false)
+    assert(tostring(d_err):find("blocked model", 1, true), tostring(d_err))
+
+    d_ok, d_err = pcall(delegation.authorize, {
+      agent = "codex", model = "gpt-5", mode = "read", cwd = tmp, prompt = "do work",
+    }, ctx)
+    eq(d_ok, false)
+    assert(tostring(d_err):find("blocked agent", 1, true), tostring(d_err))
+
+    d_ok, d_err = pcall(delegation.authorize, {
+      agent = "claude", model = "claude-sonnet-4", mode = "edit", cwd = tmp, prompt = "do work",
+    }, ctx)
+    eq(d_ok, false)
+    assert(tostring(d_err):find("only in read mode", 1, true), tostring(d_err))
+
+    d_ok = pcall(delegation.authorize, {
+      agent = "claude", model = "claude-sonnet-4", mode = "read", cwd = tmp, prompt = "do work",
+    }, ctx)
+    eq(d_ok, true)
+
+    extensions.update(mg.id, { off = true })
+    d_ok = pcall(delegation.authorize, {
+      agent = "codex", model = "claude-opus-4", mode = "edit", cwd = tmp, prompt = "do work",
+    }, ctx)
+    eq(d_ok, true)
+
+    -- guardrails/protected-paths
+    local pp = extensions.create(ws, {
+      type = "guardrails/protected-paths",
+      parent_key = "chat:" .. chat_id,
+      settings = { paths = { "third_party/", ".env" }, block_read = false },
+    })
+    local res, t_ok = tools.call("edit_file", core.json_encode({
+      path = "third_party/foo.c", old_text = "return 1;", new_text = "return 2;",
+    }), ctx)
+    eq(t_ok, false)
+    assert(res:find("protected-paths", 1, true), res)
+
+    res, t_ok = tools.call("write_file", core.json_encode({
+      path = ".env", content = "SECRET=2\n",
+    }), ctx)
+    eq(t_ok, false)
+    assert(res:find("protected-paths", 1, true), res)
+
+    res, t_ok = tools.call("edit_file", core.json_encode({
+      path = "src/main.c", old_text = "return 0;", new_text = "return 42;",
+    }), ctx)
+    eq(t_ok, true)
+
+    res, t_ok = tools.call("read_file", core.json_encode({ path = ".env" }), ctx)
+    eq(t_ok, true)
+
+    extensions.update(pp.id, { settings = { paths = { "third_party/", ".env" }, block_read = true } })
+    res, t_ok = tools.call("read_file", core.json_encode({ path = ".env" }), ctx)
+    eq(t_ok, false)
+    assert(res:find("protected-paths", 1, true), res)
+    extensions.update(pp.id, { off = true })
+
+    -- guardrails/command-safety
+    local cs = extensions.create(ws, {
+      type = "guardrails/command-safety",
+      parent_key = "chat:" .. chat_id,
+      settings = { blocked_patterns = { "rm -rf", "git push --force" } },
+    })
+    res, t_ok = tools.call("run_command", core.json_encode({ command = "git push --force" }), ctx)
+    eq(t_ok, false)
+    assert(res:find("command-safety", 1, true), res)
+
+    res, t_ok = tools.call("run_command", core.json_encode({ command = "rm -rf /tmp/x" }), ctx)
+    eq(t_ok, false)
+    assert(res:find("command-safety", 1, true), res)
+
+    res, t_ok = tools.call("run_command", core.json_encode({ command = "git status" }), ctx)
+    eq(t_ok, true)
+    extensions.update(cs.id, { off = true })
+
+    -- guardrails/prompt-gate
+    extensions.create(ws, {
+      type = "guardrails/prompt-gate",
+      parent_key = "chat:" .. chat_id,
+      settings = { min_chars = 40, edit_only = true },
+    })
+    d_ok, d_err = pcall(delegation.authorize, {
+      agent = "aranha", mode = "edit", cwd = tmp, prompt = "short prompt",
+    }, ctx)
+    eq(d_ok, false)
+    assert(tostring(d_err):find("prompt-gate", 1, true), tostring(d_err))
+
+    d_ok = pcall(delegation.authorize, {
+      agent = "aranha", mode = "read", cwd = tmp, prompt = "short prompt",
+    }, ctx)
+    eq(d_ok, true)
+
+    d_ok = pcall(delegation.authorize, {
+      agent = "aranha", mode = "edit", cwd = tmp,
+      prompt = "Investigate and fix the bug in src/main.c with unit tests.",
+    }, ctx)
+    eq(d_ok, true)
+  end, debug.traceback)
+
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
 end
 
 -- Plugin skills get their own budget: they are appended after every other skill, never replacing one.
