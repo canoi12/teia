@@ -19,12 +19,19 @@ function shown(fields, settings) {
 }
 
 // What the form sends back: a list is one item per line; a number stays a number; the rest as typed.
+// A field the user did not touch carries its stored value, which for a list is already an array: keep its
+// items instead of stringifying them into one. A number that does not parse keeps the declared default.
 function collect(fields, values) {
   const out = {};
   for (const f of fields) {
     const v = values[f.key];
-    if (f.type === "list") out[f.key] = String(v ?? "").split("\n").map(s => s.trim()).filter(Boolean);
-    else if (f.type === "number") out[f.key] = v === "" || v === null || v === undefined ? f.default : Number(v);
+    if (f.type === "list") out[f.key] = (Array.isArray(v) ? v : String(v ?? "").split("\n"))
+      .map(s => String(s).trim()).filter(Boolean);
+    else if (f.type === "number") {
+      if (v === "" || v === null || v === undefined) { out[f.key] = f.default; continue; }
+      const n = Number(v);
+      out[f.key] = Number.isFinite(n) ? n : f.default;
+    }
     else out[f.key] = v === undefined || v === null ? f.default : v;
   }
   return out;

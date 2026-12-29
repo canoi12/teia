@@ -1,6 +1,7 @@
 // Plugins tab of Settings: which local plugins are installed, and which the user approved.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
+import { forgetToolCosts } from "./chat.js";
 
 const PILLS = { approved: "settings-pill ok", pending: "settings-pill muted", problem: "settings-pill muted" };
 const short = (h) => (h ? h.slice(0, 12) : "");
@@ -49,6 +50,8 @@ export function PluginsPane({ title, data, onError, onSaved }) {
     onError("");
     try {
       await api(`/api/plugins/${encodeURIComponent(id)}/${what}`, body);
+      // Approving or revoking changes the tool groups the composer may offer: drop the cached list.
+      forgetToolCosts();
       onSaved();
     } catch (e) {
       onError(e.message);

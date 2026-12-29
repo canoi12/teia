@@ -327,6 +327,7 @@ const TOOL_GROUPS = [
   { id: "sketches", label: "sketches", desc: "list_sketches, read_sketch, save_sketch", botOnly: true },
   { id: "blocks", label: "blocks", desc: "list_blocks, save_block: cards on the canvas", botOnly: true },
   { id: "extensions", label: "extensions", desc: "read_extension, save_extension" },
+  { id: "plugins", label: "plugins", desc: "list_plugins, read_plugin, save_plugin", botOnly: true },
   { id: "bot", label: "bot memory & files", wide: true, desc: "update_memory, write_own_file, delete_own_file", botOnly: true },
   { id: "lua", label: "lua", desc: "run_lua" },
   { id: "user", label: "user", desc: "custom saved tools" },
@@ -335,7 +336,7 @@ const TOOL_GROUPS = [
 const TOOL_SECTIONS = [
   { label: "Code", groups: ["search", "code", "basic"] },
   { label: "Orchestration", groups: ["dispatch", "orchestration", "plans"] },
-  { label: "Interface", groups: ["widgets", "sketches", "blocks", "extensions"] },
+  { label: "Interface", groups: ["widgets", "sketches", "blocks", "plugins", "extensions"] },
   { label: "Extras", groups: ["bot", "lua", "user"] },
 ];
 
@@ -352,8 +353,17 @@ export function normalizeGroups(list, extra) {
   ];
 }
 
+// The real set of group ids, independent of the built-in list: "all" stands alone, the rest are sorted so
+// two lists compare by what they hold, not by the order they name it. A preset never holds a plugin group,
+// so a selection that does cannot equal one.
+function groupSet(list) {
+  const set = new Set(Array.isArray(list) ? list : []);
+  if (set.has("all")) return ["all"];
+  return [...set].sort();
+}
+
 export function sameGroups(a, b) {
-  const na = normalizeGroups(a), nb = normalizeGroups(b);
+  const na = groupSet(a), nb = groupSet(b);
   return na.length === nb.length && na.every((v, i) => v === nb[i]);
 }
 
@@ -391,7 +401,11 @@ function ComposerMenu({
   const curPerm = permOptions.find(o => o.value === approvalMode) || permOptions[0];
 
   const extraIds = costs ? costs.groups.map(g => g.name).filter(n => !GROUP_IDS.includes(n)) : [];
-  const selected = normalizeGroups(toolGroups, extraIds);
+  // Before the server has reported anything, keep the saved names that are not built in, so a box toggled
+  // in the meantime never drops a plugin group (the server validates the names).
+  const keptExtra = costs ? extraIds
+    : (Array.isArray(toolGroups) ? toolGroups : []).filter(n => n !== "all" && !GROUP_IDS.includes(n));
+  const selected = normalizeGroups(toolGroups, keptExtra);
   // Every group the server reports outside the built-in list, offered in one section of its own.
   const dynamicGroups = (costs ? costs.groups : []).filter(g => !GROUP_IDS.includes(g.name)).map(g => ({
     id: g.name,
@@ -419,7 +433,7 @@ function ComposerMenu({
     const set = new Set(selected.includes("all") ? [] : selected);
     if (set.has(id)) set.delete(id);
     else set.add(id);
-    onChangeTools(normalizeGroups([...set], extraIds));
+    onChangeTools(normalizeGroups([...set], keptExtra));
   };
 
   const openPopover = () => {

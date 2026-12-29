@@ -26,6 +26,7 @@ import { FocusView } from "./focus.js";
 import { Palette } from "./palette.js";
 import { Inbox, inboxOf } from "./inbox.js";
 import { isPaused } from "./extensions.js";
+import { forgetToolCosts } from "./chat.js";
 import { useHiddenInbox, useNotifications } from "./notify.js";
 import { pair } from "./pair.js";
 import { PhoneIcon, PhonePanel } from "./phone.js";
@@ -1062,6 +1063,8 @@ function App() {
     if (pluginSigRef.current === undefined) { pluginSigRef.current = pluginSig; return; }
     if (pluginSigRef.current === pluginSig) return;
     pluginSigRef.current = pluginSig;
+    // The groups the composer offers changed with the plugins: drop the cached tool list too.
+    forgetToolCosts();
     api("/api/rule-types").then(r => setRuleTypes(r.types || []), () => {});
   }, [pluginSig]);
   const [catalog, setCatalog] = useState({ models: [], providers: [], agents: [], loading: false });
