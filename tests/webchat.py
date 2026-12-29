@@ -2172,6 +2172,51 @@ try:
             req("/api/settings", {"permissions": {"approval_mode": "ask"}})
 
     @test
+    def chat_permissions_persist():
+        def cli_args():
+            with open(P + "/bin/claude_args") as f:
+                return json.load(f)
+
+        check(req("/api/home")[1]["approval_mode"] == "ask", "global preference starts as ask")
+        id = send("hello", engine="claude-mute")
+        finish(id)
+
+        st, g = req("/api/chats/%d" % id)
+        check(st == 200 and g.get("chat_approval_mode") is None and g.get("chat_worker_level") is None, g)
+
+        st, p = req("/api/chats/%d/permissions" % id, {"approval_mode": "commands", "worker_level": "edits"})
+        check(st == 200 and p == {"ok": True, "approval_mode": "commands", "worker_level": "edits"}, (st, p))
+
+        st, g = req("/api/chats/%d" % id)
+        check(st == 200 and g.get("chat_approval_mode") == "commands" and g.get("chat_worker_level") == "edits"
+              and g.get("approval_mode") == "commands", g)
+
+        # Partial update clears worker_level while preserving approval_mode.
+        st, p = req("/api/chats/%d/permissions" % id, {"worker_level": ""})
+        check(st == 200 and p.get("ok") is True and p.get("approval_mode") == "commands" and p.get("worker_level") is None, (st, p))
+        st, g = req("/api/chats/%d" % id)
+        check(st == 200 and g.get("chat_approval_mode") == "commands" and g.get("chat_worker_level") is None
+              and g.get("approval_mode") == "commands", g)
+
+        # Invalid payloads and unknown chat id.
+        check(req("/api/chats/%d/permissions" % id, {"approval_mode": "bogus"})[0] == 400, "invalid approval_mode")
+        check(req("/api/chats/%d/permissions" % id, {"worker_level": 123})[0] == 400, "invalid worker_level type")
+        check(req("/api/chats/999999/permissions", {"approval_mode": "ask"})[0] == 404, "unknown chat")
+
+        # Saved approval_mode is used on subsequent turns when omitted from send, and falls back after clearing.
+        st, p = req("/api/chats/%d/permissions" % id, {"approval_mode": "edits"})
+        check(st == 200 and p.get("ok") is True and p.get("approval_mode") == "edits" and p.get("worker_level") is None, (st, p))
+        finish(send("mode check", id))
+        a = cli_args()
+        check(a[a.index("--permission-mode") + 1] == "acceptEdits" and "--tools" not in a, ("saved edits", a))
+
+        st, p = req("/api/chats/%d/permissions" % id, {"approval_mode": ""})
+        check(st == 200 and p.get("ok") is True and p.get("approval_mode") is None and p.get("worker_level") is None, (st, p))
+        finish(send("mode check 2", id))
+        a = cli_args()
+        check(a[a.index("--permission-mode") + 1] == "dontAsk" and a[a.index("--tools") + 1] == "Read,Grep,Glob", ("cleared fallback", a))
+
+    @test
     def direct_cli_approvals():
         go = PIDFILE + ".ask_go"
         def ask(*asks, then="answer", **kw):

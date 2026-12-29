@@ -642,7 +642,7 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   const [switchDismissed, setSwitchDismissed] = useState(false);
   const [away, setAway] = useState(""); // "up": the reader left the end; "new": and something came since
   const log = useRef(), pinned = useRef(true), lastTop = useRef(0), known = useRef({});
-  const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false), effortDirty = useRef(false);
+  const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false), effortDirty = useRef(false), permissionsPending = useRef(0);
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
@@ -654,10 +654,29 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
   useEffect(() => { setWorkerLevel(workerLevels.get(modeKey) || ""); }, [modeKey]);
   useEffect(() => { setMaxSteps(stepLimits.get(modeKey) ?? ""); }, [modeKey]);
+  const chatLoaded = chat !== EMPTY;
+  useEffect(() => {
+    if (!id || !chatLoaded || permissionsPending.current > 0) return;
+    const savedApproval = chat.chat_approval_mode || "";
+    if (savedApproval) approvalModes.set(modeKey, savedApproval);
+    else approvalModes.delete(modeKey);
+    setApprovalMode(savedApproval);
+    const savedWorker = chat.chat_worker_level || "";
+    if (savedWorker) workerLevels.set(modeKey, savedWorker);
+    else workerLevels.delete(modeKey);
+    setWorkerLevel(savedWorker);
+  }, [id, chatLoaded, chat.chat_approval_mode, chat.chat_worker_level]);
   const chooseWorkerLevel = level => {
     if (level) workerLevels.set(modeKey, level);
     else workerLevels.delete(modeKey);
     setWorkerLevel(level);
+    if (id) {
+      setChat(prev => prev === EMPTY ? prev : { ...prev, chat_worker_level: level || undefined });
+      permissionsPending.current++;
+      api(`/api/chats/${id}/permissions`, { worker_level: level })
+        .catch(e => setProblem(e.message))
+        .finally(() => { permissionsPending.current--; });
+    }
   };
   const chooseSteps = n => {
     if (n !== "") stepLimits.set(modeKey, n);
@@ -671,6 +690,13 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
     if (m) approvalModes.set(modeKey, m);
     else approvalModes.delete(modeKey);
     setApprovalMode(m);
+    if (id) {
+      setChat(prev => prev === EMPTY ? prev : { ...prev, chat_approval_mode: m || undefined });
+      permissionsPending.current++;
+      api(`/api/chats/${id}/permissions`, { approval_mode: m })
+        .catch(e => setProblem(e.message))
+        .finally(() => { permissionsPending.current--; });
+    }
   };
 
   useEffect(() => { if (draft || images.list.length) keepDraft(key, place, draft); }, [place]); // the text goes along when a widget starts the conversation
@@ -883,6 +909,12 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
         stepLimits.delete(key);
         if (workerLevel) workerLevels.set("chat:" + newId, workerLevel);
         workerLevels.delete(key);
+        if (approvalMode || workerLevel) {
+          await api(`/api/chats/${newId}/permissions`, {
+            ...(approvalMode ? { approval_mode: approvalMode } : {}),
+            ...(workerLevel ? { worker_level: workerLevel } : {}),
+          }).catch(() => {});
+        }
         born = newId;
         setSending(false);
         return onCreated && onCreated(newId);

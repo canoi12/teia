@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 25
+local VERSION = 26
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY, cwd TEXT NOT NULL, model TEXT, created_at INTEGER NOT NULL,
   workspace_id INTEGER REFERENCES workspaces(id), bot_id INTEGER,
   delegate_agent TEXT, delegate_model TEXT, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER, context_size INTEGER,
-  engine TEXT, ext_session_id TEXT, tool_groups TEXT, effort TEXT, policy TEXT);
+  engine TEXT, ext_session_id TEXT, tool_groups TEXT, effort TEXT, policy TEXT, approval_mode TEXT, worker_level TEXT);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(id),
   at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -200,6 +200,13 @@ local function upgrade(h)
         if col.name == "label" then has_label = true; break end
       end
       if not has_label then h:exec("ALTER TABLE bots ADD COLUMN label TEXT") end
+    end
+    if version > 0 and version < 26 then
+      local has = {}
+      for _, col in ipairs(h:query("PRAGMA table_info(chats)")) do has[col.name] = true end
+      for _, col in ipairs({ "approval_mode TEXT", "worker_level TEXT" }) do
+        if not has[col:match("^%S+")] then h:exec("ALTER TABLE chats ADD COLUMN " .. col) end
+      end
     end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
@@ -555,7 +562,7 @@ end
 function M.chat(id)
   return conn():query([[SELECT c.id, c.cwd, c.model, c.workspace_id AS workspace, c.bot_id AS bot, p.id AS project,
     c.delegate_agent, c.delegate_model, c.tokens_in, c.tokens_out, c.tokens_cached, c.context_size, c.engine, c.ext_session_id,
-    c.tool_groups, c.effort, c.policy FROM chats c
+    c.tool_groups, c.effort, c.policy, c.approval_mode, c.worker_level FROM chats c
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
@@ -610,6 +617,9 @@ function M.set_chat_delegate(id, agent, model) conn():query("UPDATE chats SET de
 function M.set_chat_effort(id, effort) conn():query("UPDATE chats SET effort = ? WHERE id = ?", effort, id) end
 function M.set_chat_tool_groups(id, tool_groups) conn():query("UPDATE chats SET tool_groups = ? WHERE id = ?", tool_groups, id) end
 function M.set_chat_policy(id, policy_json) conn():query("UPDATE chats SET policy = ? WHERE id = ?", policy_json, id) end
+function M.set_chat_permissions(id, approval_mode, worker_level)
+  conn():query("UPDATE chats SET approval_mode = ?, worker_level = ? WHERE id = ?", approval_mode, worker_level, id)
+end
 -- What is in the context after the last call, not what the turn spent. size: of the context, when an
 -- agent of its own says it; nil keeps the last one.
 function M.set_chat_usage(id, tokens_in, tokens_out, tokens_cached, size)

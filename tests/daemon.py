@@ -63,10 +63,10 @@ try:
             out, err = p.communicate(timeout=20)
             check(p.returncode == 0 and "old prompt" in out, err)
         db = sqlite3.connect(env["TEIA_DB"])
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "version")
         check(db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone() == ("blocks",), "blocks table")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
-        check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "context_size", "engine", "ext_session_id", "tool_groups", "effort", "policy"} <= cols, cols)
+        check({"delegate_agent", "delegate_model", "tokens_in", "tokens_out", "tokens_cached", "context_size", "engine", "ext_session_id", "tool_groups", "effort", "policy", "approval_mode", "worker_level"} <= cols, cols)
         check(db.execute("SELECT DISTINCT tool_groups FROM chats").fetchall() == [(None,)], "existing chats tool_groups null")
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}
         check({"color", "avatar", "style", "policy", "label"} <= bot_cols, bot_cols)
@@ -113,7 +113,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "v14 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v14 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("tool_groups" in cols, cols)
         check(db.execute("SELECT tool_groups FROM chats WHERE id = 10").fetchone() == (None,), "v14 chat preserved with NULL tool_groups")
@@ -134,7 +134,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "v18 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v18 version")
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}
         check("policy" in bot_cols, bot_cols)
         check(db.execute("SELECT policy FROM bots WHERE id = 1").fetchone() == (None,), "v18 bot preserved with NULL policy")
@@ -153,7 +153,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "v19 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v19 version")
         cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
         check("policy" in cols, cols)
         check(db.execute("SELECT policy FROM chats WHERE id = 1").fetchone() == (None,), "v19 chat preserved with NULL policy")
@@ -174,7 +174,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0 and "kept" in r.stdout, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "v22 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v22 version")
         check(db.execute("SELECT effort, requests, waited_ms FROM tasks WHERE id = 90").fetchone() == (None, None, None), "an old worker has no data")
         db.close()
 
@@ -192,7 +192,7 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0 and "kept" in r.stdout, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "v23 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v23 version")
         check(db.execute("SELECT effort, requests, tokens_cached, cost_estimated, context_used, context_size FROM tasks WHERE id = 90").fetchone()
               == ("high", 3, None, None, None, None), "what was known stays")
         db.close()
@@ -210,10 +210,30 @@ try:
         r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
         check(r.returncode == 0, r.stderr)
         db = sqlite3.connect(path)
-        check(db.execute("PRAGMA user_version").fetchone() == (25,), "v24 version")
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v24 version")
         bot_cols = {r[1] for r in db.execute("PRAGMA table_info(bots)").fetchall()}
         check("label" in bot_cols, bot_cols)
         check(db.execute("SELECT label FROM bots WHERE id = 1").fetchone() == (None,), "v24 bot preserved with NULL label")
+        db.close()
+
+    @test
+    def upgrades_v25_to_v26():
+        path = D + "/v25.db"; e = {**env, "TEIA_DB": path}
+        subprocess.run([TEIA, "tasks"], env=e, check=True, capture_output=True, timeout=20)
+        db = sqlite3.connect(path)
+        db.executescript("""
+            ALTER TABLE chats DROP COLUMN approval_mode;
+            ALTER TABLE chats DROP COLUMN worker_level;
+            INSERT INTO chats (id, cwd, model, created_at, workspace_id) VALUES (1, '/proj', 'fake/m1', 1, 1);
+            PRAGMA user_version = 25;""")
+        db.close()
+        r = subprocess.run([TEIA, "tasks"], env=e, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0, r.stderr)
+        db = sqlite3.connect(path)
+        check(db.execute("PRAGMA user_version").fetchone() == (26,), "v25 version")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(chats)").fetchall()}
+        check({"approval_mode", "worker_level"} <= cols, cols)
+        check(db.execute("SELECT approval_mode, worker_level FROM chats WHERE id = 1").fetchone() == (None, None), "v25 chat preserved with NULL permissions")
         db.close()
 
     @test

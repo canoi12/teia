@@ -808,7 +808,9 @@ function M.view(id, rev)
     compact_at = compact_at, rev = now,
     busy = t ~= nil and t.busy,
     queue = core.json_array(q_out),
-    approval_mode = (t and t.busy and t.approval_mode) or prefs.get("permissions").approval_mode or "ask",
+    approval_mode = (t and t.busy and t.approval_mode) or c.approval_mode or prefs.get("permissions").approval_mode or "ask",
+    chat_approval_mode = c.approval_mode,
+    chat_worker_level = c.worker_level,
     policy_active = policy_active }
   if rev ~= now then out.items, out.title = items(id), title(id) end
   local subagents = webchat_subagents.collect({
@@ -1109,6 +1111,8 @@ local function parse_send(text, ref, opts)
     engine = req_engine,
     tool_groups_set = tool_groups_set,
     tool_groups = tool_groups,
+    req_approval = req_approval,
+    req_worker_level = worker_level,
     approval_mode = req_approval or prefs.get("permissions").approval_mode or "ask",
     worker_level = worker_level or prefs.get("workers").approval_mode,
     max_steps = max_steps,
@@ -1291,6 +1295,8 @@ function M.send(id, place, text, ref, opts, sent_at)
   if text == "" and opts and type(opts.images) == "table" and opts.images[1] then text = images.ALONE end
   local req = parse_send(text, ref, opts)
   local target = resolve_send_target(id, place, req)
+  req.approval_mode = req.req_approval or (target.chat and target.chat.approval_mode) or prefs.get("permissions").approval_mode or "ask"
+  req.worker_level = req.req_worker_level or (target.chat and target.chat.worker_level) or prefs.get("workers").approval_mode
   if id and turns[id] and turns[id].busy then
     local queued = enqueue_send(id, place, text, req)
     for _, image in ipairs(req.image_ids or {}) do store.claim_image(image, id) end
@@ -1458,6 +1464,21 @@ function M.approve(id, approval, allow, option_id, form)
   local a = turns[id] and turns[id].approval
   if not a or a.id ~= approval then refuse(409, "this question is no longer open") end
   return M.resolve_approval(a, allow, option_id, form)
+end
+
+function M.set_chat_permissions(id, body)
+  local c = chat(id)
+  if type(body) ~= "table" then refuse(400, "invalid permissions body") end
+  local function parse_level(field, current)
+    if body[field] == nil then return current end
+    if body[field] == core.null or body[field] == "" then return nil end
+    if type(body[field]) ~= "string" or not policy.LEVELS[body[field]] then refuse(400, "invalid " .. field) end
+    return body[field]
+  end
+  local next_approval = parse_level("approval_mode", c.approval_mode)
+  local next_worker = parse_level("worker_level", c.worker_level)
+  store.set_chat_permissions(id, next_approval, next_worker)
+  return { ok = true, approval_mode = next_approval, worker_level = next_worker }
 end
 
 -- Tasks, from the page. What the user asks for there needs no other approval, but a bot keeps its reach.

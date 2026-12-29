@@ -404,6 +404,7 @@ local POST = {
   { "^/api/chats/(%d+)/queue/steer$", function(b, c) return webchat.promote_queued(tonumber(c), b.queue_id) end },
   { "^/api/chats/(%d+)/compact$", function(b, id) return webchat.compact(tonumber(id), b.focus) end },
   { "^/api/chats/(%d+)/approve$", function(b, id) return webchat.approve(tonumber(id), b.approval, b.allow, b.option, b.form) end },
+  { "^/api/chats/(%d+)/permissions$", function(b, id) return webchat.set_chat_permissions(tonumber(id), b) end },
   { "^/api/chats/(%d+)/clear$", function(b, id) return webchat.clear_chat(tonumber(id)) end },
   { "^/api/chats/(%d+)/remove$", function(b, id) return webchat.remove_chat(tonumber(id), b.workers) end },
   { "^/api/fs/write$", function(b)
