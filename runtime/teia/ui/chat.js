@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
-import { formatTokens } from "./canvas.js";
+import { BotAvatar, formatTokens } from "./canvas.js";
 import { CopyButton } from "./copy.js";
 import { draftOf, keepDraft } from "./drafts.js";
 import { AttachButton, ImagePicks, Pictures, useImages } from "./images.js";
@@ -175,7 +175,15 @@ function MessageTime({ at, mine }) {
 // The text that teia gives a message with only an image (images.lua).
 const IMAGE_ALONE = "[image]";
 
-function Item({ item, busy, turnIndex, timed }) {
+function BotSender({ bot }) {
+  return html`<div class="msg-sender">
+    <${BotAvatar} name=${bot.name} id=${bot.id} color=${bot.color} avatar=${bot.avatar} avatarUrl=${bot.avatar_url} />
+    <span class="msg-sender-name">${bot.name}</span>
+    ${bot.label && html`<span class="msg-sender-label">${bot.label}</span>`}
+  </div>`;
+}
+
+function Item({ item, busy, turnIndex, timed, sender }) {
   if (item.role === "user") {
     return html`<div class="msg msg-user" data-turn=${turnIndex}>
       ${item.images && html`<${Pictures} ids=${item.images} />`}
@@ -185,6 +193,7 @@ function Item({ item, busy, turnIndex, timed }) {
   }
   if (item.role === "assistant") {
     return html`<div class="msg msg-assistant">
+      ${sender && html`<${BotSender} bot=${sender} />`}
       <${Markdown} text=${item.text} />
       ${timed && html`<div class="msg-foot">
         <${CopyButton} text=${item.text} label="Copy answer" cls="copy-btn" />
@@ -610,7 +619,7 @@ const BoltIcon = () => html`<${Svg} name="steer" size=${13} />`;
 const QueueIcon = () => html`<${Svg} name="queue" size=${14} />`;
 
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pluginContext, pollSignal = 0, onCreated, onTitle, onTask }) {
+export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pluginContext, pollSignal = 0, onCreated, onTitle, onTask }) {
   const modeKey = id ? "chat:" + id : key;
   const about = widgetContext ? widgetContext.slug : sketchContext ? sketchContext.slug
     : pluginContext ? pluginContext.type + "/" + pluginContext.slug : "";
@@ -936,7 +945,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     }
   }
   const renderedSubagents = new Set();
-  const renderItem = (item, key, busy, turnIndex, timed) => {
+  const renderItem = (item, key, busy, turnIndex, timed, sender) => {
     let sa = null;
     if (subagentsList.length > 0 && item.role !== "user" && item.role !== "assistant" && item.role !== "summary") {
       if (item.id && subagentsById.has(item.id)) {
@@ -957,7 +966,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         }
       }
     }
-    if (!sa) return html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} timed=${timed} />`;
+    if (!sa) return html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} timed=${timed} sender=${sender} />`;
     renderedSubagents.add(sa.id);
     return [
       html`<${Item} key=${key} item=${item} busy=${busy} turnIndex=${turnIndex} />`,
@@ -971,12 +980,22 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
     if (chat.items[i].role === "user") open = true;
     else if (open && chat.items[i].role === "assistant") { timed.add(i); open = false; }
   }
+  const headed = new Set();
+  let needHead = true;
+  for (let i = 0; i < chat.items.length; i++) {
+    if (chat.items[i].role === "user") needHead = true;
+    else if (needHead && chat.items[i].role === "assistant") {
+      headed.add(i);
+      needHead = false;
+    }
+  }
+  const liveNeedsHead = !!(bot && chat.live && needHead);
   const renderSegment = (items, keyPrefix, offset = 0) => {
     const out = [];
     for (let i = 0; i < items.length; ) {
       if (!isToolItem(items[i])) {
         const idx = offset + i;
-        out.push(renderItem(items[i], keyPrefix + idx, chat.busy, turnOf[idx], timed.has(idx)));
+        out.push(renderItem(items[i], keyPrefix + idx, chat.busy, turnOf[idx], timed.has(idx), bot && headed.has(idx) ? bot : null));
         i++;
       } else {
         const startIdx = i;
@@ -985,7 +1004,7 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
         while (i < items.length && isToolItem(items[i])) {
           const idx = offset + i;
           groupItems.push(items[i]);
-          children.push(renderItem(items[i], keyPrefix + idx, chat.busy, turnOf[idx], timed.has(idx)));
+          children.push(renderItem(items[i], keyPrefix + idx, chat.busy, turnOf[idx], timed.has(idx), null));
           i++;
         }
         out.push(html`<${ToolGroup} key=${keyPrefix + "tg-" + (offset + startIdx)} items=${groupItems} busy=${chat.busy}>${children}</${ToolGroup}>`);
@@ -1018,7 +1037,9 @@ export function Chat({ window: key, id, isBot, focus, workspace, cwd, start, def
           ${subagentsList.filter(sa => !renderedSubagents.has(sa.id)).map(sa =>
             html`<${SubagentCard} key=${"sa-extra-" + sa.id} subagent=${sa} />`)}
           ${chat.busy && chat.live_thought && html`<details class="thought-card"><summary>Thinking...</summary><pre>${chat.live_thought}</pre></details>`}
-          ${chat.live && html`<${Markdown} text=${chat.live} />`}
+          ${chat.live && (liveNeedsHead
+            ? html`<div class="msg msg-assistant"><${BotSender} bot=${bot} /><${Markdown} text=${chat.live} /></div>`
+            : html`<${Markdown} text=${chat.live} />`)}
           ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
             <pre>${chat.approval.question}</pre>
             <${ApprovalButtons} key=${chat.approval.id} options=${chat.approval.options} form=${chat.approval.form} onAnswer=${answer} />

@@ -30,16 +30,28 @@ export function Conversation({
   workspace, home, tasks, closed, now, selected, catalog, refreshModels, act, onRemove, onCreated, onTitle, onTask, onClosed,
 }) {
   const { bot, wt, isBot } = owner, name = title || "new conversation";
+  const live = id && Array.isArray(home?.active) ? home.active.find(a => a.chat === id)?.activity : null;
   return html`<div class=${headClass}>
       ${onBack && html`<${Icon} cls="head-btn focus-back-btn" label="Back to conversations" onClick=${onBack}><${BackIcon} /></${Icon}>`}
       ${isBot
         ? html`<${BotAvatar} name=${bot?.name} id=${owner.id} color=${bot?.color} avatar=${bot?.avatar} avatarUrl=${bot?.avatar_url} />`
         : html`<div class="proj-badge"><${FolderIcon} /></div>`}
-      <span class="focus-owner">${owner.name}</span>
-      ${bot && bot.label && html`<span class="bot-label-pill focus-bot-label" title=${bot.label}>${bot.label}</span>`}
-      ${wt && html`<span class="focus-wt" title=${wtTitle(wt)}><${BranchIcon} /><span>${wtLabel(wt)}</span></span>`}
-      <span class="focus-sep" aria-hidden="true">/</span>
-      <h2 class="focus-title" title=${name}>${name}</h2>
+      <div class="focus-head-meta">
+        <div class="focus-head-top">
+          <span class="focus-owner">${owner.name}</span>
+          ${bot && bot.label && html`<span class="bot-label-pill focus-bot-label" title=${bot.label}>${bot.label}</span>`}
+          ${wt && html`<span class="focus-wt" title=${wtTitle(wt)}><${BranchIcon} /><span>${wtLabel(wt)}</span></span>`}
+        </div>
+        <div class="focus-head-sub">
+          ${live === "waiting"
+            ? html`<span class="focus-status waiting"><i class="dot waiting" />waiting for your answer</span>`
+            : live === "busy"
+            ? html`<span class="focus-status busy"><i class="dot" />working…</span>`
+            : null}
+          ${live && html`<span class="focus-sub-sep" aria-hidden="true">·</span>`}
+          <h2 class="focus-title" title=${name}>${name}</h2>
+        </div>
+      </div>
       <div class="focus-actions">
         ${owner.files && html`<${Icon} cls="head-btn" active=${filesOpen} label="Browse files" onClick=${onFiles}><${FilesIcon} /></${Icon}>`}
         ${bot && html`<${Icon} cls="head-btn" active=${settingsOpen} label="Bot settings & soul" onClick=${onSettings}><${SlidersIcon} /></${Icon}>`}
@@ -49,7 +61,7 @@ export function Conversation({
     </div>
     <div class="focus-split">
       <div class="focus-body">
-        <${Chat} key=${key} window=${key} id=${id} isBot=${isBot} focus=${true}
+        <${Chat} key=${key} window=${key} id=${id} isBot=${isBot} bot=${bot} focus=${true}
           workspace=${workspace.id} cwd=${cwd} start=${owner.start} defaults=${home}
           catalog=${catalog} refreshModels=${refreshModels}
           onCreated=${newId => onCreated(key, newId)} onTitle=${onTitle} onTask=${onTask} />

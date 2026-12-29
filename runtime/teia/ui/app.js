@@ -205,6 +205,33 @@ function AsideResizeHandle({ onResize, onReset }) {
     onPointerDown=${onPointerDown} onDblClick=${onReset} />`;
 }
 
+function SidebarResizeHandle({ onResize, onReset }) {
+  const onPointerDown = e => {
+    if (e.button !== 0) return;
+    const sideEl = e.currentTarget.previousElementSibling;
+    if (!sideEl) return;
+    e.preventDefault();
+    const startW = sideEl.getBoundingClientRect().width;
+    const minW = 200;
+    const maxW = Math.max(260, Math.min(520, Math.round(window.innerWidth * 0.48)));
+    let latestW = Math.max(minW, Math.min(maxW, Math.round(startW)));
+    drag(e, {
+      body: "resizing",
+      move: (ev, dx) => {
+        latestW = Math.max(minW, Math.min(maxW, Math.round(startW + dx)));
+        onResize(latestW);
+      },
+      end: cancelled => {
+        if (cancelled) return;
+        try { localStorage.setItem("teia.sideWidth", String(latestW)); } catch {}
+      },
+    });
+  };
+  return html`<div class="side-resize-handle" role="separator" aria-orientation="vertical"
+    aria-label="Resize sidebar" title="Drag to resize (double-click to reset)"
+    onPointerDown=${onPointerDown} onDblClick=${onReset} />`;
+}
+
 function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels, ruleTypes, request, onDone, onOpen, onFocusChat, onChatTitle, onRemoveChat, choose, onWatch, ask, reload, onProblem, onAsideResize, onAsideReset }) {
   const id = workspace.id, cameraKey = "camera " + id;
   const { saved, now: current, chats, setChats, plans, setPlans, docs, setDocs, blocks, setBlocks, reloadBlocks, change, save } = useLayout(id, onProblem);
@@ -1110,6 +1137,16 @@ function App() {
     setAsideWidth(null);
     try { localStorage.removeItem("teia.asideWidth"); } catch {}
   };
+  const [sideWidth, setSideWidth] = useState(() => {
+    try {
+      const v = parseInt(localStorage.getItem("teia.sideWidth"), 10);
+      return Number.isFinite(v) && v >= 200 ? v : null;
+    } catch { return null; }
+  });
+  const resetSideWidth = () => {
+    setSideWidth(null);
+    try { localStorage.removeItem("teia.sideWidth"); } catch {}
+  };
   const modelsTimer = useRef();
   const workspace = home.workspaces.find(w => w.id === chosen) || home.workspaces[0];
   const focusChat = workspace ? focusByWs[workspace.id] || null : null;
@@ -1355,10 +1392,14 @@ function App() {
         onClick=${() => setSidePanel(v => v === "settings" ? null : "settings")}><${SettingsIcon} /></button>
       <${MoreMenu} panel=${sidePanel} onPick=${key => setSidePanel(v => v === key ? null : key)} />
     </header>
-    <main style=${asideWidth ? { "--aside-w": asideWidth + "px" } : undefined}>
+    <main style=${asideWidth || sideWidth ? {
+      ...(asideWidth ? { "--aside-w": asideWidth + "px" } : null),
+      ...(sideWidth ? { "--side-w": sideWidth + "px" } : null),
+    } : undefined}>
       ${workspace && mode === "chat" && html`
         ${listOpen && html`<div class="side-shade" onClick=${() => setListOpen(false)} />`}
         <${Sidebar} home=${home} current=${workspace.id} act=${listAct} open=${listOpen} fullMobile=${!focusChat} isOpen=${id => focusChat?.id === id} chatListVersion=${chatListVersion} />
+        <${SidebarResizeHandle} onResize=${setSideWidth} onReset=${resetSideWidth} />
         <${FocusView} key=${workspace.id} workspace=${workspace} home=${home} tasks=${tasksOf(tasks, home, workspace)}
           closed=${closedByOwner(tasksOf(closed, home, workspace))} onWatch=${watch} now=${now}
           catalog=${catalog} refreshModels=${() => loadModels(true)}

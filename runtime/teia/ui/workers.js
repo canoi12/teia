@@ -7,6 +7,7 @@ import { Icon, measures, notice, shortModel, taskColor } from "./canvas.js";
 
 const FOLD = "fold workers";
 const working = t => t.status === "running" || t.status === "queued";
+const isCompact = () => typeof matchMedia !== "undefined" && matchMedia("(max-width: 900px)").matches;
 
 function Worker({ task: t, now, selected, act, onOpen }) {
   const live = working(t), ended = !live && t.status !== "succeeded"; // told in words, not by color alone
@@ -39,11 +40,20 @@ function Worker({ task: t, now, selected, act, onOpen }) {
 
 // act: select, again, cancelTask, closeTask, removeTask. onOpen shows the panel of a worker.
 export function WorkersColumn({ tasks, closed, now, selected, act, onOpen, onClosed }) {
-  const [open, setOpen] = useState(localStorage.getItem(FOLD) !== "1");
+  const [open, setOpen] = useState(() => isCompact() ? false : localStorage.getItem(FOLD) !== "1");
   if (!tasks.length && !closed) return null;
-  const toggle = () => { localStorage.setItem(FOLD, open ? "1" : "0"); setOpen(!open); };
+  const toggle = () => {
+    if (!isCompact()) localStorage.setItem(FOLD, open ? "1" : "0");
+    setOpen(!open);
+  };
   const busy = tasks.filter(working).length;
+  const waiting = tasks.filter(t => t.ask).length;
   const count = `${tasks.length} worker${tasks.length === 1 ? "" : "s"}${busy ? `, ${busy} working` : ""}`;
+  const summaryText = (tasks.length === 0 && closed > 0
+    ? `${closed} closed`
+    : `${tasks.length} worker${tasks.length === 1 ? "" : "s"}`)
+    + (busy > 0 ? ` · ${busy} working` : "")
+    + (waiting > 0 ? ` · ${waiting} waiting` : "");
   return html`<section class=${"workers" + (open ? "" : " folded")} aria-label="Workers of this conversation">
     <div class="workers-head">
       <${Icon} cls="head-btn" label=${(open ? "Hide the workers" : "Show the workers") + " (" + count + ")"} onClick=${toggle}>
@@ -52,6 +62,12 @@ export function WorkersColumn({ tasks, closed, now, selected, act, onOpen, onClo
       ${open && html`<h3>Workers</h3>`}
       <span class="workers-count" title=${count}>${busy > 0 && html`<i class="dot" />`}${tasks.length}</span>
     </div>
+    <button type="button" class="workers-bar-toggle" aria-expanded=${open} onClick=${toggle}>
+      <${Svg} name="agents" size=${15} />
+      ${waiting > 0 ? html`<i class="dot waiting" />` : busy > 0 ? html`<i class="dot" />` : null}
+      <span class="workers-bar-summary">${summaryText}</span>
+      <span class="workers-bar-caret"><${Svg} name=${open ? "chevron-down" : "chevron-right"} size=${14} /></span>
+    </button>
     ${open && html`<div class="workers-list">
       ${[...tasks].sort((a, b) => b.id - a.id).map(t => html`<${Worker} key=${t.id} task=${t} now=${now}
         selected=${selected === "task:" + t.id} act=${act} onOpen=${onOpen} />`)}
