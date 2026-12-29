@@ -64,7 +64,7 @@ local function read_plain(dir_real, fname)
 end
 
 -- Checks everything that reaches the model or the core. Raises with a message for the model.
--- `taken`, when given, also refuses a name a built-in already uses; add-on tools pass none, since
+-- `taken`, when given, also refuses a name a built-in already uses; plugin tools pass none, since
 -- they are registered with a prefix and can never collide.
 function M.check_spec(spec, taken)
   if not valid_name(spec.name) then error("name must be lowercase letters, digits and _, starting with a letter, up to 40", 0) end

@@ -4893,8 +4893,8 @@ try:
         check(names("widgets") == {"list_widgets", "read_widget", "save_widget", "edit_widget"}, groups["widgets"])
         check(names("sketches") == {"list_sketches", "read_sketch", "save_sketch"}, groups["sketches"])
         check(names("blocks") == {"list_blocks", "save_block", "show_pdf"}, groups["blocks"])
-        check(names("addons") == {"list_addons", "read_addon", "save_addon"}, groups["addons"]) # addons group added by addon_tools
-        check(all(t["bot_only"] for g in ("plans", "widgets", "sketches", "blocks", "addons", "bot") for t in groups[g]), groups)
+        check(names("plugins") == {"list_plugins", "read_plugin", "save_plugin"}, groups["plugins"]) # plugins group added by plugin_tools
+        check(all(t["bot_only"] for g in ("plans", "widgets", "sketches", "blocks", "plugins", "bot") for t in groups[g]), groups)
         check({t["name"] for t in groups["basic"]} == {"read_file", "search_text", "find_files", "edit_file", "write_file", "run_command"}, groups["basic"])
         check(all(t["tokens"] > 0 and t["bot_only"] == (t["name"] == "update_memory") for t in groups["basic"] + groups["bot"][:1]), groups)
         check("save_tool" in [t["name"] for t in g["other"]], g["other"])
@@ -5078,66 +5078,66 @@ try:
         check(open(conf + "/runtime/teia/ui/x.js").read() == "let a = 2;\n", "approved")
 
     @test
-    def addons_api():
-        addons_dir = os.path.join(conf, "addons", "demo-addon")
-        os.makedirs(addons_dir, exist_ok=True)
+    def plugins_api():
+        plugins_dir = os.path.join(conf, "plugins", "demo-plugin")
+        os.makedirs(plugins_dir, exist_ok=True)
         manifest = json.dumps({
-            "id": "demo-addon",
-            "title": "Demo Add-on",
+            "id": "demo-plugin",
+            "title": "Demo Plugin",
             "version": "1.0",
-            "description": "Test add-on",
+            "description": "Test plugin",
             "permissions": [],
         })
-        put(os.path.join(addons_dir, "addon.json"), manifest)
-        put(os.path.join(addons_dir, "view.html"), "<h1>Demo</h1>")
-        put(os.path.join(addons_dir, "SKILL.md"), "---\nname: demo-addon\ndescription: Demo.\n---\n# Demo\n")
+        put(os.path.join(plugins_dir, "plugin.json"), manifest)
+        put(os.path.join(plugins_dir, "view.html"), "<h1>Demo</h1>")
+        put(os.path.join(plugins_dir, "SKILL.md"), "---\nname: demo-plugin\ndescription: Demo.\n---\n# Demo\n")
 
         # Token required for every route
-        check(req("/api/addons", headers={"X-Teia-Token": None})[0] == 403, "list token")
-        check(req("/api/addons/demo-addon/review", headers={"X-Teia-Token": None})[0] == 403, "review token")
-        check(req("/api/addons/demo-addon/approve", {}, headers={"X-Teia-Token": None})[0] == 403, "approve token")
-        check(req("/api/addons/demo-addon/revoke", {}, headers={"X-Teia-Token": None})[0] == 403, "revoke token")
-        check(req("/api/addons/demo-addon/view", headers={"X-Teia-Token": None})[0] == 403, "view token")
+        check(req("/api/plugins", headers={"X-Teia-Token": None})[0] == 403, "list token")
+        check(req("/api/plugins/demo-plugin/review", headers={"X-Teia-Token": None})[0] == 403, "review token")
+        check(req("/api/plugins/demo-plugin/approve", {}, headers={"X-Teia-Token": None})[0] == 403, "approve token")
+        check(req("/api/plugins/demo-plugin/revoke", {}, headers={"X-Teia-Token": None})[0] == 403, "revoke token")
+        check(req("/api/plugins/demo-plugin/view", headers={"X-Teia-Token": None})[0] == 403, "view token")
 
         # Unknown id returns 404
-        check(req("/api/addons/missing-addon/review")[0] == 404, "unknown review")
-        check(req("/api/addons/missing-addon/view")[0] == 404, "unknown view")
-        check(req("/api/addons/missing-addon/approve", {"checksum": "0" * 64})[0] == 404, "unknown approve")
-        check(req("/api/addons/missing-addon/revoke", {})[0] == 404, "unknown revoke")
+        check(req("/api/plugins/missing-plugin/review")[0] == 404, "unknown review")
+        check(req("/api/plugins/missing-plugin/view")[0] == 404, "unknown view")
+        check(req("/api/plugins/missing-plugin/approve", {"checksum": "0" * 64})[0] == 404, "unknown approve")
+        check(req("/api/plugins/missing-plugin/revoke", {})[0] == 404, "unknown revoke")
 
         # Listed as pending; the review needs no approval; view refused before approval
-        st, listed = req("/api/addons")
-        check(st == 200 and len(listed["addons"]) == 1 and listed["addons"][0]["state"] == "pending", listed)
-        check(req("/api/addons/demo-addon/view")[0] == 403, "view refused while pending")
-        st, review = req("/api/addons/demo-addon/review")
-        check(st == 200 and review["id"] == "demo-addon" and review["title"] == "Demo Add-on"
+        st, listed = req("/api/plugins")
+        check(st == 200 and len(listed["plugins"]) == 1 and listed["plugins"][0]["state"] == "pending", listed)
+        check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused while pending")
+        st, review = req("/api/plugins/demo-plugin/review")
+        check(st == 200 and review["id"] == "demo-plugin" and review["title"] == "Demo Plugin"
               and review["version"] == "1.0" and review["state"] == "pending", review)
         check(review["checksum"] and len(review["checksum"]) == 64, review)
-        check([f["name"] for f in review["files"]] == ["addon.json", "view.html", "SKILL.md"], review["files"])
+        check([f["name"] for f in review["files"]] == ["plugin.json", "view.html", "SKILL.md"], review["files"])
         check(all(f["size"] > 0 and len(f["sha256"]) == 64 for f in review["files"]), review["files"])
         check(review["manifest"] == manifest and review["view"] == "<h1>Demo</h1>" and "# Demo" in review["skill"], review)
         checksum = review["checksum"]
 
         # The checksum the user looked at is required; a wrong one is stale.
-        check(req("/api/addons/demo-addon/approve", {})[0] == 400, "approve without the checksum")
-        check(req("/api/addons/demo-addon/approve", {"checksum": "abc"})[0] == 400, "short checksum")
-        check(req("/api/addons/demo-addon/approve", {"checksum": "0" * 64})[0] == 409, "stale checksum")
-        check(req("/api/addons/demo-addon/view")[0] == 403, "still pending")
-        put(os.path.join(addons_dir, "view.html"), "<h1>Changed</h1>")
-        check(req("/api/addons/demo-addon/approve", {"checksum": checksum})[0] == 409, "changed on disk")
-        put(os.path.join(addons_dir, "view.html"), "<h1>Demo</h1>")
-        checksum = req("/api/addons/demo-addon/review")[1]["checksum"]
+        check(req("/api/plugins/demo-plugin/approve", {})[0] == 400, "approve without the checksum")
+        check(req("/api/plugins/demo-plugin/approve", {"checksum": "abc"})[0] == 400, "short checksum")
+        check(req("/api/plugins/demo-plugin/approve", {"checksum": "0" * 64})[0] == 409, "stale checksum")
+        check(req("/api/plugins/demo-plugin/view")[0] == 403, "still pending")
+        put(os.path.join(plugins_dir, "view.html"), "<h1>Changed</h1>")
+        check(req("/api/plugins/demo-plugin/approve", {"checksum": checksum})[0] == 409, "changed on disk")
+        put(os.path.join(plugins_dir, "view.html"), "<h1>Demo</h1>")
+        checksum = req("/api/plugins/demo-plugin/review")[1]["checksum"]
 
         # Approve with the reviewed checksum -> approved and view returns { id, title, html }
-        st, app = req("/api/addons/demo-addon/approve", {"checksum": checksum})
+        st, app = req("/api/plugins/demo-plugin/approve", {"checksum": checksum})
         check(st == 200 and app["state"] == "approved", app)
-        st, view = req("/api/addons/demo-addon/view")
-        check(st == 200 and view == {"id": "demo-addon", "title": "Demo Add-on", "html": "<h1>Demo</h1>"}, view)
+        st, view = req("/api/plugins/demo-plugin/view")
+        check(st == 200 and view == {"id": "demo-plugin", "title": "Demo Plugin", "html": "<h1>Demo</h1>"}, view)
 
         # Revoke -> pending and view refused again
-        st, rev = req("/api/addons/demo-addon/revoke", {})
+        st, rev = req("/api/plugins/demo-plugin/revoke", {})
         check(st == 200 and rev["state"] == "pending", rev)
-        check(req("/api/addons/demo-addon/view")[0] == 403, "view refused after revoke")
+        check(req("/api/plugins/demo-plugin/view")[0] == 403, "view refused after revoke")
 
         # A phone may read the list and the review, but never approve or revoke.
         ts = "note.tail1.ts.net"
@@ -5146,43 +5146,43 @@ try:
         st, pair = req("/api/token", {}, headers={**phone, "X-Teia-Phone-Code": code, "X-Teia-Phone-Name": "Pixel"})
         phone_key = pair["token"]
         with_phone = {**phone, "X-Teia-Token": phone_key}
-        check(st == 200 and req("/api/addons", headers=with_phone)[0] == 200, "phone lists add-ons")
-        check(req("/api/addons/demo-addon/review", headers=with_phone)[0] == 200, "phone reviews")
-        check(req("/api/addons/demo-addon/approve", {"checksum": checksum}, headers=with_phone)[0] == 403, "phone cannot approve")
-        check(req("/api/addons/demo-addon/revoke", {}, headers=with_phone)[0] == 403, "phone cannot revoke")
+        check(st == 200 and req("/api/plugins", headers=with_phone)[0] == 200, "phone lists plugins")
+        check(req("/api/plugins/demo-plugin/review", headers=with_phone)[0] == 200, "phone reviews")
+        check(req("/api/plugins/demo-plugin/approve", {"checksum": checksum}, headers=with_phone)[0] == 403, "phone cannot approve")
+        check(req("/api/plugins/demo-plugin/revoke", {}, headers=with_phone)[0] == 403, "phone cannot revoke")
 
-        # The side chat of the add-on window.
-        bot = req("/api/workspaces/1/bots", {"name": "Addon bot"})[1]["id"]
-        ask = "/api/bots/%d/addons/demo-addon/main/ask" % bot
+        # The side chat of the plugin window.
+        bot = req("/api/workspaces/1/bots", {"name": "Plugin bot"})[1]["id"]
+        ask = "/api/bots/%d/plugins/demo-plugin/main/ask" % bot
         words = {"instruction": "add a card"}
         check(req(ask, words, headers={"X-Teia-Token": None})[0] == 403, "ask token")
         check(req(ask, words)[0] == 403, "ask refused while unapproved")
-        check(req("/api/bots/%d/addons/missing-addon/main/ask" % bot, words)[0] == 404, "ask unknown add-on")
-        checksum = req("/api/addons/demo-addon/review")[1]["checksum"]
-        check(req("/api/addons/demo-addon/approve", {"checksum": checksum})[0] == 200, "approve again")
+        check(req("/api/bots/%d/plugins/missing-plugin/main/ask" % bot, words)[0] == 404, "ask unknown plugin")
+        checksum = req("/api/plugins/demo-plugin/review")[1]["checksum"]
+        check(req("/api/plugins/demo-plugin/approve", {"checksum": checksum})[0] == 200, "approve again")
         check(req(ask, {})[0] == 400 and req(ask, {"instruction": "x", "action": {"name": " "}})[0] == 400, "ask body")
         st, asked = req(ask, words)
-        check(st == 200 and asked["chat_id"] and asked["slug"] == "main" and asked["type"] == "demo-addon", (st, asked))
+        check(st == 200 and asked["chat_id"] and asked["slug"] == "main" and asked["type"] == "demo-plugin", (st, asked))
         finish(asked["chat_id"])
         said = requests[-1]["messages"][-1]["content"]
-        check("Add-on `Demo Add-on` (demo-addon)" in said and "@me/docs/addons/demo-addon/main.json" in said
+        check("Plugin `Demo Plugin` (demo-plugin)" in said and "@me/docs/plugins/demo-plugin/main.json" in said
               and "add a card" in said, said)
-        check(req("/api/addons/demo-addon/revoke", {})[0] == 200, "revoke at the end")
+        check(req("/api/plugins/demo-plugin/revoke", {})[0] == 200, "revoke at the end")
 
     @test
     def rule_types():
-        # The built-in extension types are listed, without an add-on owner.
+        # The built-in extension types are listed, without a plugin owner.
         st, listed = req("/api/rule-types")
         check(st == 200, listed)
         by_name = {t["name"]: t for t in listed["types"]}
         check(by_name["model-filter"]["builtin"] is True and by_name["workflow"]["builtin"] is True, by_name)
         check(by_name["model-filter"]["fields"] == [], by_name["model-filter"])
 
-        # An add-on rule becomes a type with its fields while it is approved, and is gone after revoke.
-        adir = os.path.join(conf, "addons", "rule-addon")
+        # A plugin rule becomes a type with its fields while it is approved, and is gone after revoke.
+        adir = os.path.join(conf, "plugins", "rule-plugin")
         os.makedirs(os.path.join(adir, "rules"), exist_ok=True)
-        put(os.path.join(adir, "addon.json"), json.dumps({
-            "id": "rule-addon", "title": "Rule Add-on",
+        put(os.path.join(adir, "plugin.json"), json.dumps({
+            "id": "rule-plugin", "title": "Rule Plugin",
             "rules": [{"id": "limit", "title": "Card limit", "on": "delegate", "run": "limit.lua",
                        "settings": [
                            {"key": "max", "type": "number", "default": 3},
@@ -5192,30 +5192,30 @@ try:
         put(os.path.join(adir, "view.html"), "<h1>Rule</h1>")
         put(os.path.join(adir, "rules", "limit.lua"), "return { decision = 'allow' }")
 
-        st, review = req("/api/addons/rule-addon/review")
+        st, review = req("/api/plugins/rule-plugin/review")
         check(st == 200 and [f["name"] for f in review["files"]] ==
-              ["addon.json", "view.html", "rules/limit.lua"], review["files"])
+              ["plugin.json", "view.html", "rules/limit.lua"], review["files"])
         check([r["id"] for r in review["rules"]] == ["limit"], review.get("rules"))
         check(review["rules"][0]["file"] == "rules/limit.lua"
               and [f["key"] for f in review["rules"][0]["settings"]] == ["max", "action"], review["rules"])
-        check("rule-addon/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "not pending")
+        check("rule-plugin/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "not pending")
 
-        st, app = req("/api/addons/rule-addon/approve", {"checksum": review["checksum"]})
+        st, app = req("/api/plugins/rule-plugin/approve", {"checksum": review["checksum"]})
         check(st == 200 and app["state"] == "approved", app)
-        item = next(t for t in req("/api/rule-types")[1]["types"] if t["name"] == "rule-addon/limit")
-        check(item["title"] == "Card limit" and item["addon"] == "rule-addon" and item["builtin"] is False, item)
+        item = next(t for t in req("/api/rule-types")[1]["types"] if t["name"] == "rule-plugin/limit")
+        check(item["title"] == "Card limit" and item["plugin"] == "rule-plugin" and item["builtin"] is False, item)
         check([f["key"] for f in item["fields"]] == ["max", "action"], item["fields"])
 
-        check(req("/api/addons/rule-addon/revoke", {})[0] == 200, "revoke")
-        check("rule-addon/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "gone after revoke")
+        check(req("/api/plugins/rule-plugin/revoke", {})[0] == 200, "revoke")
+        check("rule-plugin/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "gone after revoke")
 
     @test
-    def addons_package_tools():
-        # A tool add-on: the review shows its files, and approving runs its test in the sandbox.
-        adir = os.path.join(conf, "addons", "tool-addon")
+    def plugins_package_tools():
+        # A tool plugin: the review shows its files, and approving runs its test in the sandbox.
+        adir = os.path.join(conf, "plugins", "tool-plugin")
         os.makedirs(adir, exist_ok=True)
-        put(os.path.join(adir, "addon.json"), json.dumps({
-            "id": "tool-addon", "title": "Tool Add-on", "permissions": [], "tools": ["move_card"],
+        put(os.path.join(adir, "plugin.json"), json.dumps({
+            "id": "tool-plugin", "title": "Tool Plugin", "permissions": [], "tools": ["move_card"],
         }))
         put(os.path.join(adir, "view.html"), "<h1>Tool</h1>")
         tdir = os.path.join(adir, "tools")
@@ -5228,9 +5228,9 @@ try:
         put(os.path.join(tdir, "move_card.lua"), 'return "moved " .. args.card')
         put(os.path.join(tdir, "move_card.test.lua"), 'assert(tool({ card = "a" }) == "moved a")')
 
-        st, review = req("/api/addons/tool-addon/review")
+        st, review = req("/api/plugins/tool-plugin/review")
         check(st == 200 and [f["name"] for f in review["files"]] ==
-              ["addon.json", "view.html", "tools/move_card.json", "tools/move_card.lua", "tools/move_card.test.lua"],
+              ["plugin.json", "view.html", "tools/move_card.json", "tools/move_card.lua", "tools/move_card.test.lua"],
               review["files"])
         check([t["name"] for t in review.get("tools", [])] == ["move_card"], review.get("tools"))
         check(review["tools"][0]["access"] == "write"
@@ -5238,7 +5238,7 @@ try:
               and review["tools"][0]["test"].startswith("assert(tool("), review["tools"])
         check(all(f["size"] > 0 and len(f["sha256"]) == 64 for f in review["files"]), review["files"])
 
-        st, app = req("/api/addons/tool-addon/approve", {"checksum": review["checksum"]})
+        st, app = req("/api/plugins/tool-plugin/approve", {"checksum": review["checksum"]})
         if st == 400:
             # A platform without teia --sandbox never approves untested code, and no group appears.
             check("no sandbox is available" in app.get("error", ""), app)
@@ -5246,12 +5246,12 @@ try:
             check(st == 200 and app["state"] == "approved", app)
             st, groups = req("/api/tool-groups")
             by_group = {g["name"]: g for g in groups["groups"]}
-            check("addons_tool-addon" in by_group
-                  and [t["name"] for t in by_group["addons_tool-addon"]["tools"]] == ["tool-addon__move_card"],
-                  by_group.get("addons_tool-addon"))
-            check(req("/api/addons/tool-addon/revoke", {})[0] == 200, "revoke the tool add-on")
+            check("plugins_tool-plugin" in by_group
+                  and [t["name"] for t in by_group["plugins_tool-plugin"]["tools"]] == ["tool-plugin__move_card"],
+                  by_group.get("plugins_tool-plugin"))
+            check(req("/api/plugins/tool-plugin/revoke", {})[0] == 200, "revoke the tool plugin")
             st, groups = req("/api/tool-groups")
-            check("addons_tool-addon" not in {g["name"] for g in groups["groups"]}, "group gone after revoke")
+            check("plugins_tool-plugin" not in {g["name"] for g in groups["groups"]}, "group gone after revoke")
 
     @test
     def ctrl_c_stops_the_workers():

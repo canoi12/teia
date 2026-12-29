@@ -1,5 +1,5 @@
-// The window of an add-on: its view, sandboxed, over one JSON document of the bot
-// (@me/docs/addons/<type>/<slug>.json), with the side chat of the other artifacts.
+// The window of a plugin: its view, sandboxed, over one JSON document of the bot
+// (@me/docs/plugins/<type>/<slug>.json), with the side chat of the other artifacts.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
 import { api } from "./api.js";
@@ -13,7 +13,7 @@ const MAX_DOC_BYTES = 64 * 1024;
 const MAX_STATE_BYTES = 32 * 1024;
 const MAX_BRIDGE_TEXT = 16000;
 const POLL_MS = 2500;
-const stateKey = (botId, type, slug) => `teia addon state:${botId}:${type}:${slug}`;
+const stateKey = (botId, type, slug) => `teia plugin state:${botId}:${type}:${slug}`;
 
 const ChatIcon = () => html`<${Svg} name="ask" size=${13} />`;
 
@@ -33,9 +33,9 @@ function parseDoc(text) {
   return JSON.parse(text);
 }
 
-function wrapAddonHtml(rawHtml, addon, data, state) {
+function wrapPluginHtml(rawHtml, plugin, data, state) {
   const meta = `<meta http-equiv="Content-Security-Policy" content="${INNER_CSP}" />`;
-  const bridge = `<script>(function(){var A=${safeJson(addon)};var D=${safeJson(data)};var S=${safeJson(state)};var pending={};var listeners=[];var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}function post(m){try{window.parent.postMessage(m,"*");return true}catch(e){return false}}window.addEventListener("message",function(e){var m=e.data;if(e.source!==window.parent||!m||typeof m!=="object")return;if(m.type==="teia:addon:saved"){var p=pending[m.id];if(!p)return;delete pending[m.id];if(m.result&&m.result.ok)D=p.next;p.resolve(m.result)}else if(m.type==="teia:addon:data"){D=m.data;listeners.forEach(function(fn){try{fn(cl(D))}catch(err){console.error(err)}})}});window.teia={addon:A,data:function(){return cl(D)},onData:function(fn){if(typeof fn==="function")listeners.push(fn)},saveData:function(next){return new Promise(function(resolve){var text;try{text=JSON.stringify(next)}catch(e){}if(typeof text!=="string"){resolve({ok:false,error:"the data is not JSON"});return}var id="s"+(++seq)+"_"+Date.now();pending[id]={resolve:resolve,next:JSON.parse(text)};if(!post({type:"teia:addon:save",id:id,text:text})){delete pending[id];resolve({ok:false,error:"cannot reach the window"})}})},getState:function(){return cl(S)},saveState:function(d){S=cl(d);post({type:"teia:addon:state",state:S});return cl(S)},ask:function(t){post({type:"teia:addon:ask",text:String(t==null?"":t)})},action:function(n,p){post({type:"teia:addon:action",name:String(n==null?"":n),payload:cl(p)})}}})();<\/script>`;
+  const bridge = `<script>(function(){var A=${safeJson(plugin)};var D=${safeJson(data)};var S=${safeJson(state)};var pending={};var listeners=[];var seq=0;function cl(v){try{return v==null?null:JSON.parse(JSON.stringify(v))}catch(e){return null}}function post(m){try{window.parent.postMessage(m,"*");return true}catch(e){return false}}window.addEventListener("message",function(e){var m=e.data;if(e.source!==window.parent||!m||typeof m!=="object")return;if(m.type==="teia:plugin:saved"){var p=pending[m.id];if(!p)return;delete pending[m.id];if(m.result&&m.result.ok)D=p.next;p.resolve(m.result)}else if(m.type==="teia:plugin:data"){D=m.data;listeners.forEach(function(fn){try{fn(cl(D))}catch(err){console.error(err)}})}});window.teia={plugin:A,data:function(){return cl(D)},onData:function(fn){if(typeof fn==="function")listeners.push(fn)},saveData:function(next){return new Promise(function(resolve){var text;try{text=JSON.stringify(next)}catch(e){}if(typeof text!=="string"){resolve({ok:false,error:"the data is not JSON"});return}var id="s"+(++seq)+"_"+Date.now();pending[id]={resolve:resolve,next:JSON.parse(text)};if(!post({type:"teia:plugin:save",id:id,text:text})){delete pending[id];resolve({ok:false,error:"cannot reach the window"})}})},getState:function(){return cl(S)},saveState:function(d){S=cl(d);post({type:"teia:plugin:state",state:S});return cl(S)},ask:function(t){post({type:"teia:plugin:ask",text:String(t==null?"":t)})},action:function(n,p){post({type:"teia:plugin:action",name:String(n==null?"":n),payload:cl(p)})}}})();<\/script>`;
   const inject = meta + FRAME_SCROLLBAR + bridge;
   const src = String(rawHtml || "");
   if (/<head\b[^>]*>/i.test(src)) return src.replace(/<head\b[^>]*>/i, m => m + inject);
@@ -43,10 +43,10 @@ function wrapAddonHtml(rawHtml, addon, data, state) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8" />${inject}</head><body>${src}</body></html>`;
 }
 
-export function AddonWindow({
+export function PluginWindow({
   botId, type, slug, workspaceId, botModel, defaults, catalog, refreshModels, onBack, onClose, act,
 }) {
-  const path = `docs/addons/${type}/${slug}.json`;
+  const path = `docs/plugins/${type}/${slug}.json`;
   const [view, setView] = useState(null); // { title, html }
   const [docReady, setDocReady] = useState(false); // the document was read and parsed at least once
   const [docProblem, setDocProblem] = useState("");
@@ -56,7 +56,7 @@ export function AddonWindow({
   const [reloadSeq, setReloadSeq] = useState(0);
   const [chatPollSeq, setChatPollSeq] = useState(0);
   const { chat, setChat, tabs, activeTab, chatOpen, addTab, closeTab, selectTab, toggleChat, closeChat, seq } =
-    useArtifactChat({ kind: "addon:" + type, botId, slug });
+    useArtifactChat({ kind: "plugin:" + type, botId, slug });
   const [chatWidth, setChatWidth] = useState(() => {
     try {
       const v = parseInt(localStorage.getItem("teia.widgetChatWidth"), 10);
@@ -126,7 +126,7 @@ export function AddonWindow({
     setProblem("");
     (async () => {
       try {
-        const v = await api(`/api/addons/${type}/view`);
+        const v = await api(`/api/plugins/${type}/view`);
         await saveChainRef.current;
         const text = await readDoc();
         if (cancelled) return;
@@ -146,7 +146,7 @@ export function AddonWindow({
     if (!view || !docReady) return;
     genRef.current += 1;
     framedRef.current = textRef.current;
-    const wrapped = wrapAddonHtml(view.html, { type, slug, title }, dataRef.current, loadState(stateKey(botId, type, slug)));
+    const wrapped = wrapPluginHtml(view.html, { type, slug, title }, dataRef.current, loadState(stateKey(botId, type, slug)));
     let cancelled = false;
     api("/api/widget-frames", { html: wrapped }).then(
       r => { if (!cancelled) setFrameUrl(r.url || ""); },
@@ -154,14 +154,14 @@ export function AddonWindow({
         if (cancelled) return;
         setFrameUrl("");
         setProblem(/too long|too large/.test(err.message)
-          ? "The view of this add-on and its document are too large to show (about 160 KB together)."
+          ? "The view of this plugin and its document are too large to show (about 160 KB together)."
           : err.message);
       }
     );
     return () => { cancelled = true; };
   }, [view, docReady]);
 
-  // The bot writes the document from the side chat or elsewhere: the add-on is told.
+  // The bot writes the document from the side chat or elsewhere: the plugin is told.
   useEffect(() => {
     if (!view) return;
     let cancelled = false, timer;
@@ -172,7 +172,7 @@ export function AddonWindow({
           const text = await readDoc();
           // A save made meanwhile is newer than what was read.
           if (!cancelled && !savingRef.current && before === saveSeqRef.current && text !== textRef.current) {
-            if (applyDoc(text)) post({ type: "teia:addon:data", data: dataRef.current });
+            if (applyDoc(text)) post({ type: "teia:plugin:data", data: dataRef.current });
           }
         } catch {}
       }
@@ -184,7 +184,7 @@ export function AddonWindow({
 
   // The document may have changed while the frame was loading.
   const onFrameLoad = () => {
-    if (textRef.current !== framedRef.current && !badRef.current) post({ type: "teia:addon:data", data: dataRef.current });
+    if (textRef.current !== framedRef.current && !badRef.current) post({ type: "teia:plugin:data", data: dataRef.current });
   };
 
   const showToast = msg => {
@@ -196,7 +196,7 @@ export function AddonWindow({
   const saveDoc = (id, text) => {
     const gen = genRef.current;
     const reply = result => {
-      if (mountedRef.current && genRef.current === gen) post({ type: "teia:addon:saved", id, result });
+      if (mountedRef.current && genRef.current === gen) post({ type: "teia:plugin:saved", id, result });
     };
     if (typeof text !== "string") return reply({ ok: false, error: "the data is not JSON" });
     if (new Blob([text]).size > MAX_DOC_BYTES) return reply({ ok: false, error: "the data exceeds 64 KB" });
@@ -233,7 +233,7 @@ export function AddonWindow({
       try {
         const body = { instruction };
         if (action) body.action = action;
-        const r = await api(`/api/bots/${botId}/addons/${type}/${slug}/ask`, body);
+        const r = await api(`/api/bots/${botId}/plugins/${type}/${slug}/ask`, body);
         setChat(prev => ({
           ...prev,
           open: true,
@@ -277,30 +277,30 @@ export function AddonWindow({
       const msg = e.data;
       if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
 
-      if (msg.type === "teia:addon:save") {
+      if (msg.type === "teia:plugin:save") {
         if (typeof msg.id === "string" && msg.id) saveDoc(msg.id, msg.text);
         return;
       }
 
-      if (msg.type === "teia:addon:state") {
+      if (msg.type === "teia:plugin:state") {
         let serialized;
         try { serialized = JSON.stringify(msg.state ?? null); } catch { return; }
         if (typeof serialized !== "string" || new Blob([serialized]).size > MAX_STATE_BYTES) {
-          setProblem("Add-on state exceeds 32 KB limit");
+          setProblem("Plugin state exceeds 32 KB limit");
           return;
         }
         try { localStorage.setItem(stateKey(botId, type, slug), serialized); } catch {}
         return;
       }
 
-      if (msg.type === "teia:addon:ask") {
+      if (msg.type === "teia:plugin:ask") {
         const text = typeof msg.text === "string" ? msg.text.trim() : "";
         if (!text || text.length > MAX_BRIDGE_TEXT) return;
         dispatchRef.current(text, null);
         return;
       }
 
-      if (msg.type === "teia:addon:action") {
+      if (msg.type === "teia:plugin:action") {
         const name = typeof msg.name === "string" ? msg.name.trim() : "";
         if (!name || name.length > 120) return;
         let payload = "";
@@ -310,8 +310,8 @@ export function AddonWindow({
         }
         showToast("Triggered: " + name);
         dispatchRef.current(payload
-          ? `Add-on action "${name}" triggered with payload: ${payload}`
-          : `Add-on action "${name}" triggered.`, { name, payload: msg.payload ?? null });
+          ? `Plugin action "${name}" triggered with payload: ${payload}`
+          : `Plugin action "${name}" triggered.`, { name, payload: msg.payload ?? null });
       }
     };
     addEventListener("message", onMessage);
@@ -353,12 +353,12 @@ export function AddonWindow({
         <span class="widget-title" title=${`${title} · ${slug}`}>${title} · ${slug}</span>
         ${toast && html`<span class="widget-toast" role="status">${toast}</span>`}
         <div class="widget-top-actions">
-          <button type="button" class="widget-btn" title="Reload add-on" aria-label="Reload add-on"
+          <button type="button" class="widget-btn" title="Reload plugin" aria-label="Reload plugin"
             onClick=${() => setReloadSeq(n => n + 1)}>
             <${ReloadIcon} /><span>Reload</span>
           </button>
           <button type="button" class=${"widget-ask-btn" + (chatOpen ? " active" : "")}
-            aria-pressed=${chatOpen} title="Toggle add-on side-chat" onClick=${toggleChat}>
+            aria-pressed=${chatOpen} title="Toggle plugin side-chat" onClick=${toggleChat}>
             <${ChatIcon} /><span>Chat</span>
           </button>
           ${onClose && html`<button type="button" class="icon head-btn danger-hover" aria-label="Close" title="Close"
@@ -370,7 +370,7 @@ export function AddonWindow({
         ${problem && html`<div class="notice problem">${problem}</div>`}
         ${docProblem && html`<div class="notice problem">${docProblem}</div>`}
         ${!frameUrl
-          ? !problem && !docProblem && html`<div class="widget-empty">Loading add-on...</div>`
+          ? !problem && !docProblem && html`<div class="widget-empty">Loading plugin...</div>`
           : html`<div class="widget-frame-wrap">
               <iframe ref=${iframeRef} class="widget-frame" sandbox="allow-scripts" src=${frameUrl}
                 title=${title} onLoad=${onFrameLoad} />
@@ -379,16 +379,16 @@ export function AddonWindow({
     </div>
 
     ${chatOpen && activeTab && html`<div class="widget-split-handle" role="separator" aria-orientation="vertical"
-      aria-label="Resize add-on chat" title="Drag to resize (double-click to reset)"
+      aria-label="Resize plugin chat" title="Drag to resize (double-click to reset)"
       onPointerDown=${startSplitResize} onDblClick=${resetSplitWidth} />`}
-    ${chatOpen && activeTab && html`<div ref=${sideChatRef} class="widget-side-chat" role="complementary" aria-label="Add-on chat"
+    ${chatOpen && activeTab && html`<div ref=${sideChatRef} class="widget-side-chat" role="complementary" aria-label="Plugin chat"
       style=${chatWidth ? { width: chatWidth + "px" } : undefined}>
-      <${ArtifactChatPane} prefix="widget" label="Add-on" tabs=${tabs} activeTab=${activeTab}
+      <${ArtifactChatPane} prefix="widget" label="Plugin" tabs=${tabs} activeTab=${activeTab}
         onSelect=${selectTab} onAdd=${addTab} onCloseTab=${closeTab} onCloseChat=${closeChat}>
-        <${Chat} key=${activeTab.tabId} window=${"addon:" + type + ":" + slug + ":" + activeTab.tabId}
+        <${Chat} key=${activeTab.tabId} window=${"plugin:" + type + ":" + slug + ":" + activeTab.tabId}
           id=${activeTab.chatId} isBot=${true} workspace=${workspaceId}
           start=${"/api/bots/" + botId + "/chats"}
-          addonContext=${{ botId, type, slug, onBeforeAsk: () => saveChainRef.current.then(() => true) }}
+          pluginContext=${{ botId, type, slug, onBeforeAsk: () => saveChainRef.current.then(() => true) }}
           pollSignal=${chatPollSeq}
           defaults=${defaults} catalog=${catalog} refreshModels=${refreshModels}
           onCreated=${newId => {

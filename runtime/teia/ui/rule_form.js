@@ -1,5 +1,5 @@
-// The form of a rule type an add-on contributes. It has no hand-written form: one control per field the
-// add-on declared, saved whole through the extension block. Nothing is stored until Save.
+// The form of a rule type a plugin contributes. It has no hand-written form: one control per field the
+// plugin declared, saved whole through the extension block. Nothing is stored until Save.
 import { html, useState } from "./vendor/preact.js";
 
 const settingsOf = block => (block.meta && typeof block.meta.settings === "object" && block.meta.settings) || {};
@@ -32,7 +32,7 @@ function collect(fields, values) {
 const asText = v => Array.isArray(v) ? v.join(", ")
   : v !== null && typeof v === "object" ? JSON.stringify(v) : String(v ?? "");
 
-// One declared field. An unknown type is shown, never acted on: an add-on may be newer than this page.
+// One declared field. An unknown type is shown, never acted on: a plugin may be newer than this page.
 function Field({ f, value, disabled, onChange }) {
   const label = labelOf(f);
   if (f.type === "boolean") return html`<label class="ext-field"><input type="checkbox" checked=${!!value}

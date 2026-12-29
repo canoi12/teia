@@ -10,7 +10,7 @@ import { useArtifactChat, ArtifactChatPane } from "./artifact_shell.js";
 
 const MAX_STATE_BYTES = 32 * 1024;
 const MAX_BRIDGE_TEXT = 16000;
-// The add-on window frames its view the same way, with a bridge of its own.
+// The plugin window frames its view the same way, with a bridge of its own.
 export const INNER_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
 export const FRAME_SCROLLBAR = `<style>*{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent;}*::-webkit-scrollbar{width:8px;height:8px;}*::-webkit-scrollbar-track{background:transparent;}*::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:999px;border:2px solid transparent;background-clip:content-box;}*::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.30);border:2px solid transparent;background-clip:content-box;}*::-webkit-scrollbar-corner{background:transparent;}</style>`;
 const widgetStateKey = (botId, slug) => `teia widget state:${botId}:${slug}`;

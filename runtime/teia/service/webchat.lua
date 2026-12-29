@@ -34,7 +34,7 @@ local webchat_plans = require("teia.service.webchat_plans")
 local webchat_sketches = require("teia.service.webchat_sketches")
 local webchat_suggest = require("teia.service.webchat_suggest")
 local webchat_subagents = require("teia.service.webchat_subagents")
-require("teia.service.addon_tools")
+require("teia.service.plugin_tools")
 require("teia.service.extension_tools")
 require("teia.service.extensions_guide")
 require("teia.service.model_filter")
@@ -139,7 +139,7 @@ M.get_widget = widgets.get_widget
 M.create_widget = widgets.create_widget
 M.update_widget = widgets.update_widget
 M.ask_widget = widgets.ask_widget
-M.ask_addon = widgets.ask_addon
+M.ask_plugin = widgets.ask_plugin
 M.remove_widget = widgets.remove_widget
 M.run_widget_cmd = widgets.run_widget_cmd
 M.get_widget_run = widgets.get_widget_run

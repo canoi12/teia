@@ -461,16 +461,16 @@ const CollapseIcon = () => html`<${Svg} name="minus" size=${14} />`;
 const BLOCK_ICONS = ["checklist", "link", "media", "card", "extension"];
 const isWorkflow = block => block.kind === "extension" && !!block.meta && block.meta.type === "workflow";
 
-// The declared spec of an extension type the page has no hand-written form for: a rule of an add-on. Nil
-// for the built-ins and for a type whose add-on was removed.
+// The declared spec of an extension type the page has no hand-written form for: a rule of a plugin. Nil
+// for the built-ins and for a type whose plugin was removed.
 const ruleSpecOf = (block, ruleTypes) => {
   const type = block && block.meta && block.meta.type;
   return (type && (ruleTypes || []).find(t => t.name === type)) || null;
 };
 
-// One menu entry per rule type an add-on contributes. Its own title, and the extension icon.
-const addonRuleItems = (ruleTypes, onOpen) => (ruleTypes || [])
-  .filter(t => t.addon)
+// One menu entry per rule type a plugin contributes. Its own title, and the extension icon.
+const pluginRuleItems = (ruleTypes, onOpen) => (ruleTypes || [])
+  .filter(t => t.plugin)
   .map(t => ({ label: t.title, icon: "block-extension", onSelect: () => onOpen(t.name) }));
 const BlockKindIcon = ({ kind, workflow }) => {
   const name = workflow ? "workflow" : kind === "pdf" ? "file" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note");
@@ -640,7 +640,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) 
         { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
         { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
         { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
-        ...addonRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
+        ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
         { sep: true },
         { label: "Browse files", icon: "files", onSelect: () => act.openExplorer({ scope: "bot", id: node.id, title: node.name }) },
         { label: "Open soul", icon: "soul", onSelect: () => act.openDoc(node.id, "soul") },
@@ -690,7 +690,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) 
       if (node.chatId) {
         items.push(
           { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
-          ...addonRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
+          ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
           { sep: true },
           { label: "Delete conversation", icon: "trash", danger: true, confirm: true, onSelect: () => act.removeChat(node.chatId) }
         );
@@ -736,7 +736,7 @@ export function canvasMenuItems(act, opts = {}) {
   if (act.promptNewBlock) items.push({ label: "New note block", icon: "block-note", onSelect: () => act.promptNewBlock() });
   if (act.openExtension) items.push({ label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter") });
   if (act.openExtension) items.push({ label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") });
-  for (const t of (opts.ruleTypes || []).filter(t => t.addon)) {
+  for (const t of (opts.ruleTypes || []).filter(t => t.plugin)) {
     if (act.openExtension) items.push({ label: t.title, icon: "block-extension", onSelect: () => act.openExtension(t.name) });
   }
   items.push({ sep: true });
@@ -1059,7 +1059,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const meta = (bl.meta && typeof bl.meta === "object") ? bl.meta : {};
     const accentColor = typeof meta.color === "string" && /^#[0-9a-f]{6}$/i.test(meta.color) ? meta.color : null;
     const kind = bl.kind || "note", workflow = isWorkflow(bl);
-    // An add-on rule: a spec the page reads from /api/rule-types. Nil for a built-in or one whose add-on is gone.
+    // A plugin rule: a spec the page reads from /api/rule-types. Nil for a built-in or one whose plugin is gone.
     const ruleSpec = kind === "extension" && !workflow && meta.type !== "model-filter" ? ruleSpecOf(bl, ruleTypes) : null;
     const items = kind === "checklist" && Array.isArray(meta.items) ? meta.items : null;
     const doneCount = items ? items.filter(it => it && typeof it === "object" && it.done).length : 0;
@@ -1103,7 +1103,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
               : !extension ? null
               : meta.type === "model-filter" ? html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`
               : ruleSpec ? html`<${RuleForm} key=${bl.id} block=${bl} spec=${ruleSpec} fields=${ruleSpec.fields} act=${act} />`
-              : html`<p class="hint">The add-on that made this rule is not installed or not approved, so it does nothing. Turn it off, or install the add-on again.</p>`}
+              : html`<p class="hint">The plugin that made this rule is not installed or not approved, so it does nothing. Turn it off, or install the plugin again.</p>`}
             ${(meta.tag || meta.source) && html`<div class="g-block-tags">
               ${meta.tag && html`<span class="g-block-tag">${String(meta.tag)}</span>`}
               ${meta.source && html`<span class="g-block-tag muted">${String(meta.source)}</span>`}
@@ -1146,8 +1146,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         ${items
           ? html`<div class="g-block-preview">${doneCount}/${items.length} done</div>`
           : kind === "extension" ? html`<div class="g-block-preview">${workflow ? workflowSummary(bl, node.flow)
-              : ruleSpec ? `${ruleSpec.addon} · ${ruleSpec.title}`
-              : meta.type && meta.type !== "model-filter" ? "The add-on is not installed" : extensionSummary(bl)}</div>`
+              : ruleSpec ? `${ruleSpec.plugin} · ${ruleSpec.title}`
+              : meta.type && meta.type !== "model-filter" ? "The plugin is not installed" : extensionSummary(bl)}</div>`
           : (bl.body ? html`<div class="g-block-preview">${bl.body}</div>` : null)}
       </div>
     </div>`;

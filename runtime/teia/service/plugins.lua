@@ -1,8 +1,8 @@
--- Local add-ons in <config dir>/addons/<id>/: manifest, view HTML, optional SKILL.md, optional
--- package tools under tools/, and explicit checksum-based approval stored in store.setting("addons").
+-- Local plugins in <config dir>/plugins/<id>/: manifest, view HTML, optional SKILL.md, optional
+-- package tools under tools/, and explicit checksum-based approval stored in store.setting("plugins").
 local config = require("teia.config")
 local core = require("teia.core")
-local addon_rules = require("teia.service.addon_rules")
+local plugin_rules = require("teia.service.plugin_rules")
 local runlua = require("teia.runlua")
 local skills = require("teia.skills")
 local store = require("teia.store")
@@ -13,7 +13,7 @@ local util = require("teia.util")
 
 local M = {}
 
-local MAX_ADDONS = 32
+local MAX_PLUGINS = 32
 local MAX_MANIFEST = 8 * 1024
 -- A view this big still fits the page's frame (160 KB) beside its bridge, its meta tag and a document.
 local MAX_VIEW = 100 * 1024
@@ -36,7 +36,7 @@ local RULE_FIELD_TYPES = { text = true, boolean = true, number = true, select = 
 local RULE_EVENTS = { delegate = true }
 local TOOL_ACCESS = { read = true, write = true, orchestrate = true }
 local ACCESS_CAPABILITY = { read = "read_project", write = "write_project", orchestrate = "run_command" }
--- What each permission lets the tools of an add-on call. `agents` and `models` stay unreachable.
+-- What each permission lets the tools of a plugin call. `agents` and `models` stay unreachable.
 local PERMISSIONS = {
   ["project.read"] = { "read", "list", "find", "search" },
   delegate = { "spawn", "cancel" },
@@ -48,7 +48,7 @@ local function supported_permissions()
   return table.concat(PERMISSION_ORDER, ", ")
 end
 
-local function root() return config.dir() .. "/addons" end
+local function root() return config.dir() .. "/plugins" end
 
 local function valid_id(id)
   return type(id) == "string" and #id >= 1 and #id <= 40 and id:match(ID_PAT) ~= nil
@@ -156,7 +156,7 @@ end
 local function parse_rules(raw)
   if raw == nil or raw == core.null then return core.json_array() end
   if not is_list(raw) then return nil, "rules must be a list" end
-  if #raw > MAX_RULES then return nil, ("at most %d rules per add-on"):format(MAX_RULES) end
+  if #raw > MAX_RULES then return nil, ("at most %d rules per plugin"):format(MAX_RULES) end
   local out, seen = core.json_array(), {}
   for i, r in ipairs(raw) do
     if type(r) ~= "table" then return nil, "each rule must be an object" end
@@ -184,7 +184,7 @@ local function parse_rules(raw)
   return out
 end
 
--- The files that make up an add-on, in a fixed order: manifest, view, skill when present. Each one is
+-- The files that make up a plugin, in a fixed order: manifest, view, skill when present. Each one is
 -- fed as its name, its byte length in decimal and its bytes, NUL-separated: a NUL inside a file cannot
 -- shift a boundary, and the bytes hashed are the bytes read and shown.
 local function checksum_of(parts)
@@ -201,16 +201,16 @@ end
 
 local function confine_root()
   local conf = config.dir()
-  if util.is_link(conf, "addons") then return nil, "addons directory is a link" end
+  if util.is_link(conf, "plugins") then return nil, "plugins directory is a link" end
   local dir = root()
   local base_real = core.realpath(dir)
   if not base_real then return nil, nil end
   local conf_real = core.realpath(conf)
-  if not conf_real or not util.same_path(base_real, conf_real .. "/addons") then
-    return nil, "addons path escapes config directory"
+  if not conf_real or not util.same_path(base_real, conf_real .. "/plugins") then
+    return nil, "plugins path escapes config directory"
   end
   local st = core.stat(base_real)
-  if not st or st.type ~= "dir" then return nil, "addons path is not a directory" end
+  if not st or st.type ~= "dir" then return nil, "plugins path is not a directory" end
   return base_real, nil
 end
 
@@ -229,7 +229,7 @@ local function read_confined(dir_real, fname, max_bytes, required)
   end
   local real = core.realpath(full)
   if not real or not util.same_path(real, full) or not util.inside(real, dir_real) then
-    return nil, fname .. " escapes addon directory"
+    return nil, fname .. " escapes plugin directory"
   end
   if st.type ~= "file" then
     return nil, fname .. " is not a regular file"
@@ -247,7 +247,7 @@ local function read_confined(dir_real, fname, max_bytes, required)
   return s, nil
 end
 
--- The `tools/` folder of an add-on, confined like the add-on folder itself.
+-- The `tools/` folder of a plugin, confined like the plugin folder itself.
 local function tools_dir(dir_real)
   if util.is_link(dir_real, "tools") then return nil, "tools directory is a link" end
   local full = dir_real .. "/tools"
@@ -255,12 +255,12 @@ local function tools_dir(dir_real)
   if not st then return nil, nil end
   local real = core.realpath(full)
   if not real or not util.same_path(real, full) or not util.inside(real, dir_real) or st.type ~= "dir" then
-    return nil, "tools path escapes addon directory"
+    return nil, "tools path escapes plugin directory"
   end
   return real, nil
 end
 
--- Reads and validates the tools an add-on declares, in manifest order.
+-- Reads and validates the tools a plugin declares, in manifest order.
 local function scan_tools(dir_real, names)
   local list = {}
   if #names == 0 then return list end
@@ -298,7 +298,7 @@ local function scan_tools(dir_real, names)
   return list
 end
 
--- The `rules/` folder of an add-on, confined like the add-on folder itself.
+-- The `rules/` folder of a plugin, confined like the plugin folder itself.
 local function rules_dir(dir_real)
   if util.is_link(dir_real, "rules") then return nil, "rules directory is a link" end
   local full = dir_real .. "/rules"
@@ -306,12 +306,12 @@ local function rules_dir(dir_real)
   if not st then return nil, nil end
   local real = core.realpath(full)
   if not real or not util.same_path(real, full) or not util.inside(real, dir_real) or st.type ~= "dir" then
-    return nil, "rules path escapes addon directory"
+    return nil, "rules path escapes plugin directory"
   end
   return real, nil
 end
 
--- Reads the rule files an add-on declares, in manifest order. The code stays as bytes for the checksum and
+-- Reads the rule files a plugin declares, in manifest order. The code stays as bytes for the checksum and
 -- is sanitized for the sandbox.
 local function scan_rules(dir_real, specs)
   local list = {}
@@ -329,19 +329,19 @@ local function scan_rules(dir_real, specs)
 end
 
 local function load_approvals()
-  local raw = store.setting("addons")
+  local raw = store.setting("plugins")
   if type(raw) ~= "string" or raw == "" then return {} end
   local dec = core.json_decode(raw)
   return type(dec) == "table" and dec or {}
 end
 
 local function save_approvals(map)
-  store.set_setting("addons", core.json_encode(map))
+  store.set_setting("plugins", core.json_encode(map))
 end
 
 local function parse_manifest(folder, raw)
   local m = core.json_decode(raw)
-  if type(m) ~= "table" then return nil, "addon.json must be a JSON object" end
+  if type(m) ~= "table" then return nil, "plugin.json must be a JSON object" end
   if m.id ~= folder then
     return nil, "manifest id must match folder name"
   end
@@ -393,7 +393,7 @@ local function parse_manifest(folder, raw)
     local n = 0
     for _ in pairs(m.tools) do n = n + 1 end
     if n ~= #m.tools then return nil, "tools must be a list" end
-    if n > MAX_TOOLS then return nil, ("at most %d tools per add-on"):format(MAX_TOOLS) end
+    if n > MAX_TOOLS then return nil, ("at most %d tools per plugin"):format(MAX_TOOLS) end
     local seen = {}
     for i, t in ipairs(m.tools) do
       if not valid_tool_name(t) then return nil, "invalid tool name: " .. tostring(t) end
@@ -443,19 +443,19 @@ local function scan_one(base_real, e, approvals)
     entry.problem = util.utf8(msg)
     return entry
   end
-  if not valid_id(id) then return fail("invalid addon folder name") end
+  if not valid_id(id) then return fail("invalid plugin folder name") end
   if e.type == "link" or util.is_link(base_real, name) then
-    return fail("addon directory is a link")
+    return fail("plugin directory is a link")
   end
   local dir = base_real .. "/" .. name
   local dir_real = core.realpath(dir)
   if not dir_real or not util.same_path(dir_real, dir) or not util.inside(dir_real, base_real) then
-    return fail("addon path escapes addons directory")
+    return fail("plugin path escapes plugins directory")
   end
   local dst = core.stat(dir_real)
-  if not dst or dst.type ~= "dir" then return fail("addon path is not a directory") end
+  if not dst or dst.type ~= "dir" then return fail("plugin path is not a directory") end
 
-  local m_raw, m_err = read_confined(dir_real, "addon.json", MAX_MANIFEST, true)
+  local m_raw, m_err = read_confined(dir_real, "plugin.json", MAX_MANIFEST, true)
   if not m_raw then return fail(m_err) end
   local meta, p_err = parse_manifest(id, m_raw)
   if not meta then return fail(p_err) end
@@ -493,7 +493,7 @@ local function scan_one(base_real, e, approvals)
   end
 
   local parts = {
-    { name = "addon.json", data = m_raw },
+    { name = "plugin.json", data = m_raw },
     { name = meta.view_file, data = view_raw },
   }
   if skill_raw then parts[#parts + 1] = { name = meta.skill_file, data = skill_raw } end
@@ -529,14 +529,14 @@ local function scan_one(base_real, e, approvals)
   return entry
 end
 
--- Tools of an approved add-on are registered as `<addon>__<name>`, so they can never collide with
--- a built-in, and grouped one group per add-on to give a bot.
+-- Tools of an approved plugin are registered as `<plugin>__<name>`, so they can never collide with
+-- a built-in, and grouped one group per plugin to give a bot.
 local registered_groups = {}
 
-local function group_of(id) return "addons_" .. id end
+local function group_of(id) return "plugins_" .. id end
 local function tool_of(id, name) return id .. "__" .. name end
 
--- The methods a tool of an add-on may call, from the permissions the user approved.
+-- The methods a tool of a plugin may call, from the permissions the user approved.
 function M.allow_for(permissions)
   local names = {}
   for _, p in ipairs(permissions or {}) do
@@ -575,36 +575,36 @@ local function register_tools(e)
 end
 
 local function sync_one(e)
-  local rel = "addons/" .. e.id .. "/SKILL.md"
+  local rel = "plugins/" .. e.id .. "/SKILL.md"
   if e.state == "approved" and e.skill_text then
     skills.register(rel, e.skill_text)
   else
     skills.register(rel, nil)
   end
   register_tools(e)
-  addon_rules.sync_one(e)
+  plugin_rules.sync_one(e)
 end
 
 local function sync_entries(entries)
   local active = {}
   for _, e in ipairs(entries) do
     sync_one(e)
-    active["addons/" .. e.id .. "/SKILL.md"] = true
+    active["plugins/" .. e.id .. "/SKILL.md"] = true
   end
-  -- Drop skills for add-ons that were removed from disk.
+  -- Drop skills for plugins that were removed from disk.
   for _, s in ipairs(skills.list()) do
-    if s.builtin and s.path:match("^addons/.+/SKILL%.md$") and not active[s.path] then
+    if s.builtin and s.path:match("^plugins/.+/SKILL%.md$") and not active[s.path] then
       skills.register(s.path, nil)
     end
   end
-  -- Drop tools and groups of add-ons that are gone.
+  -- Drop tools and groups of plugins that are gone.
   local present = {}
   for _, e in ipairs(entries) do present[e.id] = true end
   for id in pairs(registered_groups) do
     if not present[id] then unregister_tools(id) end
   end
   -- Keep the rule extension types and the delegation check in step with what is approved.
-  addon_rules.prune(entries)
+  plugin_rules.prune(entries)
 end
 
 local function public_entry(e)
@@ -633,14 +633,14 @@ local function dirs_of(base_real)
   return dirs
 end
 
--- The add-ons beyond the cap are listed, but as a problem: the 33rd is not silently dropped.
+-- The plugins beyond the cap are listed, but as a problem: the 33rd is not silently dropped.
 local function too_many_entry(e)
   local id = util.utf8(e.name)
   return {
     id = id, title = id, version = "", description = "",
     permissions = core.json_array(), skill = false,
     state = "problem",
-    problem = ("too many add-ons: at most %d are loaded"):format(MAX_ADDONS),
+    problem = ("too many plugins: at most %d are loaded"):format(MAX_PLUGINS),
   }
 end
 
@@ -655,7 +655,7 @@ function M.scan()
   local approvals = load_approvals()
   local entries = {}
   for i = 1, #dirs do
-    if i <= MAX_ADDONS then
+    if i <= MAX_PLUGINS then
       entries[#entries + 1] = scan_one(base_real, dirs[i], approvals)
     else
       entries[#entries + 1] = too_many_entry(dirs[i])
@@ -666,7 +666,7 @@ function M.scan()
 end
 
 -- The editor calls this at startup, so an approved skill is there before anything scans. A broken
--- addons directory still drops every add-on skill: it must not keep a stale one alive.
+-- plugins directory still drops every plugin skill: it must not keep a stale one alive.
 function M.sync()
   local ok, err = pcall(M.scan)
   if not ok then
@@ -684,12 +684,12 @@ function M.list()
   return out
 end
 
--- Reads only the named add-on: it does not hash every folder to answer for one.
+-- Reads only the named plugin: it does not hash every folder to answer for one.
 local function scan_named(base_real, id, approvals)
   local dirs = dirs_of(base_real)
   for i, e in ipairs(dirs) do
     if e.name == id then
-      if i > MAX_ADDONS then return too_many_entry(e) end
+      if i > MAX_PLUGINS then return too_many_entry(e) end
       return scan_one(base_real, e, approvals)
     end
   end
@@ -702,7 +702,7 @@ local function find_entry(id)
   if err then util.raise(403, err) end
   if not base_real then return nil end
   local e = scan_named(base_real, id, load_approvals())
-  -- Reading one add-on keeps its own skill in step, so a change on disk drops it here too.
+  -- Reading one plugin keeps its own skill in step, so a change on disk drops it here too.
   if e then sync_one(e) end
   return e
 end
@@ -713,7 +713,7 @@ function M.get(id)
 end
 
 function M.review(id)
-  local e = find_entry(id) or util.raise(404, "add-on not found: " .. tostring(id))
+  local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   return {
     id = e.id,
     title = e.title,
@@ -732,7 +732,7 @@ function M.review(id)
   }
 end
 
--- What a delegation check needs of one add-on: its approval state, the checksum it is compared against,
+-- What a delegation check needs of one plugin: its approval state, the checksum it is compared against,
 -- and the rule code to run. It scans but does not sync, so a check never changes what is registered.
 function M.rules(id)
   if not valid_id(id) then return nil end
@@ -752,7 +752,7 @@ local function is_checksum(s)
   return type(s) == "string" and #s == 64 and s:match("^%x+$") ~= nil
 end
 
--- The tools' tests run in the sandbox, in the add-on's own folder: the test needs no project of
+-- The tools' tests run in the sandbox, in the plugin's own folder: the test needs no project of
 -- the user, and nothing there can start a worker (runlua refuses it for tests).
 local function test_context(e)
   return { cwd = e.dir or core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return false end }
@@ -760,25 +760,25 @@ end
 
 function M.approve(id, seen_checksum)
   if not is_checksum(seen_checksum) then
-    util.raise(400, "a 64-character hex checksum of the reviewed add-on is required")
+    util.raise(400, "a 64-character hex checksum of the reviewed plugin is required")
   end
-  local e = find_entry(id) or util.raise(404, "add-on not found: " .. tostring(id))
+  local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   if e.problem then
-    util.raise(400, "cannot approve add-on with problem: " .. e.problem)
+    util.raise(400, "cannot approve plugin with problem: " .. e.problem)
   end
   if e.checksum ~= seen_checksum then
-    util.raise(409, "the add-on changed on disk since it was shown; review it again")
+    util.raise(409, "the plugin changed on disk since it was shown; review it again")
   end
   if e.tool_list and #e.tool_list > 0 then
     if util.is_macos or util.is_windows then
-      util.raise(400, "cannot approve an add-on with tools: no sandbox is available on this platform")
+      util.raise(400, "cannot approve a plugin with tools: no sandbox is available on this platform")
     end
     local allow = M.allow_for(e.permissions)
     for _, t in ipairs(e.tool_list) do
       local r = runlua.run({ code = t.code, test = t.test, allow = allow, timeout = TEST_TIMEOUT }, test_context(e))
       if not r.ok then
         if type(r.error) == "string" and r.error:find("isolation unavailable", 1, true) then
-          util.raise(400, "cannot approve an add-on with tools: no sandbox is available on this platform (" .. r.error .. ")")
+          util.raise(400, "cannot approve a plugin with tools: no sandbox is available on this platform (" .. r.error .. ")")
         end
         util.raise(400, ("tool %s failed its test; nothing was approved\n%s%s"):format(
           t.name, r.output ~= "" and r.output .. "\n" or "", r.error))
@@ -795,7 +795,7 @@ function M.approve(id, seen_checksum)
 end
 
 function M.revoke(id)
-  local e = find_entry(id) or util.raise(404, "add-on not found: " .. tostring(id))
+  local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   local approvals = load_approvals()
   if approvals[id] ~= nil then
     approvals[id] = nil
@@ -807,19 +807,19 @@ function M.revoke(id)
 end
 
 function M.view(id)
-  local e = find_entry(id) or util.raise(404, "add-on not found: " .. tostring(id))
+  local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   if e.state ~= "approved" then
-    util.raise(403, "add-on is not approved: " .. id)
+    util.raise(403, "plugin is not approved: " .. id)
   end
   return e.view_html
 end
 
 function M.docPath(id, slug)
-  if not valid_id(id) then util.raise(400, "invalid add-on id") end
+  if not valid_id(id) then util.raise(400, "invalid plugin id") end
   if type(slug) ~= "string" or #slug < 1 or #slug > 60 or not slug:match("^[%w_-]+$") then
-    util.raise(400, "invalid addon slug")
+    util.raise(400, "invalid plugin slug")
   end
-  return "docs/addons/" .. id .. "/" .. slug .. ".json"
+  return "docs/plugins/" .. id .. "/" .. slug .. ".json"
 end
 
 return M

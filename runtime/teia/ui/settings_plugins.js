@@ -1,12 +1,12 @@
-// Add-ons tab of Settings: which local add-ons are installed, and which the user approved.
+// Plugins tab of Settings: which local plugins are installed, and which the user approved.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 
 const PILLS = { approved: "settings-pill ok", pending: "settings-pill muted", problem: "settings-pill muted" };
 const short = (h) => (h ? h.slice(0, 12) : "");
 
-export function AddonsPane({ title, data, onError }) {
-  const [addons, setAddons] = useState(null);
+export function PluginsPane({ title, data, onError }) {
+  const [plugins, setPlugins] = useState(null);
   const [busy, setBusy] = useState("");
   const [open, setOpen] = useState("");
   const [review, setReview] = useState(null);
@@ -16,10 +16,10 @@ export function AddonsPane({ title, data, onError }) {
   const load = async () => {
     const mine = ++seq.current;
     try {
-      const r = await api("/api/addons");
-      if (seq.current === mine) setAddons(Array.isArray(r.addons) ? r.addons : []);
+      const r = await api("/api/plugins");
+      if (seq.current === mine) setPlugins(Array.isArray(r.plugins) ? r.plugins : []);
     } catch (e) {
-      if (seq.current === mine) { setAddons([]); onError(e.message); }
+      if (seq.current === mine) { setPlugins([]); onError(e.message); }
     }
   };
   // data changes when Settings is refreshed.
@@ -32,7 +32,7 @@ export function AddonsPane({ title, data, onError }) {
     onError("");
     const mine = ++rseq.current;
     try {
-      const r = await api(`/api/addons/${encodeURIComponent(id)}/review`);
+      const r = await api(`/api/plugins/${encodeURIComponent(id)}/review`);
       if (rseq.current === mine) setReview(r);
     } catch (e) {
       if (rseq.current === mine) onError(e.message);
@@ -43,7 +43,7 @@ export function AddonsPane({ title, data, onError }) {
     setBusy(id);
     onError("");
     try {
-      await api(`/api/addons/${encodeURIComponent(id)}/${what}`, body);
+      await api(`/api/plugins/${encodeURIComponent(id)}/${what}`, body);
     } catch (e) {
       onError(e.message);
     }
@@ -57,16 +57,16 @@ export function AddonsPane({ title, data, onError }) {
     <div class="settings-section-head">
       <h3>${title}</h3>
     </div>
-    <small class="settings-hint">Install by copying a folder to <code>${"<config dir>/addons/<id>/"}</code> with
-      addon.json, view.html, an optional SKILL.md and an optional tools/ folder, then review and approve it here.
+    <small class="settings-hint">Install by copying a folder to <code>${"<config dir>/plugins/<id>/"}</code> with
+      plugin.json, view.html, an optional SKILL.md and an optional tools/ folder, then review and approve it here.
       A change on disk asks again.</small>
 
-    ${addons === null
-      ? html`<div class="settings-empty">Loading add-ons...</div>`
-      : addons.length === 0
-      ? html`<div class="settings-empty">No add-ons found.</div>`
+    ${plugins === null
+      ? html`<div class="settings-empty">Loading plugins...</div>`
+      : plugins.length === 0
+      ? html`<div class="settings-empty">No plugins found.</div>`
       : html`<div class="settings-list">
-        ${addons.map(a => html`<div key=${a.id} class="settings-item">
+        ${plugins.map(a => html`<div key=${a.id} class="settings-item">
           <div class="settings-item-head">
             <b>${a.title}</b>
             <code>${a.id}</code>

@@ -10061,17 +10061,17 @@ end)
 
 test("tools: plans, widgets, sketches and blocks are separate groups; MCP refuses those of the editor", function()
   require("teia.service.canvas_tools")
-  require("teia.service.addon_tools")
+  require("teia.service.plugin_tools")
   local tools, mcp = require("teia.tools"), require("teia.mcp")
   eq(table.concat(tools.GROUPS.plans, ","), "save_plan,list_plans,read_plan")
   eq(table.concat(tools.GROUPS.widgets, ","), "list_widgets,read_widget,save_widget,edit_widget")
   eq(table.concat(tools.GROUPS.sketches, ","), "list_sketches,read_sketch,save_sketch")
   eq(table.concat(tools.GROUPS.blocks, ","), "list_blocks,save_block,show_pdf")
-  eq(table.concat(tools.GROUPS.addons, ","), "list_addons,read_addon,save_addon") -- addons group added by addon_tools
+  eq(table.concat(tools.GROUPS.plugins, ","), "list_plugins,read_plugin,save_plugin") -- plugins group added by plugin_tools
   eq(tools.resolve_groups({ "widgets" }).names.save_widget, true)
-  eq(tools.resolve_groups({ "addons" }).names.save_addon, true)
+  eq(tools.resolve_groups({ "plugins" }).names.save_plugin, true)
   assert(mcp.GROUPS.plans)
-  for _, g in ipairs({ "widgets", "sketches", "blocks", "addons" }) do
+  for _, g in ipairs({ "widgets", "sketches", "blocks", "plugins" }) do
     assert(tools.GROUP_ORDER and tools.GROUPS[g])
     eq(mcp.GROUPS[g], nil)
     throws("unknown MCP group: " .. g, mcp.resolve_groups, { g })
@@ -11400,9 +11400,9 @@ test("core.sha256: known vectors and binary safety", function()
   assert(core.sha256("a\0b") ~= core.sha256("a"))
 end)
 
-test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function()
-  local addons = require("teia.service.addons")
-  require("teia.service.addon_tools")
+test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function()
+  local plugins = require("teia.service.plugins")
+  require("teia.service.plugin_tools")
   local bots = require("teia.bots")
   local config = require("teia.config")
   local skills = require("teia.skills")
@@ -11410,14 +11410,14 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
   local Turn = require("teia.turn")
 
   local orig_dir = config.dir
-  local tmp = tmp_root .. "/teia-test-addons-" .. util.random_hex()
-  local outside = tmp_root .. "/teia-test-addons-out-" .. util.random_hex()
-  assert(core.mkdir(tmp .. "/addons"))
+  local tmp = tmp_root .. "/teia-test-plugins-" .. util.random_hex()
+  local outside = tmp_root .. "/teia-test-plugins-out-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
   assert(core.mkdir(outside))
   config.dir = function() return tmp end
 
-  local function write_addon(folder, files)
-    local dir = tmp .. "/addons/" .. folder
+  local function write_plugin(folder, files)
+    local dir = tmp .. "/plugins/" .. folder
     assert(core.mkdir(dir))
     for name, content in pairs(files) do
       util.write_file(dir .. "/" .. name, content)
@@ -11433,58 +11433,58 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
   end
 
   local ok, err = xpcall(function()
-    -- Good add-on
-    write_addon("good-one", {
-      ["addon.json"] = '{"id":"good-one","title":"Good One","version":"1.0","description":"Demo add-on","permissions":[]}',
+    -- Good plugin
+    write_plugin("good-one", {
+      ["plugin.json"] = '{"id":"good-one","title":"Good One","version":"1.0","description":"Demo plugin","permissions":[]}',
       ["view.html"] = "<h1>Good One</h1>",
       ["SKILL.md"] = "---\nname: good-one\ndescription: Schema for good-one\n---\n# Good One\n",
     })
     -- Broken JSON manifest
-    write_addon("broken-json", {
-      ["addon.json"] = "{broken",
+    write_plugin("broken-json", {
+      ["plugin.json"] = "{broken",
       ["view.html"] = "<h1>x</h1>",
     })
     -- id not matching folder
-    write_addon("mismatch-id", {
-      ["addon.json"] = '{"id":"other-id","title":"Mismatch"}',
+    write_plugin("mismatch-id", {
+      ["plugin.json"] = '{"id":"other-id","title":"Mismatch"}',
       ["view.html"] = "<h1>x</h1>",
     })
     -- Non-empty permissions refused
-    write_addon("with-perms", {
-      ["addon.json"] = '{"id":"with-perms","title":"Perms","permissions":["fs"]}',
+    write_plugin("with-perms", {
+      ["plugin.json"] = '{"id":"with-perms","title":"Perms","permissions":["fs"]}',
       ["view.html"] = "<h1>x</h1>",
     })
     -- Oversized manifest (> 8 KB)
-    write_addon("big-manifest", {
-      ["addon.json"] = '{"id":"big-manifest","title":"Big","extra":"' .. ("x"):rep(9000) .. '"}',
+    write_plugin("big-manifest", {
+      ["plugin.json"] = '{"id":"big-manifest","title":"Big","extra":"' .. ("x"):rep(9000) .. '"}',
       ["view.html"] = "<h1>x</h1>",
     })
     -- Oversized view: one byte over what still fits the page's frame (100 KB).
-    write_addon("big-view", {
-      ["addon.json"] = '{"id":"big-view","title":"Big View"}',
+    write_plugin("big-view", {
+      ["plugin.json"] = '{"id":"big-view","title":"Big View"}',
       ["view.html"] = ("v"):rep(100 * 1024 + 1),
     })
     -- A view at the limit is accepted: the page can still show it.
-    write_addon("max-view", {
-      ["addon.json"] = '{"id":"max-view","title":"Max View"}',
+    write_plugin("max-view", {
+      ["plugin.json"] = '{"id":"max-view","title":"Max View"}',
       ["view.html"] = ("v"):rep(100 * 1024),
     })
     -- Oversized skill (> 64 KB)
-    write_addon("big-skill", {
-      ["addon.json"] = '{"id":"big-skill","title":"Big Skill"}',
+    write_plugin("big-skill", {
+      ["plugin.json"] = '{"id":"big-skill","title":"Big Skill"}',
       ["view.html"] = "<h1>ok</h1>",
       ["SKILL.md"] = ("s"):rep(64 * 1024 + 1),
     })
     -- View escaping folder via symlink
     if not util.is_windows then
-      local sym_dir = write_addon("sym-view", {
-        ["addon.json"] = '{"id":"sym-view","title":"Sym View"}',
+      local sym_dir = write_plugin("sym-view", {
+        ["plugin.json"] = '{"id":"sym-view","title":"Sym View"}',
       })
       util.write_file(outside .. "/secret.html", "<h1>SECRET</h1>")
       assert(os.execute(("ln -s %q %q"):format(outside .. "/secret.html", sym_dir .. "/view.html")))
     end
 
-    local list = addons.list()
+    local list = plugins.list()
     local by_id = {}
     for _, item in ipairs(list) do by_id[item.id] = item end
 
@@ -11512,186 +11512,186 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
     end
 
     -- Skill is not registered before approval, and view is refused with 403.
-    eq(has_skill("addons/good-one/SKILL.md"), false)
-    local ok_v, err_v = pcall(addons.view, "good-one")
+    eq(has_skill("plugins/good-one/SKILL.md"), false)
+    local ok_v, err_v = pcall(plugins.view, "good-one")
     eq(ok_v, false); eq(err_v.status, 403)
-    -- Approving a broken add-on refuses, whatever the checksum says.
-    local ok_p, err_p = pcall(addons.approve, "broken-json", ("0"):rep(64))
+    -- Approving a broken plugin refuses, whatever the checksum says.
+    local ok_p, err_p = pcall(plugins.approve, "broken-json", ("0"):rep(64))
     eq(ok_p, false); eq(err_p.status, 400)
     assert(err_p.message:find("problem", 1, true))
 
     -- The checksum covers every file: any of the three changes it, and restoring it comes back.
-    local review0 = addons.review("good-one")
+    local review0 = plugins.review("good-one")
     eq(review0.state, "pending")
     eq(#review0.files, 3)
-    eq(review0.files[1].name, "addon.json")
+    eq(review0.files[1].name, "plugin.json")
     eq(review0.files[2].name, "view.html")
     eq(review0.files[3].name, "SKILL.md")
     local h0 = review0.checksum
     eq(#h0, 64); assert(h0:match("^%x+$"))
-    eq(review0.files[1].sha256, core.sha256('{"id":"good-one","title":"Good One","version":"1.0","description":"Demo add-on","permissions":[]}'))
+    eq(review0.files[1].sha256, core.sha256('{"id":"good-one","title":"Good One","version":"1.0","description":"Demo plugin","permissions":[]}'))
     assert(review0.manifest:find("Good One", 1, true) and review0.view == "<h1>Good One</h1>" and review0.skill:find("# Good One", 1, true))
-    util.write_file(tmp .. "/addons/good-one/SKILL.md", "---\nname: good-one\ndescription: Changed\n---\n# Changed\n")
-    assert(addons.review("good-one").checksum ~= h0)
-    util.write_file(tmp .. "/addons/good-one/SKILL.md", "---\nname: good-one\ndescription: Schema for good-one\n---\n# Good One\n")
-    eq(addons.review("good-one").checksum, h0)
-    util.write_file(tmp .. "/addons/good-one/addon.json", '{"id":"good-one","title":"Good One","version":"1.1","description":"Demo add-on","permissions":[]}')
-    assert(addons.review("good-one").checksum ~= h0)
-    util.write_file(tmp .. "/addons/good-one/addon.json", '{"id":"good-one","title":"Good One","version":"1.0","description":"Demo add-on","permissions":[]}')
-    eq(addons.review("good-one").checksum, h0)
+    util.write_file(tmp .. "/plugins/good-one/SKILL.md", "---\nname: good-one\ndescription: Changed\n---\n# Changed\n")
+    assert(plugins.review("good-one").checksum ~= h0)
+    util.write_file(tmp .. "/plugins/good-one/SKILL.md", "---\nname: good-one\ndescription: Schema for good-one\n---\n# Good One\n")
+    eq(plugins.review("good-one").checksum, h0)
+    util.write_file(tmp .. "/plugins/good-one/plugin.json", '{"id":"good-one","title":"Good One","version":"1.1","description":"Demo plugin","permissions":[]}')
+    assert(plugins.review("good-one").checksum ~= h0)
+    util.write_file(tmp .. "/plugins/good-one/plugin.json", '{"id":"good-one","title":"Good One","version":"1.0","description":"Demo plugin","permissions":[]}')
+    eq(plugins.review("good-one").checksum, h0)
 
     -- The checksum the user looked at is required: missing/short -> 400, stale -> 409.
-    local ok_miss, err_miss = pcall(addons.approve, "good-one")
+    local ok_miss, err_miss = pcall(plugins.approve, "good-one")
     eq(ok_miss, false); eq(err_miss.status, 400)
-    local ok_short, err_short = pcall(addons.approve, "good-one", "abc")
+    local ok_short, err_short = pcall(plugins.approve, "good-one", "abc")
     eq(ok_short, false); eq(err_short.status, 400)
-    local ok_wrong, err_wrong = pcall(addons.approve, "good-one", ("0"):rep(64))
+    local ok_wrong, err_wrong = pcall(plugins.approve, "good-one", ("0"):rep(64))
     eq(ok_wrong, false); eq(err_wrong.status, 409)
     assert(err_wrong.message:find("changed on disk", 1, true))
 
     -- Approve with the reviewed checksum -> approved, view returns HTML, skill appears.
-    local app = addons.approve("good-one", h0)
+    local app = plugins.approve("good-one", h0)
     eq(app.state, "approved")
-    eq(addons.view("good-one"), "<h1>Good One</h1>")
-    eq(has_skill("addons/good-one/SKILL.md"), true)
+    eq(plugins.view("good-one"), "<h1>Good One</h1>")
+    eq(has_skill("plugins/good-one/SKILL.md"), true)
 
     -- The record keeps the checksum, version, permissions, per-file hashes and the time.
-    local stored = core.json_decode(store.setting("addons"))["good-one"]
+    local stored = core.json_decode(store.setting("plugins"))["good-one"]
     eq(stored.checksum, h0)
     eq(stored.version, "1.0")
     eq(type(stored.permissions), "table")
     eq(type(stored.files), "table")
-    eq(stored.files["addon.json"], review0.files[1].sha256)
+    eq(stored.files["plugin.json"], review0.files[1].sha256)
     eq(stored.files["view.html"], review0.files[2].sha256)
     eq(stored.files["SKILL.md"], review0.files[3].sha256)
     assert(type(stored.at) == "number")
 
-    -- An old record (no per-file map) no longer matches: the add-on shows as pending.
-    store.set_setting("addons", core.json_encode({ ["good-one"] = { checksum = h0, at = 1 } }))
-    eq(addons.get("good-one").state, "pending")
-    eq(has_skill("addons/good-one/SKILL.md"), false)
-    store.set_setting("addons", core.json_encode({ ["good-one"] = stored }))
-    eq(addons.get("good-one").state, "approved")
-    eq(has_skill("addons/good-one/SKILL.md"), true)
+    -- An old record (no per-file map) no longer matches: the plugin shows as pending.
+    store.set_setting("plugins", core.json_encode({ ["good-one"] = { checksum = h0, at = 1 } }))
+    eq(plugins.get("good-one").state, "pending")
+    eq(has_skill("plugins/good-one/SKILL.md"), false)
+    store.set_setting("plugins", core.json_encode({ ["good-one"] = stored }))
+    eq(plugins.get("good-one").state, "approved")
+    eq(has_skill("plugins/good-one/SKILL.md"), true)
 
-    -- Bot tools: list_addons, read_addon, save_addon.
-    local ws = store.create_workspace("addon-ws-" .. util.random_hex())
-    local bot = store.bot(bots.create(ws, "AddonBot"))
+    -- Bot tools: list_plugins, read_plugin, save_plugin.
+    local ws = store.create_workspace("plugin-ws-" .. util.random_hex())
+    local bot = store.bot(bots.create(ws, "PluginBot"))
     local asked, allow = 0, true
     local ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(), notify = function() end,
       approve = function() asked = asked + 1; return allow end }
     local function call(name, args, c) return tools.call(name, core.json_encode(args or {}), c or ctx) end
 
-    local lres, lok = call("list_addons", {})
+    local lres, lok = call("list_plugins", {})
     eq(lok, true)
-    assert(lres:find("good-one", 1, true) and lres:find("Good One", 1, true) and lres:find("addons/good-one/SKILL.md", 1, true), lres)
+    assert(lres:find("good-one", 1, true) and lres:find("Good One", 1, true) and lres:find("plugins/good-one/SKILL.md", 1, true), lres)
 
-    local r_missing, ok_rm = call("read_addon", { id = "good-one", slug = "board" })
+    local r_missing, ok_rm = call("read_plugin", { id = "good-one", slug = "board" })
     eq(ok_rm, true)
-    assert(r_missing:find("does not exist yet", 1, true) and r_missing:find("@skills/addons/good-one/SKILL.md", 1, true), r_missing)
+    assert(r_missing:find("does not exist yet", 1, true) and r_missing:find("@skills/plugins/good-one/SKILL.md", 1, true), r_missing)
 
-    local s_ok, ok_save = call("save_addon", { id = "good-one", slug = "board", data = '{"items":[1,2]}' })
+    local s_ok, ok_save = call("save_plugin", { id = "good-one", slug = "board", data = '{"items":[1,2]}' })
     eq(ok_save, true)
-    assert(s_ok:find("@me/docs/addons/good-one/board.json", 1, true), s_ok)
-    local r_saved, ok_rs = call("read_addon", { id = "good-one", slug = "board" })
+    assert(s_ok:find("@me/docs/plugins/good-one/board.json", 1, true), s_ok)
+    local r_saved, ok_rs = call("read_plugin", { id = "good-one", slug = "board" })
     eq(ok_rs, true)
     eq(core.json_decode(r_saved).items[2], 2)
 
-    -- Refusals: malformed JSON, bad slugs, unapproved add-on.
-    local bad_json, ok_bj = call("save_addon", { id = "good-one", slug = "board", data = "{bad" })
+    -- Refusals: malformed JSON, bad slugs, unapproved plugin.
+    local bad_json, ok_bj = call("save_plugin", { id = "good-one", slug = "board", data = "{bad" })
     eq(ok_bj, false); assert(bad_json:find("valid JSON", 1, true), bad_json)
-    local bad_prim, ok_bp = call("save_addon", { id = "good-one", slug = "board", data = "123" })
+    local bad_prim, ok_bp = call("save_plugin", { id = "good-one", slug = "board", data = "123" })
     eq(ok_bp, false); assert(bad_prim:find("object or array", 1, true), bad_prim)
     for _, bad_slug in ipairs({ "a/b", "../x", "" }) do
-      local rs, ok_s = call("read_addon", { id = "good-one", slug = bad_slug })
-      eq(ok_s, false); assert(rs:find("invalid addon slug", 1, true), rs)
-      local ws2, ok_ws = call("save_addon", { id = "good-one", slug = bad_slug, data = "{}" })
-      eq(ok_ws, false); assert(ws2:find("invalid addon slug", 1, true), ws2)
+      local rs, ok_s = call("read_plugin", { id = "good-one", slug = bad_slug })
+      eq(ok_s, false); assert(rs:find("invalid plugin slug", 1, true), rs)
+      local ws2, ok_ws = call("save_plugin", { id = "good-one", slug = bad_slug, data = "{}" })
+      eq(ok_ws, false); assert(ws2:find("invalid plugin slug", 1, true), ws2)
     end
-    local r_unapp, ok_ru = call("read_addon", { id = "broken-json", slug = "board" })
+    local r_unapp, ok_ru = call("read_plugin", { id = "broken-json", slug = "board" })
     eq(ok_ru, false); assert(r_unapp:find("unapproved", 1, true), r_unapp)
 
     -- Policy write_home deny / ask.
     local deny_ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(), policy = { write_home = "deny" },
       approve = function() asked = asked + 1; return true end }
-    local d_res, d_ok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":1}' }, deny_ctx)
+    local d_res, d_ok = call("save_plugin", { id = "good-one", slug = "board", data = '{"x":1}' }, deny_ctx)
     eq(d_ok, false); eq(asked, 0); assert(d_res:find("write_home", 1, true), d_res)
 
     local ask_ctx = { bot = bot, home = bots.dir(bot), turn = Turn.new(), policy = { write_home = "ask" },
       approve = function() asked = asked + 1; return allow end }
     allow = false
-    local a_no, a_nok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":2}' }, ask_ctx)
+    local a_no, a_nok = call("save_plugin", { id = "good-one", slug = "board", data = '{"x":2}' }, ask_ctx)
     eq(a_nok, false); eq(asked, 1); assert(a_no:find("did not authorize", 1, true), a_no)
-    eq(core.json_decode(call("read_addon", { id = "good-one", slug = "board" })).items[2], 2)
+    eq(core.json_decode(call("read_plugin", { id = "good-one", slug = "board" })).items[2], 2)
     allow = true
-    local a_yes, a_yok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":3}' }, ask_ctx)
-    eq(a_yok, true); eq(asked, 2); eq(core.json_decode(call("read_addon", { id = "good-one", slug = "board" })).x, 3)
+    local a_yes, a_yok = call("save_plugin", { id = "good-one", slug = "board", data = '{"x":3}' }, ask_ctx)
+    eq(a_yok, true); eq(asked, 2); eq(core.json_decode(call("read_plugin", { id = "good-one", slug = "board" })).x, 3)
 
-    -- A link anywhere on the way to @me/docs/addons/<id>/<slug>.json refuses both tools.
+    -- A link anywhere on the way to @me/docs/plugins/<id>/<slug>.json refuses both tools.
     if not util.is_windows then
-      local bot2 = store.bot(bots.create(ws, "AddonLinkBot"))
+      local bot2 = store.bot(bots.create(ws, "PluginLinkBot"))
       local ctx2 = { bot = bot2, home = bots.dir(bot2), turn = Turn.new(), notify = function() end,
         approve = function() return true end }
       local bdir = bots.dir(bot2)
       local function refuses_links(where)
-        local rr, rok = call("read_addon", { id = "good-one", slug = "board" }, ctx2)
+        local rr, rok = call("read_plugin", { id = "good-one", slug = "board" }, ctx2)
         eq(rok, false); assert(rr:find("is a link", 1, true) or rr:find("escapes", 1, true), where .. ": " .. rr)
-        local sr, sok = call("save_addon", { id = "good-one", slug = "board", data = '{"x":9}' }, ctx2)
+        local sr, sok = call("save_plugin", { id = "good-one", slug = "board", data = '{"x":9}' }, ctx2)
         eq(sok, false); assert(sr:find("is a link", 1, true) or sr:find("escapes", 1, true), where .. ": " .. sr)
       end
       util.write_file(outside .. "/leak.json", '{"x":1}')
       assert(core.mkdir(bdir .. "/docs"))
-      assert(os.execute(("ln -s %q %q"):format(outside, bdir .. "/docs/addons")))
-      refuses_links("docs/addons")
-      assert(os.remove(bdir .. "/docs/addons"))
-      assert(core.mkdir(bdir .. "/docs/addons"))
-      assert(os.execute(("ln -s %q %q"):format(outside, bdir .. "/docs/addons/good-one")))
-      refuses_links("docs/addons/good-one")
-      assert(os.remove(bdir .. "/docs/addons/good-one"))
-      assert(core.mkdir(bdir .. "/docs/addons/good-one"))
-      assert(os.execute(("ln -s %q %q"):format(outside .. "/leak.json", bdir .. "/docs/addons/good-one/board.json")))
-      refuses_links("docs/addons/good-one/board.json")
+      assert(os.execute(("ln -s %q %q"):format(outside, bdir .. "/docs/plugins")))
+      refuses_links("docs/plugins")
+      assert(os.remove(bdir .. "/docs/plugins"))
+      assert(core.mkdir(bdir .. "/docs/plugins"))
+      assert(os.execute(("ln -s %q %q"):format(outside, bdir .. "/docs/plugins/good-one")))
+      refuses_links("docs/plugins/good-one")
+      assert(os.remove(bdir .. "/docs/plugins/good-one"))
+      assert(core.mkdir(bdir .. "/docs/plugins/good-one"))
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/leak.json", bdir .. "/docs/plugins/good-one/board.json")))
+      refuses_links("docs/plugins/good-one/board.json")
       assert(util.read_file(outside .. "/leak.json", 1024) == '{"x":1}')
     end
 
     -- Changing a file on disk turns it back to pending, drops skill, and refuses view.
-    util.write_file(tmp .. "/addons/good-one/view.html", "<h1>Edited</h1>")
-    eq(addons.get("good-one").state, "pending")
-    eq(has_skill("addons/good-one/SKILL.md"), false)
-    local ok_v2, err_v2 = pcall(addons.view, "good-one")
+    util.write_file(tmp .. "/plugins/good-one/view.html", "<h1>Edited</h1>")
+    eq(plugins.get("good-one").state, "pending")
+    eq(has_skill("plugins/good-one/SKILL.md"), false)
+    local ok_v2, err_v2 = pcall(plugins.view, "good-one")
     eq(ok_v2, false); eq(err_v2.status, 403)
 
     -- The startup sync brings an approved skill back and drops a changed one.
-    eq(addons.approve("good-one", addons.review("good-one").checksum).state, "approved")
-    eq(has_skill("addons/good-one/SKILL.md"), true)
-    skills.register("addons/good-one/SKILL.md", nil) -- as a fresh process would start
-    eq(has_skill("addons/good-one/SKILL.md"), false)
-    eq(addons.sync(), true)
-    eq(has_skill("addons/good-one/SKILL.md"), true)
-    util.write_file(tmp .. "/addons/good-one/view.html", "<h1>Changed again</h1>")
-    eq(addons.sync(), true)
-    eq(has_skill("addons/good-one/SKILL.md"), false)
+    eq(plugins.approve("good-one", plugins.review("good-one").checksum).state, "approved")
+    eq(has_skill("plugins/good-one/SKILL.md"), true)
+    skills.register("plugins/good-one/SKILL.md", nil) -- as a fresh process would start
+    eq(has_skill("plugins/good-one/SKILL.md"), false)
+    eq(plugins.sync(), true)
+    eq(has_skill("plugins/good-one/SKILL.md"), true)
+    util.write_file(tmp .. "/plugins/good-one/view.html", "<h1>Changed again</h1>")
+    eq(plugins.sync(), true)
+    eq(has_skill("plugins/good-one/SKILL.md"), false)
 
     -- Re-approve then revoke -> pending and skill gone.
-    eq(addons.approve("good-one", addons.review("good-one").checksum).state, "approved")
-    eq(has_skill("addons/good-one/SKILL.md"), true)
-    eq(addons.revoke("good-one").state, "pending")
-    eq(has_skill("addons/good-one/SKILL.md"), false)
-    eq(call("list_addons", {}), "(no approved add-ons yet)")
+    eq(plugins.approve("good-one", plugins.review("good-one").checksum).state, "approved")
+    eq(has_skill("plugins/good-one/SKILL.md"), true)
+    eq(plugins.revoke("good-one").state, "pending")
+    eq(has_skill("plugins/good-one/SKILL.md"), false)
+    eq(call("list_plugins", {}), "(no approved plugins yet)")
 
-    -- Cap of 32 add-ons: the 33rd and later are listed as a problem, not silently dropped.
-    local before = #addons.list()
+    -- Cap of 32 plugins: the 33rd and later are listed as a problem, not silently dropped.
+    local before = #plugins.list()
     for i = 1, 35 do
-      write_addon(("z-%02d"):format(i), {
-        ["addon.json"] = ('{"id":"z-%02d","title":"Z %d"}'):format(i, i),
+      write_plugin(("z-%02d"):format(i), {
+        ["plugin.json"] = ('{"id":"z-%02d","title":"Z %d"}'):format(i, i),
         ["view.html"] = "<p>ok</p>",
       })
     end
-    local listed = addons.list()
+    local listed = plugins.list()
     eq(#listed, before + 35)
     local too_many = 0
     for _, item in ipairs(listed) do
-      if item.problem and item.problem:find("too many add-ons", 1, true) then
+      if item.problem and item.problem:find("too many plugins", 1, true) then
         too_many = too_many + 1
         assert(item.problem:find("32", 1, true), item.problem)
       end
@@ -11701,23 +11701,23 @@ test("addons: scan, caps, symlinks, approve/revoke, skills and tools", function(
     eq(#listed - too_many, 32)
   end, debug.traceback)
 
-  store.set_setting("addons", "")
+  store.set_setting("plugins", "")
   config.dir = orig_dir
   rm_tree(tmp)
   rm_tree(outside)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
-test("addons: package tools in the manifest, caps and checksum", function()
-  local addons = require("teia.service.addons")
+test("plugins: package tools in the manifest, caps and checksum", function()
+  local plugins = require("teia.service.plugins")
   local config = require("teia.config")
   local orig_dir = config.dir
-  local tmp = tmp_root .. "/teia-test-addon-tools-" .. util.random_hex()
-  assert(core.mkdir(tmp .. "/addons"))
+  local tmp = tmp_root .. "/teia-test-plugin-tools-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
   config.dir = function() return tmp end
 
-  local function write_addon(folder, files)
-    local dir = tmp .. "/addons/" .. folder
+  local function write_plugin(folder, files)
+    local dir = tmp .. "/plugins/" .. folder
     assert(core.mkdir(dir))
     for name, content in pairs(files) do util.write_file(dir .. "/" .. name, content) end
     return dir
@@ -11731,37 +11731,37 @@ test("addons: package tools in the manifest, caps and checksum", function()
 
   local ok, err = xpcall(function()
     local spec = '{"description":"Moves a card","parameters":{"card":{"type":"string","description":"id"}},"required":["card"]}'
-    local dir = write_addon("pkg", {
-      ["addon.json"] = '{"id":"pkg","title":"Pkg","permissions":["project.read"],"tools":["move_card"]}',
+    local dir = write_plugin("pkg", {
+      ["plugin.json"] = '{"id":"pkg","title":"Pkg","permissions":["project.read"],"tools":["move_card"]}',
       ["view.html"] = "<h1>Pkg</h1>",
     })
     add_tool(dir, "move_card", spec, "return args.card", 'assert(tool({ card = "a" }) == "a")')
 
-    write_addon("bad-type", { ["addon.json"] = '{"id":"bad-type","title":"B","tools":"x"}', ["view.html"] = "<p>x</p>" })
-    write_addon("bad-name", { ["addon.json"] = '{"id":"bad-name","title":"B","tools":["1move"]}', ["view.html"] = "<p>x</p>" })
-    write_addon("dup", { ["addon.json"] = '{"id":"dup","title":"B","tools":["a","a"]}', ["view.html"] = "<p>x</p>" })
+    write_plugin("bad-type", { ["plugin.json"] = '{"id":"bad-type","title":"B","tools":"x"}', ["view.html"] = "<p>x</p>" })
+    write_plugin("bad-name", { ["plugin.json"] = '{"id":"bad-name","title":"B","tools":["1move"]}', ["view.html"] = "<p>x</p>" })
+    write_plugin("dup", { ["plugin.json"] = '{"id":"dup","title":"B","tools":["a","a"]}', ["view.html"] = "<p>x</p>" })
     local many = {}
     for i = 1, 9 do many[i] = "tool_" .. i end
-    write_addon("many", { ["addon.json"] = core.json_encode({ id = "many", title = "B", tools = core.json_array(many) }), ["view.html"] = "<p>x</p>" })
-    write_addon("missing", { ["addon.json"] = '{"id":"missing","title":"B","tools":["ghost"]}', ["view.html"] = "<p>x</p>" })
-    local d_bad = write_addon("bad-access", { ["addon.json"] = '{"id":"bad-access","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    write_plugin("many", { ["plugin.json"] = core.json_encode({ id = "many", title = "B", tools = core.json_array(many) }), ["view.html"] = "<p>x</p>" })
+    write_plugin("missing", { ["plugin.json"] = '{"id":"missing","title":"B","tools":["ghost"]}', ["view.html"] = "<p>x</p>" })
+    local d_bad = write_plugin("bad-access", { ["plugin.json"] = '{"id":"bad-access","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_bad, "t", '{"description":"x","parameters":{},"required":[],"access":"admin"}')
-    local d_spec = write_addon("bad-spec", { ["addon.json"] = '{"id":"bad-spec","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    local d_spec = write_plugin("bad-spec", { ["plugin.json"] = '{"id":"bad-spec","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_spec, "t", '{"parameters":{}}')
-    local d_bigj = write_addon("big-json", { ["addon.json"] = '{"id":"big-json","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    local d_bigj = write_plugin("big-json", { ["plugin.json"] = '{"id":"big-json","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_bigj, "t", '{"description":"' .. ("x"):rep(4 * 1024 + 1) .. '","parameters":{},"required":[]}')
-    local d_bigl = write_addon("big-lua", { ["addon.json"] = '{"id":"big-lua","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    local d_bigl = write_plugin("big-lua", { ["plugin.json"] = '{"id":"big-lua","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_bigl, "t", '{"description":"x","parameters":{},"required":[]}', ("x"):rep(16 * 1024 + 1))
-    local d_bigt = write_addon("big-test", { ["addon.json"] = '{"id":"big-test","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+    local d_bigt = write_plugin("big-test", { ["plugin.json"] = '{"id":"big-test","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
     add_tool(d_bigt, "t", '{"description":"x","parameters":{},"required":[]}', "return 1", ("x"):rep(16 * 1024 + 1))
     if not util.is_windows then
-      local d_link = write_addon("tools-link", { ["addon.json"] = '{"id":"tools-link","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
+      local d_link = write_plugin("tools-link", { ["plugin.json"] = '{"id":"tools-link","title":"B","tools":["t"]}', ["view.html"] = "<p>x</p>" })
       assert(core.mkdir(tmp .. "/outside-tools"))
       assert(os.execute(("ln -s %q %q"):format(tmp .. "/outside-tools", d_link .. "/tools")))
     end
 
     local by_id = {}
-    for _, item in ipairs(addons.list()) do by_id[item.id] = item end
+    for _, item in ipairs(plugins.list()) do by_id[item.id] = item end
     assert(by_id["bad-type"].problem:find("tools must be a list", 1, true), by_id["bad-type"].problem)
     assert(by_id["bad-name"].problem:find("invalid tool name", 1, true), by_id["bad-name"].problem)
     assert(by_id["dup"].problem:find("duplicate tool", 1, true), by_id["dup"].problem)
@@ -11779,12 +11779,12 @@ test("addons: package tools in the manifest, caps and checksum", function()
     eq(by_id["pkg"].problem, nil)
 
     -- What each permission lets a tool call, before any sandbox is involved.
-    eq(table.concat(addons.allow_for({ "project.read" }), ","), "read,list,find,search")
-    eq(table.concat(addons.allow_for({ "delegate" }), ","), "spawn,cancel")
-    eq(#addons.allow_for({}), 0)
+    eq(table.concat(plugins.allow_for({ "project.read" }), ","), "read,list,find,search")
+    eq(table.concat(plugins.allow_for({ "delegate" }), ","), "spawn,cancel")
+    eq(#plugins.allow_for({}), 0)
 
     -- The review shows every tool file and the checksum covers them.
-    local rev = addons.review("pkg")
+    local rev = plugins.review("pkg")
     eq(#rev.tools, 1)
     eq(rev.tools[1].name, "move_card")
     eq(rev.tools[1].access, "write")
@@ -11793,38 +11793,38 @@ test("addons: package tools in the manifest, caps and checksum", function()
     eq(rev.tools[1].test, 'assert(tool({ card = "a" }) == "a")')
     local file_names = {}
     for _, f in ipairs(rev.files) do file_names[#file_names + 1] = f.name end
-    eq(table.concat(file_names, ","), "addon.json,view.html,tools/move_card.json,tools/move_card.lua,tools/move_card.test.lua")
+    eq(table.concat(file_names, ","), "plugin.json,view.html,tools/move_card.json,tools/move_card.lua,tools/move_card.test.lua")
     local h0 = rev.checksum
     util.write_file(dir .. "/tools/move_card.lua", "return 'changed'")
-    assert(addons.review("pkg").checksum ~= h0)
+    assert(plugins.review("pkg").checksum ~= h0)
     util.write_file(dir .. "/tools/move_card.lua", "return args.card")
-    eq(addons.review("pkg").checksum, h0)
+    eq(plugins.review("pkg").checksum, h0)
     util.write_file(dir .. "/view.html", "<h1>Pkg 2</h1>")
-    assert(addons.review("pkg").checksum ~= h0)
+    assert(plugins.review("pkg").checksum ~= h0)
     util.write_file(dir .. "/view.html", "<h1>Pkg</h1>")
-    eq(addons.review("pkg").checksum, h0)
+    eq(plugins.review("pkg").checksum, h0)
   end, debug.traceback)
 
-  store.set_setting("addons", "")
+  store.set_setting("plugins", "")
   config.dir = orig_dir
   rm_tree(tmp)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
 if not util.is_macos and not util.is_windows then
-test("addons: package tools register, obey permissions and run their test", function()
-  local addons = require("teia.service.addons")
+test("plugins: package tools register, obey permissions and run their test", function()
+  local plugins = require("teia.service.plugins")
   local config = require("teia.config")
   local tools = require("teia.tools")
   local orig_dir = config.dir
-  local tmp = tmp_root .. "/teia-test-addon-run-" .. util.random_hex()
-  assert(core.mkdir(tmp .. "/addons"))
+  local tmp = tmp_root .. "/teia-test-plugin-run-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
   config.dir = function() return tmp end
 
-  local function write_addon(folder, manifest, spec, code, test)
-    local dir = tmp .. "/addons/" .. folder
+  local function write_plugin(folder, manifest, spec, code, test)
+    local dir = tmp .. "/plugins/" .. folder
     assert(core.mkdir(dir))
-    util.write_file(dir .. "/addon.json", manifest)
+    util.write_file(dir .. "/plugin.json", manifest)
     util.write_file(dir .. "/view.html", "<p>x</p>")
     assert(core.mkdir(dir .. "/tools"))
     util.write_file(dir .. "/tools/probe.json", spec)
@@ -11836,65 +11836,65 @@ test("addons: package tools register, obey permissions and run their test", func
 
   local ok, err = xpcall(function()
     -- No permission: the test itself says read is refused, and the registered tool cannot read.
-    local pure = write_addon("pure", '{"id":"pure","title":"Pure","tools":["probe"]}', probe,
+    local pure = write_plugin("pure", '{"id":"pure","title":"Pure","tools":["probe"]}', probe,
       'return teia.read(args.path)',
-      'local ok, e = pcall(tool, { path = "addon.json" }); assert(not ok and tostring(e):find("may not call read"), tostring(e))')
-    local hp = addons.review("pure").checksum
-    eq(addons.approve("pure", hp).state, "approved")
+      'local ok, e = pcall(tool, { path = "plugin.json" }); assert(not ok and tostring(e):find("may not call read"), tostring(e))')
+    local hp = plugins.review("pure").checksum
+    eq(plugins.approve("pure", hp).state, "approved")
     local t = tools.get("pure__probe")
     assert(t, "tool not registered")
     eq(t.access, "write")
     eq(t.capability, "write_project")
     eq(t.bot, true); eq(t.web, true)
-    eq(table.concat(tools.GROUPS["addons_pure"], ","), "pure__probe")
-    eq(tools.ADDED["addons_pure"].name, "addons_pure")
-    local r, rok = tools.call("pure__probe", core.json_encode({ path = "addon.json" }),
+    eq(table.concat(tools.GROUPS["plugins_pure"], ","), "pure__probe")
+    eq(tools.ADDED["plugins_pure"].name, "plugins_pure")
+    local r, rok = tools.call("pure__probe", core.json_encode({ path = "plugin.json" }),
       { bot = true, cwd = pure, turn = Turn.new(), approve = function() return true end })
     eq(rok, false); assert(r:find("may not call read", 1, true), r)
 
     -- A failing test refuses the approval and registers nothing.
-    write_addon("fails", '{"id":"fails","title":"Fails","tools":["probe"]}',
+    write_plugin("fails", '{"id":"fails","title":"Fails","tools":["probe"]}',
       '{"description":"x","parameters":{},"required":[]}', "return 1", "assert(tool({}) == 2)")
-    local hf = addons.review("fails").checksum
-    local okf, errf = pcall(addons.approve, "fails", hf)
+    local hf = plugins.review("fails").checksum
+    local okf, errf = pcall(plugins.approve, "fails", hf)
     eq(okf, false); eq(errf.status, 400)
     assert(errf.message:find("failed its test", 1, true), errf.message)
     assert(errf.message:find("assert", 1, true), errf.message)
-    eq(addons.get("fails").state, "pending")
+    eq(plugins.get("fails").state, "pending")
     eq(tools.get("fails__probe"), nil)
 
     -- project.read lets the tool read, both in its test and when it runs.
-    local reader = write_addon("reader", '{"id":"reader","title":"Reader","permissions":["project.read"],"tools":["probe"]}',
-      probe, 'return teia.read(args.path)', 'assert(tool({ path = "addon.json" }):find("reader", 1, true))')
-    local hr = addons.review("reader").checksum
-    eq(addons.approve("reader", hr).state, "approved")
+    local reader = write_plugin("reader", '{"id":"reader","title":"Reader","permissions":["project.read"],"tools":["probe"]}',
+      probe, 'return teia.read(args.path)', 'assert(tool({ path = "plugin.json" }):find("reader", 1, true))')
+    local hr = plugins.review("reader").checksum
+    eq(plugins.approve("reader", hr).state, "approved")
     assert(tools.get("reader__probe"))
-    local rr, rok2 = tools.call("reader__probe", core.json_encode({ path = "addon.json" }),
+    local rr, rok2 = tools.call("reader__probe", core.json_encode({ path = "plugin.json" }),
       { bot = true, cwd = reader, turn = Turn.new(), approve = function() return true end })
     eq(rok2, true); assert(rr:find("reader", 1, true), rr)
 
     -- Approving again with a stale checksum after the code changed is refused.
     util.write_file(reader .. "/tools/probe.lua", "return 'changed'")
-    eq(addons.get("reader").state, "pending")
-    local ok_stale, err_stale = pcall(addons.approve, "reader", hr)
+    eq(plugins.get("reader").state, "pending")
+    local ok_stale, err_stale = pcall(plugins.approve, "reader", hr)
     eq(ok_stale, false); eq(err_stale.status, 409)
 
     -- Revoke drops the tool and its group.
-    addons.revoke("pure")
+    plugins.revoke("pure")
     eq(tools.get("pure__probe"), nil)
-    eq(tools.GROUPS["addons_pure"], nil)
+    eq(tools.GROUPS["plugins_pure"], nil)
   end, debug.traceback)
 
-  store.set_setting("addons", "")
+  store.set_setting("plugins", "")
   config.dir = orig_dir
   rm_tree(tmp)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 end
 
-test("addon rules: manifest, checksum, types and the delegation check", function()
-  local addons = require("teia.service.addons")
-  require("teia.service.addon_rules")
+test("plugin rules: manifest, checksum, types and the delegation check", function()
+  local plugins = require("teia.service.plugins")
+  require("teia.service.plugin_rules")
   require("teia.service.model_filter")
   local config = require("teia.config")
   local delegation = require("teia.delegation")
@@ -11903,12 +11903,12 @@ test("addon rules: manifest, checksum, types and the delegation check", function
   local Turn = require("teia.turn")
 
   local orig_dir = config.dir
-  local tmp = tmp_root .. "/teia-test-addon-rules-" .. util.random_hex()
-  assert(core.mkdir(tmp .. "/addons"))
+  local tmp = tmp_root .. "/teia-test-plugin-rules-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
   config.dir = function() return tmp end
 
-  local function write_addon(folder, files)
-    local dir = tmp .. "/addons/" .. folder
+  local function write_plugin(folder, files)
+    local dir = tmp .. "/plugins/" .. folder
     assert(core.mkdir(dir))
     for name, content in pairs(files) do
       local sub = name:match("^(.-)/")
@@ -11938,24 +11938,24 @@ test("addon rules: manifest, checksum, types and the delegation check", function
     "error('rule exploded on purpose')"
 
   local ok, err = xpcall(function()
-    local dir = write_addon("kanban", {
-      ["addon.json"] = core.json_encode({ id = "kanban", title = "Kanban", version = "1.0",
+    local dir = write_plugin("kanban", {
+      ["plugin.json"] = core.json_encode({ id = "kanban", title = "Kanban", version = "1.0",
         rules = { { id = "limit", title = "Card limit", on = "delegate", run = "limit.lua", settings = rule_settings } } }),
       ["view.html"] = "<h1>Kanban</h1>",
       ["rules/limit.lua"] = rule_code,
     })
 
-    write_addon("bad-rule-id", { ["addon.json"] = manifest("bad-rule-id", { rules = { { id = "1bad", title = "x", on = "delegate", run = "a.lua" } } }), ["view.html"] = "<p>x</p>" })
-    write_addon("bad-on", { ["addon.json"] = manifest("bad-on", { rules = { { id = "r", title = "x", on = "start", run = "a.lua" } } }), ["view.html"] = "<p>x</p>" })
-    write_addon("missing-run", { ["addon.json"] = manifest("missing-run", { rules = { { id = "r", title = "x", on = "delegate", run = "ghost.lua" } } }), ["view.html"] = "<p>x</p>" })
-    write_addon("bad-settings", { ["addon.json"] = manifest("bad-settings", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "nope" } } } } }), ["view.html"] = "<p>x</p>" })
-    write_addon("bad-select", { ["addon.json"] = manifest("bad-select", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "select", options = { "a", "b" }, default = "c" } } } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("bad-rule-id", { ["plugin.json"] = manifest("bad-rule-id", { rules = { { id = "1bad", title = "x", on = "delegate", run = "a.lua" } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("bad-on", { ["plugin.json"] = manifest("bad-on", { rules = { { id = "r", title = "x", on = "start", run = "a.lua" } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("missing-run", { ["plugin.json"] = manifest("missing-run", { rules = { { id = "r", title = "x", on = "delegate", run = "ghost.lua" } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("bad-settings", { ["plugin.json"] = manifest("bad-settings", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "nope" } } } } }), ["view.html"] = "<p>x</p>" })
+    write_plugin("bad-select", { ["plugin.json"] = manifest("bad-select", { rules = { { id = "r", title = "x", on = "delegate", run = "a.lua", settings = { { key = "x", type = "select", options = { "a", "b" }, default = "c" } } } } }), ["view.html"] = "<p>x</p>" })
     local many = core.json_array()
     for i = 1, 5 do many[i] = { id = "r" .. i, title = "x", on = "delegate", run = "a.lua" } end
-    write_addon("many-rules", { ["addon.json"] = manifest("many-rules", { rules = many }), ["view.html"] = "<p>x</p>" })
+    write_plugin("many-rules", { ["plugin.json"] = manifest("many-rules", { rules = many }), ["view.html"] = "<p>x</p>" })
 
     local by_id = {}
-    for _, item in ipairs(addons.list()) do by_id[item.id] = item end
+    for _, item in ipairs(plugins.list()) do by_id[item.id] = item end
     assert(by_id["bad-rule-id"].problem:find("invalid rule id", 1, true), by_id["bad-rule-id"].problem)
     assert(by_id["bad-on"].problem:find("on must be delegate", 1, true), by_id["bad-on"].problem)
     assert(by_id["missing-run"].problem:find("missing rules directory", 1, true), by_id["missing-run"].problem)
@@ -11963,25 +11963,25 @@ test("addon rules: manifest, checksum, types and the delegation check", function
     assert(by_id["bad-select"].problem:find("default must be one of its options", 1, true), by_id["bad-select"].problem)
     assert(by_id["many-rules"].problem:find("at most 4 rules", 1, true), by_id["many-rules"].problem)
 
-    local rev = addons.review("kanban")
+    local rev = plugins.review("kanban")
     eq(#rev.rules, 1)
     eq(rev.rules[1].id, "limit"); eq(rev.rules[1].file, "rules/limit.lua"); eq(rev.rules[1].code, rule_code)
     eq(rev.rules[1].settings[1].key, "mode")
     local names = {}
     for _, f in ipairs(rev.files) do names[#names + 1] = f.name end
-    eq(table.concat(names, ","), "addon.json,view.html,rules/limit.lua")
+    eq(table.concat(names, ","), "plugin.json,view.html,rules/limit.lua")
     local h0 = rev.checksum
     util.write_file(dir .. "/rules/limit.lua", "return { decision = 'allow' }")
-    assert(addons.review("kanban").checksum ~= h0)
+    assert(plugins.review("kanban").checksum ~= h0)
     util.write_file(dir .. "/rules/limit.lua", rule_code)
-    eq(addons.review("kanban").checksum, h0)
+    eq(plugins.review("kanban").checksum, h0)
 
     -- Not registered while pending; approving registers the type, revoking drops it.
     eq(extensions.spec("kanban/limit"), nil)
-    eq(addons.approve("kanban", h0).state, "approved")
+    eq(plugins.approve("kanban", h0).state, "approved")
     local spec = extensions.spec("kanban/limit")
     assert(spec, "rule type not registered")
-    eq(spec.title, "Card limit"); eq(spec.addon, "kanban"); eq(spec.builtin, false); eq(spec.workspace, true)
+    eq(spec.title, "Card limit"); eq(spec.plugin, "kanban"); eq(spec.builtin, false); eq(spec.workspace, true)
     eq(#spec.fields, 6)
     local d = spec.defaults()
     eq(d.mode, "allow"); eq(d.max, 3); eq(d.strict, false); eq(d.action, "block"); eq(d.tags[1], "a")
@@ -11989,7 +11989,7 @@ test("addon rules: manifest, checksum, types and the delegation check", function
     throws("unknown setting", spec.check, { mode = "allow", label = "x", max = 1, strict = false, action = "block", tags = {}, extra = true })
     throws("is missing", spec.check, { mode = "allow" })
     throws("must be a number", spec.check, { mode = "allow", label = "x", max = "3", strict = false, action = "block", tags = {} })
-    eq(addons.revoke("kanban").state, "pending")
+    eq(plugins.revoke("kanban").state, "pending")
     eq(extensions.spec("kanban/limit"), nil)
 
     -- Register refuses a duplicate; a built-in can never be replaced or dropped; a plain type can be.
@@ -12003,7 +12003,7 @@ test("addon rules: manifest, checksum, types and the delegation check", function
     eq(extensions.spec(tn), nil)
 
     if not util.is_macos and not util.is_windows then
-      eq(addons.approve("kanban", addons.review("kanban").checksum).state, "approved")
+      eq(plugins.approve("kanban", plugins.review("kanban").checksum).state, "approved")
       local ws = store.create_workspace("rule-ws-" .. util.random_hex())
       local bot_id = store.create_bot(ws, "RuleBot", "rule-bot-" .. util.random_hex())
       local chat_id = store.create_chat(core.cwd(), "m", ws)
@@ -12041,21 +12041,21 @@ test("addon rules: manifest, checksum, types and the delegation check", function
       ctx.policy = nil
 
       -- Revoking drops the type and the check: the same plan goes through.
-      addons.revoke("kanban")
+      plugins.revoke("kanban")
       eq(extensions.spec("kanban/limit"), nil)
       a, e, o = authorize(); eq(a, true)
     end
   end, debug.traceback)
 
-  store.set_setting("addons", "")
+  store.set_setting("plugins", "")
   config.dir = orig_dir
   rm_tree(tmp)
-  addons.sync() -- drop any rule type left in the registry
+  plugins.sync() -- drop any rule type left in the registry
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
--- Add-on skills get their own budget: they are appended after every other skill, never replacing one.
-test("skills: add-on skills have a separate budget", function()
+-- Plugin skills get their own budget: they are appended after every other skill, never replacing one.
+test("skills: plugin skills have a separate budget", function()
   local skills = require("teia.skills")
   local made = {}
   local function add(rel)
@@ -12064,20 +12064,20 @@ test("skills: add-on skills have a separate budget", function()
   end
   local ok, err = xpcall(function()
     for i = 1, 40 do add(("zz-budget-%02d/SKILL.md"):format(i)) end
-    for i = 1, 20 do add(("addons/budget-%02d/SKILL.md"):format(i)) end
-    local plain, addon, found = 0, 0, {}
+    for i = 1, 20 do add(("plugins/budget-%02d/SKILL.md"):format(i)) end
+    local plain, plugin, found = 0, 0, {}
     for _, s in ipairs(skills.list()) do
-      if s.path:sub(1, 7) == "addons/" then
-        addon = addon + 1
+      if s.path:sub(1, 8) == "plugins/" then
+        plugin = plugin + 1
       else
         plain = plain + 1
         found[s.path] = true
       end
     end
-    -- Every non-add-on stays; the add-on list is capped on its own.
+    -- Every non-plugin stays; the plugin list is capped on its own.
     for i = 1, 40 do eq(found[("zz-budget-%02d/SKILL.md"):format(i)], true) end
     assert(plain >= 46, plain)
-    eq(addon, 8)
+    eq(plugin, 8)
   end, debug.traceback)
   for _, rel in ipairs(made) do skills.register(rel, nil) end
   if not ok then error(type(err) == "table" and err.message or err, 0) end

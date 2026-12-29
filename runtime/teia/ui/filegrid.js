@@ -9,7 +9,7 @@ const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
 const WIDGET_RE = /^docs\/widgets\/([a-zA-Z0-9_-]+)\.html$/;
 
-const ADDON_RE = /^docs\/addons\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\.json$/;
+const PLUGIN_RE = /^docs\/plugins\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\.json$/;
 
 const RefreshIcon = () => html`<${Svg} name="refresh" size=${14} />`;
 
@@ -68,7 +68,7 @@ function tileIcon(kind) {
 
 export function FileGrid({
   scope, id, cwd, title, refreshKey = 0, initialPath = "", selectedPath,
-  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onCreateSketch, onOpenWidget, onCreateWidget, onOpenFile, onOpenPdf, onOpenAddon, onClose,
+  onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onCreateSketch, onOpenWidget, onCreateWidget, onOpenFile, onOpenPdf, onOpenPlugin, onClose,
 }) {
   const [path, setPath] = useState(initialPath);
   const [entries, setEntries] = useState(null);
@@ -195,8 +195,8 @@ export function FileGrid({
       return loadInlineFile(entry, meta.kind === "memory");
     }
     if (onOpenPdf && /\.pdf$/i.test(entry.path)) return onOpenPdf({ scope, id, cwd, path: entry.path });
-    const addon = onOpenAddon && scope === "bot" && entry.path.match(ADDON_RE);
-    if (addon) return onOpenAddon(addon[1], addon[2]);
+    const plugin = onOpenPlugin && scope === "bot" && entry.path.match(PLUGIN_RE);
+    if (plugin) return onOpenPlugin(plugin[1], plugin[2]);
     if (meta.kind === "plan" && onOpenPlan) return onOpenPlan(meta.slug, entry.name.replace(/\.md$/, ""));
     if (meta.kind === "sketch" && onOpenSketch) return onOpenSketch(meta.slug, entry.name.replace(/\.sketch\.json$/, ""));
     if (meta.kind === "widget" && onOpenWidget) return onOpenWidget(meta.slug, entry.name.replace(/\.html$/, ""));

@@ -1,0 +1,180 @@
+# Plugins
+
+Plugins let you install local views and agent skills under your configuration directory without changing teia's own files.
+
+## Folder layout
+
+Each plugin lives in its own directory under `<config dir>/plugins/<id>/`:
+
+```
+<config dir>/plugins/<id>/
+  plugin.json  # required manifest (<= 8 KB)
+  view.html    # required HTML view (<= 100 KB; or the file named by "view")
+  SKILL.md     # optional skill for the agent (<= 64 KB; or the file named by "skill")
+  tools/       # optional package tools, named in "tools"
+    <name>.json      # description, parameters, required, access (<= 4 KB)
+    <name>.lua       # its code (<= 16 KB)
+    <name>.test.lua  # its test, always required (<= 16 KB)
+  rules/       # optional delegation rules, named in "rules"
+    <file>.lua       # one rule's code (<= 16 KB)
+```
+
+Limits: at most 32 plugins are loaded. A 33rd and those after it are still listed, but with `state = "problem"` and a message naming the limit, never silently dropped. Symlinks that leave `<config dir>/plugins` or the plugin folder are rejected.
+
+## Manifest (`plugin.json`)
+
+```json
+{
+  "id": "kanban",
+  "title": "Kanban Board",
+  "version": "1.0.0",
+  "description": "Track tasks in a board backed by bot JSON documents.",
+  "view": "view.html",
+  "skill": "SKILL.md",
+  "permissions": ["project.read"],
+  "tools": ["move_card", "list_cards"],
+  "rules": [
+    {
+      "id": "limit",
+      "title": "Card limit",
+      "on": "delegate",
+      "run": "limit.lua",
+      "settings": [
+        { "key": "max", "type": "number", "default": 3 },
+        { "key": "action", "type": "select", "options": ["block", "warn"], "default": "block" }
+      ]
+    }
+  ]
+}
+```
+
+- `id` (required): string, `^[a-z][a-z0-9_-]*$`, up to 40 characters, must match the folder name.
+- `title` (required): non-empty string, up to 120 bytes.
+- `version` (optional): string, up to 20 bytes.
+- `description` (optional): string, up to 500 bytes.
+- `view` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"view.html"`.
+- `skill` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"SKILL.md"` when that file exists.
+- `permissions` (optional): list of strings, each one of `project.read` and `delegate`. Anything else is refused, naming the supported ones.
+- `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
+- `rules` (optional): list of up to 4 rules; see [Rules](#rules).
+
+Unknown keys are ignored. A manifest or file that fails validation marks that plugin with `state = "problem"` and a `problem` message instead of breaking the listing.
+
+## Approval
+
+New plugins start in `pending` state. `GET /api/plugins/<id>/review` shows what is about to be trusted without approving it: the manifest, the view, the skill and every tool file as text, and the SHA-256 of each file. Approving a plugin stores the SHA-256 of its manifest, view, skill and tool files together (and a per-file map) in the database and registers its skill (if present) at `@skills/plugins/<id>/SKILL.md`. `POST /api/plugins/<id>/approve` requires the `checksum` that was shown: a missing or malformed one is refused, and a checksum that no longer matches what is on disk is refused with `409`.
+
+Editing `plugin.json`, the view, the skill, or any tool file on disk changes the checksum, which returns the plugin to `pending`, drops its skill from `@skills/`, unregisters its tools, and requires approval again before its view is served or its tools can access it. Revoking approval has the same effect. Approved skills are registered when the editor starts, not only when the list is first read, so they survive a restart.
+
+Before a plugin with tools is approved, every `test.lua` runs in the sandbox (`teia --sandbox`) with the same permissions the tool will have; a plugin with a failing test is not approved and the output is shown. The test runs with the plugin's own folder as the project, so it can read the files it ships and nothing of the user's, and it can never start a worker. On a platform without a sandbox a plugin with tools cannot be approved: untested code is never approved.
+
+## Package tools
+
+A plugin may bring its own agent tools. Each tool has three plain files in `tools/`, all confined by the same realpath and symlink rules as the plugin folder (the `tools/` folder itself may not be a link):
+
+- `tools/<name>.json`: `description`, `parameters`, `required`, exactly like a self-made tool's `tool.json`, plus `access` (`read`, `write` or `orchestrate`, default `write`).
+- `tools/<name>.lua`: the code of the tool. It gets the arguments in `args` and runs in the same isolated sandbox as `run_lua`.
+- `tools/<name>.test.lua`: its test, always required. It calls `tool(args)` and checks with `assert`.
+
+Limits: 4 KB for the JSON, 16 KB for the code and 16 KB for the test. At most 8 tools per plugin, each named `^[a-z][a-z0-9_]*$` and up to 40 characters.
+
+An approved plugin registers each tool as `<id>__<name>` (for example `kanban__move_card`), so it can never collide with a built-in, and puts them in one group per plugin, `plugins_<id>`, which a bot can be given like any other group. The tool's `access` decides the capability it carries: `read` is `read_project`, `write` is `write_project` and `orchestrate` is `run_command`. The `models` and `agents` methods are never reachable.
+
+The `permissions` a plugin was approved with are what its tools may call; anything else fails in the script with a message such as `this script may not call read`. With no permission the tools are pure:
+
+| Permission | What a tool may call |
+|---|---|
+| `project.read` | `read`, `list`, `find`, `search` |
+| `delegate` | `spawn`, `cancel` |
+
+Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once.
+
+## Rules
+
+A rule lets an approved plugin refuse an agent delegation. A rule is advice, not an authority: the policy, the questions to the user and the outside-project checks of `delegation.lua` still decide after it, and a rule can only refuse, never allow something the policy would not.
+
+```json
+"rules": [
+  {
+    "id": "limit",
+    "title": "Card limit",
+    "on": "delegate",
+    "run": "limit.lua",
+    "settings": [
+      { "key": "max", "type": "number", "default": 3 },
+      { "key": "action", "type": "select", "options": ["block", "warn"], "default": "block" }
+    ]
+  }
+]
+```
+
+- `id` (required): `^[a-z][a-z0-9_]*$`, up to 40 characters, unique in the plugin.
+- `title` (required): non-empty string, up to 120 bytes.
+- `on` (required): the hook. The only one for now is `"delegate"`, run before a worker starts; anything else is refused.
+- `run` (required): plain file name (no `/`, `\`, or `..`) inside the plugin's `rules/` folder, up to 16 KB, read and hashed like any other contributed file. The folder and the files are confined by the same realpath and symlink rules as `tools/`.
+- `settings` (optional, may be empty): list of field declarations `{ key, type, label?, default? }`:
+  - `key` (required): `^[a-z][a-z0-9_]*$`, unique.
+  - `type` (required): `text`, `boolean`, `number`, `select`, or `list` (a list of strings).
+  - `label` (optional): text up to 120 bytes, shown in the form.
+  - `default` (required in practice): `""`, `false`, `0`, the first option, or `[]`. A `select` also needs `options` (a list of 1 to 20 strings) and its default must be one of them.
+
+Every rule of an approved plugin becomes a canvas extension type named `<plugin-id>/<rule-id>` (for example `kanban/limit`). The type is registered when the plugin is approved and dropped when it is pending, revoked, changed on disk or a problem; a built-in type is never replaced. The user connects it to a bot, to one conversation or to the whole workspace, exactly like the Model filter or a Workflow; there is no chat tool for these types. `GET /api/rule-types` lists every registered type with its `name`, `title`, `fields`, the `plugin` that contributed it, and `builtin`.
+
+On the page, a rule is created from the bot menu (connected to that bot), from a conversation menu (connected to that conversation) or from the canvas menu (connected to the whole workspace), next to the built-in Model filter and Workflow entries. It shows up on the canvas as an extension block with the usual On/Off switch and the plugin and rule names; opening it shows a form generated from the declared `settings` fields (text, boolean, number, select or list, one item per line), with Save and Discard, and nothing is sent until Save. A type whose plugin was removed keeps its block and its switch but shows a short message instead of a form.
+
+### The sandbox contract
+
+Just before a worker is authorized, the active rules of the conversation, of its bot and of the whole workspace run, each in the `run_lua` sandbox: pure code (`allow = {}`), a timeout of 2 seconds, no files, no commands, no other worker. At most 4 rules apply to one delegation; more refuse it and name the limit. If any rule is active, the worker is forced alone (`o.alone`), because its own workers would be out of reach of the rules. Off instances (`meta.off`) are skipped.
+
+The script reads `args` and returns a table:
+
+```lua
+-- args = {
+--   api = 1,
+--   event = "delegate",
+--   settings = { ... },              -- the rule's settings for this instance
+--   worker = { agent, model, effort, mode, cwd, prompt },
+--   context = { bot, chat, workspace, by_user },
+-- }
+return { decision = "allow" }
+-- or
+return { decision = "deny", reason = "..." }   -- reason <= 200 bytes
+```
+
+The rule is fail-closed. Anything that is not exactly `{ decision = "allow" }` refuses the worker: a missing or malformed answer, a runtime error, a timeout, a non-table value, or a denial. The message names the rule (`<plugin>/<rule>`), the block id and what went wrong, so the user can turn the block off or fix the plugin. Before running, the plugin is re-read and must still be approved with the same checksum; one that became pending, revoked or broken is refused rather than silently skipped.
+
+A rule is **not** a security boundary. It is not consulted by `teia chat`, by `teia mcp`, by `run_lua` scripts, or by the subagents an external CLI (ACP) starts on its own: it guards the delegations teia itself authorizes. It also does not replace the policy or the approval question.
+
+## Agent tools and bot documents
+
+The `plugins` tool group gives bots three tools (only for approved plugins):
+
+- `list_plugins`: lists approved plugins with their id, title, description, and whether they have a skill.
+- `read_plugin(id, slug)`: reads `@me/docs/plugins/<id>/<slug>.json` (up to 64 KB), or tells the bot to read `@skills/plugins/<id>/SKILL.md` if the document does not exist yet.
+- `save_plugin(id, slug, data)`: validates that `data` is a JSON object or array (up to 64 KB), checks `write_home` policy/approval, and writes `@me/docs/plugins/<id>/<slug>.json`.
+
+## The page
+
+Settings → Plugins lists what is installed. Each entry can be expanded to review the manifest, the list of files with their sizes and short SHA-256 hashes, the `SKILL.md`, the view, every tool file (its JSON, its code and its test) and every rule file (its code and its settings schema); installing sends the checksum of what is on screen, and a changed plugin asks for a new review.
+
+A plugin window shows one document, `@me/docs/plugins/<id>/<slug>.json` of a bot: opening that file in the bot's files, on the canvas, opens the window. A missing or empty file is `{}`. The window reads the file again every 2.5 s, so what the bot saves shows up.
+
+The view runs in `<iframe sandbox="allow-scripts">` with `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;`: keep scripts and styles inline; there is no network and no `localStorage`. The view, the bridge and the document are sent to the page's frame route together, which takes 160 KB: the limit of the view leaves room for the bridge and the document, but a view near 100 KB with a document near 64 KB still does not fit, and the window then says the two are too large.
+
+### `window.teia`
+
+It exists before the view's scripts run. It is not the widget bridge: no files, commands or blocks.
+
+- `teia.plugin`: `{ type, slug, title }`; `type` is the plugin id.
+- `teia.data()`: the current document, a copy.
+- `teia.saveData(next)`: writes the whole document; `next` is an object or an array of at most 64 KB as JSON. Resolves `{ ok, error? }`. It is refused while the file on disk is not valid JSON.
+- `teia.onData(fn)`: `fn(data)` runs when the document changed on disk (not after your own `saveData`). The view decides what to redraw.
+- `teia.getState()`, `teia.saveState(obj)`: small view state (32 KB), kept in the browser for each bot, plugin and document.
+- `teia.ask(text)`: opens the side chat and sends `text` to the bot.
+- `teia.action(name, payload?)`: sends a named action, with an optional JSON payload, to the side chat.
+
+`ask` and `action` take up to 16000 characters, and an action name up to 120.
+
+### What the bot is told
+
+The first message of a side chat (`POST /api/bots/<bot>/plugins/<id>/<slug>/ask`, approved plugins only) names the plugin (title, id) and the document path, gives the action and its payload if there is one, then the user's words, and says to use `read_plugin` and `save_plugin` and, when the plugin has one, to read its `SKILL.md`. The document itself is not put in the message.

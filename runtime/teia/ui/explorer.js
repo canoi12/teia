@@ -17,14 +17,14 @@ const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
 const WIDGET_RE = /^docs\/widgets\/([a-zA-Z0-9_-]+)\.html$/;
 
-const ADDON_RE = /^docs\/addons\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\.json$/;
+const PLUGIN_RE = /^docs\/plugins\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\.json$/;
 
 function planTitle(text, slug) {
   const m = typeof text === "string" && text.match(/^#\s+(.+)$/m);
   return m ? m[1].trim() : slug;
 }
 
-export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpenSketch, onOpenWidget, onOpenPdf, onOpenAddon, onClose }) {
+export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpenSketch, onOpenWidget, onOpenPdf, onOpenPlugin, onClose }) {
   const [viewMode, setViewMode] = useState(() => scope === "bot" ? "grid" : "tree");
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState(null);
@@ -88,8 +88,8 @@ export function ExplorerPanel({ scope, id, cwd, title, badges, onOpenPlan, onOpe
     if (!entry || !entry.path) return;
     if (entry.path === selected && editing) return;
     if (onOpenPdf && /\.pdf$/i.test(entry.path)) return onOpenPdf({ scope, id, cwd, path: entry.path });
-    const addon = onOpenAddon && scope === "bot" && entry.path.match(ADDON_RE);
-    if (addon) return onOpenAddon(addon[1], addon[2]);
+    const plugin = onOpenPlugin && scope === "bot" && entry.path.match(PLUGIN_RE);
+    if (plugin) return onOpenPlugin(plugin[1], plugin[2]);
     loadFile(entry.path);
   };
 

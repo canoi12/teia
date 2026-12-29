@@ -15,7 +15,7 @@ local refuse = util.raise
 --   many = true?      several can be connected to the same place; bots = true?      only to bots
 --   workspace = true?      it can be connected to a whole workspace, as "all:N"
 --   fields = { { key, type, label?, default?, options? }, ... }?      so the page can build its form
---   addon = string?      the add-on that contributed the type; absent means a built-in
+--   plugin = string?      the plugin that contributed the type; absent means a built-in
 --   builtin = true?      a built-in type cannot be unregistered or replaced
 --   saved = function(block)?
 --   describe = function(settings, body) -> string?      pure legible rendering for chat tools and write approvals
@@ -30,7 +30,7 @@ function M.register(t)
   types[t.name] = t
 end
 
--- Drops a type. A built-in can never be unregistered: only add-ons contribute replaceable types.
+-- Drops a type. A built-in can never be unregistered: only plugins contribute replaceable types.
 function M.unregister(name)
   local t = types[name]
   if not t then return false end
@@ -47,7 +47,7 @@ function M.types()
   local out = {}
   for _, t in pairs(types) do
     out[#out + 1] = { name = t.name, title = t.title, fields = t.fields or core.json_array(),
-      addon = t.addon, builtin = t.builtin == true }
+      plugin = t.plugin, builtin = t.builtin == true }
   end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out

@@ -77,7 +77,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
 | `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`, `block_types.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks; the registry of artifact types the page can show |
-| `runtime/teia/service/addons.lua`, `addon_rules.lua`, `addon_tools.lua`, `ui/rule_form.js`, `docs/ADDONS.md` | Local add-ons under `<config dir>/addons/<id>/` (manifest, view, skill, rules, checksum approval, package tools under `tools/`); delegation rules contributed by an add-on and run in the sandbox; bot tools for add-on documents; the generated form of a rule on the page; the add-ons guide |
+| `runtime/teia/service/plugins.lua`, `plugin_rules.lua`, `plugin_tools.lua`, `ui/rule_form.js`, `docs/PLUGINS.md` | Local plugins under `<config dir>/plugins/<id>/` (manifest, view, skill, rules, checksum approval, package tools under `tools/`); delegation rules contributed by a plugin and run in the sandbox; bot tools for plugin documents; the generated form of a rule on the page; the plugins guide |
 | `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/EXTENSIONS.md`, shipped as the `extensions` skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
@@ -99,7 +99,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/index.html`, `app.css`, `api.js` | The page's shell and styles; its requests to the server and its token |
 | `runtime/teia/ui/contextmenu.js`, `picker.js`, `markdown.js` | Right-click menu and prompt modal; choosing the agent and model; Markdown built as elements, never markup |
 | `runtime/teia/ui/sketch.js`, `widget.js`, `artifact_shell.js`, `voice.js` | Windows of a sketch and of a sandboxed widget, each with its chat; the shared side-chat base (state, tabs, body); the microphone button |
-| `runtime/teia/ui/addon.js`, `settings_addons.js` | The window of an add-on (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that reviews each add-on (manifest, files with SHA-256, skill and view) before installing or revoking it |
+| `runtime/teia/ui/plugin.js`, `settings_plugins.js` | The window of a plugin (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that reviews each plugin (manifest, files with SHA-256, skill and view) before installing or revoking it |
 | `runtime/teia/ui/pdf.js` | The PDF window: a same-origin iframe with the browser's own viewer, reload and open in a new tab |
 | `runtime/teia/boot.lua` | Command line |
 | `runtime/teia/mcp.lua` | `teia mcp`: MCP server over stdio; stdout carries only the protocol |
@@ -142,14 +142,14 @@ Changes that touch these need a test that tries to break them.
   (which would skip the user's question about who runs a task). One that cannot be read refuses.
 - A workflow runs in the process of `run_lua`, with its rules. A bot cannot start one. `flow.fetch` only reads the sites
   of its settings over https and follows no redirect; workers of a run that began by itself are always asked.
-- Add-ons (`service/addons.lua`, guide `docs/ADDONS.md`) are read only from `<config dir>/addons/<id>/`, and never
+- Plugins (`service/plugins.lua`, guide `docs/PLUGINS.md`) are read only from `<config dir>/plugins/<id>/`, and never
   through a link. Approval is the SHA-256 of an unambiguous serialization of the manifest, the view and the skill (plus a
-  per-file map) in `store.setting("addons")`: any change on disk returns one to `pending`, drops its skill from `@skills/`
+  per-file map) in `store.setting("plugins")`: any change on disk returns one to `pending`, drops its skill from `@skills/`
   and refuses its view and its tools. Approving requires the checksum the user reviewed; a phone may read the list, the
-  review and the view but never approve or revoke. Only the page approves or revokes. Documents of an add-on are
-  `@me/docs/addons/<id>/<slug>.json`, written by `save_addon` alone, under `write_home`.
-- Delegation rules of an approved add-on run pure in `run_lua` and may only refuse a plan (`error("reason", 0)`),
-  never change it; one that is missing an answer, errors or times out refuses. The add-on is re-read before each run
+  review and the view but never approve or revoke. Only the page approves or revokes. Documents of a plugin are
+  `@me/docs/plugins/<id>/<slug>.json`, written by `save_plugin` alone, under `write_home`.
+- Delegation rules of an approved plugin run pure in `run_lua` and may only refuse a plan (`error("reason", 0)`),
+  never change it; one that is missing an answer, errors or times out refuses. The plugin is re-read before each run
   and must still be approved with the same checksum, or the rule refuses and names the block to turn off. A rule is
   not a security boundary: it does not apply to `teia chat`, `teia mcp`, `run_lua` scripts or the subagents an
   external CLI starts on its own. At most 4 active rules per delegation; any active rule forces `o.alone`.

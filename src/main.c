@@ -236,7 +236,7 @@ void teia_push_runtime(lua_State *L) {
 }
 
 /* core.pump(): lets the event loop run one step. It is for the rare request handler that must wait
- * outside a task (approving an add-on runs its tools' tests in the sandbox and answers in the same
+ * outside a task (approving a plugin runs its tools' tests in the sandbox and answers in the same
  * request); inside a task, Lua waits on a future instead. */
 static int l_pump(lua_State *L) { (void)L; uv_run(&teia.loop, UV_RUN_ONCE); return 0; }
 

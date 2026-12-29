@@ -1,5 +1,5 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
-local addons = require("teia.service.addons")
+local plugins = require("teia.service.plugins")
 local core = require("teia.core")
 local extensions = require("teia.service.extensions")
 local files_api = require("teia.service.files_api")
@@ -281,12 +281,12 @@ local GET = {
     local q = parse_query(qs)
     return call_api(skills.read_info, q.path)
   end },
-  { "^/api/addons$", function() return { addons = addons.list() } end },
+  { "^/api/plugins$", function() return { plugins = plugins.list() } end },
   { "^/api/rule%-types$", function() return { types = extensions.types() } end },
-  { "^/api/addons/([%w_-]+)/review$", function(_, id) return addons.review(id) end },
-  { "^/api/addons/([%w_-]+)/view$", function(_, id)
-    local html = addons.view(id)
-    local item = addons.get(id)
+  { "^/api/plugins/([%w_-]+)/review$", function(_, id) return plugins.review(id) end },
+  { "^/api/plugins/([%w_-]+)/view$", function(_, id)
+    local html = plugins.view(id)
+    local item = plugins.get(id)
     return { id = item.id, title = item.title, html = html }
   end },
   { "^/api/tools$", function() return { tools = core.json_array(tools_user.list_ui()) } end },
@@ -324,8 +324,8 @@ local POST = {
   { "^/api/phones/code$", function(b) return phones.new_code(b.host, b.login) end },
   { "^/api/phones/(%d+)/remove$", function(_, id) return phones.remove(tonumber(id)) end },
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
-  { "^/api/addons/([%w_-]+)/approve$", function(b, id) return addons.approve(id, b.checksum) end },
-  { "^/api/addons/([%w_-]+)/revoke$", function(_, id) return addons.revoke(id) end },
+  { "^/api/plugins/([%w_-]+)/approve$", function(b, id) return plugins.approve(id, b.checksum) end },
+  { "^/api/plugins/([%w_-]+)/revoke$", function(_, id) return plugins.revoke(id) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
   { "^/api/workspaces/(%d+)$", function(b, w) return webchat.rename_workspace(tonumber(w), b.name) end },
@@ -368,7 +368,7 @@ local POST = {
   { "^/api/bots/(%d+)/widgets$", function(b, id) return webchat.create_widget(tonumber(id), b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)$", function(b, id, slug) return webchat.update_widget(tonumber(id), slug, b.html) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/ask$", function(b, id, slug) return webchat.ask_widget(tonumber(id), slug, b) end },
-  { "^/api/bots/(%d+)/addons/([%w_-]+)/([%w_-]+)/ask$", function(b, id, kind, slug) return webchat.ask_addon(tonumber(id), kind, slug, b) end },
+  { "^/api/bots/(%d+)/plugins/([%w_-]+)/([%w_-]+)/ask$", function(b, id, kind, slug) return webchat.ask_plugin(tonumber(id), kind, slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/run$", function(b, id, slug) return webchat.run_widget_cmd(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/tree$", function(b, id, slug) return webchat.widget_fs_tree(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/read$", function(b, id, slug) return webchat.widget_fs_read(tonumber(id), slug, b) end },
@@ -552,7 +552,7 @@ local function handle(request, hosts, token, codes, lan_host)
     -- A phone does not give access to others, here or there: what it has ends when it is removed.
     if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key")
       or path == "/api/reload"
-      or path:match("^/api/addons/[%w_-]+/approve$") or path:match("^/api/addons/[%w_-]+/revoke$") then
+      or path:match("^/api/plugins/[%w_-]+/approve$") or path:match("^/api/plugins/[%w_-]+/revoke$") then
       return response(403, "json", core.json_encode({ error = "only on the computer" }))
     end
   elseif method == "POST" and path == "/api/token" then
@@ -601,7 +601,7 @@ function M.start(arg, lasting)
   ui_files.check()
   worker.interactive = true -- the page shows what they ask
   store.reap() -- fail now, not on the first request, if the database cannot be opened
-  addons.sync() -- approved add-on skills are there from the start, also after a restart
+  plugins.sync() -- approved plugin skills are there from the start, also after a restart
   local saved = lasting and core.json_decode(store.setting("daemon") or "")
   local token, hosts, codes = type(saved) == "table" and saved.token or util.random_hex(), {}, {}
   function new_code(ms)

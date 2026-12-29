@@ -1,5 +1,5 @@
--- Third-party delegation rules contributed by approved add-ons. An approved add-on with `rules` in its
--- manifest registers one extension type per rule, `<addon>/<rule>`, that the user connects on the canvas like
+-- Third-party delegation rules contributed by approved plugins. An approved plugin with `rules` in its
+-- manifest registers one extension type per rule, `<plugin>/<rule>`, that the user connects on the canvas like
 -- any other extension. When a worker is about to start, the active rule types of this conversation, of its bot
 -- and of the whole workspace run in the sandbox and may refuse it. A rule is advice, not an authority: the
 -- policy, the questions and the cwd checks of delegation.lua still decide after it, and the check may only refuse.
@@ -18,8 +18,8 @@ local MAX_TEXT = 2000
 local MAX_ITEMS = 200
 local MAX_REASON = 200
 
-local by_addon = {} -- addon id -> list of type names it registered
-local registered = {} -- type name -> { addon, rule, checksum, run }
+local by_plugin = {} -- plugin id -> list of type names it registered
+local registered = {} -- type name -> { plugin, rule, checksum, run }
 local check_on = false
 
 local function is_list(t)
@@ -116,7 +116,7 @@ local function register_type(name, info)
   extensions.register({
     name = name,
     title = r.title,
-    addon = info.addon,
+    plugin = info.plugin,
     builtin = false,
     workspace = true,
     fields = r.settings,
@@ -167,12 +167,12 @@ end
 -- The answer of one rule: nil lets the worker through; a string is the refusal told to the model and the user.
 local function judge(inst, r)
   if not r.ok then
-    return ("add-on rule %s (#%d) failed: %s; turn it off on the canvas or fix the add-on"):format(
+    return ("plugin rule %s (#%d) failed: %s; turn it off on the canvas or fix the plugin"):format(
       inst.type, inst.id, util.oneline(util.utf8(tostring(r.error or "unknown error")), 160))
   end
   local decoded = type(r.value) == "string" and core.json_decode(r.value) or nil
   if type(decoded) ~= "table" then
-    return ("add-on rule %s (#%d) gave no answer; expected { decision = \"allow\" } or { decision = \"deny\", reason = \"...\" }; turn it off on the canvas or fix it"):format(
+    return ("plugin rule %s (#%d) gave no answer; expected { decision = \"allow\" } or { decision = \"deny\", reason = \"...\" }; turn it off on the canvas or fix it"):format(
       inst.type, inst.id)
   end
   local decision = decoded.decision
@@ -180,34 +180,34 @@ local function judge(inst, r)
   if decision == "deny" then
     local reason = decoded.reason
     if type(reason) ~= "string" or reason:match("^%s*$") then
-      return ("add-on rule %s (#%d) refused the worker without a reason"):format(inst.type, inst.id)
+      return ("plugin rule %s (#%d) refused the worker without a reason"):format(inst.type, inst.id)
     end
-    return ("add-on rule %s (#%d) refused the worker: %s"):format(inst.type, inst.id, util.oneline(util.utf8(reason), MAX_REASON))
+    return ("plugin rule %s (#%d) refused the worker: %s"):format(inst.type, inst.id, util.oneline(util.utf8(reason), MAX_REASON))
   end
-  return ("add-on rule %s (#%d) answered %q; expected { decision = \"allow\" } or { decision = \"deny\", reason = \"...\" }"):format(
+  return ("plugin rule %s (#%d) answered %q; expected { decision = \"allow\" } or { decision = \"deny\", reason = \"...\" }"):format(
     inst.type, inst.id, util.oneline(tostring(decision), 40))
 end
 
--- Reads the rule again from the add-on and runs it in the sandbox, pure and with a short timeout. An add-on
+-- Reads the rule again from the plugin and runs it in the sandbox, pure and with a short timeout. A plugin
 -- that is no longer approved at the same checksum is refused: a rule that cannot be read never looks like none.
 local function run_one(inst, o, ctx, bot_id, chat_id, workspace_id)
   if inst.broken then
-    return ("add-on rule %s cannot be read here; turn it off on the canvas or review the add-on again"):format(inst.type)
+    return ("plugin rule %s cannot be read here; turn it off on the canvas or review the plugin again"):format(inst.type)
   end
   local info = registered[inst.type]
   if not info then return nil end
-  local addons = require("teia.service.addons")
-  local ok, mod = pcall(addons.rules, info.addon)
+  local plugins = require("teia.service.plugins")
+  local ok, mod = pcall(plugins.rules, info.plugin)
   if not ok then
-    return ("add-on rule %s (#%d) cannot be checked; turn it off on the canvas or fix the add-on"):format(inst.type, inst.id)
+    return ("plugin rule %s (#%d) cannot be checked; turn it off on the canvas or fix the plugin"):format(inst.type, inst.id)
   end
   if not mod or mod.state ~= "approved" or mod.checksum ~= info.checksum then
-    return ("add-on rule %s (#%d) is no longer approved at the reviewed version; turn it off on the canvas, or review and approve the add-on again"):format(inst.type, inst.id)
+    return ("plugin rule %s (#%d) is no longer approved at the reviewed version; turn it off on the canvas, or review and approve the plugin again"):format(inst.type, inst.id)
   end
   local rule
   for _, r in ipairs(mod.rules) do if r.id == info.rule then rule = r end end
   if not rule then
-    return ("add-on rule %s (#%d) is no longer in the add-on; turn it off on the canvas"):format(inst.type, inst.id)
+    return ("plugin rule %s (#%d) is no longer in the plugin; turn it off on the canvas"):format(inst.type, inst.id)
   end
   local r = runlua.run({
     code = rule.code,
@@ -229,7 +229,7 @@ local function check(o, ctx)
   if #list == 0 then return end
   o.alone = true -- its own workers would be out of reach of the rules
   if #list > MAX_INSTANCES then
-    error(("too many add-on rules apply here (%d, at most %d run); turn some of them off on the canvas"):format(#list, MAX_INSTANCES), 0)
+    error(("too many plugin rules apply here (%d, at most %d run); turn some of them off on the canvas"):format(#list, MAX_INSTANCES), 0)
   end
   for _, inst in ipairs(list) do
     local why = run_one(inst, o, ctx, bot_id, chat_id, workspace_id)
@@ -239,27 +239,27 @@ end
 
 local function sync_check()
   local any = false
-  for _, names in pairs(by_addon) do
+  for _, names in pairs(by_plugin) do
     if #names > 0 then any = true; break end
   end
   if any and not check_on then
-    delegation.register_check("addons", check)
+    delegation.register_check("plugins", check)
     check_on = true
   elseif not any and check_on then
-    delegation.unregister_check("addons")
+    delegation.unregister_check("plugins")
     check_on = false
   end
 end
 
--- One add-on: register its rule types while it is approved, drop them otherwise.
+-- One plugin: register its rule types while it is approved, drop them otherwise.
 function M.sync_one(e)
-  local prev = by_addon[e.id] or {}
+  local prev = by_plugin[e.id] or {}
   local fresh, names = {}, {}
   if e.state == "approved" and e.rule_list then
     for _, r in ipairs(e.rule_list) do
       local name = e.id .. "/" .. r.id
       names[#names + 1] = name
-      fresh[name] = { addon = e.id, rule = r.id, checksum = e.checksum, run = r }
+      fresh[name] = { plugin = e.id, rule = r.id, checksum = e.checksum, run = r }
     end
   end
   for _, name in ipairs(prev) do
@@ -273,15 +273,15 @@ function M.sync_one(e)
     register_type(name, fresh[name])
     registered[name] = fresh[name]
   end
-  by_addon[e.id] = names
+  by_plugin[e.id] = names
   sync_check()
 end
 
--- The whole set: drop the types of add-ons that are gone, then keep the check in step.
+-- The whole set: drop the types of plugins that are gone, then keep the check in step.
 function M.prune(entries)
   local keep = {}
   for _, e in ipairs(entries) do keep[e.id] = true end
-  for id in pairs(by_addon) do
+  for id in pairs(by_plugin) do
     if not keep[id] then M.sync_one({ id = id }) end
   end
   sync_check()

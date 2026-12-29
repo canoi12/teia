@@ -7,7 +7,7 @@ import { AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
 import { BotDocWindow, PlanWindow } from "./plan.js";
 import { SketchWindow } from "./sketch.js";
 import { WidgetWindow } from "./widget.js";
-import { AddonWindow } from "./addon.js";
+import { PluginWindow } from "./plugin.js";
 import { PdfWindow } from "./pdf.js";
 
 // The artifact windows behind one modal kind each: a new type is one entry, not another branch.
@@ -42,11 +42,11 @@ const ARTIFACT_MODALS = {
         onClose=${onClose} act=${act} />
     </div>`;
   },
-  addon: ({ modal, workspace, home, catalog, refreshModels, act, onClose, onNavigate }) => {
+  plugin: ({ modal, workspace, home, catalog, refreshModels, act, onClose, onNavigate }) => {
     const botObj = workspace.bots.find(b => b.id === modal.botId);
     return html`<div class="graph-modal graph-modal-widget" role="dialog" aria-modal="true"
-        aria-label=${modal.title || modal.slug || "Add-on"}>
-      <${AddonWindow} key=${modal.key} botId=${modal.botId} type=${modal.type} slug=${modal.slug}
+        aria-label=${modal.title || modal.slug || "Plugin"}>
+      <${PluginWindow} key=${modal.key} botId=${modal.botId} type=${modal.type} slug=${modal.slug}
         workspaceId=${workspace.id}
         botModel=${botObj && botObj.model} defaults=${home}
         catalog=${catalog} refreshModels=${refreshModels}
@@ -226,7 +226,7 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       onOpenWidget={(slug, name) => act.openWidget(modal.id, slug, name, modal)}
       onCreateWidget=${() => { setProblem(""); setCreating(c => c === "widget" ? false : "widget"); }}
       onOpenPdf=${file => act.openPdf(file.scope, file.id, file.cwd, file.path, file.title, modal)}
-      onOpenAddon=${(type, slug) => act.openAddon({ botId: modal.id, type, slug, back: modal })}
+      onOpenPlugin=${(type, slug) => act.openPlugin({ botId: modal.id, type, slug, back: modal })}
       onClose=${onClose} />
   </div>`;
 }
