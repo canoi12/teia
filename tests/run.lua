@@ -12378,6 +12378,81 @@ test("plugin rules: manifest, checksum, types and the delegation check", functio
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+if not util.is_macos and not util.is_windows then
+test("plugin rules: a changed plugin drops what it registered when a rule refuses", function()
+  local plugins = require("teia.service.plugins")
+  require("teia.service.plugin_rules")
+  require("teia.service.model_filter")
+  local config = require("teia.config")
+  local delegation = require("teia.delegation")
+  local extensions = require("teia.service.extensions")
+  local skills = require("teia.skills")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-rule-drift-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function has_skill(rel)
+    for _, s in ipairs(skills.list()) do if s.path == rel then return true end end
+    return false
+  end
+
+  local dir = tmp .. "/plugins/drift"
+  assert(core.mkdir(dir))
+  assert(core.mkdir(dir .. "/rules"))
+  assert(core.mkdir(dir .. "/tools"))
+  util.write_file(dir .. "/plugin.json", core.json_encode({
+    id = "drift", title = "Drift", tools = { "probe" },
+    rules = { { id = "check", title = "Check", on = "delegate", run = "check.lua" } },
+  }))
+  util.write_file(dir .. "/view.html", "<p>x</p>")
+  util.write_file(dir .. "/SKILL.md", "---\nname: drift\ndescription: Drift\n---\n# Drift\n")
+  util.write_file(dir .. "/rules/check.lua", "return { decision = 'allow' }")
+  util.write_file(dir .. "/tools/probe.json", '{"description":"x","parameters":{},"required":[]}')
+  util.write_file(dir .. "/tools/probe.lua", "return 1")
+  util.write_file(dir .. "/tools/probe.test.lua", "assert(tool({}) == 1)")
+
+  local ok, err = xpcall(function()
+    eq(plugins.approve("drift", plugins.review("drift").checksum).state, "approved")
+    assert(tools.get("drift__probe"))
+    eq(tools.GROUPS["plugins_drift"][1], "drift__probe")
+    eq(has_skill("plugins/drift/SKILL.md"), true)
+    assert(extensions.spec("drift/check"))
+
+    local ws = store.create_workspace("drift-ws-" .. util.random_hex())
+    local bot_id = store.create_bot(ws, "DriftBot", "drift-bot-" .. util.random_hex())
+    local chat_id = store.create_chat(core.cwd(), "m", ws)
+    extensions.create(ws, { type = "drift/check", parent_key = "chat:" .. chat_id, settings = {} })
+    local ctx = { cwd = core.cwd(), chat = chat_id, bot = store.bot(bot_id), workspace = ws,
+      turn = Turn.new(), notify = function() end, approve = function() return true end }
+    local o = { agent = "aranha", mode = "edit", cwd = core.cwd(), prompt = "p" }
+    local a, e = pcall(delegation.authorize, o, ctx)
+    eq(a, true) -- the rule allows the worker
+
+    -- A change on disk: the rule refuses because the plugin is no longer approved at that checksum, and
+    -- everything the plugin registered goes away with it, not only on the next full scan.
+    util.write_file(dir .. "/rules/check.lua", "return { decision = 'deny', reason = 'changed' }")
+    a, e = pcall(delegation.authorize, o, ctx)
+    eq(a, false)
+    assert(tostring(e):find("no longer approved", 1, true), tostring(e))
+    assert(tostring(e):find("drift/check", 1, true), tostring(e))
+    eq(tools.get("drift__probe"), nil)
+    eq(tools.GROUPS["plugins_drift"], nil)
+    eq(has_skill("plugins/drift/SKILL.md"), false)
+    eq(extensions.spec("drift/check"), nil)
+  end, debug.traceback)
+
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  plugins.sync()
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+end
+
 -- Plugin skills get their own budget: they are appended after every other skill, never replacing one.
 test("skills: plugin skills have a separate budget", function()
   local skills = require("teia.skills")

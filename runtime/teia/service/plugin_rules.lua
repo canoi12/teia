@@ -199,14 +199,20 @@ local function run_one(inst, o, ctx, bot_id, chat_id, workspace_id)
   local plugins = require("teia.service.plugins")
   local ok, mod = pcall(plugins.rules, info.plugin)
   if not ok then
+    -- A plugin that cannot be read is a plugin that is no longer approved here: drop what it registered
+    -- now, as a package tool does, so a stale skill, tool or rule type does not outlive the refusal.
+    pcall(plugins.sync)
     return ("plugin rule %s (#%d) cannot be checked; turn it off on the canvas or fix the plugin"):format(inst.type, inst.id)
   end
   if not mod or mod.state ~= "approved" or mod.checksum ~= info.checksum then
+    -- rereads the plugin without syncing on purpose; the refusal must still drop what it registered.
+    pcall(plugins.sync)
     return ("plugin rule %s (#%d) is no longer approved at the reviewed version; turn it off on the canvas, or review and approve the plugin again"):format(inst.type, inst.id)
   end
   local rule
   for _, r in ipairs(mod.rules) do if r.id == info.rule then rule = r end end
   if not rule then
+    pcall(plugins.sync)
     return ("plugin rule %s (#%d) is no longer in the plugin; turn it off on the canvas"):format(inst.type, inst.id)
   end
   local r = runlua.run({
