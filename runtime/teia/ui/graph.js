@@ -54,7 +54,7 @@ export function buildGraph({
       .filter(Boolean)
       .map(p => ({ id: p.id, name: nameOf(p.path), path: p.path }));
     pushNode({
-      key: botKey, kind: "bot", id: b.id, name: b.name, model: b.model, color: b.color || null,
+      key: botKey, kind: "bot", id: b.id, name: b.name, label: b.label || null, model: b.model, color: b.color || null,
       avatar: b.avatar || null, avatar_url: b.avatar_url || null, style: b.style || null,
       projects: b.projects || [], projectsCount: (b.projects || []).length,
       linkedProjects,
@@ -763,10 +763,12 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
     if (expanded) {
-      const recentPlans = (node.plans || []).slice(0, 3);
-      const recentSketches = (node.sketches || []).slice(0, 3);
-      const recentWidgets = (node.widgets || []).slice(0, 3);
-      const recentPluginDocs = (node.plugin_docs || []).slice(0, 3);
+      const plans = node.plans || [];
+      const sketches = node.sketches || [];
+      const widgets = node.widgets || [];
+      const pluginDocs = node.plugin_docs || [];
+      const nativeEntries = createEntries.filter(e => e.kind === "native");
+      const pluginEntries = createEntries.filter(e => e.kind === "plugin");
       const linked = node.linkedProjects || [];
       const planning = planPopoverBot === node.id;
       return html`<div class=${"g-node g-bot-inline" + (node.activity ? " " + node.activity : "") + (selected ? " selected" : "")}
@@ -777,7 +779,10 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
         <div class="g-bot-inline-bar">
           <${BotAvatar} name=${node.name} id=${node.id} color=${node.color} avatar=${node.avatar} avatarUrl=${node.avatar_url} />
           <div class="g-bot-inline-meta">
-            <b title=${node.name}>${node.name}</b>
+            <div class="g-bot-inline-title-row">
+              <b title=${node.name}>${node.name}</b>
+              ${node.label && html`<span class="bot-label-pill g-bot-label" title=${node.label}>${node.label}</span>`}
+            </div>
             <small title=${node.model || "Agent default model"}>${sub}</small>
           </div>
           ${node.activity && html`<${Dot} activity=${node.activity} />`}
@@ -802,91 +807,140 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
                 </span>`)
               : html`<span class="g-bot-hint">Drag port to connect a project</span>`}
           </div>
-          ${recentPlans.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Plans</div>
-            ${recentPlans.map(pl => html`<div key=${pl.slug} class="g-bot-plan-row">
-              <button type="button" class="g-bot-plan-item" title=${pl.title || pl.slug}
-                onClick=${e => { e.stopPropagation(); act.openPlan(node.id, pl.slug, pl.title); }}>
-                <${PlanIcon} /><span>${pl.title || pl.slug}</span>
-              </button>
-              ${act.removePlan && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete plan" resetKey=${pl.slug}
-                onConfirm=${() => act.removePlan(node.id, pl.slug)} />`}
-            </div>`)}
-          </div>`}
-          ${recentSketches.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Sketches</div>
-            ${recentSketches.map(sk => {
-              const skKey = `sketch:${node.id}:${sk.slug}`;
-              const isHidden = !!(hiddenArtifacts && hiddenArtifacts[skKey]);
-              return html`<div key=${sk.slug} class="g-bot-plan-row">
-                <button type="button" class="g-bot-plan-item g-bot-sketch-item" title=${sk.title || sk.slug}
-                  onClick=${e => { e.stopPropagation(); act.openSketch(node.id, sk.slug, sk.title); }}>
-                  <${SketchIcon} /><span>${sk.title || sk.slug}</span>
+          ${plans.length > 0 && html`<details class="g-bot-group">
+            <summary class="g-bot-group-head" onClick=${e => e.stopPropagation()}>
+              <span class="g-bot-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
+              <span class="g-bot-group-title">Plans</span>
+              <span class="g-bot-group-count">${plans.length}</span>
+            </summary>
+            <div class="g-bot-group-list">
+              ${plans.map(pl => html`<div key=${pl.slug} class="g-bot-plan-row">
+                <button type="button" class="g-bot-plan-item" title=${pl.title || pl.slug}
+                  onClick=${e => { e.stopPropagation(); act.openPlan(node.id, pl.slug, pl.title); }}>
+                  <${PlanIcon} /><span>${pl.title || pl.slug}</span>
                 </button>
-                <button type="button" class=${"icon g-bot-row-btn" + (isHidden ? " muted" : "")}
-                  title=${isHidden ? "Show on canvas" : "Hide from canvas"}
-                  aria-label=${isHidden ? "Show sketch on canvas" : "Hide sketch from canvas"}
-                  onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(skKey); }}>
-                  <${EyeToggleIcon} hidden=${isHidden} />
+                ${act.removePlan && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete plan" resetKey=${pl.slug}
+                  onConfirm=${() => act.removePlan(node.id, pl.slug)} />`}
+              </div>`)}
+            </div>
+          </details>`}
+          ${sketches.length > 0 && html`<details class="g-bot-group">
+            <summary class="g-bot-group-head" onClick=${e => e.stopPropagation()}>
+              <span class="g-bot-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
+              <span class="g-bot-group-title">Sketches</span>
+              <span class="g-bot-group-count">${sketches.length}</span>
+            </summary>
+            <div class="g-bot-group-list">
+              ${sketches.map(sk => {
+                const skKey = `sketch:${node.id}:${sk.slug}`;
+                const isHidden = !!(hiddenArtifacts && hiddenArtifacts[skKey]);
+                return html`<div key=${sk.slug} class="g-bot-plan-row">
+                  <button type="button" class="g-bot-plan-item g-bot-sketch-item" title=${sk.title || sk.slug}
+                    onClick=${e => { e.stopPropagation(); act.openSketch(node.id, sk.slug, sk.title); }}>
+                    <${SketchIcon} /><span>${sk.title || sk.slug}</span>
+                  </button>
+                  <button type="button" class=${"icon g-bot-row-btn" + (isHidden ? " muted" : "")}
+                    title=${isHidden ? "Show on canvas" : "Hide from canvas"}
+                    aria-label=${isHidden ? "Show sketch on canvas" : "Hide sketch from canvas"}
+                    onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(skKey); }}>
+                    <${EyeToggleIcon} hidden=${isHidden} />
+                  </button>
+                  ${act.removeSketch && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete sketch" resetKey=${sk.slug}
+                    onConfirm=${() => act.removeSketch(node.id, sk.slug)} />`}
+                </div>`;
+              })}
+            </div>
+          </details>`}
+          ${widgets.length > 0 && html`<details class="g-bot-group">
+            <summary class="g-bot-group-head" onClick=${e => e.stopPropagation()}>
+              <span class="g-bot-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
+              <span class="g-bot-group-title">Widgets</span>
+              <span class="g-bot-group-count">${widgets.length}</span>
+            </summary>
+            <div class="g-bot-group-list">
+              ${widgets.map(wg => {
+                const wgKey = `widget:${node.id}:${wg.slug}`;
+                const isHidden = !!(hiddenArtifacts && hiddenArtifacts[wgKey]);
+                return html`<div key=${wg.slug} class="g-bot-plan-row">
+                  <button type="button" class="g-bot-plan-item g-bot-widget-item" title=${wg.title || wg.slug}
+                    onClick=${e => { e.stopPropagation(); act.openWidget(node.id, wg.slug, wg.title); }}>
+                    <${WidgetIcon} /><span>${wg.title || wg.slug}</span>
+                  </button>
+                  <button type="button" class=${"icon g-bot-row-btn" + (isHidden ? " muted" : "")}
+                    title=${isHidden ? "Show on canvas" : "Hide from canvas"}
+                    aria-label=${isHidden ? "Show widget on canvas" : "Hide widget from canvas"}
+                    onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(wgKey); }}>
+                    <${EyeToggleIcon} hidden=${isHidden} />
+                  </button>
+                  ${act.removeWidget && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete widget" resetKey=${wg.slug}
+                    onConfirm=${() => act.removeWidget(node.id, wg.slug)} />`}
+                </div>`;
+              })}
+            </div>
+          </details>`}
+          ${pluginDocs.length > 0 && html`<details class="g-bot-group">
+            <summary class="g-bot-group-head" onClick=${e => e.stopPropagation()}>
+              <span class="g-bot-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
+              <span class="g-bot-group-title">Plugins</span>
+              <span class="g-bot-group-count">${pluginDocs.length}</span>
+            </summary>
+            <div class="g-bot-group-list">
+              ${pluginDocs.map(doc => html`<div key=${doc.type + ":" + doc.slug} class="g-bot-plan-row">
+                <button type="button" class="g-bot-plan-item" title=${doc.type + "/" + doc.slug}
+                  onClick=${e => { e.stopPropagation(); act.openPlugin({ botId: node.id, type: doc.type, slug: doc.slug, title: doc.title }); }}>
+                  <${PluginDocIcon} /><span>${doc.title || doc.slug}</span>
                 </button>
-                ${act.removeSketch && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete sketch" resetKey=${sk.slug}
-                  onConfirm=${() => act.removeSketch(node.id, sk.slug)} />`}
-              </div>`;
-            })}
-          </div>`}
-          ${recentWidgets.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Widgets</div>
-            ${recentWidgets.map(wg => {
-              const wgKey = `widget:${node.id}:${wg.slug}`;
-              const isHidden = !!(hiddenArtifacts && hiddenArtifacts[wgKey]);
-              return html`<div key=${wg.slug} class="g-bot-plan-row">
-                <button type="button" class="g-bot-plan-item g-bot-widget-item" title=${wg.title || wg.slug}
-                  onClick=${e => { e.stopPropagation(); act.openWidget(node.id, wg.slug, wg.title); }}>
-                  <${WidgetIcon} /><span>${wg.title || wg.slug}</span>
-                </button>
-                <button type="button" class=${"icon g-bot-row-btn" + (isHidden ? " muted" : "")}
-                  title=${isHidden ? "Show on canvas" : "Hide from canvas"}
-                  aria-label=${isHidden ? "Show widget on canvas" : "Hide widget from canvas"}
-                  onClick=${e => { e.stopPropagation(); act.toggleArtifactHidden(wgKey); }}>
-                  <${EyeToggleIcon} hidden=${isHidden} />
-                </button>
-                ${act.removeWidget && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete widget" resetKey=${wg.slug}
-                  onConfirm=${() => act.removeWidget(node.id, wg.slug)} />`}
-              </div>`;
-            })}
-          </div>`}
-          ${recentPluginDocs.length > 0 && html`<div class="g-bot-plans">
-            <div class="g-bot-plans-label">Plugins</div>
-            ${recentPluginDocs.map(doc => html`<div key=${doc.type + ":" + doc.slug} class="g-bot-plan-row">
-              <button type="button" class="g-bot-plan-item" title=${doc.type + "/" + doc.slug}
-                onClick=${e => { e.stopPropagation(); act.openPlugin({ botId: node.id, type: doc.type, slug: doc.slug, title: doc.title }); }}>
-                <${PluginDocIcon} /><span>${doc.title || doc.slug}</span>
-              </button>
-              ${act.removePluginDoc && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete plugin document" resetKey=${doc.type + ":" + doc.slug}
-                onConfirm=${() => act.removePluginDoc(node.id, doc.type, doc.slug)} />`}
-            </div>`)}
-          </div>`}
+                ${act.removePluginDoc && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete plugin document" resetKey=${doc.type + ":" + doc.slug}
+                  onConfirm=${() => act.removePluginDoc(node.id, doc.type, doc.slug)} />`}
+              </div>`)}
+            </div>
+          </details>`}
           <div class="g-bot-actions">
-            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.newChat(node.key); }}>
-              <${ChatPlusIcon} /><span>+ Chat</span>
-            </button>
-            <button type="button" class=${"g-bot-act-btn" + (planning ? " active" : "")}
-              onClick=${e => { e.stopPropagation(); setPlanPopoverBot && setPlanPopoverBot(cur => cur === node.id ? null : node.id); }}>
-              <${PlanIcon} /><span>+ Plan</span>
-            </button>
-            ${createEntries.map(entry => html`<button key=${entry.id} type="button" class="g-bot-act-btn"
-              onClick=${e => { e.stopPropagation(); entry.onSelect(node.id); }}>
-              <${Svg} name=${entry.icon} /><span>+ ${entry.title}</span>
-            </button>`)}
-            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createBlock({ parent_key: node.key, kind: "note", title: "New note", body: "" }); }}>
-              <${BlockKindIcon} kind="note" /><span>+ Block</span>
-            </button>
-            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.openBotFiles(node.id, node.name); }}>
-              <${FilesIcon} /><span>Files</span>
-            </button>
-            <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.select(node.key); }}>
-              <${SlidersIcon} /><span>Settings</span>
-            </button>
+            <div class="g-bot-primary-actions">
+              <button type="button" class="g-bot-act-btn primary" onClick=${e => { e.stopPropagation(); act.newChat(node.key); }}>
+                <${ChatPlusIcon} /><span>+ Chat</span>
+              </button>
+              <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.openBotFiles(node.id, node.name); }}>
+                <${FilesIcon} /><span>Files</span>
+              </button>
+              <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.select(node.key); }}>
+                <${SlidersIcon} /><span>Settings</span>
+              </button>
+            </div>
+            <details class="g-bot-create-group" open=${planning || undefined}>
+              <summary class="g-bot-create-summary" onClick=${e => e.stopPropagation()}>
+                <${Svg} name="plus" size=${13} />
+                <span>Create & plugins</span>
+                <span class="g-bot-group-caret" aria-hidden="true"><${Svg} name="chevron-right" size=${12} /></span>
+              </summary>
+              <div class="g-bot-create-body">
+                <div class="g-bot-create-section">
+                  <div class="g-bot-create-cat">Built-in</div>
+                  <div class="g-bot-create-grid">
+                    <button type="button" class=${"g-bot-act-btn" + (planning ? " active" : "")}
+                      onClick=${e => { e.stopPropagation(); setPlanPopoverBot && setPlanPopoverBot(cur => cur === node.id ? null : node.id); }}>
+                      <${PlanIcon} /><span>+ Plan</span>
+                    </button>
+                    ${nativeEntries.map(entry => html`<button key=${entry.id} type="button" class="g-bot-act-btn"
+                      onClick=${e => { e.stopPropagation(); entry.onSelect(node.id); }}>
+                      <${Svg} name=${entry.icon} /><span>+ ${entry.title}</span>
+                    </button>`)}
+                    <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.createBlock({ parent_key: node.key, kind: "note", title: "New note", body: "" }); }}>
+                      <${BlockKindIcon} kind="note" /><span>+ Block</span>
+                    </button>
+                  </div>
+                </div>
+                ${pluginEntries.length > 0 && html`<div class="g-bot-create-section">
+                  <div class="g-bot-create-cat">Plugins</div>
+                  <div class="g-bot-create-grid">
+                    ${pluginEntries.map(entry => html`<button key=${entry.id} type="button" class="g-bot-act-btn"
+                      onClick=${e => { e.stopPropagation(); entry.onSelect(node.id); }}>
+                      <${Svg} name=${entry.icon} /><span>+ ${entry.title}</span>
+                    </button>`)}
+                  </div>
+                </div>`}
+              </div>
+            </details>
           </div>
         </div>
         <div class="g-port" data-port=${node.key} title="Drag to a project to connect or disconnect"></div>

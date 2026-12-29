@@ -4,6 +4,8 @@ import { Svg } from "./theme.js";
 import { api } from "./api.js";
 import { formatSize } from "./canvas.js";
 import { highlightText, langFromPath } from "./highlight.js";
+import { usePopoverClose } from "./picker.js";
+import { FileTree } from "./filetree.js";
 
 const PLAN_RE = /^docs\/plans\/([a-zA-Z0-9_-]+)\.md$/;
 const SKETCH_RE = /^docs\/sketches\/([a-zA-Z0-9_-]+)\.sketch\.json$/;
@@ -72,11 +74,14 @@ function tileIcon(kind) {
 }
 
 export function FileGrid({
-  scope, id, cwd, title, refreshKey = 0, initialPath = "", selectedPath,
+  scope, id, cwd, title, refreshKey = 0, initialPath = "", selectedPath, allowTree = false,
   onPathChange, onOpenDoc, onOpenPlan, onCreatePlan, onOpenSketch, onOpenWidget, onOpenFile, onOpenPdf, onOpenPlugin, onClose,
   createEntries = [], onCreateEntry,
 }) {
   const [path, setPath] = useState(initialPath);
+  const [viewMode, setViewMode] = useState("grid");
+  const [query, setQuery] = useState("");
+  const [newOpen, setNewOpen] = useState(false);
   const [entries, setEntries] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -89,9 +94,11 @@ export function FileGrid({
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
-  const dirSeq = useRef(0), fileSeq = useRef(0), editRef = useRef();
+  const dirSeq = useRef(0), fileSeq = useRef(0), editRef = useRef(), newRef = useRef();
   const rootKey = `${scope || ""}:${id ?? ""}:${cwd || ""}`;
   const prevRoot = useRef(rootKey);
+
+  usePopoverClose(newOpen, setNewOpen, newRef);
 
   const navigate = nextPath => {
     setViewFile(null);
@@ -105,11 +112,17 @@ export function FileGrid({
     if (prevRoot.current !== rootKey) {
       prevRoot.current = rootKey;
       setPath(initialPath || "");
+      setViewMode("grid");
+      setNewOpen(false);
       setViewFile(null);
       setEditing(false);
       setSaveErr("");
     }
   }, [rootKey]);
+
+  useEffect(() => {
+    setQuery("");
+  }, [rootKey, path]);
 
   useEffect(() => {
     if (!scope || id == null) return;
@@ -213,6 +226,17 @@ export function FileGrid({
   const parts = path ? path.split("/").filter(Boolean) : [];
   const editable = !!(viewFile && !viewFile.readOnly && fileData && !fileData.binary && !fileData.too_large && typeof fileData.text === "string" && !fileLoading && !fileErr);
   const dirty = editing && fileData && draft !== fileData.text;
+  const nativeEntries = createEntries.filter(e => e.kind !== "plugin");
+  const pluginEntries = createEntries.filter(e => e.kind === "plugin");
+  const needle = query.trim().toLowerCase();
+  const list = entries || [];
+  const filtered = !needle ? list : list.filter(entry => {
+    const meta = classify(entry, scope, path);
+    return entry.name.toLowerCase().includes(needle)
+      || (entry.path && entry.path.toLowerCase().includes(needle))
+      || (meta.label && meta.label.toLowerCase().includes(needle))
+      || (meta.sub && meta.sub.toLowerCase().includes(needle));
+  });
 
   return html`<div class="fg-wrap">
     <div class="fg-bar">
@@ -230,9 +254,41 @@ export function FileGrid({
           <span class="fg-crumb-btn active">${viewFile.name}</span>`}
       </nav>
       <div class="fg-bar-actions">
-        ${scope === "bot" && onCreatePlan && html`<button type="button" class="fg-new-plan" onClick=${onCreatePlan}>+ New plan</button>`}
-        ${scope === "bot" && createEntries.map(entry => html`<button key=${entry.id} type="button"
-          class=${`fg-new-plan fg-new-${entry.id}`} onClick=${() => onCreateEntry(entry)}>+ ${entry.label}</button>`)}
+        ${scope === "bot" && (onCreatePlan || createEntries.length > 0) && html`<div class="fg-new-wrap" ref=${newRef}>
+          <button type="button" class=${"fg-new-btn" + (newOpen ? " open" : "")}
+            aria-haspopup="menu" aria-expanded=${newOpen}
+            onClick=${() => setNewOpen(v => !v)}>
+            <${Svg} name="plus" size=${13} />
+            <span>New</span>
+            <${Svg} name="chevron-down" size=${12} />
+          </button>
+          ${newOpen && html`<div class="fg-new-menu" role="menu">
+            ${(onCreatePlan || nativeEntries.length > 0) && html`<div class="fg-new-cat">Built-in</div>`}
+            ${onCreatePlan && html`<button type="button" role="menuitem" class="fg-new-item"
+              onClick=${() => { setNewOpen(false); onCreatePlan(); }}>
+              <${Svg} name="plan" size=${14} /><span>New plan</span>
+            </button>`}
+            ${nativeEntries.map(entry => html`<button key=${entry.id} type="button" role="menuitem" class="fg-new-item"
+              onClick=${() => { setNewOpen(false); onCreateEntry(entry); }}>
+              <${Svg} name=${entry.icon} size=${14} /><span>${entry.label}</span>
+            </button>`)}
+            ${pluginEntries.length > 0 && html`<div class="fg-new-cat">Plugins</div>`}
+            ${pluginEntries.map(entry => html`<button key=${entry.id} type="button" role="menuitem" class="fg-new-item"
+              onClick=${() => { setNewOpen(false); onCreateEntry(entry); }}>
+              <${Svg} name=${entry.icon} size=${14} /><span>${entry.label}</span>
+            </button>`)}
+          </div>`}
+        </div>`}
+        ${allowTree && html`<span class="explorer-view-toggle" role="group" aria-label="View mode">
+          <button type="button" class=${viewMode === "grid" ? "active" : ""} title="Grid view" aria-label="Grid view"
+            aria-pressed=${viewMode === "grid"} onClick=${() => { setViewFile(null); setEditing(false); setSaveErr(""); setViewMode("grid"); }}>
+            <${Svg} name="view-grid" size=${13} />
+          </button>
+          <button type="button" class=${viewMode === "tree" ? "active" : ""} title="Tree view" aria-label="Tree view"
+            aria-pressed=${viewMode === "tree"} onClick=${() => { setViewFile(null); setEditing(false); setSaveErr(""); setViewMode("tree"); }}>
+            <${Svg} name="view-tree" size=${13} />
+          </button>
+        </span>`}
         <button type="button" class="icon head-btn" title="Refresh files" aria-label="Refresh files"
           onClick=${() => {
             setInnerRefresh(k => k + 1);
@@ -242,6 +298,14 @@ export function FileGrid({
           onClick=${onClose}><${CloseIcon} /></button>`}
       </div>
     </div>
+
+    ${!viewFile && viewMode === "grid" && html`<div class="fg-search">
+      <${Svg} name="search" size=${13} />
+      <input type="search" value=${query} placeholder="Filter files..." aria-label="Filter files"
+        onInput=${e => setQuery(e.currentTarget.value)} />
+      ${query && html`<button type="button" class="fg-search-clear" title="Clear filter" aria-label="Clear filter"
+        onClick=${() => setQuery("")}><${Svg} name="close" size=${12} /></button>`}
+    </div>`}
 
     ${viewFile ? html`<div class="fg-file-view">
       <div class="fg-file-bar">
@@ -279,12 +343,16 @@ export function FileGrid({
         : fileData && viewFile.readOnly && !fileData.text.trim()
           ? html`<div class="fg-empty">MEMORY.md is empty. Ask the bot to remember something.</div>`
           : html`<pre class="explorer-code">${highlightText(fileData ? fileData.text : "", langFromPath((fileData && fileData.path) || viewFile.path))}</pre>`}
+    </div>` : allowTree && viewMode === "tree" ? html`<div class="fg-tree-wrap">
+      <${FileTree} scope=${scope} id=${id} cwd=${cwd} refreshKey=${refreshKey + innerRefresh}
+        selectedPath=${selectedPath} onSelect=${openEntry} />
     </div>` : html`<div class="fg-scroll">
       ${error ? html`<div class="fg-empty fg-err">${error}</div>`
         : loading && !entries ? html`<div class="fg-empty">Loading files...</div>`
         : !entries || entries.length === 0 ? html`<div class="fg-empty">Empty folder</div>`
+        : filtered.length === 0 ? html`<div class="fg-empty">No matching files</div>`
         : html`<div class="fg-grid">
-          ${entries.map(entry => {
+          ${filtered.map(entry => {
             const meta = classify(entry, scope, path);
             const active = selectedPath === entry.path;
             return html`<button key=${entry.path} type="button" title=${entry.path}

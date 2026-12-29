@@ -193,13 +193,13 @@ function FilesModal({ modal, botObj, defaults, catalog, refreshModels, act, onUp
       ${problem && html`<div class="plan-popover-err">${problem}</div>`}
     </form>`}
     <${FileGrid} scope=${modal.scope || "bot"} id=${modal.id} cwd=${modal.cwd || null} title=${title}
-      initialPath=${modal.path || ""}
+      initialPath=${modal.path || ""} allowTree=${true}
       onPathChange=${p => onUpdateModal && onUpdateModal({ ...modal, path: p })}
       onOpenDoc=${what => act.openDoc(modal.id, what, modal)}
-      onOpenPlan={(slug, name) => act.openPlan(modal.id, slug, name, undefined, modal)}
+      onOpenPlan=${(slug, name) => act.openPlan(modal.id, slug, name, undefined, modal)}
       onCreatePlan=${() => { setProblem(""); setCreating(c => c === "plan" ? false : "plan"); }}
-      onOpenSketch={(slug, name) => act.openSketch(modal.id, slug, name, modal)}
-      onOpenWidget={(slug, name) => act.openWidget(modal.id, slug, name, modal)}
+      onOpenSketch=${(slug, name) => act.openSketch(modal.id, slug, name, modal)}
+      onOpenWidget=${(slug, name) => act.openWidget(modal.id, slug, name, modal)}
       createEntries=${createEntries}
       onCreateEntry=${chooseEntry}
       onOpenPdf=${file => act.openPdf(file.scope, file.id, file.cwd, file.path, file.title, modal)}

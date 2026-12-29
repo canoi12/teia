@@ -17,7 +17,7 @@ const lowerFirst = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : s;
 const iconFor = name => name && hasIcon(name) ? name : FALLBACK_ICON;
 
 // One entry per native block type and one per approved installed plugin, in the order the catalog lists
-// them. Each entry: { id, title, label, description, icon, asksTitle, onSelect(botId, back),
+// them. Each entry: { id, kind, title, label, description, icon, asksTitle, onSelect(botId, back),
 // create(botId, title, back) }. onSelect creates it without a title; create passes the title a form asked.
 export function botCatalog(home, act) {
   const out = [];
@@ -28,6 +28,7 @@ export function botCatalog(home, act) {
     const title = t.title || t.id;
     out.push({
       id: t.id,
+      kind: "native",
       title,
       label: "New " + lowerFirst(title),
       description: t.description || "",
@@ -42,6 +43,7 @@ export function botCatalog(home, act) {
     const title = p.title || p.id;
     out.push({
       id: p.id,
+      kind: "plugin",
       title,
       label: "New " + title,
       description: p.description || "",
