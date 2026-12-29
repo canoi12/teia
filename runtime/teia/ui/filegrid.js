@@ -27,6 +27,8 @@ const SketchTileIcon = () => html`<${Svg} name="tile-sketch" size=${36} />`;
 
 const WidgetTileIcon = () => html`<${Svg} name="tile-widget" size=${36} />`;
 
+const PluginTileIcon = () => html`<${Svg} name="block-extension" size=${36} />`;
+
 const DocTileIcon = ({ skill }) => html`<${Svg} name=${skill ? "tile-skill" : "tile-doc"} size=${36} />`;
 
 function folderTint(name) {
@@ -47,6 +49,8 @@ function classify(entry, scope, path) {
   if (sm) return { kind: "sketch", slug: sm[1], tint: "purple", label: entry.name, sub: "Sketch" };
   const wm = scope === "bot" && entry.path.match(WIDGET_RE);
   if (wm) return { kind: "widget", slug: wm[1], tint: "emerald", label: entry.name, sub: "Widget" };
+  const pl = scope === "bot" && entry.path.match(PLUGIN_RE);
+  if (pl) return { kind: "plugin", type: pl[1], slug: pl[2], tint: "slate", label: entry.name, sub: "Plugin" };
   if (scope === "bot" && (entry.path.startsWith("skills/") || path === "skills")) {
     return { kind: "skill", tint: "purple", label: entry.name, sub: "Skill" };
   }
@@ -63,6 +67,7 @@ function tileIcon(kind) {
   if (kind === "plan") return html`<${PlanTileIcon} />`;
   if (kind === "sketch") return html`<${SketchTileIcon} />`;
   if (kind === "widget") return html`<${WidgetTileIcon} />`;
+  if (kind === "plugin") return html`<${PluginTileIcon} />`;
   return html`<${DocTileIcon} skill=${kind === "skill"} />`;
 }
 

@@ -18,6 +18,8 @@ const ActionIcon = () => html`<${Svg} name="action" size=${15} />`;
 
 const ChatBubbleIcon = () => html`<${Svg} name="chat" size=${15} />`;
 
+const PluginDocIcon = () => html`<${Svg} name="block-extension" size=${15} />`;
+
 function matchScore(item, terms) {
   if (!terms.length) return 1;
   const title = (item.title || "").toLowerCase();
@@ -39,11 +41,11 @@ function matchScore(item, terms) {
   return total;
 }
 
-const GROUP_ORDER = ["Plans", "Sketches", "Widgets", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
+const GROUP_ORDER = ["Plans", "Sketches", "Widgets", "Plugins", "Conversations", "Bots", "Projects & Worktrees", "Workspaces", "Actions"];
 
 export function Palette({
   open, onClose, home, workspace, mode,
-  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onNewSketch, onOpenWidget, onNewWidget, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
+  onSwitchMode, onSelectChat, onNewChat, onSelectBoard, onSelectWorkspace, onOpenPlan, onNewPlan, onOpenSketch, onNewSketch, onOpenWidget, onNewWidget, onOpenPlugin, onNewPluginDoc, onOpenUsage, onOpenSkills, onOpenSettings, onCanvasAction,
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -161,6 +163,16 @@ export function Palette({
           run: () => onOpenWidget(b.id, w.slug, w.title),
         });
       }
+      for (const d of b.plugin_docs || []) {
+        items.push({
+          id: `plugin:${b.id}:${d.type}:${d.slug}`,
+          group: "Plugins",
+          title: `Open ${d.type}: ${d.title || d.slug}`,
+          subtitle: `${b.name} · ${d.path}`,
+          icon: html`<${PluginDocIcon} />`,
+          run: () => onOpenPlugin(b.id, d.type, d.slug, d.title),
+        });
+      }
       items.push({
         id: "bot-chat:" + b.id,
         group: "Bots",
@@ -193,6 +205,16 @@ export function Palette({
         icon: html`<${WidgetIcon} />`,
         run: () => onNewWidget(b.id),
       });
+      for (const p of (home.plugins || [])) {
+        items.push({
+          id: `bot-plugin:${b.id}:${p.id}`,
+          group: "Bots",
+          title: `New ${p.title || p.id} with ${b.name}`,
+          subtitle: `Create a document of ${p.id} on the canvas`,
+          icon: html`<${PluginDocIcon} />`,
+          run: () => onNewPluginDoc(b.id, p.id),
+        });
+      }
       items.push({
         id: "bot-settings:" + b.id,
         group: "Bots",

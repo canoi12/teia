@@ -1,5 +1,6 @@
 -- Local plugins in <config dir>/plugins/<id>/: manifest, view HTML, optional SKILL.md, optional
 -- package tools under tools/, and explicit checksum-based approval stored in store.setting("plugins").
+local bots = require("teia.bots")
 local config = require("teia.config")
 local core = require("teia.core")
 local plugin_rules = require("teia.service.plugin_rules")
@@ -1007,6 +1008,63 @@ function M.docPath(id, slug)
     util.raise(400, "invalid plugin slug")
   end
   return "docs/plugins/" .. id .. "/" .. slug .. ".json"
+end
+
+-- The documents of the bots under @me/docs/plugins/<id>/<slug>.json. A plugin owns the schema of its own
+-- document, so a title is only read when the document carries one.
+local DOC_PAT = "^docs/plugins/([%w_-]+)/([%w_-]+)%.json$"
+
+local function doc_title(doc, slug)
+  if type(doc) == "table" and type(doc.title) == "string" then
+    local t = util.oneline(doc.title, 120):match("^%s*(.-)%s*$")
+    if t ~= "" then return t end
+  end
+  local fb = tostring(slug or "plugin"):gsub("[-_]", " "):match("^%s*(.-)%s*$")
+  return fb ~= "" and fb or "plugin"
+end
+
+function M.bot_docs(bot, files_list, cache)
+  return bots.scan_docs(bot, files_list, DOC_PAT, function(full, f, _, st)
+    local ptype, slug = f.path:match(DOC_PAT)
+    local raw = util.read_file(full, bots.max_file)
+    local ok, doc = pcall(core.json_decode, raw or "")
+    doc = ok and type(doc) == "table" and doc or nil
+    return {
+      type = ptype,
+      slug = slug,
+      path = f.path,
+      title = doc_title(doc, slug),
+      size = (st and st.size) or f.size or 0,
+      mtime = (st and st.mtime) or 0,
+    }
+  end, cache)
+end
+
+-- A new document starts empty ({}): the view of the window fills it, or the bot with save_plugin. Only an
+-- approved plugin can have one, checked here and again by the tools that read and save it.
+function M.create_bot_doc(bot, id, title)
+  if not valid_id(id) then util.raise(400, "invalid plugin id") end
+  local item = M.get(id)
+  if not item then util.raise(404, "plugin not found: " .. id) end
+  if item.state ~= "approved" then util.raise(403, "plugin is not approved: " .. id) end
+  if title ~= nil and type(title) ~= "string" then util.raise(400, "title must be a string") end
+  local slug = bots.unique_doc_slug(bot, "plugins/" .. id, ".json", id, title or "")
+  bots.check_doc_links(bot, "plugins")
+  bots.check_doc_links(bot, "plugins/" .. id, ".json", slug)
+  assert(core.mkdir(bots.dir(bot)))
+  local rel = "docs/plugins/" .. id .. "/" .. slug .. ".json"
+  bots.save_doc(bot, rel, "{}\n")
+  return { type = id, slug = slug, path = rel, title = doc_title(nil, slug) }
+end
+
+function M.remove_bot_doc(bot, id, slug)
+  if not valid_id(id) then util.raise(400, "invalid plugin id") end
+  bots.check_doc_slug(slug, "plugin")
+  bots.check_doc_links(bot, "plugins")
+  bots.check_doc_links(bot, "plugins/" .. id, ".json", slug)
+  local full = bots.file(bot, "docs/plugins/" .. id .. "/" .. slug .. ".json")
+  assert(os.remove(full))
+  return true
 end
 
 return M

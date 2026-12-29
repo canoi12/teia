@@ -74,7 +74,7 @@ function WorktreeGroup({ board, wt, chats, active, go, renderChatRow }) {
 }
 
 // version changes when a conversation starts or ends, to reload without waiting.
-function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, act }) {
+function Board({ workspace, board, path, name, title, worktrees, active, version, isOpen, plugins, act }) {
   const [expanded, setExpanded] = useState(localStorage.getItem("fold " + board) !== "1");
   const [chats, setChats] = useState([]);
   useEffect(() => {
@@ -150,6 +150,7 @@ function Board({ workspace, board, path, name, title, worktrees, active, version
         { label: "Create plan", icon: "plan", onSelect: () => go({ newPlan: true }) },
         { label: "New sketch", icon: "sketch", onSelect: () => go({ newSketch: true }) },
         { label: "New widget", icon: "widget", onSelect: () => go({ newWidget: true }) },
+        ...(plugins || []).map(p => ({ label: "New " + (p.title || p.id), icon: "block-extension", onSelect: () => go({ newPlugin: p.id }) })),
       );
     } else if (board.startsWith("project:")) {
       const projId = board.slice(8);
@@ -273,7 +274,7 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, act }) {
       ${workspace.bots.map(b => {
         const mine = active.filter(a => a.bot === b.id);
         return html`<${Board} key=${"bot:" + b.id} workspace=${id} board=${"bot:" + b.id} path=${`/api/bots/${b.id}/chats`}
-          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} act=${act} />`;
+          name=${b.name} title=${b.name} active=${mine} version=${mine.map(a => a.chat).join() + ":" + chatListVersion} isOpen=${isOpen} plugins=${home.plugins} act=${act} />`;
       })}
       <div class="side-subhead">
         <h3>projects</h3>

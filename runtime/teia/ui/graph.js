@@ -60,6 +60,7 @@ export function buildGraph({
       plans: b.plans || [],
       sketches: b.sketches || [],
       widgets: b.widgets || [],
+      plugin_docs: b.plugin_docs || [],
       has_soul: !!b.has_soul,
       has_memory: !!b.has_memory,
       expanded: isExpanded,
@@ -481,6 +482,7 @@ const BlockKindIcon = ({ kind, workflow }) => {
   const name = workflow ? "workflow" : kind === "pdf" ? "file" : "block-" + (BLOCK_ICONS.includes(kind) ? kind : "note");
   return html`<${Svg} name=${name} size=${13} />`;
 };
+const PluginDocIcon = () => html`<${Svg} name="block-extension" size=${13} />`;
 
 function InlineWidgetCard({ node, approvalMode, act, zoom = 1 }) {
   const sizeKey = "teia.widgetSize." + node.key;
@@ -634,7 +636,7 @@ export function CloseX({ node, act, cls = "cut g-close" }) {
     onClick=${e => { e.stopPropagation(); close(); }}><${CloseIcon} /></button>`;
 }
 
-export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) {
+export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, plugins } = {}) {
   if (!node) return [];
   switch (node.kind) {
     case "bot":
@@ -643,6 +645,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes } = {}) 
         { label: "Create plan", icon: "plan", onSelect: () => setPlanPopoverBot && setPlanPopoverBot(node.id) },
         { label: "New sketch", icon: "sketch", onSelect: () => act.createSketch(node.id) },
         { label: "New widget", icon: "widget", onSelect: () => act.createWidget(node.id) },
+        ...(plugins || []).map(p => ({ label: "New " + (p.title || p.id), icon: "block-extension", onSelect: () => act.createPluginDoc(node.id, p.id, null) })),
         { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
         { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
         ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
@@ -756,13 +759,14 @@ export function canvasMenuItems(act, opts = {}) {
 
 export function GraphNode({ node, pos, now, selected, actionActive, wireOver, expanded, zOrder, workspaceId, bots, projects, again, onChat, planPopoverBot, setPlanPopoverBot, defaults, catalog, refreshModels, approvalMode, hiddenArtifacts, chats, ruleTypes, act, camera }) {
   const style = { left: pos.x + "px", top: pos.y + "px" };
-  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes }));
+  const onCtx = e => openContextMenu(e, nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, plugins: defaults && defaults.plugins }));
   if (node.kind === "bot") {
     const sub = node.model ? shortModel(node.model) : "bot";
     if (expanded) {
       const recentPlans = (node.plans || []).slice(0, 3);
       const recentSketches = (node.sketches || []).slice(0, 3);
       const recentWidgets = (node.widgets || []).slice(0, 3);
+      const recentPluginDocs = (node.plugin_docs || []).slice(0, 3);
       const linked = node.linkedProjects || [];
       const planning = planPopoverBot === node.id;
       return html`<div class=${"g-node g-bot-inline" + (node.activity ? " " + node.activity : "") + (selected ? " selected" : "")}
@@ -850,6 +854,17 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
                   onConfirm=${() => act.removeWidget(node.id, wg.slug)} />`}
               </div>`;
             })}
+          </div>`}
+          ${recentPluginDocs.length > 0 && html`<div class="g-bot-plans">
+            <div class="g-bot-plans-label">Plugins</div>
+            ${recentPluginDocs.map(doc => html`<div key=${doc.type + ":" + doc.slug} class="g-bot-plan-row">
+              <button type="button" class="g-bot-plan-item" title=${doc.type + "/" + doc.slug}
+                onClick=${e => { e.stopPropagation(); act.openPlugin({ botId: node.id, type: doc.type, slug: doc.slug, title: doc.title }); }}>
+                <${PluginDocIcon} /><span>${doc.title || doc.slug}</span>
+              </button>
+              ${act.removePluginDoc && html`<${ConfirmDelete} cls="g-bot-row-btn" label="Delete plugin document" resetKey=${doc.type + ":" + doc.slug}
+                onConfirm=${() => act.removePluginDoc(node.id, doc.type, doc.slug)} />`}
+            </div>`)}
           </div>`}
           <div class="g-bot-actions">
             <button type="button" class="g-bot-act-btn" onClick=${e => { e.stopPropagation(); act.newChat(node.key); }}>

@@ -11672,6 +11672,31 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     local a_yes, a_yok = call("save_plugin", { id = "good-one", slug = "board", data = '{"x":3}' }, ask_ctx)
     eq(a_yok, true); eq(asked, 2); eq(core.json_decode(call("read_plugin", { id = "good-one", slug = "board" })).x, 3)
 
+    -- Documents of an approved plugin: created empty, listed (with the title the bot later gives) and removed.
+    local created = plugins.create_bot_doc(bot, "good-one", "Second board")
+    eq(created.type, "good-one"); eq(created.slug, "second-board")
+    eq(created.path, "docs/plugins/good-one/second-board.json")
+    eq(util.read_file(bots.dir(bot) .. "/" .. created.path, 1024), "{}\n")
+    eq(#plugins.bot_docs(bot), 2) -- board.json from save_plugin and the new one
+    -- The same title again gets a unique slug.
+    eq(plugins.create_bot_doc(bot, "good-one", "Second board").slug, "second-board-2")
+    -- Unknown or unapproved plugin refuses.
+    local ok_c, err_c = pcall(plugins.create_bot_doc, bot, "missing-plugin", "x")
+    eq(ok_c, false); eq(err_c.status, 404)
+    local ok_u, err_u = pcall(plugins.create_bot_doc, bot, "broken-json", "x")
+    eq(ok_u, false); eq(err_u.status, 403)
+    -- The list reads a title the document carries.
+    util.write_file(bots.dir(bot) .. "/docs/plugins/good-one/second-board.json", '{"title":"Second Board"}')
+    local found_title
+    for _, d in ipairs(plugins.bot_docs(bot)) do
+      if d.slug == "second-board" then found_title = d.title end
+    end
+    eq(found_title, "Second Board")
+    eq(plugins.remove_bot_doc(bot, "good-one", "second-board"), true)
+    eq(core.stat(bots.dir(bot) .. "/docs/plugins/good-one/second-board.json"), nil)
+    local ok_r, err_r = pcall(plugins.remove_bot_doc, bot, "good-one", "second-board")
+    eq(ok_r, false); eq(err_r.status, 404)
+
     -- A link anywhere on the way to @me/docs/plugins/<id>/<slug>.json refuses both tools.
     if not util.is_windows then
       local bot2 = store.bot(bots.create(ws, "PluginLinkBot"))

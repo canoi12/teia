@@ -511,6 +511,12 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       setModal(m => (m && m.kind === "widget" && m.botId === botId && m.slug === slug) ? null : m);
       return true;
     },
+    removePluginDoc: async (botId, type, slug) => {
+      const ok = await ask(`/api/bots/${botId}/plugins/${type}/${slug}/remove`, {});
+      if (!ok) return false;
+      setModal(m => (m && m.kind === "plugin" && m.botId === botId && m.type === type && m.slug === slug) ? null : m);
+      return true;
+    },
     expandToModal: node => {
       collapseChat(node.key);
       raise(node.key);
@@ -710,6 +716,14 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       await reload();
       return r;
     },
+    createPluginDoc: async (botId, type, title, back = null) => {
+      const body = {};
+      if (title && title.trim()) body.title = title.trim();
+      const r = await api(`/api/bots/${botId}/plugins/${type}`, body);
+      act.openPlugin({ botId, type: r.type, slug: r.slug, title: r.title, back });
+      await reload();
+      return r;
+    },
     openPlugin: ({ botId, type, slug, title, back = null }) => {
       openModal({ kind: "plugin", key: `plugin:${botId}-${type}-${slug}`, botId, type, slug, title: title || slug, back });
     },
@@ -860,6 +874,10 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       act.createWidget(+request.board.split(":")[1]);
     } else if (request.widget) {
       act.openWidget(request.widget.bot, request.widget.slug, request.widget.title);
+    } else if (request.newPlugin) {
+      act.createPluginDoc(+request.board.split(":")[1], request.newPlugin);
+    } else if (request.plugin) {
+      act.openPlugin(request.plugin);
     } else if (request.create) act.newChat(request.board, request.cwd);
     else if (request.chat && request.behind) openWindow("chat:" + request.chat, request.board, request.title || "", undefined, request.cwd); // open, it would cover the canvas
     else if (request.chat) act.openChat(request.board, request.chat, request.title || "", request.cwd);
@@ -1253,7 +1271,7 @@ function App() {
       setChosen(id);
       if (what) uncover();
       if (mode === "chat" && what) {
-        if (what.plan || what.newPlan || what.sketch || what.newSketch || what.widget || what.newWidget || what.block) {
+        if (what.plan || what.newPlan || what.sketch || what.newSketch || what.widget || what.newWidget || what.newPlugin || what.plugin || what.block) {
           localStorage.setItem("teia view", "canvas");
           setMode("canvas");
           setRequest({ ...what, workspace: id });
@@ -1386,6 +1404,8 @@ function App() {
       onNewSketch=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newSketch: true })}
       onOpenWidget=${(botId, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, widget: { bot: botId, slug, title } })}
       onNewWidget=${botId => workspace && act.go(workspace.id, { board: "bot:" + botId, newWidget: true })}
+      onOpenPlugin=${(botId, type, slug, title) => workspace && act.go(workspace.id, { board: "bot:" + botId, plugin: { bot: botId, type, slug, title } })}
+      onNewPluginDoc=${(botId, type) => workspace && act.go(workspace.id, { board: "bot:" + botId, newPlugin: type })}
       onOpenUsage=${() => setSidePanel("usage")}
       onOpenSkills=${() => setSidePanel("skills")}
       onOpenSettings=${() => setSidePanel("settings")}

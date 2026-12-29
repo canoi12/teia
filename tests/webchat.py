@@ -5186,7 +5186,37 @@ try:
         said = requests[-1]["messages"][-1]["content"]
         check("Plugin `Demo Plugin` (demo-plugin)" in said and "@me/docs/plugins/demo-plugin/main.json" in said
               and "add a card" in said, said)
+
+        # A document of an approved plugin is created from the page, listed next to sketches and widgets,
+        # and removed again. An unknown or unapproved plugin has none.
+        doc_bot = req("/api/workspaces/1/bots", {"name": "Doc bot"})[1]["id"]
+        doc_bot_dir = req("/api/bots/%d" % doc_bot)[1]["dir"]
+        st, made = req("/api/bots/%d/plugins/demo-plugin" % doc_bot, {"title": "First board"})
+        check(st == 200 and made["type"] == "demo-plugin" and made["slug"] == "first-board"
+              and made["path"] == "docs/plugins/demo-plugin/first-board.json" and made["title"] == "first board", made)
+        doc_file = os.path.join(doc_bot_dir, "docs", "plugins", "demo-plugin", "first-board.json")
+        check(open(doc_file).read() == "{}\n", "empty document on disk")
+        st, again = req("/api/bots/%d/plugins/demo-plugin" % doc_bot, {"title": "First board"})
+        check(st == 200 and again["slug"] == "first-board-2", again)
+        single = req("/api/bots/%d" % doc_bot)[1]
+        check(sorted(d["slug"] for d in single["plugin_docs"]) == ["first-board", "first-board-2"], single["plugin_docs"])
+        home_bot = next(b for w in req("/api/home")[1]["workspaces"] for b in w["bots"] if b["id"] == doc_bot)
+        check(sorted(d["slug"] for d in home_bot["plugin_docs"]) == ["first-board", "first-board-2"], home_bot["plugin_docs"])
+        check(sorted(d["type"] for d in home_bot["plugin_docs"]) == ["demo-plugin", "demo-plugin"], home_bot["plugin_docs"])
+        # A title in the document is what the page shows.
+        put(doc_file, json.dumps({"title": "Board title"}))
+        home_bot = next(b for w in req("/api/home")[1]["workspaces"] for b in w["bots"] if b["id"] == doc_bot)
+        check({d["slug"]: d["title"] for d in home_bot["plugin_docs"]}["first-board"] == "Board title", home_bot["plugin_docs"])
+        check(req("/api/bots/%d/plugins/demo-plugin/first-board/remove" % doc_bot, {})[0] == 200, "remove document")
+        check(not os.path.exists(doc_file), "document gone")
+        home_bot = next(b for w in req("/api/home")[1]["workspaces"] for b in w["bots"] if b["id"] == doc_bot)
+        check([d["slug"] for d in home_bot["plugin_docs"]] == ["first-board-2"], home_bot["plugin_docs"])
+        check(req("/api/bots/%d/plugins/missing-plugin" % doc_bot, {"title": "x"})[0] == 404, "unknown plugin document")
+        check(req("/api/bots/%d/plugins/demo-plugin" % doc_bot, {"title": "x"}, headers={"X-Teia-Token": None})[0] == 403,
+              "create document token")
+
         check(req("/api/plugins/demo-plugin/revoke", {})[0] == 200, "revoke at the end")
+        check(req("/api/bots/%d/plugins/demo-plugin" % doc_bot, {"title": "x"})[0] == 403, "unapproved plugin has no documents")
 
         # The side chat by hand is not the bridge: a plugin without chat.ask still answers it.
         plain_dir = os.path.join(conf, "plugins", "plain-plugin")

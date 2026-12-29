@@ -152,6 +152,20 @@ M.widget_pdf = widgets.widget_pdf
 M.widget_tasks = widgets.widget_tasks
 M.widget_blocks = widgets.widget_blocks
 M.list_blocks = blocks_mod.list
+
+-- Plugin documents of a bot, created and removed from the page like its sketches and widgets.
+function M.create_plugin_doc(bot_id, ptype, b)
+  b = type(b) == "table" and b or {}
+  webchat_assets.check_strings(b, { "title" })
+  local title = (b.title and b.title:match("%S")) and util.oneline(b.title, 120):match("^%s*(.-)%s*$") or nil
+  return plugins.create_bot_doc(bot(bot_id), ptype, title)
+end
+
+function M.remove_plugin_doc(bot_id, ptype, slug)
+  plugins.remove_bot_doc(bot(bot_id), ptype, slug)
+  return { ok = true }
+end
+
 M.create_block = blocks_mod.create
 M.update_block = blocks_mod.update
 M.remove_block = blocks_mod.remove
@@ -347,6 +361,7 @@ function M.home()
     local bot_plans = core.json_array(bots.plans(b, flist, entry.files))
     local bot_sketches = core.json_array(bot_assets.sketches(b, flist, entry.files))
     local bot_widgets = core.json_array(bot_assets.widgets(b, flist, entry.files))
+    local bot_plugin_docs = core.json_array(plugins.bot_docs(b, flist, entry.files))
     for k in pairs(entry.files) do
       if not seen_files[k] then entry.files[k] = nil end
     end
@@ -361,6 +376,7 @@ function M.home()
       plans = bot_plans,
       sketches = bot_sketches,
       widgets = bot_widgets,
+      plugin_docs = bot_plugin_docs,
       has_soul = has_doc(b, "soul", entry),
       has_memory = has_doc(b, "memory", entry),
     })
@@ -453,6 +469,7 @@ function M.bot(id)
   out.plans = core.json_array(bots.plans(b, flist))
   out.sketches = core.json_array(bot_assets.sketches(b, flist))
   out.widgets = core.json_array(bot_assets.widgets(b, flist))
+  out.plugin_docs = core.json_array(plugins.bot_docs(b, flist))
   out.truncated = truncated or nil
   out.limits = { text = bots.max_text, long_memory = bots.long_memory }
   for _, f in ipairs(out.files) do f.path = util.utf8(f.path) end

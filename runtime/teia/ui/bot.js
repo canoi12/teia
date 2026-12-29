@@ -11,15 +11,16 @@ import { isLight, loadTheme, tint, useTheme } from "./theme.js";
 
 const FIELDS = ["name", "color", "avatar", "avatar_url", "style", "model", "soul", "memory"];
 
-// The plans, sketches or widgets of the bot. Without onOpen or onRemove the row does not offer it.
+// The plans, sketches, widgets or plugin documents of the bot. Without onOpen or onRemove the row
+// does not offer it. Both receive the whole item, so a plugin document can name its plugin too.
 function AssetList({ kind, items, empty, onOpen, onRemove }) {
-  return html`${items.map(item => html`<div key=${item.slug} class="bot-plan-row">
+  return html`${items.map(item => html`<div key=${item.path} class="bot-plan-row">
     ${onOpen ? html`<button type="button" class="link bot-plan-open" title=${item.path}
-        onClick=${() => onOpen(item.slug, item.title)}>${item.title || item.slug}</button>
-      <button type="button" class="bot-plan-btn" onClick=${() => onOpen(item.slug, item.title)}>Open</button>`
+        onClick=${() => onOpen(item)}>${item.title || item.slug}</button>
+      <button type="button" class="bot-plan-btn" onClick=${() => onOpen(item)}>Open</button>`
       : html`<span class="bot-plan-open" title=${item.path}>${item.title || item.slug}</span>`}
-    ${onRemove && html`<${ConfirmDelete} label=${"Delete " + kind} resetKey=${item.slug}
-      onConfirm=${() => onRemove(item.slug)} />`}
+    ${onRemove && html`<${ConfirmDelete} label=${`Delete ${item.path}`} resetKey=${item.path}
+      onConfirm=${() => onRemove(item)} />`}
   </div>`)}
   ${!items.length && html`<p>${empty}</p>`}`;
 }
@@ -177,7 +178,7 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   // Only the lists: a newer soul or memory in `was` would let Save overwrite what the bot wrote meanwhile.
   const refreshLists = async () => {
     const r = await api(path);
-    setWas(prev => prev ? { ...prev, plans: r.plans, sketches: r.sketches, widgets: r.widgets, files: r.files } : r);
+    setWas(prev => prev ? { ...prev, plans: r.plans, sketches: r.sketches, widgets: r.widgets, plugin_docs: r.plugin_docs, files: r.files } : r);
   };
   // The bot may write to its memory while this is open: show it, unless there are edits to lose.
   useEffect(() => {
@@ -240,8 +241,9 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
   const plans = was.plans || bot.plans || [];
   const sketches = was.sketches || bot.sketches || [];
   const widgets = was.widgets || bot.widgets || [];
-  // Plans, sketches and widgets have their own lists, with Open and Delete.
-  const listed = new Set([...plans, ...sketches, ...widgets].map(item => item.path));
+  const pluginDocs = was.plugin_docs || bot.plugin_docs || [];
+  // Plans, sketches, widgets and plugin documents have their own lists, with Open and Delete.
+  const listed = new Set([...plans, ...sketches, ...widgets, ...pluginDocs].map(item => item.path));
   const files = was.files.filter(f => !listed.has(f.path));
   const formId = "bot-form-" + bot.id; // Save sits outside the form, at the end of the panel
   return html`<aside>
@@ -330,24 +332,29 @@ export function BotPanel({ bot, projects, defaults, catalog, refreshModels, act,
     ${!projects.length && html`<p>This workspace has no projects yet.</p>`}
     <details class="bot-section"><summary>plans · ${plans.length}</summary>
       <${AssetList} kind="plan" items=${plans} empty="No plans yet. Use + Plan on the bot card."
-        onOpen=${act.openPlan && ((slug, title) => act.openPlan(bot.id, slug, title))}
-        onRemove=${act.removePlan && (slug => attempt(() => act.removePlan(bot.id, slug).then(refreshLists)))} />
+        onOpen=${act.openPlan && (item => act.openPlan(bot.id, item.slug, item.title))}
+        onRemove=${act.removePlan && (item => attempt(() => act.removePlan(bot.id, item.slug).then(refreshLists)))} />
     </details>
     <details class="bot-section"><summary>sketches · ${sketches.length}</summary>
       <${AssetList} kind="sketch" items=${sketches} empty="No sketches yet. Use + Sketch on the bot card."
-        onOpen=${act.openSketch && ((slug, title) => act.openSketch(bot.id, slug, title))}
-        onRemove=${act.removeSketch && (slug => attempt(() => act.removeSketch(bot.id, slug).then(refreshLists)))} />
+        onOpen=${act.openSketch && (item => act.openSketch(bot.id, item.slug, item.title))}
+        onRemove=${act.removeSketch && (item => attempt(() => act.removeSketch(bot.id, item.slug).then(refreshLists)))} />
     </details>
     <details class="bot-section"><summary>widgets · ${widgets.length}</summary>
       <${AssetList} kind="widget" items=${widgets} empty="No widgets yet. Use + Widget on the bot card."
-        onOpen=${act.openWidget && ((slug, title) => act.openWidget(bot.id, slug, title))}
-        onRemove=${act.removeWidget && (slug => attempt(() => act.removeWidget(bot.id, slug).then(refreshLists)))} />
+        onOpen=${act.openWidget && (item => act.openWidget(bot.id, item.slug, item.title))}
+        onRemove=${act.removeWidget && (item => attempt(() => act.removeWidget(bot.id, item.slug).then(refreshLists)))} />
+    </details>
+    <details class="bot-section"><summary>plugins · ${pluginDocs.length}</summary>
+      <${AssetList} kind="plugin document" items=${pluginDocs} empty="No plugin documents yet. Use + Plugin on the bot card, if a plugin is approved."
+        onOpen=${act.openPlugin && (item => act.openPlugin({ botId: bot.id, type: item.type, slug: item.slug, title: item.title }))}
+        onRemove=${act.removePluginDoc && (item => attempt(() => act.removePluginDoc(bot.id, item.type, item.slug).then(refreshLists)))} />
     </details>
     <details class="bot-section"><summary>files · ${files.length}</summary>
       <pre>${was.dir}</pre>
       ${was.truncated && html`<p><small>Showing the first ${was.files.length} files; anything hidden is also missing from the bot's skill list.</small></p>`}
       ${files.length > 0 ? html`<${BotFiles} path=${path} files=${files} attempt=${attempt} refreshLists=${refreshLists} />`
-        : html`<p>${was.files.length ? "Plans, sketches and widgets are listed above; nothing else here yet."
+        : html`<p>${was.files.length ? "Plans, sketches, widgets and plugin documents are listed above; nothing else here yet."
           : "Documents, skills and old notes of the bot show up here."}</p>`}
     </details>
     <p>${removing

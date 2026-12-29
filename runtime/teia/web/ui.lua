@@ -369,6 +369,8 @@ local POST = {
   { "^/api/bots/(%d+)/widgets/([%w_-]+)$", function(b, id, slug) return webchat.update_widget(tonumber(id), slug, b.html) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/ask$", function(b, id, slug) return webchat.ask_widget(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/plugins/([%w_-]+)/([%w_-]+)/ask$", function(b, id, kind, slug) return webchat.ask_plugin(tonumber(id), kind, slug, b) end },
+  { "^/api/bots/(%d+)/plugins/([%w_-]+)$", function(b, id, kind) return webchat.create_plugin_doc(tonumber(id), kind, b) end },
+  { "^/api/bots/(%d+)/plugins/([%w_-]+)/([%w_-]+)/remove$", function(_, id, kind, slug) return webchat.remove_plugin_doc(tonumber(id), kind, slug) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/run$", function(b, id, slug) return webchat.run_widget_cmd(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/tree$", function(b, id, slug) return webchat.widget_fs_tree(tonumber(id), slug, b) end },
   { "^/api/bots/(%d+)/widgets/([%w_-]+)/fs/read$", function(b, id, slug) return webchat.widget_fs_read(tonumber(id), slug, b) end },
