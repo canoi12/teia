@@ -7,6 +7,7 @@ local files_api = require("teia.service.files_api")
 local images_api = require("teia.service.images_api")
 local pdf_api = require("teia.service.pdf_api")
 local lan = require("teia.web.lan")
+local mcp_discover = require("teia.service.mcp_discover")
 local mcp_servers = require("teia.service.mcp_servers")
 local phones = require("teia.web.phones")
 local policy = require("teia.policy")
@@ -342,6 +343,7 @@ local GET = {
   end },
   { "^/api/plugins$", function() return { plugins = plugins.list(), native = native_plugins() } end },
   { "^/api/mcp/servers$", function() return mcp_servers.list() end },
+  { "^/api/mcp/discovered$", function() return mcp_discover.discover() end },
   { "^/api/rule%-types$", function() return { types = extensions.types() } end },
   { "^/api/plugins/([%w_-]+)/review$", function(_, id) return plugins.review(id) end },
   { "^/api/plugins/([%w_-]+)/view$", function(_, id) return plugins.view(id) end },

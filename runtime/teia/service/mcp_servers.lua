@@ -1,4 +1,4 @@
--- Client MCP server manager: stdio servers configured in <config>/mcp.json.
+-- Client MCP server manager: stdio and HTTP servers configured in <config>/mcp.json.
 local config = require("teia.config")
 local core = require("teia.core")
 local future = require("teia.future")
@@ -12,6 +12,7 @@ local M = {}
 local MAX_SERVERS = 32
 local MAX_ID = 40
 local MAX_COMMAND = 500
+local MAX_URL = 1000
 local MAX_ARGS = 64
 local MAX_ARG_LEN = 1000
 local MAX_CONFIG_BYTES = 256 * 1024
@@ -58,19 +59,33 @@ local function validate_server(body)
   local id = validate_id(body.id)
   local transport = body.transport
   if transport == nil or transport == core.null or transport == "" then transport = "stdio" end
-  if transport ~= "stdio" then util.raise(400, "transport must be stdio") end
-  local command = body.command
-  if type(command) ~= "string" or not command:match("%S") then util.raise(400, "command is required") end
-  if #command > MAX_COMMAND then util.raise(400, ("command exceeds %d bytes"):format(MAX_COMMAND)) end
-  local args = normalize_args(body.args)
+  if transport ~= "stdio" and transport ~= "http" then
+    util.raise(400, "transport must be stdio or http")
+  end
   local enabled = body.enabled
   if enabled == nil or enabled == core.null then
     enabled = true
   elseif type(enabled) ~= "boolean" then
     util.raise(400, "enabled must be a boolean")
   end
+  if transport == "http" then
+    local url = body.url
+    if type(url) ~= "string" or not url:match("^https?://%S+$") then
+      util.raise(400, "url must be a valid http(s) URL")
+    end
+    if #url > MAX_URL then util.raise(400, ("url exceeds %d bytes"):format(MAX_URL)) end
+    return id, {
+      transport = "http",
+      url = url,
+      enabled = enabled,
+    }
+  end
+  local command = body.command
+  if type(command) ~= "string" or not command:match("%S") then util.raise(400, "command is required") end
+  if #command > MAX_COMMAND then util.raise(400, ("command exceeds %d bytes"):format(MAX_COMMAND)) end
+  local args = normalize_args(body.args)
   return id, {
-    transport = transport,
+    transport = "stdio",
     command = command,
     args = args,
     enabled = enabled,
@@ -84,19 +99,30 @@ local function read_config()
   if not ok or type(data) ~= "table" or type(data.mcpServers) ~= "table" then return {} end
   local out = {}
   for id, s in pairs(data.mcpServers) do
-    if type(id) == "string" and type(s) == "table" and type(s.command) == "string" and s.command ~= "" then
-      local args = {}
-      if type(s.args) == "table" then
-        for _, a in ipairs(s.args) do
-          if type(a) == "string" then args[#args + 1] = a end
+    if type(id) == "string" and type(s) == "table" then
+      local transport = s.transport == "http" and "http" or "stdio"
+      if transport == "http" then
+        if type(s.url) == "string" and s.url:match("^https?://%S+$") and #s.url <= MAX_URL then
+          out[id] = {
+            transport = "http",
+            url = s.url,
+            enabled = s.enabled ~= false,
+          }
         end
+      elseif type(s.command) == "string" and s.command ~= "" then
+        local args = {}
+        if type(s.args) == "table" then
+          for _, a in ipairs(s.args) do
+            if type(a) == "string" then args[#args + 1] = a end
+          end
+        end
+        out[id] = {
+          transport = "stdio",
+          command = s.command,
+          args = args,
+          enabled = s.enabled ~= false,
+        }
       end
-      out[id] = {
-        transport = s.transport == "stdio" and "stdio" or "stdio",
-        command = s.command,
-        args = args,
-        enabled = s.enabled ~= false,
-      }
     end
   end
   return out
@@ -106,12 +132,20 @@ local function write_config(servers)
   assert(core.mkdir(config.dir()))
   local encoded_servers = {}
   for id, s in pairs(servers) do
-    encoded_servers[id] = {
-      transport = s.transport or "stdio",
-      command = s.command,
-      args = core.json_array(s.args or {}),
-      enabled = s.enabled ~= false,
-    }
+    if s.transport == "http" then
+      encoded_servers[id] = {
+        transport = "http",
+        url = s.url,
+        enabled = s.enabled ~= false,
+      }
+    else
+      encoded_servers[id] = {
+        transport = "stdio",
+        command = s.command,
+        args = core.json_array(s.args or {}),
+        enabled = s.enabled ~= false,
+      }
+    end
   end
   local payload = assert(core.json_encode({ mcpServers = encoded_servers }))
   util.write_file(config_path(), payload .. "\n")
@@ -194,7 +228,12 @@ local function ensure_connected(id)
   if st and st.client and st.client:is_alive() then
     return st.client
   end
-  local ok, client_or_err = pcall(mcp_client.connect, { command = s.command, args = s.args })
+  local ok, client_or_err = pcall(mcp_client.connect, {
+    transport = s.transport,
+    command = s.command,
+    args = s.args,
+    url = s.url,
+  })
   if not ok then
     state[id] = { status = "error", error = tostring(client_or_err), tools = st and st.tools or {} }
     error(client_or_err, 0)
@@ -283,7 +322,8 @@ local function format_entry(id, s)
     id = id,
     transport = s.transport or "stdio",
     command = s.command,
-    args = core.json_array(s.args or {}),
+    args = s.transport == "http" and nil or core.json_array(s.args or {}),
+    url = s.url,
     enabled = s.enabled ~= false,
     status = status,
     error = st and st.error or nil,
@@ -314,7 +354,11 @@ function M.save(body)
       util.raise(400, ("cannot configure more than %d MCP servers"):format(MAX_SERVERS))
     end
   end
-  local changed = not prev or prev.command ~= entry.command or not same_args(prev.args, entry.args)
+  local changed = not prev
+    or prev.transport ~= entry.transport
+    or prev.command ~= entry.command
+    or prev.url ~= entry.url
+    or not same_args(prev.args, entry.args)
   servers[id] = entry
   write_config(servers)
   if not entry.enabled or changed then
@@ -375,7 +419,12 @@ function M.probe(id)
   if not s then util.raise(404, "MCP server not found: " .. id) end
   close_client(id)
   local res = future.wait(future.go(function()
-    local client = mcp_client.connect({ command = s.command, args = s.args })
+    local client = mcp_client.connect({
+      transport = s.transport,
+      command = s.command,
+      args = s.args,
+      url = s.url,
+    })
     local ok_list, discovered = pcall(client.list_tools, client)
     if not ok_list then
       pcall(function() client:close() end)

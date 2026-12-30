@@ -13255,6 +13255,105 @@ end
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+test("mcp_discover: reads Claude, Gemini, OpenCode, and Codex configs without leaking secrets", function()
+  local mcp_discover = require("teia.service.mcp_discover")
+  local fake_home = tmp_root .. "/teia-test-discover-" .. util.random_hex()
+  assert(core.mkdir(fake_home))
+  assert(core.mkdir(fake_home .. "/.gemini"))
+  assert(core.mkdir(fake_home .. "/.config"))
+  assert(core.mkdir(fake_home .. "/.config/opencode"))
+  assert(core.mkdir(fake_home .. "/.codex"))
+
+  local ok, err = xpcall(function()
+    util.write_file(fake_home .. "/.claude.json", assert(core.json_encode({
+      mcpServers = {
+        ["Claude Tools"] = {
+          command = "node",
+          args = { "srv.js" },
+          env = { SECRET_KEY = "super-secret" },
+        },
+        broken = "not-a-table",
+      },
+    })))
+
+    util.write_file(fake_home .. "/.gemini/settings.json", assert(core.json_encode({
+      mcpServers = {
+        gemHttp = {
+          httpUrl = "https://example.com/mcp",
+          headers = { Authorization = "Bearer top-secret" },
+        },
+      },
+    })))
+
+    util.write_file(fake_home .. "/.config/opencode/opencode.json", assert(core.json_encode({
+      mcp = {
+        localSrv = {
+          type = "local",
+          command = { "bun", "x", "oc-srv" },
+        },
+        remoteSrv = {
+          type = "remote",
+          url = "https://opencode.example/mcp",
+        },
+      },
+    })))
+
+    util.write_file(fake_home .. "/.codex/config.toml", [[
+[mcp_servers.my_codex]
+command = "npx"
+args = ["-y", "srv"]
+env = { TOKEN = "codex-secret" }
+]])
+
+    local res = mcp_discover.discover(fake_home)
+    assert(type(res) == "table" and type(res.servers) == "table", "expected servers table")
+    eq(#res.servers, 5)
+
+    local by_key = {}
+    for _, s in ipairs(res.servers) do
+      by_key[s.source .. ":" .. s.id] = s
+    end
+
+    local claude = assert(by_key["claude:claude-tools"], "missing claude server")
+    eq(claude.transport, "stdio")
+    eq(claude.command, "node")
+    eq(claude.args[1], "srv.js")
+    eq(claude.has_env, true)
+
+    local codex = assert(by_key["codex:my_codex"], "missing codex server")
+    eq(codex.transport, "stdio")
+    eq(codex.command, "npx")
+    eq(codex.args[1], "-y")
+    eq(codex.args[2], "srv")
+    eq(codex.has_env, true)
+
+    local gemini = assert(by_key["gemini:gemhttp"], "missing gemini server")
+    eq(gemini.transport, "http")
+    eq(gemini.url, "https://example.com/mcp")
+    eq(gemini.has_env, true)
+
+    local oc_local = assert(by_key["opencode:localsrv"], "missing opencode local server")
+    eq(oc_local.transport, "stdio")
+    eq(oc_local.command, "bun")
+    eq(oc_local.args[1], "x")
+    eq(oc_local.args[2], "oc-srv")
+    eq(oc_local.has_env, false)
+
+    local oc_remote = assert(by_key["opencode:remotesrv"], "missing opencode remote server")
+    eq(oc_remote.transport, "http")
+    eq(oc_remote.url, "https://opencode.example/mcp")
+    eq(oc_remote.has_env, false)
+
+    local encoded = assert(core.json_encode(res))
+    for _, secret in ipairs({ "super-secret", "top-secret", "codex-secret", "SECRET_KEY", "Authorization" }) do
+      assert(not encoded:find(secret, 1, true), "secret leaked in discover output: " .. secret)
+    end
+  end, debug.traceback)
+
+  rm_tree(fake_home)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end

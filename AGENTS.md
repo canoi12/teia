@@ -102,7 +102,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/plugin.js`, `settings_plugins.js` | The window of a plugin (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that reviews each plugin (manifest, files with SHA-256, skill and view) before installing or revoking it |
 | `runtime/teia/ui/pdf.js` | The PDF window: a same-origin iframe with the browser's own viewer, reload and open in a new tab |
 | `runtime/teia/boot.lua` | Command line |
-| `runtime/teia/mcp.lua`, `mcp_client.lua`, `service/mcp_servers.lua`, `ui/settings_mcp.js` | `teia mcp`: MCP server over stdio (stdout carries only the protocol); client MCP stdio manager, `/api/mcp/servers` routes, and Settings MCP tab |
+| `runtime/teia/mcp.lua`, `mcp_client.lua`, `service/mcp_servers.lua`, `service/mcp_discover.lua`, `ui/settings_mcp.js` | `teia mcp`: MCP server over stdio (stdout carries only the protocol); client MCP stdio/HTTP manager, read-only agent discovery, `/api/mcp/servers` and `/api/mcp/discovered` routes, and Settings MCP tab |
 | `runtime/teia/store.lua` | SQLite schema, its upgrades and queries |
 | `runtime/teia/prefs.lua`, `turn.lua`, `util.lua` | Preferences saved in `<config dir>/prefs.json`, never keys; what one agent turn undoes when cancelled; shared helpers |
 | `runtime/teia/init.lua` | Public script API (`teia.*`) |

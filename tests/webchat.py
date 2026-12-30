@@ -5473,6 +5473,77 @@ try:
         st, body = req("/api/mcp/servers")
         check(st == 200 and body == {"servers": []}, (st, body))
 
+        class FakeMcpHttpHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                if self.path != "/mcp":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                n = int(self.headers.get("Content-Length", "0"))
+                msg = json.loads(self.rfile.read(n).decode("utf-8"))
+                method = msg.get("method")
+                if method == "notifications/initialized":
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                rid = msg.get("id")
+                if method == "initialize":
+                    res = {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake-http"},
+                    }
+                elif method == "tools/list":
+                    res = {
+                        "tools": [{
+                            "name": "ping",
+                            "description": "Ping tool",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        }]
+                    }
+                else:
+                    res = {}
+                payload = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeMcpHttpHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            st, saved = req("/api/mcp/servers", {
+                "id": "http-mcp",
+                "transport": "http",
+                "url": "http://127.0.0.1:%d/mcp" % srv.server_port,
+            })
+            check(st == 200 and saved.get("id") == "http-mcp" and saved.get("transport") == "http", (st, saved))
+
+            st, probed = req("/api/mcp/servers/http-mcp/probe", {})
+            check(st == 200 and probed.get("status") == "connected", (st, probed))
+            tool_names = [tool["name"] for tool in probed.get("tools", [])]
+            check("ping" in tool_names, tool_names)
+
+            st, groups = req("/api/tool-groups")
+            check(st == 200, (st, groups))
+            by_group = {g["name"]: g for g in groups["groups"]}
+            check("mcp_http-mcp" in by_group, by_group)
+            http_tools = [tool["name"] for tool in by_group["mcp_http-mcp"]["tools"]]
+            check("mcp_http-mcp__ping" in http_tools, http_tools)
+
+            st, removed = req("/api/mcp/servers/http-mcp/remove", {})
+            check(st == 200 and removed.get("ok") is True, (st, removed))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        st, discovered = req("/api/mcp/discovered")
+        check(st == 200 and isinstance(discovered.get("servers"), list), (st, discovered))
+
     @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
