@@ -448,7 +448,7 @@ try:
             sql("PRAGMA user_version = 99"); refused("newer version"); sql("PRAGMA user_version = 23")
             sql("CREATE TABLE keep (x)"); undo = edit("store.lua", 'h:exec("PRAGMA user_version = " .. VERSION)', 'error("bad upgrade")'); refused("bad upgrade"); undo()
             check(sql("PRAGMA user_version") == [(23,)] and not [f for f in os.listdir(D) if ".check-" in f], "tried on a copy")
-            rc, out, err = end(cli()); check(rc == 0 and sql("PRAGMA user_version") == [(24,)], (out, err)); now = came_back(now); sql("DROP TABLE keep")
+            rc, out, err = end(cli()); check(rc == 0 and sql("PRAGMA user_version") == [(26,)], (out, err)); now = came_back(now); sql("DROP TABLE keep")
 
             # Who works is waited for; a question of a workflow is not, and goes on after.
             bot = ask("/api/workspaces/1/bots", {"name": "Reloads"})["id"]

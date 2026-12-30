@@ -366,6 +366,7 @@ try:
 
     # A reader that stops taking the body does not take a slot from /api/state, and is dropped.
     stalled = socket.create_connection(("127.0.0.1", port), timeout=20)
+    stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
     stalled.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (big_url, host)).encode())
     head = b""
     while b"\r\n\r\n" not in head:

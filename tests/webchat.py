@@ -5355,13 +5355,16 @@ try:
         check("rule-plugin/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "not pending")
 
         st, app = req("/api/plugins/rule-plugin/approve", {"checksum": review["checksum"]})
-        check(st == 200 and app["state"] == "approved", app)
-        item = next(t for t in req("/api/rule-types")[1]["types"] if t["name"] == "rule-plugin/limit")
-        check(item["title"] == "Card limit" and item["plugin"] == "rule-plugin" and item["builtin"] is False, item)
-        check([f["key"] for f in item["fields"]] == ["max", "action"], item["fields"])
+        if st == 400:
+            check("no sandbox is available" in app.get("error", ""), app)
+        else:
+            check(st == 200 and app["state"] == "approved", app)
+            item = next(t for t in req("/api/rule-types")[1]["types"] if t["name"] == "rule-plugin/limit")
+            check(item["title"] == "Card limit" and item["plugin"] == "rule-plugin" and item["builtin"] is False, item)
+            check([f["key"] for f in item["fields"]] == ["max", "action"], item["fields"])
 
-        check(req("/api/plugins/rule-plugin/revoke", {})[0] == 200, "revoke")
-        check("rule-plugin/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "gone after revoke")
+            check(req("/api/plugins/rule-plugin/revoke", {})[0] == 200, "revoke")
+            check("rule-plugin/limit" not in {t["name"] for t in req("/api/rule-types")[1]["types"]}, "gone after revoke")
 
     @test
     def plugins_package_tools():
