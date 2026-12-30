@@ -20,6 +20,7 @@ local store = require("teia.store")
 local tasks = require("teia.service.tasks")
 local tools_user = require("teia.tools_user")
 local ui_files = require("teia.web.ui_files")
+local ui_overrides = require("teia.service.ui_overrides")
 local util = require("teia.util")
 local voice = require("teia.service.voice")
 local webchat = require("teia.service.webchat")
@@ -659,6 +660,7 @@ local function handle(request, hosts, token, codes, lan_host)
   if open then
     local state = tasks.state(open)
     state.run = run
+    state.ui_rev = ui_overrides.rev()
     return json(state)
   end
   local id = path:match("^/api/tasks/(%d+)$")

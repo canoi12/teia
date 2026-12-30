@@ -163,6 +163,19 @@ network, so save libraries in your directory, such as `lib/`.
   page and also act on `/safe/`.
 - **Not private:** like the rest of the page, these files are served without the token to programs
   on this machine. Keep secrets out of them.
+- **Reload:** a change does not reload the page by itself. It shows a **Reload the page** chip when
+  the tree changes (a write through the tools, or a file saved by hand); `/safe/` never shows it.
+
+The `editor` tool group of a conversation does this from the chat itself: `list_ui_files` and
+`read_ui_file` look at the page, `edit_ui_file` and `write_ui_file` change one file and copy the
+shipped one first when there is no override yet, and `revert_ui_file` deletes the user's copy so the
+shipped one shows again. Every change asks with a diff, at every approval level. Auto leaves the group
+out; pick it in the conversation's Tools (or use All tools) to use it, and its `editor/SKILL.md` skill
+has the details. Lua modules under `teia.*` cannot be overridden this way: that needs the repository
+and `teia dev install`. Changes made through the tools are also kept in a git repository inside the
+user tree (when git is installed), one commit per write or revert, so a change can be compared or
+undone. Only text files (`html`, `js`, `css`, `json`, `svg`) up to 256 KB can be written; `sw.js`
+cannot be overridden.
 
 ### Scenes & Themes
 

@@ -24,6 +24,8 @@ put("lib/extra.js", "// my library\n")
 put("themes/teia/bots/orb.js", "// my orb\n")
 put("themes/teia/bots/owl.js", "// my owl\n")
 put("sw.js", "// my worker\n")
+put(".git/HEAD", "ref: refs/heads/main\n")
+put(".git/config", "[core]\n\trepositoryformatversion = 0\n")
 for name in (".hidden.js", "notes.md", "themes/teia/bots/bad name.js", "themes/teia/bots/readme.txt", "../ui-secret/x.js", "../outside.js"):
     put(name, "not served")
 linked = True
@@ -79,6 +81,9 @@ try:
         check("script-src 'self'" in csp and "unsafe-inline" not in csp and "frame-src 'self'" in csp, "csp " + path)
         check(token.encode() not in body, "token in " + path)
 
+    state = json.loads(get("/api/state")[2])
+    check(isinstance(state.get("ui_rev"), int) and state["ui_rev"] >= 1, "ui_rev in state")
+
     # Files of the user win one by one; /safe/ is the page without them.
     for path, body in (("/voice.js", b"// my voice\n"), ("/lib/extra.js", b"// my library\n"), ("/themes/teia/bots/owl.js", b"// my owl\n")):
         check(get(path, auth=False)[2] == body, "file of the user " + path)
@@ -87,6 +92,7 @@ try:
         check(status == 200 and body and b"// my" not in body and "default-src 'none'" in headers["Content-Security-Policy"], "safe " + path)
     check(b'"/app' not in get("/safe/", auth=False)[2], "the safe page asks for its own files")
     for path in ("/safe/lib/extra.js", "/safe/themes/teia/bots/owl.js", "/.hidden.js", "/notes.md", "/themes/teia/bots/bad%20name.js",
+                 "/.git/HEAD", "/.git/config", "/.git/",
                  "/../outside.js", "/lib/../../outside.js", "/%2e%2e/outside.js", "/lib/..%2f..%2foutside.js", "/safe/../../outside.js", "//voice.js",
                  "/lib", "/lib/", "/lib/extra.js/", "/themes/teia/bots", "/voice.js?x", "/ui.lua", "/pi_approval.js", "/preact.js",
                  "/..\\outside.js", "/safe", *(["/leak.js", "/leaks/x.js"] if linked else [])):

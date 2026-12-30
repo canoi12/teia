@@ -60,7 +60,9 @@ M.ADDED = {}
 M.MAKES = { { "save_plan", "plan" } }
 
 -- For who offers tools on top of the agent, as the editor does with those of its canvas.
--- g = { name, tools = names, makes = { tool, what }?, auto = true? }   auto: a bot gets it by default when it fits
+-- g = { name, tools = names, makes = { tool, what }?, auto = true?, opt_in = true? }
+-- auto: a bot gets it by default when it fits. opt_in: Auto leaves it out; only an explicit list, "all"
+-- or the per-conversation picker brings it in. It always stays available to those ways in.
 function M.register_group(g)
   assert(type(g.name) == "string" and g.name:match("^[%w_-]+$") and g.name ~= "all", "invalid tool group name")
   assert(not M.GROUPS[g.name], "tool group already registered")
@@ -160,6 +162,27 @@ function M.allowed(t, filter)
   return filter.names[t.name] == true
 end
 
+-- A filter over every group except the opt-in ones, for Auto: an opt-in group only enters the context
+-- when the conversation asks for it by name. A tool outside any group (a self-made one) is kept.
+function M.auto_filter(offered)
+  offered = offered or M.GROUPS
+  local in_group, opt_in, plain = {}, {}, {}
+  for name, spec in pairs(offered) do
+    if type(spec) == "table" then
+      local opt = M.ADDED[name] and M.ADDED[name].opt_in
+      for _, tool_name in ipairs(spec) do
+        in_group[tool_name] = true
+        if opt then opt_in[tool_name] = true else plain[tool_name] = true end
+      end
+    end
+  end
+  local names = {}
+  for _, name in ipairs(order) do
+    if not in_group[name] or plain[name] then names[name] = true end
+  end
+  return { names = names, user = offered.user ~= nil, list = nil, auto = true }
+end
+
 -- The names of the tool groups in play for a conversation, for the skills that belong to one.
 -- allowed: what tools.resolve_groups/visible shaped, or nil for every group the surface offers.
 -- A group whose tools are all bot-only is not offered outside a bot.
@@ -184,7 +207,13 @@ function M.active_groups(allowed, is_bot)
   for name, spec in pairs(M.GROUPS) do
     if type(spec) == "table" and not set[name] then
       for _, tool_name in ipairs(spec) do
-        if allowed.names and allowed.names[tool_name] then set[name] = true break end
+        local t = tools[tool_name]
+        -- The bot-only rule of the nil case below applies to a filter too: a project does not get a
+        -- group whose tools all exist only for bots.
+        if allowed.names and allowed.names[tool_name] and (is_bot or (t and not t.bot)) then
+          set[name] = true
+          break
+        end
       end
     end
   end
@@ -242,6 +271,7 @@ function M.visible(ctx, allowed)
     names = names,
     user = allowed == nil or allowed.user == true,
     list = allowed and allowed.list or nil,
+    auto = allowed and allowed.auto or nil,
   }
 end
 

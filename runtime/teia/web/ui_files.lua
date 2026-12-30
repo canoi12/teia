@@ -5,51 +5,23 @@
 local config = require("teia.config")
 local core = require("teia.core")
 local prefs = require("teia.prefs")
+local ui_overrides = require("teia.service.ui_overrides")
 local util = require("teia.util")
 
 local M = {}
-local MAX_FILE = 8 * 1024 * 1024
 local MAX_ICON, MAX_ICONS = 64 * 1024, 500
 local DEFAULT = "teia"
 local NAME = "^([%w_][%w_%-]*)"
-M.TYPES = {
-  html = "text/html; charset=utf-8", js = "text/javascript; charset=utf-8", css = "text/css; charset=utf-8",
-  json = "application/json; charset=utf-8", png = "image/png", jpg = "image/jpeg", webp = "image/webp", svg = "image/svg+xml",
-  woff2 = "font/woff2", woff = "font/woff", ttf = "font/ttf",
-}
-
-local ORIGINAL = core.runtime .. "/teia/ui"
-
-local function trees(safe)
-  if safe then return { ORIGINAL } end
-  return { config.dir() .. "/runtime/teia/ui", ORIGINAL }
-end
-
--- Only plain names: no "..", no hidden files, nothing a platform would read in another way.
-local function plain(path)
-  for part in (path .. "/"):gmatch("([^/]*)/") do
-    if not part:match("^[%w_][%w_%-%.]*$") then return false end
-  end
-  return true
-end
-
--- A link may not lead out of the tree: these files are served without a token.
-local function read_in(tree, path)
-  local root, real = core.realpath(tree), core.realpath(tree .. "/" .. path)
-  if not root or not real or not util.inside(real, root) then return nil end
-  return util.read_file(real, MAX_FILE)
-end
+-- The allowed names, types and trees are one definition, shared with the tools that edit the page.
+M.TYPES = ui_overrides.TYPES
+local plain, trees = ui_overrides.plain, ui_overrides.trees
 
 -- The content of a file of the page and its Content-Type, or nil.
 function M.read(path, safe)
-  local kind = M.TYPES[path:match("%.(%w+)$") or ""]
-  if not kind or not plain(path) then return nil end
-  for _, tree in ipairs(trees(safe)) do
-    local body = read_in(tree, path)
-    if body then return body, kind end
-  end
+  local body, kind = ui_overrides.read(path, safe)
+  if body then return body, kind end
   -- In the source tree, third-party code is not under runtime/.
-  if path == "vendor/preact.js" then return util.runtime_file("preact.js"), kind end
+  if path == "vendor/preact.js" then return util.runtime_file("preact.js"), M.TYPES.js end
 end
 
 -- The names in a directory of all the trees that fit a pattern, sorted.

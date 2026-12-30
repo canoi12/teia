@@ -81,6 +81,9 @@ Session.__index = Session
 -- project: the AGENTS.md of the project, already cut to its size.
 local function system_prompt(self, allowed, ctx, project)
   local function has(name) return allowed == nil or allowed.names[name] == true end
+  -- Auto's "everything" is a filter that hides only the opt-in groups; for the text below it reads
+  -- as the old nil (where every group was in play).
+  local all = allowed == nil or (type(allowed) == "table" and allowed.auto == true)
 
   local lines = {
     self.bot and "You are a general-purpose bot of teia. Answer in the user's language, directly."
@@ -107,7 +110,7 @@ local function system_prompt(self, allowed, ctx, project)
   for _, m in ipairs(tools.MAKES) do
     if offers(m[1]) then made[#made + 1] = m[2] end
   end
-  if #made > files or allowed == nil and files > 0 then
+  if #made > files or all and files > 0 then
     local last = table.remove(made)
     local names = #made == 0 and last or table.concat(made, ", ") .. (#made > 1 and ", or " or " or ") .. last
     lines[#lines + 1] = "When a task requires creating or updating a " .. names .. ", call the corresponding tool directly instead of only pasting code in your reply. Read the relevant @skills/... skill before using specialized features."
@@ -211,7 +214,7 @@ local function auto_groups(self, ctx, unloaded)
     local kind = self.bot and "bot" or "project"
     local sets = auto_sets(kind)
     local function fits(groups)
-      local allowed = tools.visible(ctx, tools.choose(groups))
+      local allowed = tools.visible(ctx, groups == nil and tools.auto_filter() or tools.choose(groups))
       ctx.allowed_tools = allowed
       -- Without the AGENTS.md, which has its own limit: a long one must not take tools away.
       return (#system_prompt(self, allowed, ctx) + #core.json_encode(tools.specs(ctx))) / 3 <= window * AUTO_SHARE
@@ -259,6 +262,8 @@ local function choose_tools(self, ctx, turn)
   end
   self.chosen = default ~= "auto"
   local allowed, list = tools.choose(groups, true)
+  -- Auto leaves the opt-in groups out; an explicit list, "all" or the picker brings them in.
+  if default == "auto" and list == nil then allowed = tools.auto_filter() end
   self.used_groups = list or { "all" }
   self.state.active = default and self.used_groups or nil
   return tools.visible(ctx, allowed)

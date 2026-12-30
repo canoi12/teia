@@ -67,6 +67,7 @@ the real CLI and say so in your report.
 | `src/serve.c`, `src/tls.c` | Request/response server: loopback, and over TLS on a private address; certificates. A handler answers with a string, or returns `{ head, path, offset, length }` and `serve.c` streams that file body with HTTP Range under `TEIA_MAX_STREAM`, `TEIA_STREAM_CHUNK`, `TEIA_STREAM_IDLE_MS`, `TEIA_STREAM_MAX_MS` and `TEIA_MAX_STREAMS` |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
 | `runtime/teia/web/ui_files.lua` | Finds the files of the page: `<config dir>/runtime/teia/ui` first, then `core.runtime/teia/ui` |
+| `runtime/teia/service/ui_overrides.lua`, `ui_tools.lua` | The user's overrides of the page: the allowed names and types, the git history, and the opt-in `editor` tool group and its `editor/SKILL.md` skill (`list_ui_files`, `read_ui_file`, `edit_ui_file`, `write_ui_file`, `revert_ui_file`); its tools always ask and follow `write_prompt_state` |
 | `runtime/teia/ui/bot_styles.js`, `ui/themes/teia/` | Lists the looks of the bots; one file each in `themes/teia/bots/` |
 | `runtime/teia/ui/parts.js`, `fx.js`, `links.js` | Load the files of a scene (a directory of `themes/` with code) that draw the canvas, run them on every frame, and shape the threads |
 | `runtime/teia/ui/scene_view.js`, `elements.js` | Run the `scene.js` of a scene in place of the canvas, with labels and windows over it; describe the elements to what draws them |

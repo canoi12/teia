@@ -1081,9 +1081,11 @@ function MoreMenu({ panel, onPick }) {
 function App() {
   const watched = useRef(""); // the tasks open on the page: the server neither closes them nor leaves them out
   const statePath = () => "/api/state" + (watched.current && "?open=" + watched.current);
-  const [{ tasks, now, closed = [], run }, offline, setState, pollState] = usePoll(statePath, 1500, { tasks: [], now: 0 });
+  const [{ tasks, now, closed = [], run, ui_rev: uiRev }, offline, setState, pollState] = usePoll(statePath, 1500, { tasks: [], now: 0 });
   const firstRun = useRef();
   firstRun.current = firstRun.current || run;
+  const firstUiRev = useRef();
+  if (firstUiRev.current == null) firstUiRev.current = uiRev;
   const watch = ids => {
     if (watched.current === ids) return;
     watched.current = ids;
@@ -1371,6 +1373,8 @@ function App() {
       </div>
       ${(offline || problem) && html`<span class="problem">${offline || problem}</span>`}
       ${run !== firstRun.current && html`<button type="button" class="explorer-btn primary" title="teia started again, maybe in another version. Text you have not sent is lost."
+        onClick=${() => location.reload()}>Reload the page</button>`}
+      ${uiRev != null && uiRev !== firstUiRev.current && !location.pathname.startsWith("/safe/") && html`<button type="button" class="explorer-btn primary" title="The interface changed under <config dir>/runtime/teia/ui/. Reload to use it."
         onClick=${() => location.reload()}>Reload the page</button>`}
       <button type="button" class="cmd-btn" aria-label="Command palette" title="Command palette (Ctrl+K)"
         onClick=${() => setPaletteOpen(true)}>

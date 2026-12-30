@@ -4808,6 +4808,188 @@ test("skills: active groups filter the list and survive a user override", functi
   if not ok then error(err, 0) end
 end)
 
+test("ui_overrides: validation, round trip, rev, git and links", function()
+  local config = require("teia.config")
+  local ui_overrides = require("teia.service.ui_overrides")
+  local util = require("teia.util")
+
+  local tmp = tmp_root .. "/teia-test-ui-overrides-" .. util.random_hex()
+  local conf = tmp .. "/conf"
+  assert(core.mkdir(conf))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+
+  local ok, err = xpcall(function()
+    -- Every refusal the server makes and then some.
+    throws("plain names", ui_overrides.write, "../x.js", "x")
+    throws("plain names", ui_overrides.write, ".hidden.js", "x")
+    throws("plain names", ui_overrides.write, "a/.git/HEAD", "x")
+    throws("only text files", ui_overrides.write, "foo.lua", "x")
+    throws("only text files", ui_overrides.write, "logo.png", "x")
+    throws("sw.js", ui_overrides.write, "sw.js", "x")
+    throws("up to", ui_overrides.write, "big.js", ("a"):rep(ui_overrides.MAX_WRITE + 1))
+    throws("invalid JSON", ui_overrides.write, "theme.json", "{")
+    throws("invalid directory", ui_overrides.list, "../x")
+
+    -- The server reading stays as strict.
+    eq(ui_overrides.plain("app.js"), true)
+    eq(ui_overrides.plain("vendor/preact.js"), true)
+    eq(ui_overrides.plain(".."), false)
+    eq(ui_overrides.plain(".git/config"), false)
+    eq(ui_overrides.read("app.js") ~= nil, true)
+    eq(ui_overrides.read(".git/HEAD"), nil)
+
+    -- A write, a read, its state, the rev and a revert.
+    local before = ui_overrides.rev()
+    assert(ui_overrides.write("my/extra.js", "export const x = 1;\n"))
+    eq(ui_overrides.rev(), before + 1)
+    eq(ui_overrides.read("my/extra.js"), "export const x = 1;\n")
+    eq(ui_overrides.origin("my/extra.js"), "user")
+    eq(ui_overrides.user_content("my/extra.js"), "export const x = 1;\n")
+    local shipped = ui_overrides.read("app.js")
+    assert(shipped and ui_overrides.origin("app.js") == "shipped")
+    ui_overrides.write("app.js", shipped .. "\n// changed\n")
+    eq(ui_overrides.origin("app.js"), "overridden")
+    local mid = ui_overrides.rev()
+    assert(ui_overrides.revert("my/extra.js"))
+    eq(ui_overrides.rev(), mid + 1)
+    eq(ui_overrides.read("my/extra.js"), nil)
+    eq(core.stat(ui_overrides.root() .. "/my"), nil, "empty parent pruned")
+
+    -- list() merges both trees and names the state.
+    ui_overrides.write("lib/helpers.js", "export const helper = 1;\n")
+    local files, truncated = ui_overrides.list("")
+    eq(truncated, false)
+    local by = {}
+    for _, f in ipairs(files) do by[f.path] = f end
+    assert(by["app.js"] and by["app.js"].state == "overridden", "the user copy wins")
+    assert(by["index.html"] and by["index.html"].state == "shipped", "a shipped file is listed")
+    assert(by["lib/helpers.js"] and by["lib/helpers.js"].state == "user", "a user-only file is listed")
+    ui_overrides.revert("app.js")
+
+    -- git history: one commit per write, only the file touched.
+    if util.which("git") then
+      assert(ui_overrides.write("one.js", "1\n"))
+      assert(ui_overrides.write("two.js", "2\n"))
+      local function git(args)
+        local p = io.popen(("git -C %q "):format(ui_overrides.root()) .. args .. " 2>/dev/null")
+        local out = p:read("*a"); p:close(); return out
+      end
+      assert(git("log -1 --format=%s"):find("Interface override: two.js", 1, true))
+      eq((git("log -1 --name-only --format="):gsub("%s+$", "")), "two.js", "only the touched file is committed")
+      assert(ui_overrides.revert("one.js"))
+    end
+
+    -- A link anywhere in the path is refused.
+    if not util.is_windows then
+      local outside = tmp .. "/outside"
+      assert(core.mkdir(outside))
+      local keep = config.dir
+      -- The config chain itself is a link.
+      local conf2 = tmp .. "/conf2"
+      assert(core.mkdir(conf2))
+      assert(os.execute(("ln -s %q %q"):format(outside, conf2 .. "/runtime")))
+      config.dir = function() return conf2 end
+      throws("is a link", ui_overrides.write, "x.js", "x")
+      -- A parent of the file is a link.
+      local conf3 = tmp .. "/conf3"
+      assert(core.mkdir(conf3 .. "/runtime/teia/ui"))
+      assert(os.execute(("ln -s %q %q"):format(outside, conf3 .. "/runtime/teia/ui/sub")))
+      config.dir = function() return conf3 end
+      throws("through a link", ui_overrides.write, "sub/x.js", "x")
+      -- The file itself is a link, dangling included.
+      local conf4 = tmp .. "/conf4"
+      assert(core.mkdir(conf4 .. "/runtime/teia/ui"))
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/x.js", conf4 .. "/runtime/teia/ui/x.js")))
+      config.dir = function() return conf4 end
+      throws("through a link", ui_overrides.write, "x.js", "x")
+      config.dir = keep
+    end
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("tools: an opt-in group stays out of Auto and enters when picked", function()
+  local tools = require("teia.tools")
+  require("teia.service.ui_tools")
+  -- Auto leaves the opt-in group out.
+  local auto = tools.auto_filter()
+  eq(tools.allowed(tools.get("list_ui_files"), auto), false)
+  eq(tools.allowed(tools.get("read_file"), auto), true)
+  eq(tools.allowed(tools.get("edit_file"), auto), true)
+  eq(tools.active_groups(auto, false).editor, nil)
+  -- Picked by name, or "all", it is in.
+  eq(tools.allowed(tools.get("list_ui_files"), tools.resolve_groups({ "editor" })), true)
+  eq(tools.allowed(tools.get("list_ui_files"), nil), true)
+  eq(tools.active_groups(tools.resolve_groups({ "editor" }), false).editor, true)
+  -- Auto's specs do not carry it.
+  local seen = {}
+  for _, s in ipairs(tools.specs({ allowed_tools = auto })) do seen[s["function"].name] = true end
+  eq(seen.list_ui_files, nil)
+  eq(seen.read_file, true)
+end)
+
+test("ui editor tools: always ask and refuse under write_prompt_state deny", function()
+  local config = require("teia.config")
+  local policy = require("teia.policy")
+  require("teia.service.ui_tools")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local ui_overrides = require("teia.service.ui_overrides")
+  local util = require("teia.util")
+
+  local tmp = tmp_root .. "/teia-test-ui-ask-" .. util.random_hex()
+  local conf = tmp .. "/conf"
+  assert(core.mkdir(conf))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+
+  local ok, err = xpcall(function()
+    local asked, allow = 0, true
+    local function ctx(pol)
+      asked = 0
+      return { cwd = tmp, turn = Turn.new(), policy = pol,
+        approve = function(_, kind) asked = asked + 1; eq(kind, "interface"); return allow end }
+    end
+    local function call(name, args, c)
+      return tools.call(name, core.json_encode(args), c)
+    end
+
+    -- At full, which auto-answers edits and commands, the interface still asks.
+    local c = ctx(policy.preset("full"))
+    local res, call_ok = call("write_ui_file", { path = "ask-a.js", content = "export const a = 1;\n" }, c)
+    eq(call_ok, true); eq(asked, 1)
+    assert(res:find("created ask-a.js", 1, true), res)
+    asked = 0
+    call("edit_ui_file", { path = "ask-a.js", old_text = "a = 1", new_text = "a = 2" }, c)
+    eq(asked, 1)
+    asked = 0
+    call("revert_ui_file", { path = "ask-a.js" }, c)
+    eq(asked, 1)
+
+    -- A deny policy refuses before asking.
+    c = ctx({ write_prompt_state = "deny" })
+    local denied, denied_ok = call("write_ui_file", { path = "ask-b.js", content = "x" }, c)
+    eq(denied_ok, false); eq(asked, 0)
+    assert(denied:find("denies", 1, true), denied)
+
+    -- A refused approval writes nothing.
+    allow = false
+    c = ctx(policy.preset("ask"))
+    local refused, refused_ok = call("write_ui_file", { path = "ask-c.js", content = "x" }, c)
+    eq(refused_ok, false); eq(asked, 1)
+    assert(refused:find("did not authorize", 1, true), refused)
+    eq(ui_overrides.user_content("ask-c.js"), nil)
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("tools_user: list_ui, read_source, remove, and symlink security", function()
   local config = require("teia.config")
   local tools = require("teia.tools")

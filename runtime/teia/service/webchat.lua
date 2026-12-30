@@ -40,6 +40,7 @@ require("teia.service.extension_tools")
 require("teia.service.extensions_guide")
 require("teia.service.model_filter")
 require("teia.service.guardrails")
+require("teia.service.ui_tools")
 local webchat_widgets = require("teia.service.webchat_widgets")
 local worker = require("teia.worker")
 

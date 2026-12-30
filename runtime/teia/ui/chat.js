@@ -335,6 +335,7 @@ const TOOL_GROUPS = [
   { id: "widgets", label: "widgets", desc: "list_widgets, read_widget, save_widget, edit_widget", botOnly: true },
   { id: "sketches", label: "sketches", desc: "list_sketches, read_sketch, save_sketch", botOnly: true },
   { id: "blocks", label: "blocks", desc: "list_blocks, save_block: cards on the canvas", botOnly: true },
+  { id: "editor", label: "editor", desc: "list_ui_files, read_ui_file, edit_ui_file, write_ui_file, revert_ui_file" },
   { id: "extensions", label: "extensions", desc: "read_extension, save_extension" },
   { id: "plugins", label: "plugins", desc: "list_plugins, read_plugin, save_plugin", botOnly: true },
   { id: "bot", label: "bot memory & files", wide: true, desc: "update_memory, write_own_file, delete_own_file", botOnly: true },
@@ -345,7 +346,7 @@ const TOOL_GROUPS = [
 const TOOL_SECTIONS = [
   { label: "Code", groups: ["search", "code", "basic"] },
   { label: "Orchestration", groups: ["dispatch", "orchestration", "plans"] },
-  { label: "Interface", groups: ["widgets", "sketches", "blocks", "plugins", "extensions"] },
+  { label: "Interface", groups: ["widgets", "sketches", "blocks", "editor", "plugins", "extensions"] },
   { label: "Extras", groups: ["bot", "lua", "user"] },
 ];
 
