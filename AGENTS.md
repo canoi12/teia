@@ -151,7 +151,9 @@ Changes that touch these need a test that tries to break them.
   view but never approve or revoke. Only the page approves or revokes. Documents of a plugin are
   `@me/docs/plugins/<id>/<slug>.json`, written by `save_plugin` alone, under `write_home`.
 - Rules of an approved plugin (`on: "delegate"` or `on: "tool_call"`) run pure in `run_lua` and answer a table (`{ decision = "allow" }` or
-  `{ decision = "deny", reason = "..." }`); they may only refuse a plan or tool call, never change it, and one that is missing an
+  `{ decision = "deny", reason = "..." }`); `on: "delegate"` rules with the explicit `delegate.rewrite` permission may also return
+  `rewrite` or `ask` (changing only `agent`, `model`, and `effort`, validated by the core, running before deny-only rules and
+  re-checked against policy). Other rules may only refuse a plan or tool call, never change it, and one that is missing an
   answer, errors or times out refuses. The plugin is re-read before each run and must still be approved with the same
   checksum, or the rule refuses and names the block to turn off. A rule is not a security boundary: it does not apply to
   `teia chat`, `teia mcp`, `run_lua` scripts or the subagents an external CLI starts on its own. At most 4 active rules

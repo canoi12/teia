@@ -44,10 +44,11 @@ local ACCESS_CAPABILITY = { read = "read_project", write = "write_project", orch
 local PERMISSIONS = {
   ["project.read"] = { "read", "list", "find", "search" },
   delegate = { "spawn", "cancel" },
+  ["delegate.rewrite"] = {},
   ["chat.ask"] = {},
 }
 -- Fixed order for the message the user reads, not the sorted order of the table above.
-local PERMISSION_ORDER = { "project.read", "delegate", "chat.ask" }
+local PERMISSION_ORDER = { "project.read", "delegate", "delegate.rewrite", "chat.ask" }
 
 local function supported_permissions()
   return table.concat(PERMISSION_ORDER, ", ")
@@ -889,7 +890,7 @@ function M.rules(id)
   for _, r in ipairs(e.rule_list or {}) do
     rules[#rules + 1] = { id = r.id, title = r.title, on = r.on, settings = r.settings, code = r.code }
   end
-  return { state = e.state, checksum = e.checksum, problem = e.problem, rules = rules }
+  return { state = e.state, checksum = e.checksum, problem = e.problem, permissions = e.permissions, rules = rules }
 end
 
 local function is_checksum(s)
@@ -941,8 +942,64 @@ local function rule_test_args(e, rule)
   }
 end
 
--- The same judgement plugin_rules.judge applies at runtime, as a yes/no: allow, or deny with a reason.
-local function rule_answer_ok(r)
+local function has_perm(e, perm)
+  for _, p in ipairs(e and e.permissions or {}) do
+    if p == perm then return true end
+  end
+  return false
+end
+
+local function valid_worker_patch(w)
+  if type(w) ~= "table" then return false, "worker must be an object" end
+  local any = false
+  for k, v in pairs(w) do
+    if k ~= "agent" and k ~= "model" and k ~= "effort" then
+      return false, ("unknown worker key %q"):format(tostring(k))
+    end
+    if type(v) ~= "string" then
+      return false, ("worker.%s must be a string"):format(k)
+    end
+    any = true
+  end
+  if not any then return false, "worker must set at least one of agent, model, effort" end
+  return true
+end
+
+local function valid_ask_answer(decoded)
+  local q = decoded.question
+  if type(q) ~= "string" or not q:match("%S") or #q > 400 then
+    return false, "question must be a non-empty string up to 400 bytes"
+  end
+  local opts = decoded.options
+  if not is_list(opts) or #opts < 1 or #opts > 12 then
+    return false, "options must be a list of 1 to 12 entries"
+  end
+  for i, opt in ipairs(opts) do
+    if type(opt) ~= "table" then return false, ("option %d must be an object"):format(i) end
+    if type(opt.label) ~= "string" or not opt.label:match("%S") or #opt.label > 120 then
+      return false, ("option %d: label must be a non-empty string up to 120 bytes"):format(i)
+    end
+    for k, v in pairs(opt) do
+      if k ~= "label" and k ~= "agent" and k ~= "model" and k ~= "effort" then
+        return false, ("option %d: unknown key %q"):format(i, tostring(k))
+      end
+      if k ~= "label" and type(v) ~= "string" then
+        return false, ("option %d: %s must be a string"):format(i, k)
+      end
+    end
+  end
+  local def = decoded.default
+  if def ~= nil then
+    if type(def) ~= "number" or def < 1 or def > #opts or def ~= math.floor(def) then
+      return false, ("default must be an integer between 1 and %d"):format(#opts)
+    end
+  end
+  return true
+end
+
+-- The same judgement plugin_rules.judge applies at runtime, as a yes/no: allow, or deny with a reason
+-- (plus rewrite/ask when the plugin holds delegate.rewrite on a delegate rule).
+local function rule_answer_ok(r, allow_rewrite)
   if not r.ok then return false, r.error or "unknown error" end
   local decoded = type(r.value) == "string" and core.json_decode(r.value) or nil
   if type(decoded) ~= "table" then
@@ -953,6 +1010,19 @@ local function rule_answer_ok(r)
     local reason = decoded.reason
     if type(reason) == "string" and reason:match("%S") then return true end
     return false, "a deny needs a non-empty reason"
+  end
+  if decoded.decision == "rewrite" then
+    if not allow_rewrite then return false, 'decision "rewrite" requires permission "delegate.rewrite"' end
+    local ok, why = valid_worker_patch(decoded.worker)
+    if not ok then return false, why end
+    if decoded.note ~= nil and (type(decoded.note) ~= "string" or #decoded.note > 200) then
+      return false, "note must be a string up to 200 bytes"
+    end
+    return true
+  end
+  if decoded.decision == "ask" then
+    if not allow_rewrite then return false, 'decision "ask" requires permission "delegate.rewrite"' end
+    return valid_ask_answer(decoded)
   end
   return false, ('answered "%s"; expected { decision = "allow" } or { decision = "deny", reason = "..." }'):format(
     tostring(decoded.decision))
@@ -965,11 +1035,12 @@ local function approve_rules(e)
   if util.is_macos or util.is_windows then
     util.raise(400, "cannot approve a plugin with rules: no sandbox is available on this platform")
   end
+  local can_rewrite = has_perm(e, "delegate.rewrite")
   for _, r in ipairs(e.rule_list) do
     local result = runlua.run({
       code = r.code, args = rule_test_args(e, r), allow = {}, timeout = RULE_TIMEOUT,
     }, test_context(e))
-    local ok, why = rule_answer_ok(result)
+    local ok, why = rule_answer_ok(result, r.on == "delegate" and can_rewrite)
     if not ok then
       if type(result.error) == "string" and result.error:find("isolation unavailable", 1, true) then
         util.raise(400, "cannot approve a plugin with rules: no sandbox is available on this platform (" .. result.error .. ")")

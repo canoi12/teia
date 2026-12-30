@@ -60,7 +60,7 @@ Limits: at most 32 plugins are loaded. A 33rd and those after it are still liste
 - `description` (optional): string, up to 500 bytes.
 - `view` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"view.html"`. Optional when the plugin provides `rules` or `tools`; still required when `view` is explicitly named or when the plugin has neither `rules` nor `tools`.
 - `skill` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"SKILL.md"` when that file exists.
-- `permissions` (optional): list of strings, each one of `project.read`, `delegate` and `chat.ask`. Anything else is refused, naming the supported ones.
+- `permissions` (optional): list of strings, each one of `project.read`, `delegate`, `delegate.rewrite` and `chat.ask`. Anything else is refused, naming the supported ones.
 - `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
 - `rules` (optional): list of up to 4 rules; see [Rules](#rules).
 
@@ -94,6 +94,7 @@ The `permissions` a plugin was approved with are what its tools may call; anythi
 |---|---|
 | `project.read` | a tool may call `read`, `list`, `find`, `search` |
 | `delegate` | a tool may call `spawn`, `cancel` |
+| `delegate.rewrite` | a tool gains nothing; an `on: "delegate"` rule may return `decision = "rewrite"` or `decision = "ask"` |
 | `chat.ask` | a tool gains nothing; the view may call `teia.ask` / `teia.action` |
 
 Revoking approval, changing any file on disk, or a manifest with a `problem` unregisters the tools and their group at once. Before a tool runs, it re-reads its plugin from disk: one that is pending, revoked, broken or changed at all does not run its code, drops its skill, tools and rules, and the error names the plugin to review again under Settings → Plugins. That is one scan per call, the same price a delegation rule pays.
@@ -135,7 +136,7 @@ On the page, a rule is created from the bot menu (connected to that bot), from a
 
 ### The sandbox contract
 
-Just before a worker is authorized, the active rules of the conversation, of its bot and of the whole workspace run, each in the `run_lua` sandbox: pure code (`allow = {}`), a timeout of 2 seconds, no files, no commands, no other worker. At most 4 rules apply to one delegation; more refuse it and name the limit. If any rule is active, the worker is forced alone (`o.alone`), because its own workers would be out of reach of the rules. Off instances (`meta.off`) are skipped.
+Just before a worker is authorized, the active rules of the conversation, of its bot and of the whole workspace run, each in the `run_lua` sandbox: pure code (`allow = {}`), a timeout of 2 seconds, no files, no commands, no other worker. At most 4 rules apply to one delegation; more refuse it and name the limit. If any rule is active, the worker is forced alone (`o.alone`), because its own workers would be out of reach of the rules. Off instances (`meta.off`) are skipped. Rules from plugins with `delegate.rewrite` run before deny-only rules, and policy checks still run after all rules.
 
 The script reads `args` and returns a table:
 
@@ -150,9 +151,26 @@ The script reads `args` and returns a table:
 return { decision = "allow" }
 -- or
 return { decision = "deny", reason = "..." }   -- reason <= 200 bytes
+-- or, only for on = "delegate" when the plugin has permission "delegate.rewrite":
+return {
+  decision = "rewrite",
+  worker = { agent = "...", model = "...", effort = "..." }, -- at least one; never mode, cwd, or policy
+  note = "...",                                              -- optional, <= 200 bytes
+}
+-- or
+return {
+  decision = "ask",
+  question = "...",                                          -- <= 400 bytes
+  options = {
+    { label = "...", agent = "...", model = "...", effort = "..." }, -- 1 to 12 options
+  },
+  default = 1,                                               -- optional 1-based index
+}
 ```
 
-The rule is fail-closed. Anything that is not exactly `{ decision = "allow" }` refuses the worker: a missing or malformed answer, a runtime error, a timeout, a non-table value, or a denial. The message names the rule (`<plugin>/<rule>`), the block id and what went wrong, so the user can turn the block off or fix the plugin. Before running, the plugin is re-read and must still be approved with the same checksum; one that became pending, revoked or broken is refused rather than silently skipped.
+With `rewrite` or `ask`, only `agent`, `model`, and `effort` may be changed (never `mode`, `cwd`, or `policy`), and every candidate is validated before being applied. `ask` presents the options to the user via `ctx.approve` and refuses if the user declines or if no interactive approval is available.
+
+The rule is fail-closed. Anything that is not a valid decision refuses the worker: a missing or malformed answer, a runtime error, a timeout, a non-table value, a `rewrite`/`ask` without `delegate.rewrite`, or a denial. The message names the rule (`<plugin>/<rule>`), the block id and what went wrong, so the user can turn the block off or fix the plugin. Before running, the plugin is re-read and must still be approved with the same checksum; one that became pending, revoked or broken is refused rather than silently skipped.
 
 A rule is **not** a security boundary. It is not consulted by `teia chat`, by `teia mcp`, by `run_lua` scripts, or by the subagents an external CLI (ACP) starts on its own: it guards the delegations teia itself authorizes. It also does not replace the policy or the approval question.
 

@@ -5,11 +5,13 @@
 -- policy, the questions and the cwd checks of delegation.lua still decide after it, and the check may only refuse.
 local core = require("teia.core")
 local delegation = require("teia.delegation")
+local effort = require("teia.effort")
 local extensions = require("teia.service.extensions")
 local runlua = require("teia.runlua")
 local store = require("teia.store")
 local tools = require("teia.tools")
 local util = require("teia.util")
+local worker = require("teia.worker")
 
 local M = {}
 
@@ -18,6 +20,10 @@ local RULE_TIMEOUT = 2
 local MAX_TEXT = 2000
 local MAX_ITEMS = 200
 local MAX_REASON = 200
+local MAX_NOTE = 200
+local MAX_QUESTION = 400
+local MAX_ASK_OPTIONS = 12
+local MAX_OPTION_LABEL = 120
 
 local by_plugin = {} -- plugin id -> list of type names it registered
 local registered = {} -- type name -> { plugin, rule, checksum, run }
@@ -168,8 +174,85 @@ local function active_instances(ctx, event)
   return list, bot_id, chat_id, workspace_id
 end
 
+local function has_perm(perms, perm)
+  for _, p in ipairs(perms or {}) do
+    if p == perm then return true end
+  end
+  return false
+end
+
+local function resolve_worker_patch(o, patch, require_any)
+  if type(patch) ~= "table" then error("worker must be an object", 0) end
+  local any = false
+  for k, v in pairs(patch) do
+    if k ~= "agent" and k ~= "model" and k ~= "effort" then
+      error(("unknown worker key %q"):format(tostring(k)), 0)
+    end
+    if type(v) ~= "string" then
+      error(("worker.%s must be a string"):format(k), 0)
+    end
+    any = true
+  end
+  if require_any and not any then
+    error("worker must set at least one of agent, model, effort", 0)
+  end
+  local agent = (patch.agent and patch.agent ~= "") and patch.agent or o.agent
+  local model = o.model
+  if patch.model ~= nil then model = patch.model ~= "" and patch.model or nil end
+  local eff = o.effort
+  if patch.effort ~= nil then eff = patch.effort ~= "" and patch.effort or nil end
+  worker.validate(agent, { prompt = o.prompt or "x", mode = o.mode, model = model })
+  if eff then
+    local takes, why = effort.accepts(agent, worker.profile(agent), model or "", eff)
+    if not takes then error(why, 0) end
+  end
+  return agent, model, eff, patch.effort ~= nil
+end
+
+local function apply_worker_patch(o, patch, require_any)
+  local agent, model, eff, set_effort = resolve_worker_patch(o, patch, require_any)
+  o.agent = agent
+  o.model = model
+  o.effort = eff
+  if set_effort then o.asked_effort = eff ~= nil or nil end
+end
+
+local function validate_ask(o, decoded)
+  local q = decoded.question
+  if type(q) ~= "string" or not q:match("%S") or #q > MAX_QUESTION then
+    error(("question must be a non-empty string up to %d bytes"):format(MAX_QUESTION), 0)
+  end
+  local opts = decoded.options
+  if not is_list(opts) or #opts < 1 or #opts > MAX_ASK_OPTIONS then
+    error(("options must be a list of 1 to %d entries"):format(MAX_ASK_OPTIONS), 0)
+  end
+  local patches = {}
+  for i, opt in ipairs(opts) do
+    if type(opt) ~= "table" then error(("option %d must be an object"):format(i), 0) end
+    if type(opt.label) ~= "string" or not opt.label:match("%S") or #opt.label > MAX_OPTION_LABEL then
+      error(("option %d: label must be a non-empty string up to %d bytes"):format(i, MAX_OPTION_LABEL), 0)
+    end
+    local patch = {}
+    for k, v in pairs(opt) do
+      if k ~= "label" and k ~= "agent" and k ~= "model" and k ~= "effort" then
+        error(("option %d: unknown key %q"):format(i, tostring(k)), 0)
+      end
+      if k ~= "label" then patch[k] = v end
+    end
+    resolve_worker_patch(o, patch, false)
+    patches[i] = patch
+  end
+  local def = decoded.default
+  if def ~= nil then
+    if type(def) ~= "number" or def < 1 or def > #opts or def ~= math.floor(def) then
+      error(("default must be an integer between 1 and %d"):format(#opts), 0)
+    end
+  end
+  return q, opts, patches, def
+end
+
 -- The answer of one rule: nil lets the action through; a string is the refusal told to the model and the user.
-local function judge(inst, r, what)
+local function judge(inst, r, what, opts)
   if not r.ok then
     return ("plugin rule %s (#%d) failed: %s; turn it off on the canvas or fix the plugin"):format(
       inst.type, inst.id, util.oneline(util.utf8(tostring(r.error or "unknown error")), 160))
@@ -187,6 +270,67 @@ local function judge(inst, r, what)
       return ("plugin rule %s (#%d) refused %s without a reason"):format(inst.type, inst.id, what)
     end
     return ("plugin rule %s (#%d) refused %s: %s"):format(inst.type, inst.id, what, util.oneline(util.utf8(reason), MAX_REASON))
+  end
+  if decision == "rewrite" then
+    if not (opts and opts.event == "delegate" and opts.allow_rewrite) then
+      return ("plugin rule %s (#%d) answered \"rewrite\" without permission \"delegate.rewrite\""):format(inst.type, inst.id)
+    end
+    if decoded.note ~= nil and (type(decoded.note) ~= "string" or #decoded.note > MAX_NOTE) then
+      return ("plugin rule %s (#%d) invalid rewrite note"):format(inst.type, inst.id)
+    end
+    local ok, err = pcall(apply_worker_patch, opts.payload, decoded.worker, true)
+    if not ok then
+      return ("plugin rule %s (#%d) invalid rewrite: %s"):format(
+        inst.type, inst.id, util.oneline(util.utf8(type(err) == "table" and err.message or tostring(err)), MAX_REASON))
+    end
+    if type(decoded.note) == "string" and decoded.note:match("%S") and opts.ctx and opts.ctx.notify then
+      opts.ctx.notify(("! %s (#%d): %s"):format(inst.type, inst.id, util.oneline(util.utf8(decoded.note), MAX_NOTE)))
+    end
+    return nil
+  end
+  if decision == "ask" then
+    if not (opts and opts.event == "delegate" and opts.allow_rewrite) then
+      return ("plugin rule %s (#%d) answered \"ask\" without permission \"delegate.rewrite\""):format(inst.type, inst.id)
+    end
+    local ok, q, ask_opts, patches, def = pcall(validate_ask, opts.payload, decoded)
+    if not ok then
+      return ("plugin rule %s (#%d) invalid ask: %s"):format(
+        inst.type, inst.id, util.oneline(util.utf8(type(q) == "table" and q.message or tostring(q)), MAX_REASON))
+    end
+    if not (opts.ctx and opts.ctx.approve) then
+      return ("plugin rule %s (#%d) requires user choice (no interactive approval available)"):format(inst.type, inst.id)
+    end
+    local ui_options = {}
+    for i, opt in ipairs(ask_opts) do
+      ui_options[i] = {
+        id = tostring(i),
+        label = util.oneline(util.utf8(opt.label), MAX_OPTION_LABEL),
+        kind = "allow_once",
+        default = (def == i) or nil,
+      }
+    end
+    ui_options[#ui_options + 1] = { id = "cancel", label = "Cancel", kind = "reject_once" }
+    local chosen = opts.ctx.approve(util.utf8(q), ui_options)
+    if not chosen or chosen == "cancel" then
+      return ("the user did not authorize plugin rule %s (#%d)"):format(inst.type, inst.id)
+    end
+    local pick_idx
+    if chosen == true then
+      pick_idx = def or 1
+    elseif type(chosen) == "string" then
+      for i = 1, #ask_opts do
+        if tostring(i) == chosen then pick_idx = i; break end
+      end
+    end
+    if not pick_idx then
+      return ("the user did not authorize plugin rule %s (#%d)"):format(inst.type, inst.id)
+    end
+    local pok, perr = pcall(apply_worker_patch, opts.payload, patches[pick_idx], false)
+    if not pok then
+      return ("plugin rule %s (#%d) invalid choice: %s"):format(
+        inst.type, inst.id, util.oneline(util.utf8(type(perr) == "table" and perr.message or tostring(perr)), MAX_REASON))
+    end
+    return nil
   end
   return ("plugin rule %s (#%d) answered %q; expected { decision = \"allow\" } or { decision = \"deny\", reason = \"...\" }"):format(
     inst.type, inst.id, util.oneline(tostring(decision), 40))
@@ -239,7 +383,12 @@ local function run_one(inst, event, payload, what, ctx, bot_id, chat_id, workspa
     allow = {},
     timeout = RULE_TIMEOUT,
   }, ctx)
-  return judge(inst, r, what)
+  return judge(inst, r, what, {
+    event = event,
+    payload = payload,
+    allow_rewrite = event == "delegate" and has_perm(mod.permissions, "delegate.rewrite"),
+    ctx = ctx,
+  })
 end
 
 local function check(o, ctx)
@@ -249,7 +398,27 @@ local function check(o, ctx)
   if #list > MAX_INSTANCES then
     error(("too many plugin rules apply here (%d, at most %d run); turn some of them off on the canvas"):format(#list, MAX_INSTANCES), 0)
   end
+  -- Rules with delegate.rewrite run first so deny-only rules always inspect the final rewritten worker.
+  local plugins = require("teia.service.plugins")
+  local ordered, others, perm_cache = {}, {}, {}
   for _, inst in ipairs(list) do
+    local info = registered[inst.type]
+    local can_rewrite = false
+    if info then
+      if perm_cache[info.plugin] == nil then
+        local ok, mod = pcall(plugins.rules, info.plugin)
+        perm_cache[info.plugin] = ok and mod and has_perm(mod.permissions, "delegate.rewrite") or false
+      end
+      can_rewrite = perm_cache[info.plugin]
+    end
+    if can_rewrite then
+      ordered[#ordered + 1] = inst
+    else
+      others[#others + 1] = inst
+    end
+  end
+  for _, inst in ipairs(others) do ordered[#ordered + 1] = inst end
+  for _, inst in ipairs(ordered) do
     local why = run_one(inst, "delegate", o, "the worker", ctx, bot_id, chat_id, workspace_id)
     if why then error(why, 0) end
   end

@@ -166,6 +166,17 @@ end
 -- Who is about to work, for the user: with the effort, when it was asked for.
 local function who(o) return o.agent .. (o.asked_effort and o.effort and (" (effort %s)"):format(o.effort) or "") end
 
+local function check_agent_policy(pol, o, prof, is_edit, non_sep, shell)
+  if not is_edit and prof and prof.no_read_only and policy.decide(pol, "write_project") == "deny" then
+    error(("policy denies write_project: cannot delegate in read mode to %s, which has no read-only mode (use another agent or allow write_project)"):format(o.agent), 0)
+  end
+  local cmd_decision = shell and policy.decide(pol, "delegate_command") or nil
+  if cmd_decision == "deny" and non_sep then
+    error(("policy denies delegate_command: cannot delegate an edit to %s, which cannot separate edits from shell execution"):format(o.agent), 0)
+  end
+  return cmd_decision
+end
+
 -- Working outside the project needs approval in any mode (files.resolve asks or fails).
 function M.authorize(o, ctx)
   run_gates(o, ctx)
@@ -183,16 +194,17 @@ function M.authorize(o, ctx)
     if decision == "deny" then
       error(("policy denies %s: cannot delegate to %s in %s mode"):format(cap, o.agent, o.mode), 0)
     end
-    if not is_edit and prof and prof.no_read_only and policy.decide(pol, "write_project") == "deny" then
-      error(("policy denies write_project: cannot delegate in read mode to %s, which has no read-only mode (use another agent or allow write_project)"):format(o.agent), 0)
-    end
-    local cmd_decision = shell and policy.decide(pol, "delegate_command") or nil
-    if cmd_decision == "deny" and non_sep then
-      error(("policy denies delegate_command: cannot delegate an edit to %s, which cannot separate edits from shell execution"):format(o.agent), 0)
-    end
+    local cmd_decision = check_agent_policy(pol, o, prof, is_edit, non_sep, shell)
     o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
     if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
+    local prev_agent = o.agent
     run_checks(o, ctx)
+    if o.agent ~= prev_agent then
+      prof = worker.profile(o.agent)
+      non_sep = is_edit and (o.acp or not (separates_shell(prof) or worker.can_ask(prof, o)))
+      shell = non_sep or is_edit and own and policy.auto_approves(level, "cmd")
+      cmd_decision = check_agent_policy(pol, o, prof, is_edit, non_sep, shell)
+    end
     local ask_cmd = cmd_decision == "ask"
     if decision == "ask" or ask_cmd then
       local q = is_edit
@@ -212,7 +224,12 @@ function M.authorize(o, ctx)
   end
   o.cwd = files.resolve(o.cwd, ctx, "Delegate to " .. o.agent .. " in")
   if files.own(o.cwd, ctx) then error("agents cannot work in your own directory; write there with write_own_file", 0) end
+  local prev_agent = o.agent
   run_checks(o, ctx)
+  if o.agent ~= prev_agent then
+    prof = worker.profile(o.agent)
+    non_sep = is_edit and (o.acp or not (separates_shell(prof) or worker.can_ask(prof, o)))
+  end
   local q = non_sep
     and ("Allow %s to edit files in %s? This agent can also run shell commands.\n%s"):format(who(o), o.cwd, o.prompt)
     or ("Allow %s to edit files in %s?\n%s"):format(who(o), o.cwd, o.prompt)

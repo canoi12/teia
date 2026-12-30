@@ -5243,10 +5243,10 @@ try:
         put(os.path.join(bad_dir, "view.html"), "<h1>Bad</h1>")
         st, review = req("/api/plugins/bad-perm/review")
         check(st == 200 and "unknown permission" in review.get("problem", "")
-              and "project.read, delegate, chat.ask" in review["problem"], review)
+              and "project.read, delegate, delegate.rewrite, chat.ask" in review["problem"], review)
         st, app = req("/api/plugins/bad-perm/approve", {"checksum": "0" * 64})
         check(st == 400 and "unknown permission" in app.get("error", "")
-              and "project.read, delegate, chat.ask" in app["error"], app)
+              and "project.read, delegate, delegate.rewrite, chat.ask" in app["error"], app)
 
         # A phone may read the list and the review, but never approve or revoke.
         ts = "note.tail1.ts.net"

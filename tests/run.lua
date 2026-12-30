@@ -11636,7 +11636,7 @@ test("plugins: scan, caps, symlinks, approve/revoke, skills and tools", function
     eq(by_id["mismatch-id"].state, "problem")
     assert(by_id["mismatch-id"].problem:find("match folder", 1, true))
     eq(by_id["with-perms"].state, "problem")
-    assert(by_id["with-perms"].problem:find("unknown permission: fs (supported: project.read, delegate, chat.ask)", 1, true))
+    assert(by_id["with-perms"].problem:find("unknown permission: fs (supported: project.read, delegate, delegate.rewrite, chat.ask)", 1, true))
     eq(by_id["unknown-key"].state, "problem")
     assert(by_id["unknown-key"].problem == 'unknown key "author" in plugin.json', by_id["unknown-key"].problem)
     eq(by_id["null-key"].state, "problem")
@@ -12654,6 +12654,159 @@ test("plugin rules: tool_call hook approves, denies, respects off, and drops on 
   end, debug.traceback)
 
   tools.unregister("guard_probe_tool")
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  plugins.sync()
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("plugin rules: delegate.rewrite supports rewrite and ask decisions, enforces permission and ordering", function()
+  if util.is_macos or util.is_windows then return end
+  local plugins = require("teia.service.plugins")
+  require("teia.service.plugin_rules")
+  local config = require("teia.config")
+  local delegation = require("teia.delegation")
+  local extensions = require("teia.service.extensions")
+  local Turn = require("teia.turn")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-rewrite-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local function write_plugin(folder, manifest_tbl, rule_code)
+    local dir = tmp .. "/plugins/" .. folder
+    assert(core.mkdir(dir))
+    assert(core.mkdir(dir .. "/rules"))
+    util.write_file(dir .. "/plugin.json", core.json_encode(manifest_tbl))
+    util.write_file(dir .. "/rules/rule.lua", rule_code)
+    return dir
+  end
+
+  local ok, err = xpcall(function()
+    -- 1. Without delegate.rewrite, a rule returning "rewrite" is refused on approve().
+    write_plugin("no-perm", {
+      id = "no-perm", title = "No Perm",
+      rules = { { id = "rw", title = "RW", on = "delegate", run = "rule.lua" } },
+    }, "return { decision = 'rewrite', worker = { model = 'fake/m2' } }\n")
+    local no_perm_rev = plugins.review("no-perm")
+    throws("delegate.rewrite", plugins.approve, "no-perm", no_perm_rev.checksum)
+
+    -- 2. With delegate.rewrite, rewrite and ask decisions work and enforce allowed worker keys.
+    write_plugin("z-rewriter", {
+      id = "z-rewriter", title = "Rewriter",
+      permissions = { "delegate.rewrite" },
+      rules = {
+        {
+          id = "rw", title = "Rewriter", on = "delegate", run = "rule.lua",
+          settings = { { key = "mode", type = "text", default = "rewrite" } },
+        },
+      },
+    },
+      "local m = args.settings.mode\n" ..
+      "if m == 'rewrite' then\n" ..
+      "  return { decision = 'rewrite', worker = { agent = 'claude', model = 'fake/m2', effort = 'high' }, note = 'switched' }\n" ..
+      "elseif m == 'bad-mode' then\n" ..
+      "  return { decision = 'rewrite', worker = { mode = 'edit' } }\n" ..
+      "elseif m == 'bad-cwd' then\n" ..
+      "  return { decision = 'rewrite', worker = { cwd = '/tmp' } }\n" ..
+      "elseif m == 'ask' then\n" ..
+      "  return { decision = 'ask', question = 'Pick one', options = { { label = 'A', agent = 'claude', model = 'm1' }, { label = 'B', agent = 'claude', model = 'm2' } }, default = 2 }\n" ..
+      "elseif m == 'block-target' then\n" ..
+      "  return { decision = 'rewrite', worker = { agent = 'claude', model = 'blocked-model' } }\n" ..
+      "end\n" ..
+      "return { decision = 'allow' }\n")
+    eq(plugins.approve("z-rewriter", plugins.review("z-rewriter").checksum).state, "approved")
+
+    local ws = store.create_workspace("rw-ws-" .. util.random_hex())
+    local bot_id = store.create_bot(ws, "RwBot", "rw-bot-" .. util.random_hex())
+    local chat_id = store.create_chat(core.cwd(), "m", ws)
+    local inst = extensions.create(ws, {
+      type = "z-rewriter/rw", parent_key = "chat:" .. chat_id, settings = { mode = "rewrite" },
+    })
+
+    local notes, asks = {}, {}
+    local approve_fn = function() return true end
+    local function make_ctx(with_approve)
+      return {
+        cwd = core.cwd(), chat = chat_id, bot = store.bot(bot_id), workspace = ws,
+        turn = Turn.new(),
+        notify = function(msg) notes[#notes + 1] = msg end,
+        approve = with_approve and function(q, opts)
+          asks[#asks + 1] = { q = q, opts = opts }
+          return approve_fn(q, opts)
+        end or nil,
+      }
+    end
+    local function authorize(with_approve)
+      local o = { agent = "aranha", mode = "edit", cwd = core.cwd(), prompt = "p" }
+      local a, e = pcall(delegation.authorize, o, make_ctx(with_approve))
+      return a, e, o
+    end
+
+    -- Rewrite applies agent, model, effort and notifies with note.
+    notes = {}
+    local a, e, o = authorize(true)
+    eq(a, true)
+    eq(o.agent, "claude"); eq(o.model, "fake/m2"); eq(o.effort, "high")
+    assert(#notes >= 1 and notes[1]:find("switched", 1, true), tostring(notes[1]))
+
+    -- Forbidden worker keys (mode, cwd) are refused.
+    extensions.update(inst.id, { settings = { mode = "bad-mode" } })
+    a, e = authorize(true)
+    eq(a, false)
+    assert(tostring(e):find('unknown worker key "mode"', 1, true), tostring(e))
+
+    extensions.update(inst.id, { settings = { mode = "bad-cwd" } })
+    a, e = authorize(true)
+    eq(a, false)
+    assert(tostring(e):find('unknown worker key "cwd"', 1, true), tostring(e))
+
+    -- Ask decision: passes options to ctx.approve and applies chosen option.
+    extensions.update(inst.id, { settings = { mode = "ask" } })
+    approve_fn = function(q) return q == "Pick one" and "2" or true end
+    asks = {}
+    a, e, o = authorize(true)
+    eq(a, true)
+    assert(#asks >= 1)
+    eq(asks[1].q, "Pick one")
+    assert(type(asks[1].opts) == "table" and #asks[1].opts == 3)
+    eq(asks[1].opts[1].label, "A"); eq(asks[1].opts[2].label, "B"); eq(asks[1].opts[2].default, true)
+    eq(asks[1].opts[3].id, "cancel")
+    eq(o.agent, "claude"); eq(o.model, "m2")
+
+    -- Ask decision: refuses when user declines.
+    approve_fn = function() return false end
+    a, e = authorize(true)
+    eq(a, false)
+    assert(tostring(e):find("did not authorize", 1, true), tostring(e))
+
+    -- Ask decision: refuses when ctx.approve is nil (non-interactive).
+    a, e = authorize(false)
+    eq(a, false)
+    assert(tostring(e):find("no interactive approval", 1, true), tostring(e))
+
+    -- 3. Ordering check: a-blocker sorts before z-rewriter alphabetically, yet z-rewriter
+    -- (having delegate.rewrite) runs first and rewrites model to "blocked-model", then
+    -- a-blocker sees "blocked-model" and refuses the delegation.
+    write_plugin("a-blocker", {
+      id = "a-blocker", title = "Blocker",
+      rules = { { id = "deny", title = "Deny", on = "delegate", run = "rule.lua" } },
+    },
+      "if args.worker.model == 'blocked-model' then\n" ..
+      "  return { decision = 'deny', reason = 'model was blocked after rewrite' }\n" ..
+      "end\n" ..
+      "return { decision = 'allow' }\n")
+    eq(plugins.approve("a-blocker", plugins.review("a-blocker").checksum).state, "approved")
+    extensions.create(ws, { type = "a-blocker/deny", parent_key = "chat:" .. chat_id, settings = {} })
+    extensions.update(inst.id, { settings = { mode = "block-target" } })
+
+    a, e = authorize(true)
+    eq(a, false)
+    assert(tostring(e):find("model was blocked after rewrite", 1, true), tostring(e))
+  end, debug.traceback)
+
   store.set_setting("plugins", "")
   config.dir = orig_dir
   rm_tree(tmp)
