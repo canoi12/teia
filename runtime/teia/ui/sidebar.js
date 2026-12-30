@@ -346,9 +346,12 @@ function Workspace({ workspace, home, current, isOpen, chatListVersion, query, a
       <${Icon} label=${expanded ? "Collapse workspace" : "Expand workspace"} onClick=${toggle}>
         <${ChevronIcon} open=${showBody} />
       </${Icon}>
-      <button class="name" aria-current=${current ? "true" : undefined} title=${name}
+      <button class="name side-ws-name" aria-current=${current ? "true" : undefined} title=${name}
         onClick=${() => { if (!current) { act.go(id); expand(); } else toggle(); }}>
-        <${Dot} activity=${summary(active)} />${name}</button>
+        <span class="side-ws-icon"><${Svg} name="workspace" size=${14} /></span>
+        <${Dot} activity=${summary(active)} />
+        <span class="side-ws-label">${name}</span>
+      </button>
       <${Icon} label=${"Rename or remove " + name} active=${editing} onClick=${() => setEditing(!editing)}>
         <${MoreIcon} />
       </${Icon}>

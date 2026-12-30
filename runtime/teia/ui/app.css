@@ -240,7 +240,7 @@ body.resizing iframe { pointer-events:none !important; }
 .focus-card-title-row { display:flex; align-items:center; gap:7px; min-width:0; flex-wrap:wrap; }
 .focus-back-btn { display:none; }
 .focus-back-icon { display:inline-flex; transform:rotate(180deg); }
-.workspace { border-radius:8px; margin-bottom:4px; padding:2px; }
+.workspace { border-radius:8px; margin-bottom:8px; padding:2px; }
 .workspace.current { background:var(--accent-3); }
 .workspace.expanded { padding-bottom:8px; }
 .workspace.expanded > .row { border-bottom:1px solid var(--edge); margin-bottom:6px; }
@@ -256,6 +256,11 @@ body.resizing iframe { pointer-events:none !important; }
 .side .item { width:calc(100% - 26px); margin-left:26px; padding:4px 6px; color:var(--muted); border-radius:6px; }
 .side .item.open { color:var(--fg); font-weight:500; }
 .side button.name:hover, .side button.item:hover { background:var(--card); }
+/* The workspace header stands above its bots and projects: taller, bolder, with its own icon. */
+.side .side-ws-name { display:flex; align-items:center; gap:6px; padding:6px 4px; font-size:13px; font-weight:700; }
+.side-ws-icon { flex:none; display:inline-flex; color:var(--muted); transition:color .15s; }
+.workspace.current .side-ws-icon { color:var(--accent-text-20); }
+.side-ws-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .side-chat-row { display:flex; align-items:center; gap:2px; width:calc(100% - 26px); margin-left:26px; border-radius:7px; }
 .side-chat-row.open { background:var(--accent-10, var(--card)); }
 .side-chat-row:hover, .side-chat-row:focus-within { background:var(--card); }
