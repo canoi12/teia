@@ -42,6 +42,16 @@ The variables of the daemon stay as they were: for a changed `secrets.env`, rest
 It starts with your session; `loginctl enable-linger` makes it start with the machine and outlive
 the session. `teia chat`, `teia ask`, and scripts never need the daemon.
 
+### Developer Tab
+
+**Settings → Developer** (Linux, and only on the computer) builds a teia checkout with cmake, installs it into
+your prefix, and restarts the daemon with the new code: in one step, exactly what `teia dev install` does on the
+terminal. Give the repository path and the install prefix, or keep the saved `dev.repo`/`dev.prefix`;
+**Build & install** is the label when the page is a plain `teia ui` and cannot reload. While a job runs the tab
+shows its step and the tail of the output; during the restart it lists who it waits for and offers
+**Restart now (stop active work)** and **Cancel**. When the daemon comes back, reload the page with the button:
+the tab does not reload itself. A phone cannot see the tab, and a second job while one runs is refused.
+
 ### Security Model & Asset Reloading
 
 The server listens on `127.0.0.1` only (default port `7878`; see [phones](#using-it-from-a-phone) for the one exception), validates `Host` and `Origin`, and

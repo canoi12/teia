@@ -5549,6 +5549,66 @@ test("prefs: load, save, validation, expansion and voice.list_models", function(
   if not ok then error(err, 0) end
 end)
 
+test("dev: a repository is a checkout, and never / or the home", function()
+  local dev = require("teia.web.dev")
+  local base = tmp_root .. "/teia-dev-repo-" .. util.random_hex()
+  assert(core.mkdir(base .. "/runtime/teia"))
+  util.write_file(base .. "/CMakeLists.txt", "project(teia C)\n")
+  util.write_file(base .. "/runtime/teia/boot.lua", "return {}\n")
+  eq(dev.repo(base), core.realpath(base))
+  throws("absolute", dev.repo, "relative/path")
+  throws("refusing", dev.repo, "/")
+  local home = util.home()
+  if home and home ~= "" then throws("refusing", dev.repo, home) end
+  local plain = tmp_root .. "/teia-dev-plain-" .. util.random_hex()
+  assert(core.mkdir(plain))
+  throws("not a teia checkout", dev.repo, plain)
+  if not util.is_windows then
+    assert(os.execute(("ln -s %q %q"):format(base .. "/runtime", base .. "/build")))
+    throws("is a link", dev.repo, base)
+    os.remove(base .. "/build")
+  end
+  rm_tree(base); rm_tree(plain)
+end)
+
+test("dev: the install prefix comes from the binary or from the home", function()
+  local dev = require("teia.web.dev")
+  local base = tmp_root .. "/teia-dev-prefix-" .. util.random_hex()
+  assert(core.mkdir(base .. "/bin"))
+  util.write_file(base .. "/bin/teia", "x\n")
+  local real = core.realpath(base .. "/bin/teia")
+  eq(dev.derive_prefix(base .. "/bin/teia"), real:match("^(.*)[/\\]bin[/\\]teia$"))
+  eq(dev.prefix(base .. "/bin/teia"), real:match("^(.*)[/\\]bin[/\\]teia$"))
+  local home = util.home()
+  eq(dev.derive_prefix(base .. "/other/teia"), (home and home ~= "" and home .. "/.local") or "/usr/local")
+  rm_tree(base)
+end)
+
+test("prefs: dev paths are validated and ~ expands", function()
+  local config = require("teia.config")
+  local prefs = require("teia.prefs")
+  local conf = tmp_root .. "/teia-dev-prefs-" .. util.random_hex()
+  assert(core.mkdir(conf))
+  local orig_dir = config.dir
+  config.dir = function() return conf end
+  local ok, err = xpcall(function()
+    throws("invalid dev.repo", prefs.save, { dev = { repo = "a\0b" } })
+    throws("invalid dev.repo", prefs.save, { dev = { repo = "a\nb" } })
+    throws("invalid dev.prefix", prefs.save, { dev = { prefix = "a\tb" } })
+    throws("unknown dev preference", prefs.save, { dev = { other = "x" } })
+    local s = prefs.save({ dev = { repo = "~/teia", prefix = "~/out" } })
+    local home = util.home() or ""
+    eq(s.dev.repo, home .. "/teia")
+    eq(s.dev.prefix, home .. "/out")
+    eq(prefs.get("dev").repo, home .. "/teia")
+    eq(prefs.save({ dev = { repo = "" } }).dev.repo, nil)
+    eq(prefs.get("dev").prefix, home .. "/out")
+  end, debug.traceback)
+  config.dir = orig_dir
+  rm_tree(conf)
+  if not ok then error(err, 0) end
+end)
+
 -- A scratch project for the tests of what tool errors tell the model.
 local function with_project(files_in, fn)
   local proj = os.tmpname() .. "-hints"

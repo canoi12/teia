@@ -36,6 +36,24 @@ by builds, so prefer it for the background service: run `~/.local/bin/teia daemo
 Both use the same database unless `TEIA_DB` says otherwise. A build whose database version is newer upgrades it, and
 then the installed teia refuses to open it until it is updated too.
 
+### Developer Tab & `teia dev install`
+
+To do all of it in one step — configure, build, `cmake --install` into your prefix, and restart the daemon so
+the new code is live — use **Settings → Developer** in the page, or run, on Linux:
+
+```sh
+teia dev install ~/Sources/teia          # the checkout to build
+teia dev install ~/Sources/teia --prefix ~/.local
+teia dev install ~/Sources/teia --no-reload  # build and install only
+teia dev install ~/Sources/teia --now        # restart at once, stopping who is working
+```
+
+The repository defaults to the current directory when it is a teia checkout, else to the saved `dev.repo`. The
+prefix is derived from where `teia` itself is installed (`<prefix>/bin/teia`), else `~/.local`, and can be saved in
+`prefs.json` as `dev.prefix`. Only Linux, because the daemon that is restarted only exists there. The daemon must
+run the binary that was installed; if it runs another one, teia installs and tells you to run
+`<prefix>/bin/teia daemon install`.
+
 ### Sanitizers (ASan & UBSan)
 
 Changes to C code should pass a clean build and test run with AddressSanitizer and

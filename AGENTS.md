@@ -72,6 +72,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/scene_view.js`, `elements.js` | Run the `scene.js` of a scene in place of the canvas, with labels and windows over it; describe the elements to what draws them |
 | `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes, one file each in `colors/` of their scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
 | `runtime/teia/web/reload.lua` | `teia reload`: runs `teia --check` with what is on disk, waits until nobody works, then `core.restart()` runs the binary again in the same process |
+| `runtime/teia/web/dev.lua` | `teia dev install` and the Settings → Developer job: configure, build, `--check`, `cmake --install`, then restart the daemon; one job at a time, its output bounded |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`, `teia reload`, `teia phone`; the systemd unit |
 | `runtime/teia/web/phones.lua`, `lan.lua`, `qr.lua`, `ui/phone.js`, `ui/pair.js` | Phones by the local network or Tailscale Serve: who is let in, codes and keys, QR codes; the panel on the computer and the first screen of the phone |
 | `runtime/teia/service/webchat.lua`, `webchat_acp.lua`, `webchat_assets.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_plans.lua`, `webchat_sketches.lua`, `webchat_subagents.lua`, `webchat_widgets.lua` | Workspaces, projects, and page conversations: turns, ACP/CLI/Codex direct chats, bot assets, plans, sketches, subagents, widgets, approvals, layout |
@@ -87,7 +88,7 @@ the real CLI and say so in your report.
 | `runtime/teia/usage.lua`, `skills.lua`, `models.lua` | Usage/quota probes, global skills (built-in and user, the `pdf` one included, each attached to the tool groups it belongs to), provider/agent model discovery |
 | `runtime/teia/ui/graph.js`, `physics.js`, `overlay.js` | Organic spring-graph canvas, 2D physics simulation, frosted-glass focus modals |
 | `runtime/teia/ui/drag.js`, `screen.js`, `back.js` | Dragging and the two-finger zoom, for every place that drags; what changes on small screens and with a finger; the back button closing what lies over the page |
-| `runtime/teia/ui/settings_panel.js`, `settings_*.js` | Settings: the list of tabs, and one component for each; what they share is in `settings_fields.js` |
+| `runtime/teia/ui/settings_panel.js`, `settings_*.js` | Settings: the list of tabs, and one component for each (`settings_dev.js` is Developer); what they share is in `settings_fields.js` |
 | `runtime/teia/tuning.lua` | Context limit, compaction point and temperature saved for each provider and model |
 | `runtime/teia/ui/catalog.js`, `canvas.js`, `sidebar.js`, `focus.js`, `palette.js`, `chat.js`, `workers.js`, `bot.js`, `task.js` | The creation entries of a bot from the artifact/plugin catalog of `/api/home`, and the one small mapping to the call that creates each one; shared icons and helpers, sidebar, Focus mode, `Ctrl+K` palette, conversation window and its workers, bot/task panels; `app.js` joins them |
 | `runtime/teia/ui/conversation.js`, `drafts.js`, `copy.js` | Whose conversation it is, and its header and workers in Focus mode and over the canvas; messages not sent yet, kept in the browser; copying |

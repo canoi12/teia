@@ -2,6 +2,7 @@
 local block_types = require("teia.service.block_types")
 local plugins = require("teia.service.plugins")
 local core = require("teia.core")
+local dev = require("teia.web.dev")
 local extensions = require("teia.service.extensions")
 local files_api = require("teia.service.files_api")
 local images_api = require("teia.service.images_api")
@@ -356,6 +357,11 @@ local GET = {
   { "^/api/closed%-tasks%?(.*)$", function(_, qs) return tasks.closed(parse_query(qs)) end },
   { "^/api/phones$", phones.list },
   { "^/api/settings$", settings.view },
+  { "^/api/dev$", function()
+    local s = dev.state()
+    s.info = dev.info(lasting_token)
+    return s
+  end },
   { "^/api/tool%-groups$", settings.tool_groups },
   { "^/api/voice/status$", function() return voice.status() end },
   { "^/api/voice/jobs/([%w_-]+)$", function(_, id) return voice.job(id) end },
@@ -507,6 +513,11 @@ local POST = {
     if not lasting_token then util.raise(409, "only the daemon reloads: `teia ui` would come back with another token") end
     return reload.request(b)
   end },
+  { "^/api/dev/install$", function(b)
+    return dev.start({ repo = b.repo, prefix = b.prefix, now = b.now, lasting = lasting_token })
+  end },
+  { "^/api/dev/cancel$", function() return dev.cancel() end },
+  { "^/api/dev/settings$", function(b) return dev.save(b) end },
   { "^/api/voice/start$", function(b) return voice.start(b) end },
   { "^/api/voice/chunk$", function(b) return voice.chunk(b.id, b.data) end },
   { "^/api/voice/finish$", function(b) return voice.finish(b.id) end },
@@ -616,7 +627,7 @@ local function handle(request, hosts, token, codes, lan_host)
     if not phones.known(remote, headers["x-teia-token"]) then return fail(403) end
     -- A phone does not give access to others, here or there: what it has ends when it is removed.
     if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key")
-      or path == "/api/reload"
+      or path:match("^/api/dev") or path == "/api/reload"
       or path:match("^/api/plugins/[%w_-]+/approve$") or path:match("^/api/plugins/[%w_-]+/revoke$")
       or (method == "POST" and path:match("^/api/mcp/servers")) then
       return response(403, "json", core.json_encode({ error = "only on the computer" }))

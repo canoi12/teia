@@ -7,6 +7,7 @@ import { NotificationsPane } from "./notify.js";
 import { PhoneIcon, PhonePane } from "./phone.js";
 import { AgentIcon } from "./picker.js";
 import { PluginsPane } from "./settings_plugins.js";
+import { DevPane } from "./settings_dev.js";
 import { AgentsPane, AranhaPane } from "./settings_agents.js";
 import { AppearancePane } from "./settings_appearance.js";
 import { McpPane } from "./settings_mcp.js";
@@ -36,6 +37,8 @@ const InstallIcon = () => html`<${Svg} name="app" size=${16} />`;
 
 const PluginsIcon = () => html`<${Svg} name="widget" size=${16} />`;
 
+const DevIcon = () => html`<${Svg} name="tools" size=${16} />`;
+
 const BellIcon = () => html`<${Svg} name="bell" size=${16} />`;
 
 const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
@@ -51,6 +54,7 @@ const TABS = [
   { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon, Pane: AranhaPane },
   { id: "mcp", title: "MCP", Icon: McpIcon, Pane: McpPane },
   { id: "plugins", title: "Plugins", Icon: PluginsIcon, Pane: PluginsPane },
+  { id: "dev", title: "Developer", Icon: DevIcon, Pane: DevPane },
   ...(REMOTE ? [] : [{ id: "phone", title: "Phone access", Icon: () => html`<${PhoneIcon} size=${16} />`, Pane: PhonePane }]),
   { id: "install", name: "Install", title: "Install as an App", Icon: InstallIcon, Pane: InstallPane },
 ];
@@ -58,6 +62,7 @@ const TABS = [
 export function SettingsPanel({ onClose, onSaved }) {
   const [tab, setTab] = useState("permissions");
   const [data, setData] = useState(null);
+  const [devAvailable, setDevAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [drafts, setDrafts] = useState({}); // by tab, what was edited there and not saved
@@ -68,9 +73,11 @@ export function SettingsPanel({ onClose, onSaved }) {
     setLoading(true);
     setErr("");
     try {
-      const res = await api("/api/settings");
+      // The Developer tab is only offered where the server can build; a phone is refused it.
+      const [res, dev] = await Promise.all([api("/api/settings"), api("/api/dev").catch(() => null)]);
       if (reqSeq.current !== seq) return;
       setData(res);
+      setDevAvailable(Boolean(dev && dev.info && dev.info.available));
       setDrafts({});
     } catch (e) {
       if (reqSeq.current === seq) setErr(e.message || "Failed to load settings");
@@ -83,7 +90,8 @@ export function SettingsPanel({ onClose, onSaved }) {
   // A pane may save something that is not the settings (a plugin approval): then no new data arrives,
   // so refresh the settings for the other panes.
   const store = res => { if (res !== undefined) setData(res); else load(); if (onSaved) onSaved(); };
-  const { Pane, title } = TABS.find(t => t.id === tab) || TABS[0];
+  const tabs = TABS.filter(t => t.id !== "dev" || devAvailable);
+  const { Pane, title } = tabs.find(t => t.id === tab) || TABS[0];
 
   return html`<aside class="wide settings-panel">
     <h2>
@@ -98,7 +106,7 @@ export function SettingsPanel({ onClose, onSaved }) {
 
     <div class="settings-body">
     <div class="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings categories">
-      ${TABS.map(t => html`<button key=${t.id} type="button" role="tab"
+      ${tabs.map(t => html`<button key=${t.id} type="button" role="tab"
         aria-selected=${tab === t.id}
         aria-label=${t.title}
         title=${t.title}

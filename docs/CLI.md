@@ -111,6 +111,23 @@ teia tools show <name>     # description, code and test
 teia tools remove <name>
 ```
 
+## Building & Installing a Checkout (`teia dev install`)
+
+On Linux, `teia dev install` configures, builds (`--target teia`), validates with `--check`, and installs a
+teia checkout with cmake, then reloads the daemon:
+
+```sh
+teia dev install                 # the current directory, when it is a checkout
+teia dev install ~/Sources/teia
+teia dev install ~/Sources/teia --prefix ~/.local --no-reload
+teia dev install ~/Sources/teia --now
+```
+
+The prefix is derived from the running binary when that is `<prefix>/bin/teia`, else `~/.local`, and can be
+saved as `dev.prefix`; the repository falls back to `dev.repo`. cmake output is streamed to the terminal. If
+no daemon is running, the build and install finish and nothing is restarted. The same thing is in
+**Settings → Developer**; see [WEB_UI.md](WEB_UI.md).
+
 ## Lua Orchestration Scripts
 
 ```lua

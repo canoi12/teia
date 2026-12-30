@@ -18,6 +18,9 @@ local APPEARANCE_KEYS = { theme = true }
 -- close_minutes 0: never by time; max_steps 0: no limit, unset: the one of permissions;
 -- approval_mode unset: the one of the conversation.
 local WORKERS_KEYS = { close_minutes = { 0, 1440 }, max_finished = { 1, 50 }, max_steps = { 0, 1000 }, approval_mode = true }
+local DEV_KEYS = { repo = true, prefix = true }
+-- Where a ~ is the home directory: the paths of a section that stand for a place on disk.
+local PATH_KEYS = { voice = { models_dir = true }, dev = { repo = true, prefix = true } }
 
 function M.expand_home(path)
   if type(path) ~= "string" then return path end
@@ -30,10 +33,10 @@ end
 
 local function is_unset(v) return v == nil or v == core.null end
 
-local function check_path_str(name, v)
+local function check_path_str(section, name, v)
   if is_unset(v) or v == "" then return nil end
-  if type(v) ~= "string" or #v > 512 or v:find("\0", 1, true) then
-    error(("invalid voice.%s"):format(name), 0)
+  if type(v) ~= "string" or #v > 512 or v:find("%c") then
+    error(("invalid %s.%s"):format(section, name), 0)
   end
   return v
 end
@@ -41,7 +44,7 @@ end
 local function validate_voice_field(k, v)
   if not VOICE_KEYS[k] then error(("unknown voice preference: %s"):format(tostring(k)), 0) end
   if k == "model" or k == "models_dir" or k == "bin" or k == "server" then
-    return check_path_str(k, v)
+    return check_path_str("voice", k, v)
   elseif k == "lang" then
     if is_unset(v) or v == "" then return nil end
     if type(v) ~= "string" or #v > 16 or not v:match("^[%w_-]+$") then
@@ -165,6 +168,11 @@ local function validate_models_field(ref, v)
   return next(out) and out or nil
 end
 
+local function validate_dev_field(k, v)
+  if not DEV_KEYS[k] then error(("unknown dev preference: %s"):format(tostring(k)), 0) end
+  return check_path_str("dev", k, v)
+end
+
 local ALLOWED_SECTIONS = {
   models = { validate = validate_models_field }, -- one key for each model or provider
   efforts = { validate = validate_efforts_field }, -- one key for each agent
@@ -173,6 +181,7 @@ local ALLOWED_SECTIONS = {
   agent = { keys = AGENT_KEYS, validate = validate_agent_field },
   voice = { keys = VOICE_KEYS, validate = validate_voice_field },
   permissions = { keys = PERMISSIONS_KEYS, validate = validate_permissions_field },
+  dev = { keys = DEV_KEYS, validate = validate_dev_field },
 }
 
 local function read_raw()
@@ -183,13 +192,13 @@ local function read_raw()
 end
 
 local function sanitize_section(sec, raw_sec, expand)
-  local spec = ALLOWED_SECTIONS[sec]
+  local spec, paths = ALLOWED_SECTIONS[sec], PATH_KEYS[sec]
   local out = {}
   for k, val in pairs(raw_sec) do
     if not spec.keys or spec.keys[k] then
       local ok, clean = pcall(spec.validate, k, val, true)
       if ok and clean ~= nil then
-        out[k] = (expand and sec == "voice" and k == "models_dir") and M.expand_home(clean) or clean
+        out[k] = (expand and paths and paths[k]) and M.expand_home(clean) or clean
       end
     end
   end

@@ -91,7 +91,7 @@ try:
     code = local("/api/phones/code", {"host": ts["Host"], "login": "me@example.com"})[1]["code"]
     check(local("/api/state", None, {**ts, **mine, "Origin": "https://" + ts["Host"]})[0] == 403, "its key does not work through Tailscale")
     check(phone("/api/token", {"X-Teia-Phone-Code": code}, "POST")[0] == 403 and phone("/", ts)[0] == 403, "nor a code of Tailscale here")
-    for path in ("/api/phones", "/api/phones/lan", "/api/phones/lan/code", "/api/phones/invite", "/api/reload", "/api/codes", "/api/app-key"):
+    for path in ("/api/phones", "/api/phones/lan", "/api/phones/lan/code", "/api/phones/invite", "/api/reload", "/api/dev", "/api/dev/install", "/api/codes", "/api/app-key"):
         check(phone(path, mine, "POST", {"way": "lan", "on": False})[0] == 403, "a phone gives no access: " + path)
     st_p, body_p, _ = phone("/api/projects", mine, "POST", {"path": tmp.name})
     check(st_p == 200, "a phone can work")

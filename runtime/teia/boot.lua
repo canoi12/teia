@@ -30,6 +30,8 @@ usage: teia chat [-c] [-m provider/model] [--effort level]
                                    changes to the interface, --link only prints the address
        teia reload [--now]         the daemon starts again with what is installed now, once nobody is
                                    working; --now stops who is
+       teia dev install [dir] [--prefix dir] [--no-reload] [--now]
+                                   build a teia checkout, install it and restart the daemon with it
        teia phone [lan]            connect a phone to the daemon, through Tailscale or the local network
        teia tasks [n]              list the latest tasks
        teia show <id>              show a task and its answer
@@ -199,9 +201,11 @@ return function(args)
     if not ok then io.stderr:write(tostring(err), "\n") end
     return core.stop(ok and 0 or 1)
   end
-  if first == "open" or first == "phone" or first == "reload" or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
+  if first == "open" or first == "phone" or first == "reload" or first == "dev"
+      or first == "daemon" and (args[2] == "install" or args[2] == "uninstall") then
     future.go(function()
       local daemon = require("teia.web.daemon")
+      if first == "dev" then return require("teia.web.dev").command(args) end
       if first == "open" then
         local options, dir = {}, nil
         for i = 2, #args do

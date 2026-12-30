@@ -13,6 +13,14 @@ local workflows = require("teia.service.workflows")
 local M = {}
 local POLL_MS, FORGET_MS = 300, 10000 -- who asked for it asks how it goes; when it stops asking, it gave up
 local job -- { now, state = "checking" | "waiting" | "restarting" | "failed", error, seen }
+local busy_hook -- another part of the web server at work, which must not require us and make a cycle
+
+-- Whether a reload job exists. A caller that would lose its work asks before starting something else.
+function M.busy() return job ~= nil and job.state ~= "failed" end
+
+-- Registers the label of what that other part is doing, or nil when it is not. It must answer nil
+-- while a reload it asked for is running, or the two would wait for each other forever.
+function M.register_busy(fn) busy_hook = fn end
 
 -- What a stop would lose, in words.
 local function working()
@@ -29,6 +37,10 @@ local function working()
     if r.status == "running" then out[#out + 1] = ('workflow "%s"'):format(util.oneline(r.title, 60)) end
   end
   if voice.busy() then out[#out + 1] = "a voice recording" end
+  if busy_hook then
+    local label = busy_hook()
+    if label then out[#out + 1] = label end
+  end
   return out
 end
 

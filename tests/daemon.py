@@ -494,6 +494,112 @@ try:
             rc, out, err = end(cli()); check(rc == 1 and "not running" in err, err)
 
         @test
+        def dev_install_builds_and_installs():
+            global daemon
+            # A fake cmake that records what it was asked and manufactures the artifacts: the build
+            # writes a stub, and the stub decides whether --check passes, from a marker file.
+            devrepo, devprefix = D + "/devrepo", D + "/devprefix"
+            os.makedirs(devrepo + "/runtime/teia", exist_ok=True)
+            put(devrepo + "/CMakeLists.txt", "project(teia C)\n")
+            put(devrepo + "/runtime/teia/boot.lua", "return {}\n")
+            calls_path, buildfail, checkfail, slow = D + "/cmake.calls", D + "/buildfail", D + "/checkfail", D + "/slow"
+            build = devrepo + "/build"
+            put(D + "/bin/cmake", """#!/bin/sh
+echo "$*" >> %s
+case "$1" in
+  -S) sleep 0.4; exit 0 ;;
+  --build)
+    [ -f %s ] && exit 3
+    sleep 0.3
+    mkdir -p %s
+    cat > %s/teia <<'EOS'
+#!/bin/sh
+echo "check $0 $*" >> %s
+sleep 0.4
+[ -f %s ] && { echo "bad runtime" >&2; exit 1; }
+exit 0
+EOS
+    chmod +x %s/teia
+    [ -f %s ] && sleep 30
+    exit 0 ;;
+  --install)
+    sleep 0.4
+    mkdir -p %s/bin
+    cp %s/teia %s/bin/teia
+    exit 0 ;;
+esac
+""" % (calls_path, buildfail, build, build, calls_path, checkfail, build, slow, devprefix, build, devprefix), 0o755)
+            def cmake_calls():
+                try: s = open(calls_path).read().splitlines(); os.unlink(calls_path); return s
+                except FileNotFoundError: return []
+            def clear_calls():
+                try: os.unlink(calls_path)
+                except FileNotFoundError: pass
+            def marker(path, on):
+                if on: put(path, "1")
+                else:
+                    try: os.unlink(path)
+                    except FileNotFoundError: pass
+            daemon = start()
+            token = json.loads(sqlite3.connect(env["TEIA_DB"]).execute("SELECT value FROM settings WHERE key = 'daemon'").fetchone()[0])["token"]
+            def ask(path, body=None):
+                s, b = req("POST" if body is not None else "GET", path, {"X-Teia-Token": token, "Content-Type": "application/json"},
+                           None if body is None else json.dumps(body))
+                check(s == 200, (path, s, b)); return json.loads(b or b"null")
+            def start_dev():
+                s, b = req("POST", "/api/dev/install", {"X-Teia-Token": token, "Content-Type": "application/json"},
+                           json.dumps({"repo": devrepo, "prefix": devprefix}))
+                return s, json.loads(b or b"null")
+            def wait_done():
+                seen, last = set(), None
+                for _ in range(400):
+                    last = ask("/api/dev"); seen.add(last["step"])
+                    if last["state"] != "running": return last, seen
+                    time.sleep(0.025)
+                raise AssertionError(("the dev job never ended", last))
+
+            clear_calls()
+            s, body = start_dev()
+            check(s == 200 and body["state"] == "running", (s, body))
+            last, seen = wait_done()
+            check(last["state"] == "done" and last.get("note"), last) # the daemon runs another binary: no reload
+            check(cmake_calls() == ["-S %s -B %s" % (devrepo, build), "--build %s --target teia -j" % build,
+                  "check %s --check" % (build + "/teia"), "--install %s --prefix %s" % (build, devprefix)], "configure, build, check, install")
+            check({"configure", "build", "check", "install"} <= seen, seen)
+
+            # A failing build stops there, and nothing is installed.
+            marker(buildfail, True); clear_calls()
+            start_dev(); last, _ = wait_done()
+            check(last["state"] == "failed" and "build" in (last.get("error") or ""), last)
+            check(cmake_calls() == ["-S %s -B %s" % (devrepo, build), "--build %s --target teia -j" % build], "no install after a failed build")
+            marker(buildfail, False)
+
+            # A new binary that does not pass --check is never installed.
+            marker(checkfail, True); clear_calls()
+            start_dev(); last, _ = wait_done()
+            check(last["state"] == "failed" and "check" in (last.get("error") or ""), last)
+            check(not [c for c in cmake_calls() if c.startswith("--install")], "no install after a failed check")
+            marker(checkfail, False)
+
+            # One job at a time, and it can be given up.
+            marker(slow, True); clear_calls()
+            start_dev()
+            for _ in range(200):
+                if ask("/api/dev")["step"] == "build": break
+                time.sleep(0.02)
+            s, _ = start_dev()
+            check(s == 409, "a second job while one runs")
+            check(ask("/api/dev/cancel", {})["state"] in ("running", "cancelled"), "cancel answered")
+            last, _ = wait_done()
+            check(last["state"] == "cancelled", last)
+            marker(slow, False)
+            # The daemon writes the plan to its log; stop() would refuse that stderr, so finish here.
+            daemon.send_signal(signal.SIGTERM)
+            _, err = daemon.communicate(timeout=10)
+            check("$ cmake -S" in err and "prefix:" in err, "the plan is written to the log: " + err)
+            daemon = None
+
+        @test
         def service_file():
             calls()
             rc, out, err = run("daemon", "install", str(port))

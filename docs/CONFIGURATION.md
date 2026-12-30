@@ -21,6 +21,13 @@ tools/<name>/          written by teia; see docs/CLI.md ("Self-Made Tools")
 A file named after a built-in item overrides only the fields it sets. With `base`, it starts from
 another item and creates a new one. `enabled = false` hides the item.
 
+### Developer Builds
+
+`prefs.json` keeps two paths for the **Settings → Developer** tab and `teia dev install`:
+`dev.repo` (the teia checkout to build) and `dev.prefix` (where `cmake --install` puts `bin/teia`).
+Both accept `~/`; without them the repository defaults to the current directory and the prefix to
+the one the running binary was installed to, else `~/.local`.
+
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
