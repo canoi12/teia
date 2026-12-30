@@ -5437,6 +5437,43 @@ try:
         check(req("/api/plugins/prev-plugin/revoke", {})[0] == 200, "revoke")
 
     @test
+    def mcp_servers_api():
+        st, body = req("/api/mcp/servers")
+        check(st == 200 and body == {"servers": []}, (st, body))
+
+        st, bad = req("/api/mcp/servers", {"id": "Bad ID", "command": TEIA, "args": []})
+        check(st == 400, (st, bad))
+
+        st, saved = req("/api/mcp/servers", {
+            "id": "self-mcp",
+            "command": TEIA,
+            "args": ["mcp", "--groups", "search"],
+        })
+        check(st == 200 and saved["id"] == "self-mcp" and saved["enabled"] is True, (st, saved))
+
+        st, probed = req("/api/mcp/servers/self-mcp/probe", {})
+        check(st == 200 and probed["status"] == "connected", (st, probed))
+        tool_names = [t["name"] for t in probed.get("tools", [])]
+        check("read_file" in tool_names, tool_names)
+
+        st, groups = req("/api/tool-groups")
+        check(st == 200, (st, groups))
+        by_group = {g["name"]: g for g in groups["groups"]}
+        check("mcp_self-mcp" in by_group, by_group)
+        mcp_tools = [t["name"] for t in by_group["mcp_self-mcp"]["tools"]]
+        check("mcp_self-mcp__read_file" in mcp_tools, mcp_tools)
+
+        st, toggled = req("/api/mcp/servers/self-mcp/toggle", {"enabled": False})
+        check(st == 200 and toggled["enabled"] is False, (st, toggled))
+        st, groups = req("/api/tool-groups")
+        check("mcp_self-mcp" not in {g["name"] for g in groups["groups"]}, groups)
+
+        st, removed = req("/api/mcp/servers/self-mcp/remove", {})
+        check(st == 200 and removed.get("ok") is True, (st, removed))
+        st, body = req("/api/mcp/servers")
+        check(st == 200 and body == {"servers": []}, (st, body))
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

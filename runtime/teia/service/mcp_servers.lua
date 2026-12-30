@@ -1,0 +1,415 @@
+-- Client MCP server manager: stdio servers configured in <config>/mcp.json.
+local config = require("teia.config")
+local core = require("teia.core")
+local future = require("teia.future")
+local mcp_client = require("teia.mcp_client")
+local policy = require("teia.policy")
+local tools = require("teia.tools")
+local util = require("teia.util")
+
+local M = {}
+
+local MAX_SERVERS = 32
+local MAX_ID = 40
+local MAX_COMMAND = 500
+local MAX_ARGS = 64
+local MAX_ARG_LEN = 1000
+local MAX_CONFIG_BYTES = 256 * 1024
+local VALID_TYPES = { string = true, number = true, integer = true, boolean = true, array = true, object = true }
+
+-- Runtime state per server id:
+-- { status = "idle"|"connected"|"disabled"|"error", error = string?, tools = {...}, client = mcp_client? }
+local state = {}
+local registered_groups = {}
+
+local function config_path()
+  return config.dir() .. "/mcp.json"
+end
+
+local function is_array(t)
+  if type(t) ~= "table" then return false end
+  local n = 0
+  for _ in pairs(t) do n = n + 1 end
+  return n == #t
+end
+
+local function normalize_args(raw)
+  if raw == nil or raw == core.null then return {} end
+  if not is_array(raw) then util.raise(400, "args must be a list of strings") end
+  if #raw > MAX_ARGS then util.raise(400, ("args cannot exceed %d items"):format(MAX_ARGS)) end
+  local out = {}
+  for i, v in ipairs(raw) do
+    if type(v) ~= "string" then util.raise(400, ("arg %d must be a string"):format(i)) end
+    if #v > MAX_ARG_LEN then util.raise(400, ("arg %d exceeds %d bytes"):format(i, MAX_ARG_LEN)) end
+    out[i] = v
+  end
+  return out
+end
+
+local function validate_id(id)
+  if type(id) ~= "string" or id == "" or #id > MAX_ID or not id:match("^[a-z][a-z0-9_-]*$") then
+    util.raise(400, ("id must match ^[a-z][a-z0-9_-]*$ and be up to %d characters"):format(MAX_ID))
+  end
+  return id
+end
+
+local function validate_server(body)
+  if type(body) ~= "table" then util.raise(400, "request body must be a JSON object") end
+  local id = validate_id(body.id)
+  local transport = body.transport
+  if transport == nil or transport == core.null or transport == "" then transport = "stdio" end
+  if transport ~= "stdio" then util.raise(400, "transport must be stdio") end
+  local command = body.command
+  if type(command) ~= "string" or not command:match("%S") then util.raise(400, "command is required") end
+  if #command > MAX_COMMAND then util.raise(400, ("command exceeds %d bytes"):format(MAX_COMMAND)) end
+  local args = normalize_args(body.args)
+  local enabled = body.enabled
+  if enabled == nil or enabled == core.null then
+    enabled = true
+  elseif type(enabled) ~= "boolean" then
+    util.raise(400, "enabled must be a boolean")
+  end
+  return id, {
+    transport = transport,
+    command = command,
+    args = args,
+    enabled = enabled,
+  }
+end
+
+local function read_config()
+  local raw = util.read_file(config_path(), MAX_CONFIG_BYTES)
+  if not raw or not raw:match("%S") then return {} end
+  local ok, data = pcall(core.json_decode, raw)
+  if not ok or type(data) ~= "table" or type(data.mcpServers) ~= "table" then return {} end
+  local out = {}
+  for id, s in pairs(data.mcpServers) do
+    if type(id) == "string" and type(s) == "table" and type(s.command) == "string" and s.command ~= "" then
+      local args = {}
+      if type(s.args) == "table" then
+        for _, a in ipairs(s.args) do
+          if type(a) == "string" then args[#args + 1] = a end
+        end
+      end
+      out[id] = {
+        transport = s.transport == "stdio" and "stdio" or "stdio",
+        command = s.command,
+        args = args,
+        enabled = s.enabled ~= false,
+      }
+    end
+  end
+  return out
+end
+
+local function write_config(servers)
+  assert(core.mkdir(config.dir()))
+  local encoded_servers = {}
+  for id, s in pairs(servers) do
+    encoded_servers[id] = {
+      transport = s.transport or "stdio",
+      command = s.command,
+      args = core.json_array(s.args or {}),
+      enabled = s.enabled ~= false,
+    }
+  end
+  local payload = assert(core.json_encode({ mcpServers = encoded_servers }))
+  util.write_file(config_path(), payload .. "\n")
+end
+
+local function same_args(a, b)
+  a = a or {}
+  b = b or {}
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if a[i] ~= b[i] then return false end
+  end
+  return true
+end
+
+local function close_client(id)
+  local st = state[id]
+  if st and st.client then
+    pcall(function() st.client:close() end)
+    st.client = nil
+  end
+end
+
+local function unregister_tools(id)
+  local group = registered_groups[id]
+  if not group then return end
+  local names = tools.GROUPS[group]
+  if names then
+    for _, name in ipairs(names) do tools.unregister(name) end
+  end
+  tools.unregister_group(group)
+  registered_groups[id] = nil
+end
+
+local function convert_schema(schema)
+  if type(schema) ~= "table" or type(schema.properties) ~= "table" then
+    return {}, {}
+  end
+  local params = {}
+  for k, p in pairs(schema.properties) do
+    if type(k) == "string" and k ~= "" and type(p) == "table" then
+      local ptype = p.type
+      if type(ptype) == "table" then
+        local picked = nil
+        for _, candidate in ipairs(ptype) do
+          if VALID_TYPES[candidate] then picked = candidate; break end
+        end
+        ptype = picked
+      end
+      if not VALID_TYPES[ptype] then ptype = "string" end
+      local prop = { type = ptype }
+      if type(p.description) == "string" and p.description ~= "" then prop.description = p.description end
+      if type(p.enum) == "table" then prop.enum = p.enum end
+      if type(p.items) == "table" then prop.items = p.items end
+      if type(p.properties) == "table" then prop.properties = p.properties end
+      if type(p.required) == "table" then prop.required = p.required end
+      params[k] = prop
+    end
+  end
+  local req = {}
+  if type(schema.required) == "table" then
+    for _, r in ipairs(schema.required) do
+      if type(r) == "string" and params[r] ~= nil then
+        req[#req + 1] = r
+      end
+    end
+  end
+  return params, req
+end
+
+local function ensure_connected(id)
+  local servers = read_config()
+  local s = servers[id]
+  if not s or s.enabled == false then
+    close_client(id)
+    unregister_tools(id)
+    error("MCP server " .. id .. " is not enabled", 0)
+  end
+  local st = state[id]
+  if st and st.client and st.client:is_alive() then
+    return st.client
+  end
+  local ok, client_or_err = pcall(mcp_client.connect, { command = s.command, args = s.args })
+  if not ok then
+    state[id] = { status = "error", error = tostring(client_or_err), tools = st and st.tools or {} }
+    error(client_or_err, 0)
+  end
+  if not st then
+    st = { tools = {} }
+    state[id] = st
+  end
+  st.client = client_or_err
+  st.status = "connected"
+  st.error = nil
+  return client_or_err
+end
+
+local function register_tools(id, tool_list)
+  unregister_tools(id)
+  if type(tool_list) ~= "table" or #tool_list == 0 then return end
+  local group = "mcp_" .. id
+  local names, seen = {}, {}
+  for _, t in ipairs(tool_list) do
+    local safe = type(t.name) == "string" and t.name:gsub("[^%w_]", "_") or ""
+    if safe ~= "" then
+      local full_name = group .. "__" .. safe
+      if not seen[full_name] then
+        seen[full_name] = true
+        local params, req = convert_schema(t.inputSchema)
+        local desc = (type(t.description) == "string" and t.description ~= "") and t.description or t.name
+        local remote_name = t.name
+        tools.register({
+          name = full_name,
+          access = "write",
+          capability = "run_command",
+          web = false,
+          description = ("[MCP %s] %s"):format(id, desc),
+          parameters = params,
+          required = req,
+          run = function(args, ctx)
+            local decision = policy.decide_for(ctx, "run_command", "ask")
+            if decision == "deny" then
+              error("policy denies run_command: cannot run MCP tool " .. id .. "/" .. remote_name, 0)
+            end
+            local auto = (policy.for_ctx(ctx) == nil) and policy.auto_approves(ctx and ctx.approval_mode, "cmd")
+            if decision == "ask" and not auto then
+              if not ctx or not ctx.approve then
+                error("the user did not authorize MCP tool " .. id .. "/" .. remote_name, 0)
+              end
+              local encoded = core.json_encode(args or {}) or "{}"
+              local prompt = ("Allow MCP tool %s/%s?\n%s"):format(id, remote_name, util.cut(encoded, 1000))
+              if not ctx.approve(prompt, "cmd") then
+                error("the user did not authorize MCP tool " .. id .. "/" .. remote_name, 0)
+              end
+            end
+            if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+            local client = ensure_connected(id)
+            local off = ctx and ctx.turn and ctx.turn:on_cancel(function()
+              pcall(function() client:close() end)
+            end)
+            local ok, res = pcall(client.call_tool, client, remote_name, args)
+            if off then off() end
+            if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+            if not ok then error(res, 0) end
+            return res
+          end,
+        })
+        names[#names + 1] = full_name
+      end
+    end
+  end
+  if #names > 0 then
+    tools.register_group({ name = group, tools = names, auto = true })
+    registered_groups[id] = group
+  end
+end
+
+local function format_entry(id, s)
+  local st = state[id]
+  local status = (s.enabled == false) and "disabled" or (st and st.status) or "idle"
+  local tool_list = {}
+  for _, t in ipairs(st and st.tools or {}) do
+    tool_list[#tool_list + 1] = {
+      name = t.name,
+      description = t.description or "",
+    }
+  end
+  return {
+    id = id,
+    transport = s.transport or "stdio",
+    command = s.command,
+    args = core.json_array(s.args or {}),
+    enabled = s.enabled ~= false,
+    status = status,
+    error = st and st.error or nil,
+    tools = core.json_array(tool_list),
+  }
+end
+
+function M.list()
+  local servers = read_config()
+  local ids = {}
+  for id in pairs(servers) do ids[#ids + 1] = id end
+  table.sort(ids)
+  local out = {}
+  for _, id in ipairs(ids) do
+    out[#out + 1] = format_entry(id, servers[id])
+  end
+  return { servers = core.json_array(out) }
+end
+
+function M.save(body)
+  local id, entry = validate_server(body)
+  local servers = read_config()
+  local prev = servers[id]
+  if not prev then
+    local count = 0
+    for _ in pairs(servers) do count = count + 1 end
+    if count >= MAX_SERVERS then
+      util.raise(400, ("cannot configure more than %d MCP servers"):format(MAX_SERVERS))
+    end
+  end
+  local changed = not prev or prev.command ~= entry.command or not same_args(prev.args, entry.args)
+  servers[id] = entry
+  write_config(servers)
+  if not entry.enabled or changed then
+    close_client(id)
+    unregister_tools(id)
+    if state[id] then
+      state[id].status = entry.enabled and "idle" or "disabled"
+      state[id].error = nil
+      if changed then state[id].tools = {} end
+    end
+  end
+  return format_entry(id, entry)
+end
+
+function M.remove(id)
+  id = validate_id(id)
+  local servers = read_config()
+  if not servers[id] then util.raise(404, "MCP server not found: " .. id) end
+  servers[id] = nil
+  write_config(servers)
+  close_client(id)
+  unregister_tools(id)
+  state[id] = nil
+  return { ok = true }
+end
+
+function M.toggle(id, enabled)
+  id = validate_id(id)
+  if type(enabled) ~= "boolean" then util.raise(400, "enabled must be a boolean") end
+  local servers = read_config()
+  local s = servers[id]
+  if not s then util.raise(404, "MCP server not found: " .. id) end
+  s.enabled = enabled
+  write_config(servers)
+  if not enabled then
+    close_client(id)
+    unregister_tools(id)
+    if state[id] then
+      state[id].status = "disabled"
+      state[id].error = nil
+    end
+  else
+    if state[id] then
+      state[id].status = (state[id].client and state[id].client:is_alive()) and "connected" or "idle"
+      state[id].error = nil
+      if state[id].tools and #state[id].tools > 0 then
+        register_tools(id, state[id].tools)
+      end
+    end
+  end
+  return format_entry(id, s)
+end
+
+function M.probe(id)
+  id = validate_id(id)
+  local servers = read_config()
+  local s = servers[id]
+  if not s then util.raise(404, "MCP server not found: " .. id) end
+  close_client(id)
+  local res = future.wait(future.go(function()
+    local client = mcp_client.connect({ command = s.command, args = s.args })
+    local ok_list, discovered = pcall(client.list_tools, client)
+    if not ok_list then
+      pcall(function() client:close() end)
+      error(discovered, 0)
+    end
+    return { client = client, tools = discovered }
+  end))
+  if not res or not res[1] then
+    local msg = tostring(res and res[2] or "probe failed")
+    state[id] = { status = "error", error = msg, tools = {} }
+    unregister_tools(id)
+    util.raise(400, msg)
+  end
+  local result = res[2]
+  state[id] = {
+    status = "connected",
+    error = nil,
+    tools = result.tools,
+    client = result.client,
+  }
+  if s.enabled ~= false then
+    register_tools(id, result.tools)
+  else
+    unregister_tools(id)
+  end
+  return format_entry(id, s)
+end
+
+function M.shutdown()
+  for id in pairs(state) do
+    close_client(id)
+    unregister_tools(id)
+  end
+  state = {}
+end
+
+return M

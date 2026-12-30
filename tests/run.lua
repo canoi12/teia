@@ -13154,6 +13154,107 @@ test("plugins: a vanished skill past the plugin budget is still dropped", functi
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+test("mcp_client and mcp_servers: stdio probe, tool registration, call_tool, toggle, and remove", function()
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local mcp_servers = require("teia.service.mcp_servers")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-mcp-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+
+  local script_path = tmp .. "/fake_mcp.lua"
+  util.write_file(script_path, [[
+local core = require("teia.core")
+while true do
+  local line = io.read("*l")
+  if not line then break end
+  if line:match("%S") then
+    local msg = core.json_decode(line)
+    if type(msg) == "table" and msg.id ~= nil then
+      local res
+      if msg.method == "initialize" then
+        res = {
+          protocolVersion = "2024-11-05",
+          capabilities = {},
+          serverInfo = { name = "fake-mcp", version = "1.0" },
+        }
+      elseif msg.method == "tools/list" then
+        res = {
+          tools = {
+            {
+              name = "echo",
+              description = "Echo input text",
+              inputSchema = {
+                type = "object",
+                properties = { text = { type = "string", description = "Text to echo" } },
+                required = { "text" },
+              },
+            },
+          },
+        }
+      elseif msg.method == "tools/call" then
+        local text = msg.params and msg.params.arguments and msg.params.arguments.text or ""
+        res = { content = { { type = "text", text = "echo:" .. tostring(text) } } }
+      else
+        res = {}
+      end
+      io.write(assert(core.json_encode({ jsonrpc = "2.0", id = msg.id, result = res })) .. "\n")
+      io.flush()
+    end
+  end
+end
+]])
+
+  local ok, err = xpcall(function()
+    local saved = mcp_servers.save({
+      id = "demo",
+      command = assert(core.exepath()),
+      args = { script_path },
+    })
+    eq(saved.id, "demo")
+    eq(saved.enabled, true)
+    assert(core.stat(tmp .. "/mcp.json"), "mcp.json should be persisted")
+
+    local probed = mcp_servers.probe("demo")
+    eq(probed.status, "connected")
+    eq(#probed.tools, 1)
+    eq(probed.tools[1].name, "echo")
+    assert(tools.GROUPS["mcp_demo"], "group mcp_demo should be registered")
+    eq(tools.GROUPS["mcp_demo"][1], "mcp_demo__echo")
+
+    local denied_res, denied_ok = tools.call("mcp_demo__echo", '{"text":"hi"}', {
+      approve = function() return false end,
+    })
+    eq(denied_ok, false)
+    assert(denied_res:find("did not authorize", 1, true), denied_res)
+
+    local ok_res, ok_flag = tools.call("mcp_demo__echo", '{"text":"hi"}', {
+      approve = function() return true end,
+    })
+    eq(ok_flag, true)
+    eq(ok_res, "echo:hi")
+
+    local toggled = mcp_servers.toggle("demo", false)
+    eq(toggled.enabled, false)
+    eq(toggled.status, "disabled")
+    eq(tools.GROUPS["mcp_demo"], nil)
+
+    local removed = mcp_servers.remove("demo")
+    eq(removed.ok, true)
+    eq(#mcp_servers.list().servers, 0)
+    local raw = assert(util.read_file(tmp .. "/mcp.json", 4096))
+    local decoded = assert(core.json_decode(raw))
+    eq(next(decoded.mcpServers), nil)
+  end, debug.traceback)
+
+  pcall(mcp_servers.shutdown)
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end

@@ -7,6 +7,7 @@ local files_api = require("teia.service.files_api")
 local images_api = require("teia.service.images_api")
 local pdf_api = require("teia.service.pdf_api")
 local lan = require("teia.web.lan")
+local mcp_servers = require("teia.service.mcp_servers")
 local phones = require("teia.web.phones")
 local policy = require("teia.policy")
 local prefs = require("teia.prefs")
@@ -340,6 +341,7 @@ local GET = {
     return call_api(skills.read_info, q.path)
   end },
   { "^/api/plugins$", function() return { plugins = plugins.list(), native = native_plugins() } end },
+  { "^/api/mcp/servers$", function() return mcp_servers.list() end },
   { "^/api/rule%-types$", function() return { types = extensions.types() } end },
   { "^/api/plugins/([%w_-]+)/review$", function(_, id) return plugins.review(id) end },
   { "^/api/plugins/([%w_-]+)/view$", function(_, id) return plugins.view(id) end },
@@ -380,6 +382,10 @@ local POST = {
   { "^/api/widget%-frames$", function(b) return new_frame(b.html) end },
   { "^/api/plugins/([%w_-]+)/approve$", function(b, id) return plugins.approve(id, b.checksum) end },
   { "^/api/plugins/([%w_-]+)/revoke$", function(_, id) return plugins.revoke(id) end },
+  { "^/api/mcp/servers$", function(b) return mcp_servers.save(b) end },
+  { "^/api/mcp/servers/([%w_-]+)/remove$", function(_, id) return mcp_servers.remove(id) end },
+  { "^/api/mcp/servers/([%w_-]+)/toggle$", function(b, id) return mcp_servers.toggle(id, b.enabled) end },
+  { "^/api/mcp/servers/([%w_-]+)/probe$", function(_, id) return mcp_servers.probe(id) end },
   { "^/api/projects$", function(b) return webchat.add_project(b.path, b.workspace) end },
   { "^/api/workspaces$", function(b) return webchat.create_workspace(b.name) end },
   { "^/api/workspaces/(%d+)$", function(b, w) return webchat.rename_workspace(tonumber(w), b.name) end },
@@ -609,7 +615,8 @@ local function handle(request, hosts, token, codes, lan_host)
     -- A phone does not give access to others, here or there: what it has ends when it is removed.
     if path:match("^/api/phones") or path:match("^/api/codes") or path:match("^/api/app%-key")
       or path == "/api/reload"
-      or path:match("^/api/plugins/[%w_-]+/approve$") or path:match("^/api/plugins/[%w_-]+/revoke$") then
+      or path:match("^/api/plugins/[%w_-]+/approve$") or path:match("^/api/plugins/[%w_-]+/revoke$")
+      or (method == "POST" and path:match("^/api/mcp/servers")) then
       return response(403, "json", core.json_encode({ error = "only on the computer" }))
     end
   elseif method == "POST" and path == "/api/token" then

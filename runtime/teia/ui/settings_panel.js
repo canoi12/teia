@@ -2,7 +2,6 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg, loadTheme } from "./theme.js";
 import { REMOTE, api } from "./api.js";
-import { CopyPath } from "./canvas.js";
 import { InstallPane } from "./installed.js";
 import { NotificationsPane } from "./notify.js";
 import { PhoneIcon, PhonePane } from "./phone.js";
@@ -10,6 +9,7 @@ import { AgentIcon } from "./picker.js";
 import { PluginsPane } from "./settings_plugins.js";
 import { AgentsPane, AranhaPane } from "./settings_agents.js";
 import { AppearancePane } from "./settings_appearance.js";
+import { McpPane } from "./settings_mcp.js";
 import { PermissionsPane, WorkersPane } from "./settings_permissions.js";
 import { ProvidersPane } from "./settings_providers.js";
 import { VoicePane } from "./settings_voice.js";
@@ -40,51 +40,6 @@ const BellIcon = () => html`<${Svg} name="bell" size=${16} />`;
 
 const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
 
-function McpPane({ title, data }) {
-  const mcp = (data && data.mcp) || {}, mcpGroups = mcp.groups || [], mcpDefaultGroups = mcp.default_groups || [];
-  const mcpCmd = `${mcp.command || "teia"} mcp${mcpDefaultGroups.length ? " --groups " + mcpDefaultGroups.join(",") : ""}`;
-  return html`<div class="settings-section settings-section-list">
-    <div class="settings-section-head">
-      <h3>${title}</h3>
-      <span class="settings-pill orchestrate">${mcp.transport || "stdio"}</span>
-    </div>
-
-    <${CopyPath} path=${mcpCmd} />
-      <code title=${mcpCmd}>${mcpCmd}</code>
-      <button type="button" class="settings-copy-btn" onClick=${copyMcpCommand}>${copied ? "Copied" : "Copy"}</button>
-    </div>
-
-    ${mcpDefaultGroups.length > 0 && html`<div class="settings-mcp-defaults">
-      <span class="settings-mcp-label">Default groups:</span>
-      ${mcpDefaultGroups.map(g => html`<span key=${g} class="settings-pill ok">${g}</span>`)}
-    </div>`}
-
-    ${!data
-      ? html`<div class="settings-empty">Loading MCP configuration...</div>`
-      : mcpGroups.length === 0
-      ? html`<div class="settings-empty">No MCP tool groups registered.</div>`
-      : html`<div class="settings-list">
-        ${mcpGroups.map(g => {
-          const gtools = Array.isArray(g.tools) ? g.tools : [];
-          return html`<div key=${g.name} class="settings-item">
-            <div class="settings-item-head">
-              <b>${g.name}</b>
-              <span class=${g.enabled ? "settings-pill ok" : "settings-pill muted"}>
-                ${g.enabled ? "enabled" : "optional"}
-              </span>
-              <span class="settings-count settings-item-count">${gtools.length} ${gtools.length === 1 ? "tool" : "tools"}</span>
-            </div>
-            ${gtools.length > 0
-              ? html`<div class="settings-tool-chips">
-                ${gtools.map(tn => html`<code key=${tn} class="settings-tool-chip">${tn}</code>`)}
-              </div>`
-              : html`<div class="settings-item-desc single">No custom user tools loaded.</div>`}
-          </div>`;
-        })}
-      </div>`}
-  </div>`;
-}
-
 const TABS = [
   { id: "permissions", title: "Permissions", Icon: ShieldIcon, Pane: PermissionsPane },
   { id: "workers", title: "Workers", Icon: WorkersIcon, Pane: WorkersPane },
@@ -94,7 +49,7 @@ const TABS = [
   { id: "providers", title: "Providers", Icon: ProvidersIcon, Pane: ProvidersPane },
   { id: "agents", title: "Agents", Icon: AgentsIcon, Pane: AgentsPane },
   { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon, Pane: AranhaPane },
-  { id: "mcp", title: "MCP Server", Icon: McpIcon, Pane: McpPane },
+  { id: "mcp", title: "MCP", Icon: McpIcon, Pane: McpPane },
   { id: "plugins", title: "Plugins", Icon: PluginsIcon, Pane: PluginsPane },
   ...(REMOTE ? [] : [{ id: "phone", title: "Phone access", Icon: () => html`<${PhoneIcon} size=${16} />`, Pane: PhonePane }]),
   { id: "install", name: "Install", title: "Install as an App", Icon: InstallIcon, Pane: InstallPane },
