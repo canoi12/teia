@@ -5180,7 +5180,9 @@ try:
         native_before = listed["native"]
         native = {p["id"]: p for p in native_before}
         check(set(native) == {"sketches", "widgets", "guardrails", "workflow"}, native_before)
-        check(native["workflow"]["hook"] == "workflow", native_before)
+        check(native["workflow"]["hook"] == "workflow"
+              and native["workflow"]["skill"] == "workflows/SKILL.md", native_before)
+        check(native["guardrails"]["skill"] == "guardrails/SKILL.md", native["guardrails"])
         check(set(native["guardrails"]["rules"]) == {
             "model-filter",
             "guardrails/model-guard",

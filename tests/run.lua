@@ -11315,9 +11315,15 @@ test("extension tools: visibility, refusals and approval", function()
     end
     eq(has_ext_row, true)
 
-    -- 10. Embedded guide skill
-    local guide = skills.read("extensions/SKILL.md")
-    assert(guide and guide:find("# Extensions", 1, true), guide)
+    -- 10. Embedded guide skill (guardrails/SKILL.md replaces extensions/SKILL.md; workflows already ships workflows/SKILL.md)
+    local g_guide = skills.read("guardrails/SKILL.md")
+    assert(g_guide and g_guide:find("# Guardrails & Model Filters", 1, true), g_guide)
+    assert(g_guide:find("guardrails/model-guard", 1, true), g_guide)
+    local by_path = {}
+    for _, s in ipairs(skills.list()) do by_path[s.path] = s end
+    eq(by_path["extensions/SKILL.md"], nil)
+    eq(by_path["workflow/SKILL.md"], nil)
+    eq(by_path["guardrails/SKILL.md"].groups[1], "extensions")
   end, debug.traceback)
 
   store.remove_bot(bot1); store.remove_bot(bot2)
@@ -12648,6 +12654,66 @@ test("plugin rules: tool_call hook approves, denies, respects off, and drops on 
   end, debug.traceback)
 
   tools.unregister("guard_probe_tool")
+  store.set_setting("plugins", "")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  plugins.sync()
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("plugins: view is optional for rule-only or tool-only plugins", function()
+  local plugins = require("teia.service.plugins")
+  require("teia.service.plugin_rules")
+  local config = require("teia.config")
+  local extensions = require("teia.service.extensions")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-plugin-viewless-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/plugins"))
+  config.dir = function() return tmp end
+
+  local rule_dir = tmp .. "/plugins/ruleonly"
+  assert(core.mkdir(rule_dir))
+  assert(core.mkdir(rule_dir .. "/rules"))
+  util.write_file(rule_dir .. "/plugin.json", core.json_encode({
+    id = "ruleonly", title = "Rule Only",
+    rules = {
+      { id = "check", title = "Check", on = "delegate", run = "check.lua" },
+    },
+  }))
+  util.write_file(rule_dir .. "/rules/check.lua", "return { decision = 'allow' }\n")
+
+  local bare_dir = tmp .. "/plugins/bare"
+  assert(core.mkdir(bare_dir))
+  util.write_file(bare_dir .. "/plugin.json", core.json_encode({
+    id = "bare", title = "Bare",
+  }))
+
+  local ok, err = xpcall(function()
+    local rule_entry = plugins.get("ruleonly")
+    eq(rule_entry.state, "pending")
+    eq(rule_entry.problem, nil)
+
+    local rev = plugins.review("ruleonly")
+    eq(rev.view, nil)
+
+    local app = plugins.approve("ruleonly", rev.checksum)
+    eq(app.state, "approved")
+    assert(extensions.spec("ruleonly/check") ~= nil)
+
+    for _, a in ipairs(plugins.approved()) do
+      assert(a.id ~= "ruleonly", "viewless plugin should not appear in plugins.approved()")
+    end
+
+    local v_ok, v_err = pcall(plugins.view, "ruleonly")
+    eq(v_ok, false)
+    eq(v_err.status, 404)
+
+    local bare_entry = plugins.get("bare")
+    eq(bare_entry.state, "problem")
+    assert(type(bare_entry.problem) == "string" and #bare_entry.problem > 0)
+  end, debug.traceback)
+
   store.set_setting("plugins", "")
   config.dir = orig_dir
   rm_tree(tmp)

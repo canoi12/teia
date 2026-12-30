@@ -404,12 +404,12 @@ local function parse_manifest(folder, raw)
     end
     description = util.utf8(m.description)
   end
-  local view_file = "view.html"
+  local view_file, view_explicit = "view.html", false
   if m.view ~= nil and m.view ~= core.null then
     if not valid_plain_file(m.view) then
       return nil, "view must be a plain file name"
     end
-    view_file = m.view
+    view_file, view_explicit = m.view, true
   end
   local permissions = {}
   if m.permissions ~= nil and m.permissions ~= core.null then
@@ -459,6 +459,7 @@ local function parse_manifest(folder, raw)
     version = version,
     description = description,
     view_file = view_file,
+    view_explicit = view_explicit,
     permissions = permissions,
     tools = tool_names,
     skill_file = skill_file,
@@ -505,8 +506,9 @@ local function scan_one(base_real, e, approvals)
   entry.version = meta.version
   entry.description = meta.description
 
-  local view_raw, v_err = read_confined(dir_real, meta.view_file, MAX_VIEW, true)
-  if not view_raw then return fail(v_err) end
+  local view_required = meta.view_explicit or (#meta.tools == 0 and #meta.rules == 0)
+  local view_raw, v_err = read_confined(dir_real, meta.view_file, MAX_VIEW, view_required)
+  if v_err then return fail(v_err) end
 
   local skill_raw, s_err = read_confined(dir_real, meta.skill_file, MAX_SKILL, meta.skill_explicit)
   if s_err then return fail(s_err) end
@@ -536,8 +538,8 @@ local function scan_one(base_real, e, approvals)
 
   local parts = {
     { name = "plugin.json", data = m_raw },
-    { name = meta.view_file, data = view_raw },
   }
+  if view_raw then parts[#parts + 1] = { name = meta.view_file, data = view_raw } end
   if skill_raw then parts[#parts + 1] = { name = meta.skill_file, data = skill_raw } end
   for _, t in ipairs(tool_list) do
     parts[#parts + 1] = { name = "tools/" .. t.name .. ".json", data = t.raw.json }
@@ -557,8 +559,9 @@ local function scan_one(base_real, e, approvals)
   end
 
   entry.skill = skill_raw ~= nil
+  entry.has_view = view_raw ~= nil
   entry.manifest_text = util.utf8(m_raw)
-  entry.view_html = util.utf8(view_raw)
+  entry.view_html = view_raw and util.utf8(view_raw) or nil
   entry.skill_text = skill_raw and util.utf8(skill_raw) or nil
 
   local rec = approvals[id]
@@ -587,7 +590,7 @@ local function update_auto()
 end
 
 local function cache_approved(e)
-  if e.state == "approved" and not e.problem and e.checksum then
+  if e.state == "approved" and e.has_view and not e.problem and e.checksum then
     approved[e.id] = { id = e.id, title = e.title, description = e.description, checksum = e.checksum }
   else
     approved[e.id] = nil
@@ -1032,6 +1035,9 @@ function M.view(id)
   local e = find_entry(id) or util.raise(404, "plugin not found: " .. tostring(id))
   if e.state ~= "approved" then
     util.raise(403, "plugin is not approved: " .. id)
+  end
+  if not e.has_view then
+    util.raise(404, "plugin has no view: " .. tostring(id))
   end
   return { id = e.id, title = e.title, html = e.view_html, permissions = e.permissions }
 end

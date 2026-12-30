@@ -78,7 +78,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/tasks.lua`, `settings.lua` | The workers as the page shows them, what waits for the user, one worker in detail; what Settings shows |
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`, `block_types.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks; the catalog of artifact/plugin types the page can show, with the built-in ones marked native |
 | `runtime/teia/service/plugins.lua`, `plugin_rules.lua`, `plugin_tools.lua`, `ui/rule_form.js`, `docs/PLUGINS.md` | Local plugins under `<config dir>/plugins/<id>/` (manifest, view, skill, rules, checksum approval, package tools under `tools/`); delegation rules contributed by a plugin and run in the sandbox; bot tools for plugin documents; the generated form of a rule on the page; the plugins guide |
-| `runtime/teia/service/extensions.lua`, `model_filter.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, which asks who does each task before a worker starts; the chat tools that read and save them; its form and its question; the guide `docs/EXTENSIONS.md`, shipped as the `extensions` skill |
+| `runtime/teia/service/extensions.lua`, `model_filter.lua`, `guardrails.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter and built-in guardrails (`model-guard`, `protected-paths`, `command-safety`, `prompt-gate`); the chat tools that read and save them; its form and its question; the `guardrails/SKILL.md` built-in skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
@@ -150,12 +150,13 @@ Changes that touch these need a test that tries to break them.
   in the sandbox first: a platform without one cannot approve a plugin that has either. A phone may read the list, the review and the
   view but never approve or revoke. Only the page approves or revokes. Documents of a plugin are
   `@me/docs/plugins/<id>/<slug>.json`, written by `save_plugin` alone, under `write_home`.
-- Delegation rules of an approved plugin run pure in `run_lua` and answer a table (`{ decision = "allow" }` or
-  `{ decision = "deny", reason = "..." }`); they may only refuse a plan, never change it, and one that is missing an
+- Rules of an approved plugin (`on: "delegate"` or `on: "tool_call"`) run pure in `run_lua` and answer a table (`{ decision = "allow" }` or
+  `{ decision = "deny", reason = "..." }`); they may only refuse a plan or tool call, never change it, and one that is missing an
   answer, errors or times out refuses. The plugin is re-read before each run and must still be approved with the same
   checksum, or the rule refuses and names the block to turn off. A rule is not a security boundary: it does not apply to
   `teia chat`, `teia mcp`, `run_lua` scripts or the subagents an external CLI starts on its own. At most 4 active rules
-  per delegation; any active rule forces `o.alone`.
+  per delegation or tool call; any active delegate rule forces `o.alone`. Built-in guardrails (`service/guardrails.lua`)
+  apply on the same hooks and scopes (`chat`, `bot`, `all:<workspace>`).
 - A step that started a worker or a conversation never runs again by itself after a crash: the user decides.
 - A bot reaches only the projects connected to it (`ctx.roots`, read from the store on every use) and the
   tasks of its own conversations. Outside of them access is refused, not asked.

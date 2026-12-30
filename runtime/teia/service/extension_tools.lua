@@ -215,7 +215,7 @@ tools.register({
 
 tools.register({
   name = "save_extension", access = "write", capability = "write_prompt_state", web = true,
-  description = "Creates or replaces a canvas extension here. Read @skills/extensions/SKILL.md first. User approves every write.",
+  description = "Creates or replaces a canvas extension here. Read @skills/guardrails/SKILL.md first. User approves every write.",
   parameters = {
     id = { type = "integer", description = "Omit to create" },
     type = { type = "string" },

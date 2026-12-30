@@ -220,7 +220,7 @@ local BUILTIN_EXT_META = {
   workflow = {
     description = "Runs durable multi-step Lua scripts on a bot, on demand or on a schedule.",
     group = "extensions",
-    skill = "extensions/SKILL.md",
+    skill = "workflows/SKILL.md",
     hook = "workflow",
   },
 }
@@ -266,7 +266,7 @@ local function native_plugins()
       title = "Guardrails",
       description = "Built-in flow controls and safety rules for delegations and tool calls.",
       group = "extensions",
-      skill = "extensions/SKILL.md",
+      skill = "guardrails/SKILL.md",
       rules = guardrail_rules,
     }
   end

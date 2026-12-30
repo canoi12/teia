@@ -15,7 +15,7 @@ Each plugin lives in its own directory under `<config dir>/plugins/<id>/`:
 ```
 <config dir>/plugins/<id>/
   plugin.json  # required manifest (<= 8 KB)
-  view.html    # required HTML view (<= 100 KB; or the file named by "view")
+  view.html    # HTML view (<= 100 KB; optional when "rules" or "tools" are provided)
   SKILL.md     # optional skill for the agent (<= 64 KB; or the file named by "skill")
   tools/       # optional package tools, named in "tools"
     <name>.json      # description, parameters, required, access (<= 4 KB)
@@ -58,7 +58,7 @@ Limits: at most 32 plugins are loaded. A 33rd and those after it are still liste
 - `title` (required): non-empty string, up to 120 bytes.
 - `version` (optional): string, up to 20 bytes.
 - `description` (optional): string, up to 500 bytes.
-- `view` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"view.html"`.
+- `view` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"view.html"`. Optional when the plugin provides `rules` or `tools`; still required when `view` is explicitly named or when the plugin has neither `rules` nor `tools`.
 - `skill` (optional): plain file name (no `/`, `\`, or `..`), defaults to `"SKILL.md"` when that file exists.
 - `permissions` (optional): list of strings, each one of `project.read`, `delegate` and `chat.ask`. Anything else is refused, naming the supported ones.
 - `tools` (optional): list of up to 8 tool names, each `^[a-z][a-z0-9_]*$` and up to 40 characters, each with its three files in `tools/`.
