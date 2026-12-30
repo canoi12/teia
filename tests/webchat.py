@@ -176,6 +176,72 @@ while True:
             outcome = (resps.pop(srv_id, {}).get("result") or {}).get("outcome") or {}
             pending.pop(srv_id, None)
             perm_note = " [perm:" + str(outcome.get("optionId")) + "]"
+        if "SUBAGENT_OUTSIDE_KEEP" in text:
+            home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+            outdir = os.path.join(home, "outside-probe")
+            os.makedirs(outdir, exist_ok=True)
+            outfile = os.path.join(outdir, "transcript.jsonl")
+            with open(outfile, "a") as f:
+                f.write("{}\\n")
+            out_uri = "file://" + urllib.request.pathname2url(os.path.abspath(outfile))
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-outside", "title": "invoke_subagent",
+                           "kind": "other", "status": "in_progress", "rawInput": {"Role": "Outside"}},
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-outside", "status": "completed",
+                           "rawOutput": "Created the following subagent:\\n" + json.dumps({"conversationId": "sub-outside", "logAbsoluteUri": out_uri})},
+            }})
+            continue
+        if "SUBAGENT_EMPTY_KEEP" in text:
+            home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+            sub_tfile = os.path.join(home, ".gemini", "antigravity-cli", "brain", "sub-keep-empty", ".system_generated", "logs", "transcript.jsonl")
+            os.makedirs(os.path.dirname(sub_tfile), exist_ok=True)
+            with open(sub_tfile, "a") as f:
+                f.write("{}\\n")
+            sub_uri = "file://" + urllib.request.pathname2url(os.path.abspath(sub_tfile))
+            parent_logs = os.path.join(home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs")
+            os.makedirs(parent_logs, exist_ok=True)
+            with open(os.path.join(parent_logs, "transcript.jsonl"), "w", encoding="utf-8", newline="\\n") as pf:
+                pf.write(json.dumps({
+                    "step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                    "tool_calls": [{"name": "invoke_subagent", "args": {"Role": json.dumps("Keeper Empty"), "Model": json.dumps("m"), "TypeName": json.dumps("self")}}],
+                }) + "\\n")
+                pf.write(json.dumps({
+                    "step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                    "content": "Created the following subagent:\\n" + json.dumps({"conversationId": "sub-keep-empty", "logAbsoluteUri": sub_uri}),
+                }) + "\\n")
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-keep-empty", "title": "invoke_subagent",
+                           "kind": "execute", "status": "in_progress", "rawInput": {"Role": "Keeper Empty"}},
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-keep-empty", "status": "completed", "rawOutput": ""},
+            }})
+            continue
+        if "SUBAGENT_KEEP" in text:
+            home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+            sub_tfile = os.path.join(home, ".gemini", "antigravity-cli", "brain", "sub-keep", ".system_generated", "logs", "transcript.jsonl")
+            os.makedirs(os.path.dirname(sub_tfile), exist_ok=True)
+            with open(sub_tfile, "a") as f:
+                f.write("{}\\n")
+            sub_uri = "file://" + urllib.request.pathname2url(os.path.abspath(sub_tfile))
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-keep", "title": "invoke_subagent",
+                           "kind": "other", "status": "in_progress",
+                           "rawInput": {"Role": "Keeper", "Model": "m", "TypeName": "self"}},
+            }})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-keep", "status": "completed",
+                           "rawOutput": "Created the following subagent:\\n" + json.dumps({"conversationId": "sub-keep", "logAbsoluteUri": sub_uri})},
+            }})
+            continue
         if "HANG" in text:
             # One update, then silence: the prompt is never answered and session/cancel is ignored.
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -926,6 +992,10 @@ put(conf + "/agents/opencode-cli.lua", 'return { base = "opencode", acp = false 
 for name, limits in (("watch", "quiet = 0.4, idle_timeout = 0.8"), ("watch-noend", "quiet = 0.2, idle_timeout = false"),
                      ("watch-noquiet", "quiet = false, idle_timeout = 0.5")):
     put(conf + "/agents/%s.lua" % name, 'return { base = "opencode", cancel_grace = 0.2, %s }' % limits)
+# A subagent-aware silence profile: its subagents' transcripts keep it alive.
+put(conf + "/agents/watch-sub.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 0.4, idle_timeout = 0.8 }')
+put(conf + "/agents/watch-sub-cap.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 0.4, idle_timeout = 0.8, subagent_idle_cap = 0.3 }')
+put(conf + "/agents/watch-sub-noend.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 0.2, idle_timeout = false }')
 # Agents that advertise modes of their own, with the mappings of the built-ins they come from.
 for name, base, offer in (("modes-option", "opencode", "option"), ("modes-list", "agy", "list"),
                           ("modes-narrow", "agy", "narrow")):
@@ -1827,6 +1897,13 @@ try:
         check(v["error"] == "stopped after %s seconds without output" % limit, v)
         check(not any("interrupted" in (i.get("text") or "") for i in v["items"]), v["items"])
 
+    def keep_growing(path, seconds, pause=0.15):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            with open(path, "a", newline="\n") as f:
+                f.write(json.dumps({"step_index": 99}) + "\n")
+            time.sleep(pause)
+
     @test
     def acp_silent_turn_warns_and_ends():
         # The agent ignores session/cancel: the grace of the client ends the prompt.
@@ -1892,6 +1969,79 @@ try:
         v = finish(send("HANG", engine="watch-noquiet"))
         check_idle_end(v, "0.5")
         check(not silent_log(v), v["log"])
+
+    def await_file(path):
+        for _ in range(150):
+            if os.path.exists(path): return
+            time.sleep(0.02)
+        raise AssertionError(path)
+
+    @test
+    def acp_subagent_progress_keeps_a_silent_turn_alive():
+        # live_tools: the invoke_subagent tool call carries the transcript URI.
+        sub = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-keep", ".system_generated", "logs", "transcript.jsonl")
+        id = send("SUBAGENT_KEEP", engine="watch-sub")
+        await_file(sub)
+        keep_growing(sub, 1.4)
+        v = req("/api/chats/%d" % id)[1]
+        check(v["busy"], v)
+        v = finish(id)
+        check_idle_end(v, "0.8")
+
+        # discovery: the tool output carries no URI; the parent transcript names the subagent.
+        esub = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-keep-empty", ".system_generated", "logs", "transcript.jsonl")
+        id = send("SUBAGENT_EMPTY_KEEP", engine="watch-sub")
+        await_file(esub)
+        keep_growing(esub, 1.4)
+        v = req("/api/chats/%d" % id)[1]
+        check(v["busy"], v)
+        v = finish(id)
+        check_idle_end(v, "0.8")
+
+    @test
+    def acp_subagent_progress_silences_the_quiet_warning():
+        # idle_timeout is off and only `quiet` is active: the poll must still run.
+        sub = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-keep", ".system_generated", "logs", "transcript.jsonl")
+        id = send("SUBAGENT_KEEP", engine="watch-sub-noend")
+        await_file(sub)
+        keep_growing(sub, 0.8, pause=0.1)
+        v = req("/api/chats/%d" % id)[1]
+        check(v["busy"] and not silent_log(v), v)
+        req("/api/chats/%d/cancel" % id, {})
+        v = finish(id)
+        check(v["error"] == "interrupted", v)
+
+    @test
+    def acp_subagent_progress_ends_past_the_cap():
+        sub = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-keep", ".system_generated", "logs", "transcript.jsonl")
+        id = send("SUBAGENT_KEEP", engine="watch-sub-cap")
+        await_file(sub)
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            if not req("/api/chats/%d" % id)[1]["busy"]: break
+            with open(sub, "a", newline="\n") as f:
+                f.write(json.dumps({"step_index": 99}) + "\n")
+            time.sleep(0.1)
+        check_idle_end(finish(id), "0.8")
+
+    @test
+    def acp_finished_subagent_of_a_previous_turn_does_not_keep_a_hanging_turn():
+        esub = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-keep-empty", ".system_generated", "logs", "transcript.jsonl")
+        await_file(esub)
+        # A first turn discovers it through the parent transcript (and finishes).
+        id = send("SUBAGENT_EMPTY", engine="watch-sub")
+        finish(id)
+        # A second turn on the same session hangs: the finished subagent must not count.
+        id = send("HANG", id)
+        check_idle_end(finish(id), "0.8")
+
+    @test
+    def acp_a_transcript_outside_the_allowed_root_does_not_keep_a_turn_alive():
+        outside = os.path.join(T.name, "outside-probe", "transcript.jsonl")
+        id = send("SUBAGENT_OUTSIDE_KEEP", engine="watch-sub")
+        await_file(outside)
+        keep_growing(outside, 1.4)
+        check_idle_end(finish(id), "0.8")
 
     @test
     def acp_agent_switching_model_keeps_the_users_choice():

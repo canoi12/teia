@@ -7253,6 +7253,394 @@ test("claude: subagent parser, parent_tool_use_id, and transcript reader securit
   rm(tmp)
 end)
 
+test("agy and claude: probe_subagent and probe_session confine and stamp", function()
+  local agy = require("teia.agents.agy")
+  local claude = require("teia.agents.claude")
+  local opencode = require("teia.agents.opencode")
+  local tmp = tmp_root .. "/teia-probe-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local outside = tmp .. "/outside"
+  assert(core.mkdir(outside))
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function()
+    eq(opencode.probe_subagent, nil) -- no transcripts on disk: no probe at all
+
+    -- agy: <brain>/<id>/.system_generated/logs/transcript.jsonl
+    local brain = tmp .. "/brain"
+    local logs = brain .. "/sub-1/.system_generated/logs"
+    assert(core.mkdir(brain)); assert(core.mkdir(brain .. "/sub-1"))
+    assert(core.mkdir(brain .. "/sub-1/.system_generated")); assert(core.mkdir(logs))
+    local at = logs .. "/transcript.jsonl"
+    util.write_file(at, '{"step_index":0}\n')
+    local a1 = agy.probe_subagent({ log_path = at }, { allowed_root = brain })
+    assert(type(a1) == "string", "agy stamp")
+    util.write_file(at, '{"step_index":0}\n{"step_index":1}\n')
+    assert(agy.probe_subagent({ log_path = at }, { allowed_root = brain }) ~= a1, "agy stamp did not change")
+    eq(agy.probe_subagent({ log_path = brain .. "/missing/.system_generated/logs/transcript.jsonl" }, { allowed_root = brain }), nil)
+    eq(agy.probe_subagent({ log_path = outside .. "/transcript.jsonl" }, { allowed_root = brain }), nil)
+    eq(agy.probe_subagent({ log_path = brain .. "/../outside/transcript.jsonl" }, { allowed_root = brain }), nil)
+    eq(agy.probe_subagent({ log_path = logs .. "/other.jsonl" }, { allowed_root = brain }), nil)
+    assert(core.mkdir(brain .. "/dir")); assert(core.mkdir(brain .. "/dir/transcript.jsonl"))
+    eq(agy.probe_subagent({ log_path = brain .. "/dir/transcript.jsonl" }, { allowed_root = brain }), nil)
+
+    local plogs = brain .. "/sess-1/.system_generated/logs"
+    assert(core.mkdir(brain .. "/sess-1")); assert(core.mkdir(brain .. "/sess-1/.system_generated")); assert(core.mkdir(plogs))
+    local pt = plogs .. "/transcript.jsonl"
+    util.write_file(pt, '{"step_index":0}\n')
+    local s1 = agy.probe_session("sess-1", { allowed_root = brain })
+    assert(type(s1) == "string", "agy session stamp")
+    util.write_file(pt, '{"step_index":0}\n{"step_index":1}\n')
+    assert(agy.probe_session("sess-1", { allowed_root = brain }) ~= s1, "session stamp did not change")
+    eq(agy.probe_session("missing", { allowed_root = brain }), nil)
+    eq(agy.probe_session("../etc", { allowed_root = brain }), nil)
+    eq(agy.probe_session(nil, { allowed_root = brain }), nil)
+
+    if not util.is_windows then
+      assert(core.mkdir(brain .. "/sym-file"))
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/transcript.jsonl", brain .. "/sym-file/transcript.jsonl")))
+      eq(agy.probe_subagent({ log_path = brain .. "/sym-file/transcript.jsonl" }, { allowed_root = brain }), nil)
+      assert(os.execute(("ln -s %q %q"):format(outside, brain .. "/sym-dir")))
+      eq(agy.probe_subagent({ log_path = brain .. "/sym-dir/transcript.jsonl" }, { allowed_root = brain }), nil)
+    end
+
+    -- claude: allowed_root/<anything>/agent-<id>.jsonl, plus the async /tasks/<id>.output symlink
+    local cdir = tmp .. "/claude"
+    local sdir = cdir .. "/projects/p/s/subagents"
+    assert(core.mkdir(cdir)); assert(core.mkdir(cdir .. "/projects")); assert(core.mkdir(cdir .. "/projects/p"))
+    assert(core.mkdir(cdir .. "/projects/p/s")); assert(core.mkdir(sdir))
+    local cp = sdir .. "/agent-a1.jsonl"
+    util.write_file(cp, '{"type":"result"}\n')
+    local c1 = claude.probe_subagent({ log_path = cp }, { allowed_root = cdir })
+    assert(type(c1) == "string", "claude stamp")
+    util.write_file(cp, '{"type":"result"}\n{"more":1}\n')
+    assert(claude.probe_subagent({ log_path = cp }, { allowed_root = cdir }) ~= c1, "claude stamp did not change")
+    eq(claude.probe_subagent({ log_path = cdir .. "/missing/agent-x.jsonl" }, { allowed_root = cdir }), nil)
+    eq(claude.probe_subagent({ log_path = outside .. "/agent-x.jsonl" }, { allowed_root = cdir }), nil)
+    eq(claude.probe_subagent({ log_path = cdir .. "/../outside/agent-x.jsonl" }, { allowed_root = cdir }), nil)
+    eq(claude.probe_subagent({ log_path = sdir .. "/agent-a1.txt" }, { allowed_root = cdir }), nil)
+    if not util.is_windows then
+      util.write_file(outside .. "/agent-evil.jsonl", "x\n")
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/agent-evil.jsonl", sdir .. "/sym-agent.jsonl")))
+      eq(claude.probe_subagent({ log_path = sdir .. "/sym-agent.jsonl" }, { allowed_root = cdir }), nil)
+      local tasks = tmp .. "/tasks"
+      assert(core.mkdir(tasks))
+      assert(os.execute(("ln -s %q %q"):format(cp, tasks .. "/a1.output")))
+      assert(type(claude.probe_subagent({ log_path = tasks .. "/a1.output" }, { allowed_root = cdir })) == "string", "claude tasks symlink")
+      assert(os.execute(("ln -s %q %q"):format(outside .. "/agent-evil.jsonl", tasks .. "/evil.output")))
+      eq(claude.probe_subagent({ log_path = tasks .. "/evil.output" }, { allowed_root = cdir }), nil)
+    end
+  end, debug.traceback)
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+do
+  local worker = require("teia.worker")
+  local agy = require("teia.agents.agy")
+  local claude = require("teia.agents.claude")
+  local tmp = tmp_root .. "/teia-probe-worker-" .. util.random_hex()
+  local brain = tmp .. "/brain"
+  assert(core.mkdir(tmp)); assert(core.mkdir(brain)); assert(core.mkdir(tmp .. "/outside"))
+
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local function bump(p)
+    local f = assert(io.open(p, "a"))
+    f:write('{"step_index":' .. tostring(core.hrtime()) .. '}\n')
+    f:close()
+  end
+  local function lines_file(name, lines)
+    local p = tmp .. "/" .. name .. ".jsonl"
+    util.write_file(p, table.concat(lines, "\n") .. "\n")
+    return p
+  end
+  local function make_sub(id)
+    local d = brain .. "/" .. id .. "/.system_generated/logs"
+    assert(core.mkdir(brain .. "/" .. id))
+    assert(core.mkdir(brain .. "/" .. id .. "/.system_generated"))
+    assert(core.mkdir(d))
+    local p = d .. "/transcript.jsonl"
+    util.write_file(p, '{"step_index":0}\n')
+    return p
+  end
+  local function put_agy_parent(sid, subid, subpath)
+    local logs = brain .. "/" .. sid .. "/.system_generated/logs"
+    assert(core.mkdir(brain .. "/" .. sid))
+    assert(core.mkdir(brain .. "/" .. sid .. "/.system_generated"))
+    assert(core.mkdir(logs))
+    local lines = {
+      core.json_encode({ step_index = 0, source = "MODEL", type = "PLANNER_RESPONSE", status = "DONE",
+        tool_calls = { { name = "invoke_subagent", args = { Role = '"Worker"', Model = '"m"', TypeName = '"self"' } } } }),
+      core.json_encode({ step_index = 1, source = "MODEL", type = "GENERIC", status = "DONE",
+        content = "Created the following subagent:\n" .. core.json_encode({ conversationId = subid, logAbsoluteUri = "file://" .. subpath }) }),
+    }
+    util.write_file(logs .. "/transcript.jsonl", table.concat(lines, "\n") .. "\n")
+  end
+  local function grow_until(w, ms, p)
+    local deadline = core.hrtime() + ms
+    while core.hrtime() < deadline and not w.result do bump(p); teia.sleep(0.08) end
+  end
+  local function run(cmd)
+    return { argv = { "sh", "-c", cmd } }
+  end
+
+  -- agy: discovery is the only source when the tool output carries no URI, and parse_subagent_call
+  -- is the source when it does. Both must keep a silent parent alive.
+  worker.configure("probe-agy", {
+    bin = "teia-nonexistent-probe",
+    command = function(o) return run(o.prompt) end,
+    probe_subagent = function(entry) return agy.probe_subagent(entry, { allowed_root = brain }) end,
+    probe_session = function(sid) return agy.probe_session(sid, { allowed_root = brain }) end,
+    discover_subagents = function(sid) return agy.discover_subagents(sid, { allowed_root = brain }) end,
+    parse_subagent_call = agy.parse_subagent_call,
+    on_line = function(line, r, emit)
+      local ev = core.json_decode(line)
+      if type(ev) ~= "table" then return end
+      if ev.session then r.session_id = ev.session end
+      if ev.tool then emit({ id = ev.id, title = "invoke_subagent", input = ev.input, output = ev.output, status = "done" }) end
+    end,
+  })
+  worker.configure("probe-claude", {
+    bin = "teia-nonexistent-probe",
+    command = function(o) return run(o.prompt) end,
+    probe_subagent = function(entry) return claude.probe_subagent(entry, { allowed_root = tmp .. "/claude-work" }) end,
+    parse_subagent_call = claude.parse_subagent_call,
+    on_line = function(line, r, emit)
+      local ev = core.json_decode(line)
+      if type(ev) ~= "table" then return end
+      if ev.session then r.session_id = ev.session end
+      if type(ev.log_path) == "string" then
+        emit({ id = ev.id, subagent_id = ev.subagent_id, log_path = ev.log_path, status = "running" })
+      end
+    end,
+  })
+
+  test("workers: subagent_idle_cap is a profile default, validated", function()
+    for _, bad in ipairs({ "soon", true, 0 / 0 }) do
+      throws("subagent_idle_cap must be", worker.spawn, "probe-agy", { prompt = "x", subagent_idle_cap = bad })
+    end
+    eq(worker.validate("probe-agy", { prompt = "x" }).subagent_idle_cap, 3600)
+    eq(worker.validate("probe-agy", { prompt = "x", subagent_idle_cap = false }).subagent_idle_cap, false)
+    worker.configure("probe-cap-bad", { bin = "teia-nonexistent-probe", command = function() return { argv = { "true" } } end, subagent_idle_cap = "soon" })
+    eq(worker.profile("probe-cap-bad").defaults.subagent_idle_cap, nil)
+  end)
+
+  test("workers: agy discovery keeps a silent worker alive", function()
+    local sub = make_sub("sub-a1")
+    put_agy_parent("sess-a1", "sub-a1", sub)
+    local lines = lines_file("agy-a1", { core.json_encode({ session = "sess-a1" }) })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.5, timeout = 20 })
+    grow_until(w, 1200, sub)
+    assert(w.result == nil, "the worker stopped while its subagent grew")
+    eq(w:cancel("done"), true)
+    eq(w:wait(5).status, "cancelled")
+  end)
+
+  test("workers: agy parse_subagent_call keeps a silent worker alive", function()
+    local sub = make_sub("sub-a2")
+    local body = core.json_encode({ conversationId = "sub-a2", logAbsoluteUri = "file://" .. sub })
+    local lines = lines_file("agy-a2", {
+      core.json_encode({ session = "sess-a2" }),
+      core.json_encode({ id = "tc-a2", tool = true, input = { Role = "W" }, output = "Created the following subagent:\n" .. body }),
+    })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.5, timeout = 20 })
+    grow_until(w, 1200, sub)
+    assert(w.result == nil, "the worker stopped while its subagent grew")
+    w:cancel("done")
+    eq(w:wait(5).status, "cancelled")
+  end)
+
+  test("workers: a silent worker ends with idle_timeout when growth stops", function()
+    local sub = make_sub("sub-a3")
+    put_agy_parent("sess-a3", "sub-a3", sub)
+    local lines = lines_file("agy-a3", { core.json_encode({ session = "sess-a3" }) })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.5, timeout = 20 })
+    grow_until(w, 350, sub)
+    assert(w.result == nil, "the worker stopped while its subagent grew")
+    eq(w:wait(5).status, "idle_timeout")
+  end)
+
+  test("workers: a growing subagent does not hide the C timeout", function()
+    local sub = make_sub("sub-a4")
+    put_agy_parent("sess-a4", "sub-a4", sub)
+    local lines = lines_file("agy-a4", { core.json_encode({ session = "sess-a4" }) })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 10, timeout = 0.8 })
+    local deadline = core.hrtime() + 5000
+    while not w.result and core.hrtime() < deadline do bump(sub); teia.sleep(0.08) end
+    eq(w:wait(2).status, "timeout")
+  end)
+
+  test("workers: cancel wins over a running idle timer", function()
+    local sub = make_sub("sub-a5")
+    put_agy_parent("sess-a5", "sub-a5", sub)
+    local lines = lines_file("agy-a5", { core.json_encode({ session = "sess-a5" }) })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.5, timeout = 20 })
+    teia.sleep(0.1)
+    bump(sub)
+    eq(w:cancel("user asked"), true)
+    local r = w:wait(5)
+    eq(r.status, "cancelled"); eq(r.error, "user asked")
+  end)
+
+  test("workers: cancel just before the idle timer is not overwritten", function()
+    local sub = make_sub("sub-a8")
+    put_agy_parent("sess-a8", "sub-a8", sub)
+    local lines = lines_file("agy-a8", { core.json_encode({ session = "sess-a8" }) })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.4, timeout = 20 })
+    teia.sleep(0.2)
+    eq(w:cancel("early"), true)
+    local r = w:wait(5)
+    eq(r.status, "cancelled"); eq(r.error, "early")
+  end)
+
+  test("workers: a growing file outside the allowed root does not keep it alive", function()
+    local outside_file = tmp .. "/outside/transcript.jsonl"
+    util.write_file(outside_file, '{"x":0}\n')
+    local body = core.json_encode({ conversationId = "sub-out", logAbsoluteUri = "file://" .. outside_file })
+    local lines = lines_file("agy-a6", {
+      core.json_encode({ session = "sess-a6" }),
+      core.json_encode({ id = "tc-a6", tool = true, input = {}, output = "x\n" .. body }),
+    })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.4, timeout = 20 })
+    grow_until(w, 400, outside_file)
+    eq(w:wait(3).status, "idle_timeout")
+  end)
+
+  test("workers: growth stops counting past subagent_idle_cap", function()
+    local sub = make_sub("sub-a7")
+    put_agy_parent("sess-a7", "sub-a7", sub)
+    local lines = lines_file("agy-a7", { core.json_encode({ session = "sess-a7" }) })
+    local w = worker.spawn("probe-agy", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.4, timeout = 20, subagent_idle_cap = 0.3 })
+    local deadline = core.hrtime() + 5000
+    while not w.result and core.hrtime() < deadline do bump(sub); teia.sleep(0.05) end
+    eq(w:wait(2).status, "idle_timeout")
+  end)
+
+  if not util.is_windows then
+    test("workers: claude async /tasks output keeps a silent worker alive", function()
+      local croot = tmp .. "/claude-work"
+      local csub = croot .. "/projects/p/s/subagents"
+      assert(core.mkdir(croot)); assert(core.mkdir(croot .. "/projects")); assert(core.mkdir(croot .. "/projects/p"))
+      assert(core.mkdir(croot .. "/projects/p/s")); assert(core.mkdir(csub))
+      local ctarget = csub .. "/agent-a1.jsonl"
+      util.write_file(ctarget, '{"type":"result"}\n')
+      local tasks = tmp .. "/tasks"
+      assert(core.mkdir(tasks))
+      assert(os.execute(("ln -s %q %q"):format(ctarget, tasks .. "/a1.output")))
+      local lines = lines_file("claude-a1", {
+        core.json_encode({ session = "cs-1" }),
+        core.json_encode({ id = "tu-1", subagent_id = "a1", log_path = tasks .. "/a1.output" }),
+      })
+      local w = worker.spawn("probe-claude", { prompt = "cat " .. lines .. "; sleep 30", mode = "read", idle_timeout = 0.5, timeout = 20 })
+      grow_until(w, 1200, ctarget)
+      assert(w.result == nil, "the claude worker stopped while its subagent grew")
+      w:cancel("done")
+      eq(w:wait(5).status, "cancelled")
+    end)
+  end
+
+  do
+    -- An ACP server sends one invoke_subagent tool call with its transcript URI, then stays silent.
+    local server_py = [[
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sub-watch-1"}})
+    elif method == "session/prompt":
+        body = json.dumps({"conversationId": "sub-acp-1",
+                           "logAbsoluteUri": "file://" + sys.argv[1] + "/sub-acp-1/.system_generated/logs/transcript.jsonl"})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params.get("sessionId"), "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "tc-sub", "title": "invoke_subagent", "kind": "other",
+            "status": "in_progress", "rawInput": {"Role": "Worker"}}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params.get("sessionId"), "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "tc-sub", "status": "completed",
+            "rawOutput": "Created the following subagent:\n" + body}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params.get("sessionId"), "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "started"}}}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}})
+]]
+    local acp = require("teia.acp")
+    local argv = { "python3", "-u", "-c", server_py, brain }
+    worker.configure("probe-agy-acp", {
+      bin = "python3",
+      acp = argv,
+      cancel_grace = 0.2,
+      command = function() return { argv = { "true" } } end,
+      probe_subagent = function(entry) return agy.probe_subagent(entry, { allowed_root = brain }) end,
+      parse_subagent_call = agy.parse_subagent_call,
+    })
+    local function make_acp_sub()
+      local base = brain .. "/sub-acp-1"
+      if not core.stat(base) then
+        assert(core.mkdir(base))
+        assert(core.mkdir(base .. "/.system_generated"))
+        assert(core.mkdir(base .. "/.system_generated/logs"))
+      end
+      local p = base .. "/.system_generated/logs/transcript.jsonl"
+      util.write_file(p, '{"step_index":0}\n')
+      return p
+    end
+    local function acp_spawn(o)
+      o = o or {}
+      o.prompt, o.acp = o.prompt or "hang", true
+      return worker.spawn("probe-agy-acp", o)
+    end
+
+    test("acp: subagent progress keeps a silent worker alive", function()
+      local sub = make_acp_sub()
+      local w = acp_spawn({ idle_timeout = 1, timeout = 20 })
+      local deadline = core.hrtime() + 2000
+      while core.hrtime() < deadline and not w.result do bump(sub); teia.sleep(0.15) end
+      assert(w.result == nil, "the acp worker stopped while its subagent grew")
+      w:cancel("done")
+      eq(w:wait(5).status, "cancelled")
+      acp.close_all()
+    end)
+
+    test("acp: subagent progress ends with idle_timeout when it stops", function()
+      local sub = make_acp_sub()
+      local w = acp_spawn({ idle_timeout = 1, timeout = 20 })
+      local deadline = core.hrtime() + 700
+      while core.hrtime() < deadline and not w.result do bump(sub); teia.sleep(0.15) end
+      assert(w.result == nil, "the acp worker stopped while its subagent grew")
+      eq(w:wait(6).status, "idle_timeout")
+      acp.close_all()
+    end)
+
+    test("acp: growth stops counting past subagent_idle_cap", function()
+      local sub = make_acp_sub()
+      local w = acp_spawn({ idle_timeout = 0.6, timeout = 20, subagent_idle_cap = 0.4 })
+      local deadline = core.hrtime() + 5000
+      while not w.result and core.hrtime() < deadline do bump(sub); teia.sleep(0.08) end
+      eq(w:wait(2).status, "idle_timeout")
+      acp.close_all()
+    end)
+  end
+
+  rm(tmp)
+end
+
+
 test("opencode: subagent parser and task tool activity", function()
   local opencode = require("teia.agents.opencode")
   local config = require("teia.config")

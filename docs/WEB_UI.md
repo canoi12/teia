@@ -522,7 +522,12 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   `idle_timeout` (default 600) with "stopped after N seconds without output", keeping the partial
   answer; both can be set in the agent's profile, where `false` turns them off. Every kind of update
   counts as a sign of life, so a long tool that keeps reporting is not mistaken for silence, and both
-  limits are suspended while a permission question is open: a slow human is not a stuck agent.
+  limits are suspended while a permission question is open: a slow human is not a stuck agent. For
+  `agy` and `claude`, which keep their subagents' transcripts on disk, a growing transcript also counts
+  as a sign of life while the parent itself is silent, through the tool calls of the turn or through the
+  parent transcript. This stops after `subagent_idle_cap` seconds without real parent output (default
+  3600, `false` for no cap), so the effective silence before the turn is aborted is
+  `subagent_idle_cap + idle_timeout`.
 - **Message queue:** while the agent works, **Enter** or the queue button keeps your message for when the turn ends
   (up to 20 waiting). The list above the message field removes one, or interrupts the turn and sends it now.
   **Ctrl+Enter** or the bolt button does that with what you are typing. The one that goes next shows

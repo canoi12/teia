@@ -414,23 +414,28 @@ local function parse_subagent_transcript(text, meta)
   }
 end
 
+local function validate_subagent_path(log_path, opts)
+  if type(log_path) ~= "string" or log_path == "" then return nil end
+  local allowed_root = (opts and opts.allowed_root) or claude_dir()
+  local target, pattern = log_path, "%.jsonl$"
+  -- Claude launches async subagents with a /tasks/<id>.output symlink pointing into ~/.claude/.../subagents/.
+  if target:match("[/\\]tasks[/\\][%w_-]+%.output$") then
+    if target:find("\0", 1, true)
+      or (target:sub(1, 1) ~= "/" and not target:match("^[A-Za-z]:[/\\]"))
+      or ("/" .. target .. "/"):find("[/\\]%.%.[/\\]") then
+      return nil
+    end
+    target = core.realpath(target)
+    if not target then return nil end
+    pattern = "[/\\]subagents[/\\]agent%-[%w_-]+%.jsonl$"
+  end
+  return util.safe_subagent_path(target, allowed_root, pattern)
+end
+
 local function read_subagent(entry, opts)
   if type(entry) ~= "table" then return nil end
   if type(entry.log_path) == "string" and entry.log_path ~= "" then
-    local allowed_root = (opts and opts.allowed_root) or claude_dir()
-    local target, pattern = entry.log_path, "%.jsonl$"
-    -- Claude launches async subagents with a /tasks/<id>.output symlink pointing into ~/.claude/.../subagents/.
-    if target:match("[/\\]tasks[/\\][%w_-]+%.output$") then
-      if target:find("\0", 1, true)
-        or (target:sub(1, 1) ~= "/" and not target:match("^[A-Za-z]:[/\\]"))
-        or ("/" .. target .. "/"):find("[/\\]%.%.[/\\]") then
-        return nil
-      end
-      target = core.realpath(target)
-      if not target then return nil end
-      pattern = "[/\\]subagents[/\\]agent%-[%w_-]+%.jsonl$"
-    end
-    local real_path, allowed, size = util.safe_subagent_path(target, allowed_root, pattern)
+    local real_path, allowed, size = validate_subagent_path(entry.log_path, opts)
     if not allowed then return nil end
     if not real_path then
       return {
@@ -463,6 +468,14 @@ local function read_subagent(entry, opts)
     actions = core.json_array(entry.actions or {}),
     summary = entry.summary,
   }
+end
+
+-- A stamp that changes when the transcript grows, or nil when it is missing or refused.
+local function probe_subagent(entry, opts)
+  if type(entry) ~= "table" then return nil end
+  local real_path, allowed, size, mtime = validate_subagent_path(entry.log_path, opts)
+  if not allowed or not real_path then return nil end
+  return tostring(size) .. ":" .. tostring(mtime)
 end
 
 -- Commands of its terminal that do nothing here, or that change what teia already keeps (model, effort, session).
@@ -509,6 +522,7 @@ return {
   parse_subagent_call = parse_subagent_call,
   parse_subagent_transcript = parse_subagent_transcript,
   read_subagent = read_subagent,
+  probe_subagent = probe_subagent,
   approvals = approvals,
   -- In a worker (no --permission-prompt-tool), --permission-mode acceptEdits accepts edits while leaving shell commands refused.
   separates_shell = true,

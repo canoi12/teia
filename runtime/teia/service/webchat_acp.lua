@@ -7,6 +7,7 @@ local effort = require("teia.effort")
 local future = require("teia.future")
 local policy = require("teia.policy")
 local store = require("teia.store")
+local subagent_watch = require("teia.subagent_watch")
 local Turn = require("teia.turn")
 local util = require("teia.util")
 local worker = require("teia.worker")
@@ -144,7 +145,7 @@ return function(deps)
     local quiet, idle = defaults.quiet, defaults.idle_timeout
     if quiet == nil then quiet = worker.QUIET end
     if idle == nil then idle = 600 end
-    local w = { asking = 0, done = false, ended = false, idle = idle }
+    local w = { asking = 0, done = false, ended = false, idle = idle, quiet = quiet }
     local quiet_ms, idle_ms = quiet and quiet * 1000, idle and idle * 1000
 
     function w.heard() w.at = core.hrtime() end
@@ -214,6 +215,7 @@ return function(deps)
       ui.notify(("! policy warning: %s cannot enforce %s"):format(engine, table.concat(cant, ", ")))
     end
     local watch
+    local subwatch
     future.go(function()
       local client, err = acp.acquire(engine, cwd)
       if not client then return nil, err end
@@ -322,6 +324,26 @@ return function(deps)
       end, function()
         client:abort(sid, "idle_timeout")
       end)
+      if prof and type(prof.probe_subagent) == "function" then
+        subwatch = subagent_watch.new({
+          profile = prof,
+          quiet_ms = watch.quiet and watch.quiet * 1000 or nil,
+          idle_ms = watch.idle and watch.idle * 1000 or nil,
+          cap = defaults.subagent_idle_cap,
+          session = function() return sid end,
+          heard = watch.heard,
+          stop = function() return watch.done or watch.ended or t.turn.cancelled end,
+          entries = function()
+            local out = {}
+            if type(prof.parse_subagent_call) == "function" then
+              for _, tl in ipairs(t.live_tools) do
+                out[#out + 1] = prof.parse_subagent_call(tl.name, tl.args, tl.result, tl.id, tl.status)
+              end
+            end
+            return out
+          end,
+        })
+      end
       if pictures and prof and prof.images_in_commands == false then
         local name = text:match("^/(%S+)")
         for _, command in ipairs(name and client.commands or {}) do
@@ -335,7 +357,10 @@ return function(deps)
         images = pictures,
         turn = t.turn,
         cancel_grace = defaults.cancel_grace,
-        on_any_update = watch.heard,
+        on_any_update = function()
+          watch.heard()
+          if subwatch then subwatch:parent() end
+        end,
         -- What the session runs now, so that the next turn puts the user's model back.
         -- chats.model is the user's choice and stays.
         on_config = function(config)
@@ -379,6 +404,7 @@ return function(deps)
           local ok, decision = pcall(decide, params)
           watch.asking = watch.asking - 1
           watch.heard()
+          if subwatch then subwatch:parent() end
           if not ok then error(decision, 0) end
           return decision
         end,
@@ -392,6 +418,7 @@ return function(deps)
       return res
     end):on_done(function(f)
       if watch then watch.done = true end
+      if subwatch then subwatch:stop() end
       finish_direct_turn(id, t, f, {
         call_prefix = "acp_",
         user_row = user_row,

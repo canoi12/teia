@@ -111,7 +111,7 @@ the profile become defaults for `teia.spawn`. The profile fields (`PROFILE` in `
 `description`, `command`, `on_line`, `models`, `parse_models`, `efforts`, `parse_efforts`, `effort_in_model`,
 `model_hint`, `commands`, `parse_commands`, `parse_skills`, `images_in_commands`, `usage`, `parse_usage`, `price_ref`,
 `resumed_total`, `acp`, `approvals`, `modes`, `no_read_only`, `separates_shell`, `parse_subagent_call`,
-`parse_subagent_transcript`, `read_subagent` and `discover_subagents`.
+`parse_subagent_transcript`, `read_subagent`, `probe_subagent`, `probe_session` and `discover_subagents`.
 
 ```lua
 -- agents/opencode.lua: changes the built-in's defaults
@@ -152,8 +152,10 @@ and the page's approval levels (`ask`, `edits`, `commands`, `full`) to the agent
 `no_read_only = true` declares that the agent cannot be kept read-only; and `separates_shell = true` says that it can
 allow edits without allowing shell commands, so a chat does not warn that a denied `run_command` cannot be enforced
 (an edit delegated over ACP is still treated as able to run commands).
-An agent file may also set `quiet`, `idle_timeout` and `cancel_grace` (in seconds), and `false`
-disables the corresponding limit.
+An agent file may also set `quiet`, `idle_timeout`, `subagent_idle_cap` and `cancel_grace` (in
+seconds), and `false` disables the corresponding limit. `subagent_idle_cap` defaults to 3600: while a
+probed subagent transcript of `agy` or `claude` grows, it counts as output for at most that long
+without real parent output; `false` removes the cap.
 
 ## Model Selection & Inspection
 

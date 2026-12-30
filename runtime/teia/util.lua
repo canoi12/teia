@@ -182,6 +182,29 @@ local function has_link_under(path, root_real)
   return false
 end
 
+-- Resolves "." and ".." without touching the filesystem: a path outside the root is refused
+-- before any stat, so a path a model made up is never looked at.
+local function lexical_path(path)
+  local prefix, rest
+  if path:match("^[A-Za-z]:[/\\]") then
+    prefix, rest = path:sub(1, 2):gsub("\\", "/") .. "/", path:sub(4)
+  elseif path:sub(1, 1) == "/" then
+    prefix, rest = "/", path:sub(2)
+  else
+    return nil
+  end
+  local parts = {}
+  for part in rest:gmatch("[^/\\]+") do
+    if part == ".." then
+      if #parts == 0 then return nil end
+      table.remove(parts)
+    elseif part ~= "." then
+      parts[#parts + 1] = part
+    end
+  end
+  return prefix .. table.concat(parts, "/")
+end
+
 -- Confines a log path inside allowed_root and rejects symlinks, traversal, or wrong filenames.
 function M.safe_subagent_path(log_path, allowed_root, pattern)
   if type(log_path) ~= "string" or log_path == "" or type(allowed_root) ~= "string" or allowed_root == "" then
@@ -193,6 +216,9 @@ function M.safe_subagent_path(log_path, allowed_root, pattern)
   if ("/" .. log_path .. "/"):find("[/\\]%.%.[/\\]") then return nil, false end
   local root_real = core.realpath(allowed_root)
   if not root_real then return nil, false end
+  local norm = lexical_path(log_path)
+  local norm_root = allowed_root:gsub("[/\\]+$", "")
+  if not norm or not (M.inside(norm, norm_root) or M.inside(norm, root_real)) then return nil, false end
   local st = core.stat(log_path)
   if st then
     if st.type ~= "file" then return nil, false end
@@ -201,7 +227,7 @@ function M.safe_subagent_path(log_path, allowed_root, pattern)
     local real_path = core.realpath(log_path)
     if not real_path or not M.inside(real_path, root_real) then return nil, false end
     if has_link_under(dir, root_real) then return nil, false end
-    return real_path, true, st.size
+    return real_path, true, st.size, st.mtime
   end
   local anc = split_parent_base(log_path)
   while anc do

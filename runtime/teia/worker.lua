@@ -7,6 +7,7 @@ local future = require("teia.future")
 local policy = require("teia.policy")
 local prices = require("teia.prices")
 local store = require("teia.store")
+local subagent_watch = require("teia.subagent_watch")
 local util = require("teia.util")
 
 -- live: id -> worker that did not finish yet. interactive: someone sees the questions of the workers
@@ -75,6 +76,7 @@ local PROFILE = { bin = true, description = true, command = true, on_line = true
   commands = true, parse_commands = true, parse_skills = true, images_in_commands = true,
   usage = true, parse_usage = true, price_ref = true, resumed_total = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,
   parse_subagent_call = true, parse_subagent_transcript = true, read_subagent = true,
+  probe_subagent = true, probe_session = true,
   discover_subagents = true }
 local META = { name = true, enabled = true }
 local function build_profile(name, conf)
@@ -92,6 +94,7 @@ local function build_profile(name, conf)
   end
   -- Dropped here because the page reads profile.defaults without going through validate().
   if not valid_grace(profile.defaults.cancel_grace) then profile.defaults.cancel_grace = nil end
+  if not valid_grace(profile.defaults.subagent_idle_cap) then profile.defaults.subagent_idle_cap = nil end
   if type(profile.command) ~= "function" then
     error(('agent %s: define command(opts) or, for example, base = "claude"'):format(name), 0)
   end
@@ -291,8 +294,9 @@ end
 
 -- Calls stop("timeout" or "idle_timeout") when w passes one of its limits. core.timer has no handle:
 -- a timer rearms itself until the end.
-local function limit_time(w, stop)
+local function limit_time(w, stop, idle_only)
   local timeout, idle = w.opts.timeout, w.opts.idle_timeout
+  if idle_only then timeout = nil end
   if not timeout and not idle then return end
   local function check()
     if w.result or w.ended then return end
@@ -314,6 +318,7 @@ local function drop_question(w, i)
   local q = table.remove(w.questions, i)
   if #w.questions == 0 then
     w.waited, w.asked_at, w.heard = waited(w), nil, core.hrtime()
+    if w.subwatch then w.subwatch:parent() end
   end
   return q
 end
@@ -348,13 +353,64 @@ local function on_question(w, q)
   if opts.on_ask then opts.on_ask(w, text) end
 end
 
+-- The subagent transcripts of a worker, kept whole: w.activity truncates and drops log_path.
+local function remember_subagent(w, entry)
+  if type(entry) ~= "table" then return end
+  local key = entry.id or entry.call_id or (type(entry.log_path) == "string" and entry.log_path or nil)
+  if not key then return end
+  local cur = w.subagent_by_id[key]
+  if not cur then
+    cur = { id = entry.id, call_id = entry.call_id, log_path = entry.log_path }
+    w.subagent_by_id[key] = cur
+    w.subagent_entries[#w.subagent_entries + 1] = cur
+  end
+  if entry.id and not cur.id then cur.id = entry.id; w.subagent_by_id[entry.id] = cur end
+  if entry.call_id and not cur.call_id then cur.call_id = entry.call_id; w.subagent_by_id[entry.call_id] = cur end
+  if type(entry.log_path) == "string" and entry.log_path ~= "" then cur.log_path = entry.log_path end
+end
+
+-- Feeds w.subagent_entries from a raw event, before w.activity cuts or drops anything.
+local function note_subagent_event(w, profile, ev)
+  if type(ev) ~= "table" then return end
+  local name = ev.title or ev.subagent_title
+  local input = ev.input ~= nil and ev.input or ev.subagent_input
+  local out = ev.output ~= nil and ev.output or ev.result
+  if out == nil then out = ev.subagent_output end
+  if type(profile.parse_subagent_call) == "function" then
+    local ok, entry = pcall(profile.parse_subagent_call, name, input, out, ev.id, ev.status)
+    if ok and type(entry) == "table" then remember_subagent(w, entry) end
+  end
+  if type(ev.log_path) == "string" and ev.log_path ~= "" then
+    remember_subagent(w, { id = ev.subagent_id or ev.id, call_id = ev.id, log_path = ev.log_path })
+  end
+end
+
+local function start_probe(w)
+  local profile, opts = w.profile, w.opts
+  if type(profile.probe_subagent) ~= "function" then return end
+  w.subwatch = subagent_watch.new({
+    profile = profile,
+    quiet_ms = opts.quiet and opts.quiet * 1000 or nil,
+    idle_ms = opts.idle_timeout and opts.idle_timeout * 1000 or nil,
+    cap = opts.subagent_idle_cap,
+    session = function() return w.session_id end,
+    heard = function() w.heard = core.hrtime() end,
+    stop = function() return w.result ~= nil or w.ended == true end,
+    entries = function() return w.subagent_entries end,
+  })
+end
+
 local function launch(w)
   local profile, opts = w.profile, w.opts
   local result, plain, errtail = {}, {}, ""
   local parse_error
   local cmd = w.command
   local asks = cmd.approvals == true
-  local function emit(ev) record_activity(w, ev) end
+  local probed = type(profile.probe_subagent) == "function"
+  local function emit(ev)
+    if probed then note_subagent_event(w, profile, ev) end
+    record_activity(w, ev)
+  end
 
   local on_out, flush_out = util.line_splitter(function(line)
     store.event(w.id, "stdout", line)
@@ -373,6 +429,7 @@ local function launch(w)
         store.set_task_effort(w.id, w.effort)
       end
       note_use(w, result)
+      if type(result.session_id) == "string" and result.session_id ~= "" then w.session_id = result.session_id end
     end
     if opts.on_line then
       local ok, err = pcall(opts.on_line, line)
@@ -396,15 +453,18 @@ local function launch(w)
   w.heard = w.started
   local proc, err = core.process({
     argv = util.resolve_argv(cmd.argv), stdin = asks or cmd.stdin, env = cmd.env, cwd = opts.cwd,
-    -- One that asks is timed by limit_time, which does not count the wait for the user.
+    -- One that asks, or one whose subagents keep it alive, is timed by limit_time, which does
+    -- not count the wait for the user; C still enforces timeout_ms alone.
     timeout_ms = not asks and opts.timeout and opts.timeout * 1000 or nil,
-    idle_ms = not asks and opts.idle_timeout and opts.idle_timeout * 1000 or nil,
+    idle_ms = not asks and not probed and opts.idle_timeout and opts.idle_timeout * 1000 or nil,
     max_output = opts.max_output,
-    on_stdout = function(s) w.heard = core.hrtime(); on_out(s) end,
-    on_stderr = function(s) w.heard = core.hrtime(); on_err(s) end,
+    on_stdout = function(s) w.heard = core.hrtime(); if w.subwatch then w.subwatch:parent() end; on_out(s) end,
+    on_stderr = function(s) w.heard = core.hrtime(); if w.subwatch then w.subwatch:parent() end; on_err(s) end,
     on_exit = function(code, signal, reason)
+      w.ended = true
       release(w)
-      reason = reason and (w.stop_reason or not parse_error and reason) or nil
+      -- A real timeout or output_limit from C must not become the Lua idle reason.
+      reason = reason and (reason == "cancelled" and w.stop_reason or not parse_error and reason) or nil
       flush_out(); flush_err()
       result.exit_code = code
       if not profile.on_line then result.text = table.concat(plain, "\n") end
@@ -433,12 +493,23 @@ local function launch(w)
     return finish(w, { status = "failed", error = err })
   end
   w.proc = proc
+  start_probe(w)
   if asks then
-    limit_time(w, function(reason) w.stop_reason = reason; proc:kill() end)
+    limit_time(w, function(reason)
+      if w.stop_reason or w.result or w.ended or w.why then return end
+      w.stop_reason = reason
+      proc:kill()
+    end)
     if not proc:write(cmd.stdin) then
       parse_error = "cannot send the task to the agent"
       proc:kill()
     end
+  elseif probed and opts.idle_timeout then
+    limit_time(w, function(reason)
+      if w.stop_reason or w.result or w.ended or w.why then return end
+      w.stop_reason = reason
+      proc:kill()
+    end, true)
   end
 end
 
@@ -514,13 +585,16 @@ local function launch_acp(w)
   w.turn = Turn.new()
 
   local stop_reason
+  w.acp_tools = {}
   limit_time(w, function(reason)
-    if w.turn.cancelled then return end
+    if w.turn.cancelled or w.result or w.ended or w.why then return end
     stop_reason = reason
     w.turn:cancel()
   end)
+  start_probe(w)
 
   local function emit_acp(ev)
+    if type(w.profile.probe_subagent) == "function" then note_subagent_event(w, w.profile, ev) end
     local stored = {
       id = ev.id ~= nil and clean_str(tostring(ev.id)) or nil,
       kind = ev.kind,
@@ -561,6 +635,7 @@ local function launch_acp(w)
       sid, session_res = new_sid, new_res
     end
     result.session_id = sid
+    w.session_id = sid
     client.on_context[sid] = function(seen)
       result.context = { input = seen.used ~= 0 and seen.used or nil, size = seen.size } -- 0: no calls yet
       note_use(w, result)
@@ -607,6 +682,7 @@ local function launch_acp(w)
       -- Any update is a sign of life: a long tool may send only kinds teia does not read.
       on_any_update = function()
         w.heard = core.hrtime()
+        if w.subwatch then w.subwatch:parent() end
       end,
       on_config = function(config)
         if config.model == w.seen_model then return end
@@ -619,6 +695,16 @@ local function launch_acp(w)
         emit_acp({ id = "acp-response", kind = "text", title = "response", detail = s, input = s, append = true, status = "done" })
       end,
       on_tool = function(ev)
+        -- An update may carry only the result: keep the name and input of its first event.
+        local state = w.acp_tools[ev.id]
+        if not state then
+          state = {}
+          w.acp_tools[ev.id] = state
+        end
+        if ev.title then state.title = ev.title end
+        if ev.input ~= nil and ev.input ~= core.null then state.input = ev.input end
+        if ev.output ~= nil and ev.output ~= core.null then state.output = ev.output end
+        state.status = ev.status or state.status
         emit_acp({
           id = ev.id,
           kind = map_acp_kind(ev.kind),
@@ -627,10 +713,14 @@ local function launch_acp(w)
           input = ev.input,
           output = acp_tool_output(ev.output, ev.content),
           status = map_acp_status(ev.status),
+          subagent_title = state.title,
+          subagent_input = state.input,
+          subagent_output = state.output,
         })
       end,
       on_permission = function(params)
         w.heard = core.hrtime()
+        if w.subwatch then w.subwatch:parent() end
         if opts.mode == "edit" then return true end
         local tc = type(params) == "table" and type(params.toolCall) == "table" and params.toolCall or nil
         local kind = (tc and tc.kind) or (type(params) == "table" and params.kind) or nil
@@ -783,8 +873,10 @@ function M.validate(agent, opts, starting)
   if o.timeout == nil then o.timeout = 1800 end -- `false` disables it
   if o.idle_timeout == nil then o.idle_timeout = 600 end
   if o.quiet == nil then o.quiet = M.QUIET end -- only a warning
+  if o.subagent_idle_cap == nil then o.subagent_idle_cap = 3600 end
   if opts and not valid_grace(opts.cancel_grace) then error("cancel_grace must be a number >= 0 or false", 0) end
   if not valid_grace(o.cancel_grace) then o.cancel_grace = nil end -- from a profile: unset
+  if not valid_grace(o.subagent_idle_cap) then error("subagent_idle_cap must be a number >= 0 or false", 0) end
   if o.acp ~= nil and type(o.acp) ~= "boolean" then error("acp must be a boolean", 0) end
   if o.acp == true then
     if type(profile.acp) ~= "table" or type(profile.acp[1]) ~= "string" or profile.acp[1] == "" then
@@ -810,6 +902,7 @@ function M.spawn(agent, opts)
     seen_model = o.model, effort = effort.record(profile, o.model, o.effort),
     command = command, future = future.new(),
     activity = {}, activity_by_id = {},
+    subagent_entries = {}, subagent_by_id = {},
     questions = {}, waited = 0, cleanup = command and command.cleanup,
   }, Worker)
   w.id = store.create_task({ agent = agent, model = o.model, effort = w.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })

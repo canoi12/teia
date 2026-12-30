@@ -146,7 +146,10 @@ teia events 12            # the agent's raw output
   (1800 s), `idle_timeout` (600 s without output), `max_cost_usd` (claude only), `effort`, `acp` (`true` to
   run over ACP instead of CLI JSONL for agents that support it, e.g. `agy`, `opencode`, `hermes`),
   `on_line`, `quiet` (60 s without output gives a warning in conversations and on the page; `false`
-  turns it off), `cancel_grace` (ACP only: 5 s for the agent to answer `session/cancel` before teia
+  turns it off), `subagent_idle_cap` (agents that probe their subagents' transcripts, i.e. `agy` and
+  `claude`: growing transcripts count as output for at most this many seconds without real parent
+  output, default 3600; `false` for no cap, so the effective silence before an `idle_timeout` is at
+  most `subagent_idle_cap + idle_timeout`), `cancel_grace` (ACP only: 5 s for the agent to answer `session/cancel` before teia
   ends the prompt itself; `false` disables that, and then a worker whose agent ignores the cancel
   waits until the agent answers or exits, since its `timeout` only sends the same cancel).
 - **Result:** `ok`, `status` (`succeeded`, `failed`, `timeout`, `idle_timeout`, `output_limit`,

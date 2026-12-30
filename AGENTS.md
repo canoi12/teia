@@ -107,7 +107,7 @@ the real CLI and say so in your report.
 | `runtime/teia/prefs.lua`, `turn.lua`, `util.lua` | Preferences saved in `<config dir>/prefs.json`, never keys; what one agent turn undoes when cancelled; shared helpers |
 | `runtime/teia/init.lua` | Public script API (`teia.*`) |
 | `runtime/teia/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
-| `runtime/teia/acp.lua`, `worker.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents |
+| `runtime/teia/acp.lua`, `worker.lua`, `subagent_watch.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents; the shared watchdog that keeps a silent parent alive while its subagents' transcripts grow |
 | `runtime/teia/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search |
 | `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
 | `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |

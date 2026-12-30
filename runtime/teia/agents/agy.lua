@@ -274,12 +274,17 @@ local function parse_subagent_transcript(text, meta)
   }
 end
 
-local function read_subagent(entry, opts)
-  if type(entry) ~= "table" or type(entry.log_path) ~= "string" then return nil end
+local function validate_subagent_path(log_path, opts)
+  if type(log_path) ~= "string" or log_path == "" then return nil end
   local home = util.home()
   local allowed_root = (opts and opts.allowed_root) or (home and (home .. "/.gemini/antigravity-cli/brain"))
   if not allowed_root then return nil end
-  local real_path, allowed, size = util.safe_subagent_path(entry.log_path, allowed_root, "[/\\]transcript%.jsonl$")
+  return util.safe_subagent_path(log_path, allowed_root, "[/\\]transcript%.jsonl$")
+end
+
+local function read_subagent(entry, opts)
+  if type(entry) ~= "table" or type(entry.log_path) ~= "string" then return nil end
+  local real_path, allowed, size = validate_subagent_path(entry.log_path, opts)
   if not allowed then return nil end
   if not real_path then
     return {
@@ -294,6 +299,28 @@ local function read_subagent(entry, opts)
   local content = util.read_tail(real_path, size, SUBAGENT_MAX_BYTES)
   if not content then return nil end
   return parse_subagent_transcript(content, entry)
+end
+
+-- A stamp that changes when the transcript grows, or nil when it is missing or refused.
+local function probe_subagent(entry, opts)
+  if type(entry) ~= "table" then return nil end
+  local real_path, allowed, size, mtime = validate_subagent_path(entry.log_path, opts)
+  if not allowed or not real_path then return nil end
+  return tostring(size) .. ":" .. tostring(mtime)
+end
+
+-- The same for the parent transcript, so a caller can skip discovery until it grows.
+local function probe_session(session_id, opts)
+  if type(session_id) ~= "string" or session_id == "" or not session_id:match("^[%w_-]+$") then
+    return nil
+  end
+  local home = util.home()
+  local allowed_root = (opts and opts.allowed_root) or (home and (home .. "/.gemini/antigravity-cli/brain"))
+  if not allowed_root or allowed_root == "" then return nil end
+  local parent_log = allowed_root .. "/" .. session_id .. "/.system_generated/logs/transcript.jsonl"
+  local real_path, allowed, size, mtime = util.safe_subagent_path(parent_log, allowed_root, "[/\\]transcript%.jsonl$")
+  if not allowed or not real_path then return nil end
+  return tostring(size) .. ":" .. tostring(mtime)
 end
 
 local function discover_subagents(session_id, opts)
@@ -373,6 +400,8 @@ return {
   parse_subagent_call = parse_subagent_call,
   parse_subagent_transcript = parse_subagent_transcript,
   read_subagent = read_subagent,
+  probe_subagent = probe_subagent,
+  probe_session = probe_session,
   discover_subagents = discover_subagents,
   command = function(o)
     if o.max_cost_usd then error("agy has no cost limit (max_cost_usd)", 0) end

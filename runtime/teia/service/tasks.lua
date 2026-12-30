@@ -40,7 +40,13 @@ local function tasks_for_page(which, ids, proj_list)
     t.owner_cwd = nil
     local limit = worker.QUIET
     if w then limit = w.opts.quiet end
-    if t.heard_at and limit and now - t.heard_at >= limit * 1000 then t.quiet = now - t.heard_at end
+    if w then
+      -- A live worker knows its own silence: subagent progress counts as activity.
+      local silence = w:silence()
+      if silence and limit and silence >= limit then t.quiet = silence * 1000 end
+    elseif t.heard_at and limit and now - t.heard_at >= limit * 1000 then
+      t.quiet = now - t.heard_at
+    end
     t.heard_at = nil
     local q = w and w.questions[1]
     if q then
