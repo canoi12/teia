@@ -4865,6 +4865,8 @@ test("ui_overrides: validation, round trip, rev, git and links", function()
     assert(by["app.js"] and by["app.js"].state == "overridden", "the user copy wins")
     assert(by["index.html"] and by["index.html"].state == "shipped", "a shipped file is listed")
     assert(by["lib/helpers.js"] and by["lib/helpers.js"].state == "user", "a user-only file is listed")
+    assert(by["lib/helpers.js"].size == #"export const helper = 1;\n", "the size of the file served, not nil")
+    assert(by["app.js"].size > 0, "an overridden file reports the size of the user copy")
     ui_overrides.revert("app.js")
 
     -- git history: one commit per write, only the file touched.

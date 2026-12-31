@@ -284,9 +284,11 @@ function M.list(dir)
           if e.type == "dir" then
             rec(full .. "/" .. e.name, r)
           elseif e.type == "file" and M.TYPES[M.extension(e.name)] then
+            -- scandir gives names and types only; the size of what is served comes from stat.
+            local st = core.stat(full .. "/" .. e.name)
             local f = files[path]
             if not f then f = {}; files[path] = f end
-            f[label] = e
+            f[label] = { name = e.name, size = st and st.size or 0 }
           end
         end
       end
