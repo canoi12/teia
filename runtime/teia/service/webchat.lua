@@ -1597,10 +1597,11 @@ function M.close_task(id, closed)
   return { ok = true }
 end
 
--- workers: "delete" stops and deletes those of the conversation; otherwise they stay, closed, in the project.
+-- workers: "delete" (the default) stops and deletes those of the conversation; "keep" leaves them closed in the project.
 function M.remove_chat(id, workers)
   chat(id)
   if workers ~= nil and workers ~= "keep" and workers ~= "delete" then refuse(400, "workers must be keep or delete") end
+  if workers == nil then workers = "delete" end
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   local tasks = store.query("SELECT id, status FROM tasks WHERE chat_id = ?", id)
   local function active(t) return t.status == "queued" or t.status == "running" end

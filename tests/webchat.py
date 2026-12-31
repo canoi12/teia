@@ -4247,7 +4247,13 @@ try:
         check(all(c["id"] != cid for c in req("/api/workspaces/1/projects/1/chats")[1]["chats"]), "removed from project chats")
         lay = req("/api/workspaces/1/layout")[1]
         check("chat:%d" % cid not in lay["items"] and str(cid) not in lay["chats"], "removed from workspace layout")
-        check(req("/api/tasks/%d" % tid)[0] == 200, "associated task remains intact")
+        check(req("/api/tasks/%d" % tid)[0] == 404, "associated task is deleted with the chat")
+
+        kept_cid = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "kept task"}]))
+        finish(kept_cid)
+        kept_tid = next(t["id"] for t in req("/api/state")[1]["tasks"] if t["chat_id"] == kept_cid)
+        check(req("/api/chats/%d/remove" % kept_cid, {"workers": "keep"})[0] == 200, "remove chat keeping workers")
+        check(req("/api/tasks/%d" % kept_tid)[0] == 200, "kept task still exists")
 
     @test
     def finished_workers_close():

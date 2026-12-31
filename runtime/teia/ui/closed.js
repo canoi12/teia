@@ -130,7 +130,8 @@ export async function askDeleting(choose, tasks, closed) {
   return choose({
     title: "Delete its workers too?",
     text: `This conversation started ${many(n, "worker")}${busy ? `, and ${busy} still ${busy === 1 ? "works" : "work"}` : ""}. `
-      + `Their history can stay in the project, or be deleted with it${busy ? ", which stops the ones still working" : ""}. The files they changed stay as they are.`,
-    options: [{ id: "keep", label: "Keep the workers" }, { id: "delete", label: "Delete everything", danger: true }],
+      + `Deleting the conversation deletes its workers and their logs${busy ? ", and stops the ones still working" : ""}. `
+      + `Keeping them leaves their record in the project and its logs in the database. The files they changed stay as they are.`,
+    options: [{ id: "delete", label: "Delete everything", danger: true }, { id: "keep", label: "Keep the workers" }],
   });
 }
