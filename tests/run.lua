@@ -5802,6 +5802,81 @@ test("search.search_roots: ranking, chunking, filters, symlinks, and cache", fun
   if not ok then error(err, 0) end
 end)
 
+test("search.search_roots: incremental mtime/size indexing reuses unchanged files and updates/deletes", function()
+  local search = require("teia.search")
+  local util = require("teia.util")
+  search.clear_cache()
+
+  local tmp = tmp_root .. "/teia-test-search-inc-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  local ok, err = xpcall(function()
+    util.write_file(tmp .. "/keep.lua", "local function KeepTokenAlpha() return 1 end\n")
+    util.write_file(tmp .. "/edit.lua", "local function EditTokenBefore() return 2 end\n")
+    util.write_file(tmp .. "/drop.lua", "local function DropTokenGone() return 3 end\n")
+
+    local h1, s1 = search.search_roots({ { path = tmp } }, "KeepTokenAlpha")
+    eq(#h1, 1); eq(s1.files, 3); eq(s1.chunks, 3)
+
+    -- Refresh when nothing changed: should not re-read unchanged files.
+    local orig_read = util.read_file
+    local reads = 0
+    util.read_file = function(...)
+      reads = reads + 1
+      return orig_read(...)
+    end
+    local ok_ref, err_ref = xpcall(function()
+      local h2, s2 = search.search_roots({ { path = tmp } }, "KeepTokenAlpha", { refresh = true })
+      eq(#h2, 1); eq(s2.files, 3); eq(s2.chunks, 3)
+      eq(reads, 0)
+    end, debug.traceback)
+    util.read_file = orig_read
+    if not ok_ref then error(err_ref, 0) end
+
+    -- Modify edit.lua, add add.lua, delete drop.lua; keep.lua should remain untouched.
+    util.write_file(tmp .. "/edit.lua", "local function EditTokenAfter() return 22 end\nlocal function ExtraEdit() return 23 end\n")
+    util.write_file(tmp .. "/add.lua", "local function AddedTokenNew() return 4 end\n")
+    assert(os.remove(tmp .. "/drop.lua"))
+
+    local h_old = search.search_roots({ { path = tmp } }, "EditTokenBefore", { refresh = true })
+    eq(#h_old, 0)
+    local h_new = search.search_roots({ { path = tmp } }, "EditTokenAfter")
+    eq(#h_new, 1); eq(h_new[1].path, "edit.lua")
+    local h_add = search.search_roots({ { path = tmp } }, "AddedTokenNew")
+    eq(#h_add, 1); eq(h_add[1].path, "add.lua")
+    local h_drop = search.search_roots({ { path = tmp } }, "DropTokenGone")
+    eq(#h_drop, 0)
+    local h_keep, s_keep = search.search_roots({ { path = tmp } }, "KeepTokenAlpha")
+    eq(#h_keep, 1); eq(h_keep[1].path, "keep.lua"); eq(s_keep.files, 3)
+
+    -- Concurrent refresh across >= 70 files (yields mid-update) must not collide on BEGIN/COMMIT.
+    local future = require("teia.future")
+    for i = 1, 70 do
+      util.write_file(tmp .. ("/pad_%03d.lua"):format(i), ("local function PadFn%d() return %d end\n"):format(i, i))
+    end
+    local f1 = future.go(function()
+      return search.search_roots({ { path = tmp } }, "PadFn65", { refresh = true })
+    end)
+    local f2 = future.go(function()
+      return search.search_roots({ { path = tmp } }, "PadFn70", { refresh = true })
+    end)
+    local v1 = future.wait(f1)
+    local v2 = future.wait(f2)
+    assert(v1[1], tostring(v1[2]))
+    assert(v2[1], tostring(v2[2]))
+    eq(#v1[2], 1); eq(#v2[2], 1)
+  end, debug.traceback)
+
+  search.clear_cache()
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
 test("search_knowledge tool: project and bot scopes and confinement", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
@@ -6832,6 +6907,111 @@ test("search_text: queries, context, count, and single-file secret handling", fu
     -- single-file path: secret() not applied after files.resolve approves
     res, ok = call("search_text", { query = "SECRET_NEEDLE_A", path = ".env" })
     eq(ok, true); eq(res, ".env:1: SECRET_NEEDLE_A=1")
+  end)
+end)
+
+test("core.regex: extended regex, shorthands, limits, and binary safety", function()
+  local re, err = core.regex("foo|bar")
+  assert(re, err)
+  eq(re:match("xxfooyy"), true)
+  eq(re:match("xxbaryy"), true)
+  eq(re:match("xxbazyy"), false)
+
+  local anc = assert(core.regex("^local"))
+  eq(anc:match("local x = 1"), true)
+  eq(anc:match("  local x = 1"), false)
+
+  local sh = assert(core.regex("^\\w+\\s*=\\s*\\d+$"))
+  eq(sh:match("abc_1 = 42"), true)
+  eq(sh:match("abc-1 = 42"), false)
+
+  local cls = assert(core.regex("^[\\d_]+$"))
+  eq(cls:match("12_34"), true)
+  eq(cls:match("12a34"), false)
+
+  local ic = assert(core.regex("hello", true))
+  eq(ic:match("HeLLo"), true)
+
+  -- Binary safety: embedded NUL in input returns false
+  eq(re:match("foo\0bar"), false)
+
+  -- Validation & limits
+  local bad, berr = core.regex("[unclosed")
+  eq(bad, nil); assert(type(berr) == "string" and #berr > 0)
+  local emp, eerr = core.regex("")
+  eq(emp, nil); eq(eerr, "empty regex pattern")
+  local big, lerr = core.regex(("a"):rep(513))
+  eq(big, nil); eq(lerr, "regex pattern too long")
+  local nul, nerr = core.regex("a\0b")
+  eq(nul, nil); eq(nerr, "invalid regex pattern")
+end)
+
+test("find_files: glob patterns and substring fallback", function()
+  with_project({}, function(proj, call)
+    assert(core.mkdir(proj .. "/src"))
+    assert(core.mkdir(proj .. "/src/deep"))
+    util.write_file(proj .. "/top.lua", "return 1\n")
+    util.write_file(proj .. "/src/a.c", "int a;\n")
+    util.write_file(proj .. "/src/deep/b.c", "int b;\n")
+    util.write_file(proj .. "/src/deep/c.lua", "return 2\n")
+    util.write_file(proj .. "/a_1.txt", "x\n")
+    util.write_file(proj .. "/a_12.txt", "x\n")
+    util.write_file(proj .. "/parser_helper.txt", "x\n")
+
+    local res, ok = call("find_files", { name = "*.lua" })
+    eq(ok, true)
+    assert(res:find("top.lua", 1, true) and res:find("src/deep/c.lua", 1, true), res)
+    assert(not res:find("src/a.c", 1, true), res)
+
+    res, ok = call("find_files", { name = "src/*.c" })
+    eq(ok, true)
+    assert(res:find("src/a.c", 1, true), res)
+    assert(not res:find("src/deep/b.c", 1, true), res)
+
+    res, ok = call("find_files", { name = "src/**/*.c" })
+    eq(ok, true)
+    assert(res:find("src/a.c", 1, true) and res:find("src/deep/b.c", 1, true), res)
+
+    res, ok = call("find_files", { name = "a_?.txt" })
+    eq(ok, true)
+    assert(res:find("a_1.txt", 1, true), res)
+    assert(not res:find("a_12.txt", 1, true), res)
+
+    res, ok = call("find_files", { name = "parser" })
+    eq(ok, true)
+    assert(res:find("parser_helper.txt", 1, true), res)
+  end)
+end)
+
+test("search_text: regex mode, queries, context, count, and secret skip", function()
+  with_project({}, function(proj, call)
+    util.write_file(proj .. "/code.lua", "local alpha_1 = 10\nlocal beta_2 = 20\nlocal gamma = 30\nlocal ALPHA_3 = 40\n")
+    util.write_file(proj .. "/.env", "SECRET_TOKEN=foo\n")
+
+    local res, ok = call("search_text", { query = "alpha_1|beta_2", regex = true })
+    eq(ok, true)
+    assert(res:find("code.lua:1: local alpha_1 = 10", 1, true), res)
+    assert(res:find("code.lua:2: local beta_2 = 20", 1, true), res)
+    assert(not res:find("gamma", 1, true), res)
+
+    res, ok = call("search_text", { query = "^local\\s+\\w+\\s*=\\s*\\d+$", regex = true, ignore_case = true })
+    eq(ok, true)
+    assert(res:find("code.lua:4: local ALPHA_3 = 40", 1, true), res)
+
+    res, ok = call("search_text", { query = "beta_2", regex = true, context = 1 })
+    eq(ok, true)
+    assert(res:find("code.lua-1- local alpha_1 = 10", 1, true), res)
+    assert(res:find("code.lua:2: local beta_2 = 20", 1, true), res)
+    assert(res:find("code.lua-3- local gamma = 30", 1, true), res)
+
+    res, ok = call("search_text", { queries = { "^local alpha", "gamma" }, regex = true, count = true })
+    eq(ok, true)
+    assert(res:find("code.lua: 2", 1, true), res)
+    assert(res:find("[1 files that look secret were skipped]", 1, true), res)
+
+    res, ok = call("search_text", { query = "[bad", regex = true })
+    eq(ok, false)
+    assert(res:find("invalid regex", 1, true), res)
   end)
 end)
 

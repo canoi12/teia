@@ -2,6 +2,7 @@
 local bots = require("teia.bots")
 local config = require("teia.config")
 local core = require("teia.core")
+local future = require("teia.future")
 local outline = require("teia.outline")
 local util = require("teia.util")
 
@@ -44,6 +45,7 @@ local SQL_SEARCH = [[
 ]]
 
 local cache = {}
+local building = {}
 
 local inside = util.inside
 
@@ -190,19 +192,45 @@ local function chunk_file(rel_path, text)
   return out
 end
 
-local function build_index(real_root, bot_only)
+local function build_index(real_root, bot_only, prev_entry)
   local max_files = M.LIMITS.files
   local max_bytes = M.LIMITS.bytes
   local max_file_bytes = M.LIMITS.file_bytes
-  local db = assert(core.db(":memory:"))
+  local reuse = prev_entry and prev_entry.db ~= nil
+  local db = reuse and prev_entry.db or assert(core.db(":memory:"))
+  local prev_meta = reuse and (prev_entry.meta or {}) or {}
+  local in_tx = false
+
+  local function ensure_tx()
+    if not in_tx then
+      db:exec("BEGIN")
+      in_tx = true
+    end
+  end
+
   local ok, err = pcall(function()
-    db:exec(SQL_SCHEMA)
-    db:exec("BEGIN")
+    if not reuse then
+      db:exec(SQL_SCHEMA)
+    end
     local seen_dirs = { [real_root] = true }
-    local files, total_bytes, chunks = 0, 0, 0
+    local seen, meta = {}, {}
+    local files, total_bytes, chunks, visited = 0, 0, 0, 0
     local truncated, skipped_big = false, 0
 
+    local function tick()
+      visited = visited + 1
+      if coroutine.running() ~= nil and visited % 64 == 0 then
+        future.sleep(0)
+      end
+    end
+
+    local function delete_chunks(rel_path)
+      ensure_tx()
+      db:query("DELETE FROM chunks WHERE path = ?", rel_path)
+    end
+
     local function index_file(real_file, rel_path)
+      tick()
       local st = core.stat(real_file)
       if not st or st.type ~= "file" or st.size == 0 then return end
       if st.size > max_file_bytes then
@@ -213,16 +241,44 @@ local function build_index(real_root, bot_only)
         truncated = true
         return
       end
+
+      seen[rel_path] = true
+      local prev = prev_meta[rel_path]
+      if prev and prev.size == st.size and prev.mtime == st.mtime then
+        meta[rel_path] = prev
+        if prev.indexed then
+          files = files + 1
+          total_bytes = total_bytes + st.size
+          chunks = chunks + (prev.chunks or 0)
+        end
+        return
+      end
+
       local raw = util.read_file(real_file, max_file_bytes)
-      if not raw or #raw == 0 or raw:sub(1, 4096):find("%z") then return end
+      if not raw or #raw == 0 or raw:sub(1, 4096):find("%z") then
+        if prev and prev.chunks and prev.chunks > 0 then
+          delete_chunks(rel_path)
+        end
+        meta[rel_path] = { size = st.size, mtime = st.mtime, chunks = 0, indexed = false }
+        return
+      end
+
+      if prev and prev.chunks and prev.chunks > 0 then
+        delete_chunks(rel_path)
+      end
+
       files = files + 1
       total_bytes = total_bytes + #raw
       local text = util.utf8(raw)
+      local n = 0
       for _, c in ipairs(chunk_file(rel_path, text)) do
+        ensure_tx()
         db:query("INSERT INTO chunks(path, start_line, end_line, content, label) VALUES (?, ?, ?, ?, ?)",
           rel_path, c.start_line, c.end_line, c.content, c.label)
-        chunks = chunks + 1
+        n = n + 1
       end
+      chunks = chunks + n
+      meta[rel_path] = { size = st.size, mtime = st.mtime, chunks = n, indexed = true }
     end
 
     local function walk_dir(dir, rel)
@@ -237,6 +293,7 @@ local function build_index(real_root, bot_only)
             if target and inside(target, real_root) then
               local st = core.stat(target)
               if st and st.type == "dir" and not SKIP_DIRS[e.name] and not seen_dirs[target] then
+                tick()
                 seen_dirs[target] = true
                 walk_dir(target, rel_path .. "/")
               elseif st and st.type == "file" and e.type == "link" then
@@ -265,18 +322,32 @@ local function build_index(real_root, bot_only)
       walk_dir(real_root, "")
     end
 
-    db:exec("COMMIT")
-    return {
-      db = db,
-      at = core.hrtime(),
-      files = files,
-      chunks = chunks,
-      truncated = truncated,
-      skipped_big = skipped_big,
-    }
+    if reuse then
+      for old_path, old_m in pairs(prev_meta) do
+        if not seen[old_path] and old_m.chunks and old_m.chunks > 0 then
+          delete_chunks(old_path)
+        end
+      end
+    end
+
+    if in_tx then
+      db:exec("COMMIT")
+      in_tx = false
+    end
+
+    local entry = reuse and prev_entry or { db = db }
+    entry.at = core.hrtime()
+    entry.files = files
+    entry.chunks = chunks
+    entry.truncated = truncated
+    entry.skipped_big = skipped_big
+    entry.meta = meta
+    return entry
   end)
   if not ok then
+    if in_tx then pcall(db.exec, db, "ROLLBACK") end
     pcall(db.close, db)
+    if prev_entry then prev_entry.db = nil end
     error(err, 0)
   end
   return err
@@ -291,7 +362,7 @@ end
 local function evict_oldest()
   local oldest_k, oldest_at
   for k, v in pairs(cache) do
-    if not oldest_at or v.at < oldest_at then
+    if not building[k] and (not oldest_at or v.at < oldest_at) then
       oldest_k, oldest_at = k, v.at
     end
   end
@@ -303,27 +374,41 @@ end
 
 function M.clear_cache()
   for k, v in pairs(cache) do
-    pcall(v.db.close, v.db)
-    cache[k] = nil
+    if not building[k] then
+      pcall(v.db.close, v.db)
+      cache[k] = nil
+    end
   end
 end
 
 local function get_index(real_root, opts)
   local bot_only = opts and opts.bot_only or false
   local key = bot_only and (real_root .. "\0bot") or real_root
+  while building[key] and coroutine.running() ~= nil do
+    building[key]:wait_done()
+    local fresh = cache[key]
+    if fresh and not (opts and opts.refresh) and (core.hrtime() - fresh.at) < TTL_MS then
+      return fresh
+    end
+  end
   local entry = cache[key]
   if entry and not (opts and opts.refresh) and (core.hrtime() - entry.at) < TTL_MS then
     return entry
   end
-  if entry then
-    pcall(entry.db.close, entry.db)
-    cache[key] = nil
-  elseif cache_count() >= MAX_CACHED_ROOTS then
+  if not entry and cache_count() >= MAX_CACHED_ROOTS then
     evict_oldest()
   end
-  entry = build_index(real_root, bot_only)
-  cache[key] = entry
-  return entry
+  local f = future.new()
+  building[key] = f
+  local ok, res = pcall(build_index, real_root, bot_only, entry)
+  if building[key] == f then building[key] = nil end
+  f:resolve(true)
+  if not ok then
+    cache[key] = nil
+    error(res, 0)
+  end
+  cache[key] = res
+  return res
 end
 
 -- Extracts safe quoted FTS5 terms; returns and_query, or_query (or nil when empty).

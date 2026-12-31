@@ -70,9 +70,9 @@ tools.register({
 
 tools.register({
   name = "find_files", access = "read",
-  description = "Finds files whose path contains the given text (case-insensitive). Skips .git, node_modules, build and the like.",
+  description = "Finds files by path substring or glob (*, **, ?), case-insensitive. Skips .git, node_modules, build, etc.",
   parameters = {
-    name = { type = "string", description = "Part of the name or path, e.g. parser or .lua" },
+    name = { type = "string", description = "Path part or glob, e.g. parser, *.lua, src/**/*.c" },
     path = { type = "string", description = "Where to look (default: project root)" },
   },
   required = { "name" },
@@ -87,15 +87,16 @@ tools.register({
 
 tools.register({
   name = "search_text", access = "read",
-  description = "Searches file contents for literal text. Returns file:line: content; lines of context come as file-line- content. To look for several things, put them all in queries and search their directory once, not one term or one file at a time.",
+  description = "Searches file contents for literal text or regex. Returns file:line: content (context as file-line- content). Put multiple terms in queries.",
   parameters = {
-    query = { type = "string", description = "Literal text (not a regex); pass query or queries, not both" },
-    queries = { type = "array", items = { type = "string" }, description = "Up to 16 literal texts, any of which matches; pass query or queries, not both" },
+    query = { type = "string", description = "Text or regex; pass query or queries, not both" },
+    queries = { type = "array", items = { type = "string" }, description = "Up to 16 terms, any matching; pass query or queries" },
     path = { type = "string", description = "Directory or file (default: project root)" },
     name = { type = "string", description = "Only files whose path contains this, e.g. .lua" },
     ignore_case = { type = "boolean", description = "Case-insensitive" },
-    context = { type = "integer", description = ("Lines of context before and after each match (max %d); not with count"):format(MAX_CONTEXT) },
-    count = { type = "boolean", description = "Only how many lines match in each file (file: N); not with context" },
+    regex = { type = "boolean", description = "Extended regex match" },
+    context = { type = "integer", description = ("Context lines before/after each match (max %d); not with count"):format(MAX_CONTEXT) },
+    count = { type = "boolean", description = "Match count per file (file: N); not with context" },
   },
   run = function(a, ctx)
     if a.query ~= nil and a.queries ~= nil then error("pass either query or queries, not both", 0) end
@@ -126,8 +127,8 @@ tools.register({
     if a.count and context > 0 then error("count and context cannot be used together", 0) end
 
     local found, partial, skipped = files.search(a.query, {
-      root = files.resolve(a.path, ctx), name = a.name, ignore_case = a.ignore_case, limit = 200,
-      max_bytes = ctx.max_output or MAX_BYTES, queries = a.queries, context = context, count = a.count,
+      root = files.resolve(a.path, ctx), name = a.name, ignore_case = a.ignore_case, regex = a.regex == true,
+      limit = 200, max_bytes = ctx.max_output or MAX_BYTES, queries = a.queries, context = context, count = a.count,
     }, ctx)
     local out = {}
     if a.count then
@@ -147,7 +148,8 @@ tools.register({
     if too_much then out[#out + 1] = ("[context cut to %d lines, the most there is]"):format(MAX_CONTEXT) end
     if skipped > 0 then out[#out + 1] = ("[%d files that look secret were skipped]"):format(skipped) end
     if #found == 0 then
-      table.insert(out, 1, "nothing found (literal text" .. (a.ignore_case and "" or ", case-sensitive unless ignore_case")
+      table.insert(out, 1, "nothing found (" .. (a.regex and "regex" or "literal text")
+        .. (a.ignore_case and "" or ", case-sensitive unless ignore_case")
         .. "; try a shorter query" .. (a.name and " or drop name" or "") .. ")")
     end
     return table.concat(out, "\n")

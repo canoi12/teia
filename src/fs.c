@@ -10,8 +10,10 @@
 #define read _read
 #define is_sep(c) ((c) == '/' || (c) == '\\')
 #else
+#include <regex.h>
 #include <unistd.h>
 #define is_sep(c) ((c) == '/')
+#define TEIA_MAX_REGEX 512
 #endif
 
 static int fs_fail(lua_State *L, const char *path, int rc) {
@@ -218,10 +220,165 @@ static int l_stdin(lua_State *L) {
   return 0;
 }
 
+#ifndef _WIN32
+typedef struct {
+  regex_t re;
+  int compiled;
+} teia_regex;
+
+static int append_str(char *dst, size_t *pos, size_t cap, const char *src, size_t n) {
+  if (*pos + n >= cap) return 0;
+  memcpy(dst + *pos, src, n);
+  *pos += n;
+  return 1;
+}
+
+static int expand_regex(const char *pat, size_t len, char *norm, size_t cap) {
+  size_t out = 0;
+  int in_class = 0;
+  size_t class_start = 0;
+  for (size_t i = 0; i < len; i++) {
+    char c = pat[i];
+    if (!in_class) {
+      if (c == '\\' && i + 1 < len) {
+        char next = pat[i + 1];
+        if (next == 'd') {
+          if (!append_str(norm, &out, cap, "[0-9]", 5)) return 0;
+          i++;
+        } else if (next == 'w') {
+          if (!append_str(norm, &out, cap, "[A-Za-z0-9_]", 12)) return 0;
+          i++;
+        } else if (next == 's') {
+          if (!append_str(norm, &out, cap, "[ \t\r\n]", 6)) return 0;
+          i++;
+        } else {
+          if (!append_str(norm, &out, cap, pat + i, 2)) return 0;
+          i++;
+        }
+      } else {
+        if (!append_str(norm, &out, cap, &c, 1)) return 0;
+        if (c == '[') {
+          in_class = 1;
+          class_start = i + 1;
+          if (class_start < len && pat[class_start] == '^') class_start++;
+        }
+      }
+    } else {
+      if (c == ']' && i > class_start) {
+        if (!append_str(norm, &out, cap, &c, 1)) return 0;
+        in_class = 0;
+      } else if (c == '\\' && i + 1 < len) {
+        char next = pat[i + 1];
+        if (next == 'd') {
+          if (!append_str(norm, &out, cap, "0-9", 3)) return 0;
+          i++;
+        } else if (next == 'w') {
+          if (!append_str(norm, &out, cap, "A-Za-z0-9_", 10)) return 0;
+          i++;
+        } else if (next == 's') {
+          if (!append_str(norm, &out, cap, " \t\r\n", 4)) return 0;
+          i++;
+        } else {
+          if (!append_str(norm, &out, cap, pat + i, 2)) return 0;
+          i++;
+        }
+      } else {
+        if (!append_str(norm, &out, cap, &c, 1)) return 0;
+      }
+    }
+  }
+  norm[out] = '\0';
+  return 1;
+}
+
+static int l_regex_match(lua_State *L) {
+  teia_regex *u = luaL_checkudata(L, 1, "teia.regex");
+  size_t len;
+  const char *s = luaL_checklstring(L, 2, &len);
+  if (!u->compiled || memchr(s, '\0', len)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  lua_pushboolean(L, regexec(&u->re, s, 0, NULL, 0) == 0);
+  return 1;
+}
+
+static int l_regex_gc(lua_State *L) {
+  teia_regex *u = luaL_checkudata(L, 1, "teia.regex");
+  if (u->compiled) {
+    regfree(&u->re);
+    u->compiled = 0;
+  }
+  return 0;
+}
+
+static int l_regex(lua_State *L) {
+  size_t len;
+  const char *pat = luaL_checklstring(L, 1, &len);
+  int icase = lua_toboolean(L, 2);
+  if (len == 0) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "empty regex pattern");
+    return 2;
+  }
+  if (len > TEIA_MAX_REGEX) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "regex pattern too long");
+    return 2;
+  }
+  if (memchr(pat, '\0', len)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "invalid regex pattern");
+    return 2;
+  }
+  char norm[2048];
+  if (!expand_regex(pat, len, norm, sizeof norm)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "regex pattern too long");
+    return 2;
+  }
+  teia_regex *u = lua_newuserdata(L, sizeof *u);
+  u->compiled = 0;
+  luaL_getmetatable(L, "teia.regex");
+  lua_setmetatable(L, -2);
+  int flags = REG_EXTENDED | REG_NOSUB | (icase ? REG_ICASE : 0);
+  int rc = regcomp(&u->re, norm, flags);
+  if (rc != 0) {
+    char errbuf[256];
+    regerror(rc, &u->re, errbuf, sizeof errbuf);
+    lua_pushnil(L);
+    lua_pushstring(L, errbuf);
+    return 2;
+  }
+  u->compiled = 1;
+  return 1;
+}
+#else
+static int l_regex(lua_State *L) {
+  lua_pushnil(L);
+  lua_pushliteral(L, "regex is not supported on Windows");
+  return 2;
+}
+#endif
+
 void teia_fs_init(lua_State *L) {
+#ifndef _WIN32
+  if (luaL_newmetatable(L, "teia.regex")) {
+    static const luaL_Reg methods[] = {
+      {"match", l_regex_match},
+      {"__gc", l_regex_gc},
+      {NULL, NULL}
+    };
+    luaL_setfuncs(L, methods, 0);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -2, "__index");
+  }
+  lua_pop(L, 1);
+#endif
   static const luaL_Reg fns[] = {{"stat", l_stat}, {"realpath", l_realpath}, {"scandir", l_scandir},
                                  {"mkdir", l_mkdir}, {"rmdir", l_rmdir},
                                  {"replace_file", l_replace_file},
-                                 {"isatty", l_isatty}, {"stdin", l_stdin}, {NULL, NULL}};
+                                 {"isatty", l_isatty}, {"stdin", l_stdin},
+                                 {"regex", l_regex}, {NULL, NULL}};
   luaL_setfuncs(L, fns, 0);
 }

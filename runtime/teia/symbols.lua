@@ -1,6 +1,7 @@
 -- Project-wide symbol index and compact repository map built from outline.extract.
 local core = require("teia.core")
 local files = require("teia.files")
+local future = require("teia.future")
 local outline = require("teia.outline")
 local util = require("teia.util")
 
@@ -29,6 +30,7 @@ for _, d in ipairs({
 }) do SKIP_DIRS[d] = true end
 
 local cache = {}
+local building = {}
 local inside = util.inside
 
 local function sorted_dir(dir)
@@ -47,7 +49,7 @@ end
 local function evict_oldest()
   local oldest_k, oldest_at
   for k, v in pairs(cache) do
-    if not oldest_at or v.at < oldest_at then
+    if not building[k] and (not oldest_at or v.at < oldest_at) then
       oldest_k, oldest_at = k, v.at
     end
   end
@@ -55,7 +57,9 @@ local function evict_oldest()
 end
 
 function M.clear_cache()
-  cache = {}
+  for k in pairs(cache) do
+    if not building[k] then cache[k] = nil end
+  end
 end
 
 local function build_index(real_root, prev_entry)
@@ -66,8 +70,15 @@ local function build_index(real_root, prev_entry)
 
   local seen_dirs = { [real_root] = true }
   local files_list, meta = {}, {}
-  local file_count, total_bytes = 0, 0
+  local file_count, total_bytes, visited = 0, 0, 0
   local truncated, skipped_big = false, 0
+
+  local function tick()
+    visited = visited + 1
+    if coroutine.running() ~= nil and visited % 64 == 0 then
+      future.sleep(0)
+    end
+  end
 
   local function index_file(real_file, full_path, rel_path)
     if files.secret(full_path) or (real_file ~= full_path and files.secret(real_file)) then return end
@@ -119,6 +130,7 @@ local function build_index(real_root, prev_entry)
     for _, e in ipairs(sorted_dir(dir) or {}) do
       if truncated then return end
       if e.name:sub(1, 1) ~= "." then
+        tick()
         local full, rel_path = dir .. "/" .. e.name, rel .. e.name
         if e.type == "file" then
           index_file(full, full, rel_path)
@@ -157,6 +169,14 @@ function M.index(root, opts)
   local st = core.stat(real_root)
   if not st or st.type ~= "dir" then return nil end
 
+  while building[real_root] and coroutine.running() ~= nil do
+    building[real_root]:wait_done()
+    local fresh = cache[real_root]
+    if fresh and not (opts and opts.refresh) and (core.hrtime() - fresh.at) < TTL_MS then
+      return fresh
+    end
+  end
+
   local entry = cache[real_root]
   if entry and not (opts and opts.refresh) and (core.hrtime() - entry.at) < TTL_MS then
     return entry
@@ -165,9 +185,16 @@ function M.index(root, opts)
     evict_oldest()
   end
 
-  entry = build_index(real_root, entry)
-  cache[real_root] = entry
-  return entry
+  local f = future.new()
+  building[real_root] = f
+  local ok, res = pcall(build_index, real_root, entry)
+  if building[real_root] == f then building[real_root] = nil end
+  f:resolve(true)
+  if not ok then
+    error(res, 0)
+  end
+  cache[real_root] = res
+  return res
 end
 
 local function clamp_limit(n)

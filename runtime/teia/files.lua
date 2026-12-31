@@ -348,11 +348,110 @@ function M.list(path)
   return list
 end
 
+local function compile_glob(pat)
+  local toks = {}
+  local i, n = 1, #pat
+  while i <= n do
+    if pat:sub(i, i + 1) == "**" then
+      while i <= n and pat:sub(i, i) == "*" do i = i + 1 end
+      if i <= n and pat:sub(i, i) == "/" then
+        toks[#toks + 1] = { kind = "dstar_slash" }
+        i = i + 1
+      else
+        toks[#toks + 1] = { kind = "dstar" }
+      end
+    elseif pat:sub(i, i) == "*" then
+      while i <= n and pat:sub(i, i) == "*" do i = i + 1 end
+      toks[#toks + 1] = { kind = "star" }
+    elseif pat:sub(i, i) == "?" then
+      toks[#toks + 1] = { kind = "q" }
+      i = i + 1
+    else
+      local j = i
+      while j <= n do
+        local c = pat:sub(j, j)
+        if c == "*" or c == "?" then break end
+        j = j + 1
+      end
+      toks[#toks + 1] = { kind = "lit", val = pat:sub(i, j - 1) }
+      i = j
+    end
+  end
+  return toks
+end
+
+local function match_glob(toks, str)
+  local m, slen = #toks, #str
+  local stride = slen + 2
+  local memo = {}
+  local function step(ti, si)
+    local key = ti * stride + si
+    if memo[key] then return false end
+    if ti > m then
+      if si > slen then return true end
+      memo[key] = true
+      return false
+    end
+    local t = toks[ti]
+    local kind = t.kind
+    if kind == "lit" then
+      local v = t.val
+      local vl = #v
+      if si + vl - 1 <= slen and str:sub(si, si + vl - 1) == v then
+        if step(ti + 1, si + vl) then return true end
+      end
+    elseif kind == "q" then
+      if si <= slen and str:byte(si) ~= 47 then
+        if step(ti + 1, si + 1) then return true end
+      end
+    elseif kind == "star" then
+      if step(ti + 1, si) then return true end
+      local k = si
+      while k <= slen and str:byte(k) ~= 47 do
+        k = k + 1
+        if step(ti + 1, k) then return true end
+      end
+    elseif kind == "dstar" then
+      for k = si, slen + 1 do
+        if step(ti + 1, k) then return true end
+      end
+    elseif kind == "dstar_slash" then
+      if step(ti + 1, si) then return true end
+      local k = si
+      while k <= slen do
+        local slash = str:find("/", k, true)
+        if not slash then break end
+        if step(ti + 1, slash + 1) then return true end
+        k = slash + 1
+      end
+    end
+    memo[key] = true
+    return false
+  end
+  return step(1, 1)
+end
+
 -- List of paths relative to root; second return value: true if it stopped at the limit.
 function M.find(name, root, ctx, limit)
-  local want, out = name:lower(), {}
+  local want = name:gsub("\\", "/"):lower()
+  local out = {}
+  local is_glob = want:find("[*?]") ~= nil
+  local has_slash, matcher
+  if is_glob then
+    has_slash = want:find("/", 1, true) ~= nil
+    if has_slash then want = want:gsub("^%./+", "") end
+    matcher = compile_glob(want)
+  end
   local partial = walk(root, ctx, function(_, rel)
-    if rel:lower():find(want, 1, true) then out[#out + 1] = rel end
+    local rel_low = rel:lower()
+    local hit
+    if is_glob then
+      local target = has_slash and rel_low or (rel_low:match("[^/]*$") or rel_low)
+      hit = match_glob(matcher, target)
+    else
+      hit = rel_low:find(want, 1, true) ~= nil
+    end
+    if hit then out[#out + 1] = rel end
     return #out >= limit
   end)
   return out, partial or #out >= limit
@@ -418,25 +517,32 @@ function M.mentions(query, roots, limit)
   return out, loading
 end
 
--- o = { root, name?, ignore_case?, limit, max_bytes, queries?, context?, count? }
+-- o = { root, name?, ignore_case?, regex?, limit, max_bytes, queries?, context?, count? }
 -- Plain mode (default): returns { { file, line, text } }, hit_limit, secrets_skipped.
 -- Context mode (context = 1..8): returns { { file, line, text, context? } }, hit_limit, secrets_skipped
 -- (limit caps matching lines; max_bytes caps all emitted lines).
 -- Count mode (count = true): returns { { file, count } }, hit_limit, secrets_skipped
 -- (limit caps matching files).
 function M.search(query, o, ctx)
-  local function fold(s) return o.ignore_case and s:lower() or s end
-  local terms = {}
+  local is_regex = o.regex == true
+  local icase = o.ignore_case == true
+  local function fold(s) return icase and s:lower() or s end
+  local terms, regexes = {}, {}
+  local function compile_re(pat)
+    local re, err = core.regex(pat, icase)
+    if not re then error("invalid regex: " .. tostring(err), 0) end
+    return re
+  end
   if o.queries ~= nil then
     if type(o.queries) ~= "table" or #o.queries == 0 then error("queries is empty", 0) end
     for i = 1, #o.queries do
       local q = o.queries[i]
       if type(q) ~= "string" or q == "" then error("queries must contain non-empty strings", 0) end
-      terms[i] = fold(q)
+      if is_regex then regexes[i] = compile_re(q) else terms[i] = fold(q) end
     end
   else
     if type(query) ~= "string" or query == "" then error("query is empty", 0) end
-    terms[1] = fold(query)
+    if is_regex then regexes[1] = compile_re(query) else terms[1] = fold(query) end
   end
 
   local context = o.context or 0
@@ -449,21 +555,95 @@ function M.search(query, o, ctx)
   local limit = o.limit or 200
   local max_bytes = o.max_bytes or math.huge
   local name = o.name and o.name:lower()
-  local out, size, skipped, matches = {}, 0, 0, 0
+  local out, size, skipped, matches, scanned_bytes = {}, 0, 0, 0, 0
   local function full() return (count_mode and #out or matches) >= limit or size > max_bytes end
-  local function matches_any(fs)
+  local function matches_any_literal(fs)
     for i = 1, #terms do
       if fs:find(terms[i], 1, true) then return true end
     end
     return false
   end
+  local function line_matches_literal(fs, pos, line_end)
+    if pos > line_end then return false end
+    for i = 1, #terms do
+      local t = terms[i]
+      local at = fs:find(t, pos, true)
+      if at and at <= line_end - #t + 1 then return true end
+    end
+    return false
+  end
+  local function line_matches_regex(l)
+    for i = 1, #regexes do
+      if regexes[i]:match(l) then return true end
+    end
+    return false
+  end
 
   local function scan(s, rel)
-    if not s or not matches_any(fold(s)) then return false end
+    if not s then return false end
+    if is_regex then
+      if count_mode then
+        local n = 0
+        for l in M.lines(s) do
+          if line_matches_regex(l) then n = n + 1 end
+        end
+        if n > 0 then
+          out[#out + 1] = { file = rel, count = n }
+          size = size + #rel + #tostring(n) + 2
+          if full() then return true end
+        end
+        return false
+      end
+      local n, after, last_emitted, ring = 0, 0, 0, {}
+      for l in M.lines(s) do
+        n = n + 1
+        if line_matches_regex(l) then
+          if matches >= limit then return true end
+          if context > 0 then
+            for i = 1, #ring do
+              local item = ring[i]
+              if item.line > last_emitted then
+                out[#out + 1] = { file = rel, line = item.line, text = item.text, context = true }
+                size = size + #rel + #item.text
+                last_emitted = item.line
+                if size > max_bytes then return true end
+              end
+            end
+            ring = {}
+          end
+          local text = util.utf8((util.cut(l, 300)))
+          out[#out + 1] = { file = rel, line = n, text = text }
+          matches = matches + 1
+          size = size + #rel + #text
+          last_emitted = n
+          after = context
+          if size > max_bytes or (matches >= limit and after == 0) then return true end
+        elseif after > 0 then
+          local text = util.utf8((util.cut(l, 300)))
+          out[#out + 1] = { file = rel, line = n, text = text, context = true }
+          size = size + #rel + #text
+          last_emitted = n
+          after = after - 1
+          if size > max_bytes or (matches >= limit and after == 0) then return true end
+        elseif context > 0 then
+          local text = util.utf8((util.cut(l, 300)))
+          ring[#ring + 1] = { line = n, text = text }
+          if #ring > context then table.remove(ring, 1) end
+        end
+      end
+      return false
+    end
+
+    local fs = fold(s)
+    if not matches_any_literal(fs) then return false end
+    local len, pos = #s, 1
     if count_mode then
       local n = 0
-      for l in M.lines(s) do
-        if matches_any(fold(l)) then n = n + 1 end
+      while pos <= len do
+        local nl = fs:find("\n", pos, true)
+        local line_end = nl and (nl - 1) or len
+        if line_matches_literal(fs, pos, line_end) then n = n + 1 end
+        pos = nl and (nl + 1) or (len + 1)
       end
       if n > 0 then
         out[#out + 1] = { file = rel, count = n }
@@ -474,9 +654,12 @@ function M.search(query, o, ctx)
     end
 
     local n, after, last_emitted, ring = 0, 0, 0, {}
-    for l in M.lines(s) do
+    while pos <= len do
+      local nl = fs:find("\n", pos, true)
+      local line_end = nl and (nl - 1) or len
+      local next_pos = nl and (nl + 1) or (len + 1)
       n = n + 1
-      if matches_any(fold(l)) then
+      if line_matches_literal(fs, pos, line_end) then
         if matches >= limit then return true end
         if context > 0 then
           for i = 1, #ring do
@@ -490,7 +673,7 @@ function M.search(query, o, ctx)
           end
           ring = {}
         end
-        local text = util.utf8((util.cut(l, 300)))
+        local text = util.utf8((util.cut(s:sub(pos, line_end), 300)))
         out[#out + 1] = { file = rel, line = n, text = text }
         matches = matches + 1
         size = size + #rel + #text
@@ -498,17 +681,18 @@ function M.search(query, o, ctx)
         after = context
         if size > max_bytes or (matches >= limit and after == 0) then return true end
       elseif after > 0 then
-        local text = util.utf8((util.cut(l, 300)))
+        local text = util.utf8((util.cut(s:sub(pos, line_end), 300)))
         out[#out + 1] = { file = rel, line = n, text = text, context = true }
         size = size + #rel + #text
         last_emitted = n
         after = after - 1
         if size > max_bytes or (matches >= limit and after == 0) then return true end
       elseif context > 0 then
-        local text = util.utf8((util.cut(l, 300)))
+        local text = util.utf8((util.cut(s:sub(pos, line_end), 300)))
         ring[#ring + 1] = { line = n, text = text }
         if #ring > context then table.remove(ring, 1) end
       end
+      pos = next_pos
     end
     return false
   end
@@ -517,7 +701,15 @@ function M.search(query, o, ctx)
     if full() then return true end
     if name and not rel:lower():find(name, 1, true) then return end
     if secret(path) then skipped = skipped + 1; return end
-    return scan(slurp(path), rel)
+    local s = slurp(path)
+    if s then
+      scanned_bytes = scanned_bytes + #s
+      if scanned_bytes >= 2 * 1024 * 1024 then
+        scanned_bytes = 0
+        if coroutine.running() ~= nil then future.sleep(0) end
+      end
+    end
+    return scan(s, rel)
   end
 
   local partial
