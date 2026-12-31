@@ -31,7 +31,7 @@ the one the running binary was installed to, else `~/.local`.
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
-`ollama`, `lmstudio`, `openai`, `openrouter`, `deepseek`, `groq`, `gemini`, `cline`, and `litellm` are built in. The local
+`ollama`, `lmstudio`, `openai`, `openrouter`, `opencode_go`, `deepseek`, `groq`, `gemini`, `cline`, `synthetic`, and `litellm` are built in. The local
 `ollama` and `lmstudio` need no key; for a provider that does, just set its environment variable (`teia providers` shows
 the name of a missing one).
 
@@ -42,21 +42,23 @@ return {
   api_key_env = "WORK_API_KEY",        -- variable name; the key itself stays out of the file
   model = "default-model",             -- optional: allows plain "work"
   headers = { ["X-Team"] = "infra" },  -- optional
+  session_header = "x-opencode-session", -- optional: header that carries the id of the conversation (opencode_go)
   extra = { temperature = 0.2 },       -- optional: additional body fields
   models_url = "https://...",          -- optional: model list, if it is not at base_url/models
   models_list = "data",                -- optional: key that holds the list there
   context = 32768,                     -- optional: context window in tokens (>= 1024), or one for each
                                        -- model: { ["big-model"] = 1000000, ["small-model"] = 32768 }
   context_url = "https://...",         -- optional: model list that tells the windows (OpenAI format, with
-                                       -- context_length or context_window in each model)
+                                       -- context_length or context_window in each model; OpenCode Go: limit.context)
+  price_refs = { ["my-model"] = "vendor/model" }, -- optional: ids in the OpenRouter catalog that price this provider's models
 }
 ```
 
 `context` (or `TEIA_CONTEXT` with `TEIA_BASE_URL`) sizes tool results, history pruning and automatic
 compaction of teia's own agent. Without it, teia asks a server on this machine or local network
 (Ollama, llama.cpp, LM Studio) what it loaded, which may be a smaller window than the model supports:
-Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter and the `vendor/model` ones of
-Cline it reads the model list of the provider, once an hour (`context_url`). A `cline-pass/...` model gets the
+Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter, OpenCode Go, Synthetic and the `vendor/model`
+ones of Cline it reads the model list of the provider, once an hour (`context_url`). A `cline-pass/...` model gets the
 window of the same model in the Cline catalog, when that is unambiguous. The other providers do not
 publish it. Where the window is unknown, automatic compaction only happens after the provider refuses a
 request, unless `context` or the limit in Settings says it. A wrong value here is worse than none.
@@ -146,9 +148,11 @@ Workers follow the same order, without a conversation of their own. Settings kee
 A name that already says the level wins: `gemini-4-neon-high` (agy), `provider/model#high` (opencode),
 `provider/model:high` (pi).
 
-Aranha sends `reasoning_effort` to its providers. OpenRouter publishes the levels of each model; for the others
-teia offers `efforts = { "low", "medium", "high" }`, which a provider file may change. A model that refuses the
-effort gets the request again without it, with a notice.
+Aranha sends `reasoning_effort` to its providers. OpenRouter, Synthetic, DeepSeek and OpenCode Go publish the
+levels of each model in their catalogs (Synthetic in `reasoning_parameters`, DeepSeek direct in `effort`, to which
+teia adds `none`, which turns thinking off, and OpenCode Go in `capabilities.reasoning`). For the others teia
+offers `efforts = { "low", "medium", "high" }`, which a
+provider file may change. A model that refuses the effort gets the request again without it, with a notice.
 
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.

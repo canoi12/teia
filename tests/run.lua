@@ -529,6 +529,51 @@ test("prices: published ones, the cached part, and none made up", function()
   end
   catalog.forget("prices")
 end)
+test("prices: Synthetic's format and the reference ids of a direct provider", function()
+  local prices, catalog = require("teia.prices"), require("teia.catalog")
+  local function near(a, b) assert(a and math.abs(a - b) < 1e-9, tostring(a) .. " is not " .. b) end
+  -- Synthetic writes prices per token as text with a dollar sign, and its cached ones as plurals.
+  local syn = prices.parse({
+    { id = "syn:large:text", pricing = { prompt = "$0.0000006", completion = "$0.0000012", image = "0", request = "0",
+      input_cache_reads = "$0.00000003", input_cache_writes = "0" } },
+    { id = "infinite:small:vision", pricing = { prompt = "0", completion = "0", image = "0", request = "0",
+      input_cache_reads = "0", input_cache_writes = "0" } },
+    { id = "bad", pricing = { prompt = "$-1", completion = "$-1" } },
+  })
+  eq(syn.bad, nil); eq(syn.none, nil)
+  prices.remember("synthetic", syn)
+  near(prices.estimate("synthetic/syn:large:text", { input = 1000, output = 100, cache_hit = 600 }), 400 * 6e-7 + 600 * 3e-8 + 100 * 1.2e-6)
+  near(prices.estimate("synthetic/infinite:small:vision", { input = 1000, output = 100 }), 0)
+  eq(prices.estimate("synthetic/unknown", { input = 1, output = 1 }), nil); eq(prices.of("synthetic/syn:other"), nil)
+
+  -- OpenCode's catalog prices in dollars per million tokens, under cost.text.
+  local go = prices.parse({
+    { id = "kimi-k3", cost = { text = { input = { price = 0.15, cache = { read = 0.03 } }, output = { price = 0.6 } } } },
+    { id = "free", cost = { text = { input = { price = 0, cache = { read = 0 } }, output = { price = 0 } } } },
+    { id = "bad", cost = { text = { input = { price = 0.15 }, output = { price = "0.6" } } } },
+  })
+  eq(go.bad, nil)
+  prices.remember("opencode_go", go)
+  near(prices.estimate("opencode_go/kimi-k3", { input = 1000, output = 100, cache_hit = 600 }), 400 * 0.15e-6 + 600 * 0.03e-6 + 100 * 0.6e-6)
+  eq(prices.estimate("opencode_go/free", { input = 1000, output = 100 }), 0)
+  eq(prices.of("opencode_go/none"), nil)
+  catalog.forget("prices")
+
+  -- DeepSeek's direct API publishes no prices: its provider file points each model at the reference catalog.
+  prices.remember("openrouter", prices.parse({
+    { id = "deepseek/deepseek-v4.1-flash-1214", pricing = { prompt = "0.0000003", completion = "0.0000012", input_cache_read = "0.000000006" } },
+    { id = "deepseek/deepseek-v4-pro-0813", pricing = { prompt = "0.00000132", completion = "0.00000396", input_cache_read = "0.000000044" } },
+  }))
+  for _, model in ipairs({ "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp" }) do
+    local p = assert(prices.of("deepseek/" .. model))
+    near(p.input, 3e-7); near(p.output, 1.2e-6); near(p.cache_read, 6e-9)
+  end
+  local pro = assert(prices.of("deepseek/deepseek-v4-pro"))
+  near(pro.input, 1.32e-6); near(pro.output, 3.96e-6); near(pro.cache_read, 4.4e-8)
+  near(prices.estimate("deepseek/deepseek-flash", { input = 1000, output = 100, cache_hit = 600 }), 400 * 3e-7 + 600 * 6e-9 + 100 * 1.2e-6)
+  eq(prices.of("deepseek/unknown-model"), nil); eq(prices.of("deepseek/deepseek-chat"), nil)
+  catalog.forget("prices")
+end)
 test("workers: the effort, the calls to the model and the wait are written down", function()
   local worker = require("teia.worker")
   local function agent(name, extra)
@@ -1535,7 +1580,7 @@ test("worker: replay_activity and clean_body", function()
   worker.reload({ sh = sh_prof })
 end)
 
-test("usage: parse_usage for claude, codex, opencode, openrouter", function()
+test("usage: parse_usage for claude, codex, opencode, openrouter, synthetic", function()
   local claude = require("teia.agents.claude")
   local cu, ce = claude.parse_usage([[{
     "five_hour":{"utilization":64.5,"resets_at":"2026-12-24T22:00:00Z"},
@@ -1595,6 +1640,30 @@ test("usage: parse_usage for claude, codex, opencode, openrouter", function()
   eq(ru.metrics[3].label, "Tier"); eq(ru.metrics[3].value, "free")
   local bad_r, bad_re = openrouter.parse_usage("{}")
   eq(bad_r, nil); assert(bad_re:find("unrecognized"))
+
+  local synthetic = require("teia.providers.synthetic")
+  local su, se = synthetic.parse_usage('{"subscription":{"limit":135,"requests":27,"renewsAt":"2026-12-30T00:00:00Z"}}')
+  eq(se, nil); eq(su.label, "Synthetic"); eq(#su.windows, 1)
+  eq(su.windows[1].label, "Subscription"); eq(su.windows[1].used_pct, 20); eq(su.windows[1].resets_at, "2026-12-30T00:00:00Z")
+  eq(su.metrics[1].label, "Requests"); eq(su.metrics[1].value, "27")
+  eq(su.metrics[2].label, "Limit"); eq(su.metrics[2].value, "135")
+  local bad_s, bad_se = synthetic.parse_usage("{}")
+  eq(bad_s, nil); assert(bad_se:find("unrecognized"))
+
+  local go = require("teia.providers.opencode_go")
+  local gu, ge = go.parse_usage([[{
+    "usage":{
+      "rolling":{"status":"ok","percent":30,"resetsAt":"2026-11-21T15:00:00.000Z"},
+      "weekly":{"status":"rate-limited","percent":100,"resetsAt":"2026-11-23T00:00:00.000Z"},
+      "monthly":{"status":"ok","percent":50,"resetsAt":"2026-12-01T00:00:00.000Z"}
+    }
+  }]])
+  eq(ge, nil); eq(gu.label, "OpenCode Go"); eq(#gu.windows, 3)
+  eq(gu.windows[1].label, "5h"); eq(gu.windows[1].used_pct, 30); eq(gu.windows[1].resets_at, "2026-11-21T15:00:00.000Z")
+  eq(gu.windows[2].label, "7d"); eq(gu.windows[2].used_pct, 100)
+  eq(gu.windows[3].label, "Monthly"); eq(gu.windows[3].used_pct, 50)
+  local bad_g, bad_ge = go.parse_usage("{}")
+  eq(bad_g, nil); assert(bad_ge:find("unrecognized"))
 end)
 
 test("providers: litellm defaults and base_url normalization", function()
@@ -1635,6 +1704,32 @@ test("providers: litellm defaults and base_url normalization", function()
   os.getenv = orig_getenv
   package.loaded["teia.providers.litellm"] = orig_loaded
   if not ok then error(err, 0) end
+end)
+
+test("providers: synthetic is built in", function()
+  local found
+  for _, p in ipairs(require("teia.config").providers()) do
+    if p.name == "synthetic" then found = p; break end
+  end
+  assert(found, "synthetic must be in built-in providers")
+  eq(found.key_env, "SYNTHETIC_API_KEY")
+  eq(found.description, "Synthetic")
+  assert(found.base_url:match("/openai/v1$"), "expected /openai/v1 suffix in " .. tostring(found.base_url))
+end)
+
+test("providers: opencode_go is built in", function()
+  local found
+  for _, p in ipairs(require("teia.config").providers()) do
+    if p.name == "opencode_go" then found = p; break end
+  end
+  assert(found, "opencode_go must be in built-in providers")
+  eq(found.key_env, "OPENCODE_API_KEY")
+  eq(found.description, "OpenCode Go")
+  assert(found.base_url:match("/inference/go/openai/v1$"), "expected /inference/go/openai/v1 suffix in " .. tostring(found.base_url))
+  local go = require("teia.providers.opencode_go")
+  eq(go.models_url, "https://opencode.ai/inference/go/v1/models")
+  eq(go.session_header, "x-opencode-session")
+  eq(go.headers["User-Agent"], "teia/" .. core.version)
 end)
 
 test("usage: profile inheritance and local_stats", function()
@@ -10134,12 +10229,15 @@ test("context: the catalog of a provider, asked once for all its models", functi
   end
   local list = { data = {
     { id = "v/a", context_length = 400000, top_provider = { context_length = 272000 } },
-    { id = "v/b", context_window = 8192 }, { id = "v/c" }, { id = "v/d", context_length = "9000" } } }
+    { id = "v/b", context_window = 8192 }, { id = "v/c" }, { id = "v/d", context_length = "9000" },
+    { id = "v/e", limit = { context = 272000, output = 64000 } } } }
   context.forget()
   eq(context.cached(p("v/a")), nil)
   with_http({ ["/v1/models"] = list }, function(asked)
     eq(context.window(p("v/a")), 272000); eq(context.window(p("v/b")), 8192)
     eq(context.window(p("v/c")), nil); eq(context.window(p("v/d")), nil); eq(context.window(p("a")), nil)
+    -- OpenCode's catalog (models.dev) gives the window as limit.context.
+    eq(context.window({ name = "x", base_url = "https://api.example.com/v1", context_url = url, model = "v/e" }), 272000)
     eq(#asked, 1)
     assert(asked[1].headers:find("Bearer k1", 1, true), asked[1].headers)
     eq(context.window(p("v/a", { context = 2048 })), 2048)
@@ -10216,6 +10314,40 @@ test("effort: levels of the other agents and of the providers", function()
     eq(levels(known["openrouter/v/a"]), "low high"); eq(known["openrouter/v/a"].default, "high"); eq(levels(known["openrouter/v/b"]), "")
     eq(levels(known["openrouter/v/c"]), "low medium high"); eq(known["openrouter/v/d"], nil); eq(levels(known["deepseek/*"]), "none low high max")
 
+    -- Synthetic and DeepSeek tell the levels each in a shape of its own.
+    context.forget()
+    with_http({ ["/v1/models"] = { data = {
+      { id = "syn:large:text", reasoning_parameters = { efforts = { "none", "low", "high", "xhigh", "max" } } },
+      { id = "syn:none", context_length = 9000 },
+      { id = "deepseek-flash", effort = { supported_levels = { "low", "high", "max" }, default_level = "high" } },
+      { id = "deepseek-plain" } } } }, function()
+      for name, model in pairs({ synthetic = "syn:large:text", deepseek = "deepseek-flash" }) do
+        context.forget() -- the two share the URL of the fake
+        context.refresh({ name = name, model = model, base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+      end
+    end)
+    known = aranha.efforts()
+    eq(levels(known["synthetic/syn:large:text"]), "none low high xhigh max"); eq(known["synthetic/syn:large:text"].default, nil)
+    eq(known["synthetic/syn:none"], nil)
+    eq(levels(known["deepseek/deepseek-flash"]), "none low high max"); eq(known["deepseek/deepseek-flash"].default, "high")
+    eq(known["deepseek/deepseek-plain"], nil)
+    eq(levels(known["deepseek/*"]), "none low high max"); eq(levels(known["synthetic/*"]), "low medium high")
+
+    -- OpenCode's catalog tells the levels in capabilities.reasoning, with the default as { type = "effort", value = ... }.
+    context.forget()
+    with_http({ ["/v1/models"] = { data = {
+      { id = "kimi-k3", capabilities = { reasoning = { supported = true, effort = { "low", "high", "max" } } } },
+      { id = "claude-haiku-5-5", capabilities = { reasoning = { supported = true, effort = { "low", "medium", "high" },
+        default = { type = "effort", value = "medium" } } } },
+      { id = "embed", capabilities = { reasoning = { supported = false }, tools = { supported = false } } },
+      { id = "plain" } } } }, function()
+      context.refresh({ name = "opencode_go", model = "kimi-k3", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+    end)
+    known = aranha.efforts()
+    eq(levels(known["opencode_go/kimi-k3"]), "low high max"); eq(known["opencode_go/kimi-k3"].default, nil)
+    eq(levels(known["opencode_go/claude-haiku-5-5"]), "low medium high"); eq(known["opencode_go/claude-haiku-5-5"].default, "medium")
+    eq(levels(known["opencode_go/embed"]), ""); eq(known["opencode_go/plain"], nil)
+
     local function got(model, chosen) return effort.resolve("aranha", aranha, model, chosen) end
     eq(got("openrouter/v/a"), nil)
     prefs.save({ efforts = { aranha = { default = "low", models = { ["openrouter/*"] = "medium", ["openrouter/v/c"] = "high" } } } })
@@ -10225,9 +10357,9 @@ test("effort: levels of the other agents and of the providers", function()
     eq(effort.resolve("agy", agy, "g-low"), nil); eq(effort.resolve("agy", agy, "g"), "high")
 
     -- The request, with and without a format of its own in the provider file.
-    local llm, Turn, orig, body = require("teia.llm"), require("teia.turn"), core.http, nil
+    local llm, Turn, orig, body, headers = require("teia.llm"), require("teia.turn"), core.http, nil, nil
     core.http = function(o)
-      body = core.json_decode(o.body)
+      body, headers = core.json_decode(o.body), o.headers
       o.on_data("data: " .. enc({ choices = { { delta = { content = "x" }, finish_reason = "stop" } } }) .. "\n\ndata: [DONE]\n\n", 200)
       o.on_done(200)
       return { cancel = function() end }
@@ -10242,13 +10374,28 @@ test("effort: levels of the other agents and of the providers", function()
       eq(ask({ reasoning_effort = "high" }, "max").reasoning_effort, "max")
       local r = ask({ reasoning = { max_tokens = 5, exclude = true } }, "max")
       eq(r.reasoning_effort, nil); eq(r.reasoning.effort, "max"); eq(r.reasoning.max_tokens, nil); eq(r.reasoning.exclude, true)
+      -- A provider that wants an id per conversation: sent from opts.session, leaving its own table alone.
+      local function sent(p, session)
+        headers = nil
+        llm.complete(p, { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end, session = session })
+        return table.concat(headers or {}, "\n")
+      end
+      local go = { name = "opencode_go", base_url = "https://api.example.com/v1", model = "m", session_header = "x-opencode-session",
+        headers = { ["User-Agent"] = "teia/test" } }
+      local h = sent(go, "teia-7")
+      assert(h:find("x-opencode-session: teia-7", 1, true) and h:find("User-Agent: teia/test", 1, true), h)
+      eq(go.session_id, nil)
+      assert(not sent(go, nil):find("x-opencode-session", 1, true))
+      local plain = { name = "p", base_url = "https://api.example.com/v1", model = "m" }
+      assert(not sent(plain, "teia-7"):find("x-opencode-session", 1, true))
+      eq(plain.session_id, nil)
     end)
     core.http = orig
     if not ok2 then error(err2, 0) end
   end, debug.traceback)
   config.dir, store.path = dir, path
   effort.forget(); require("teia.context").forget(); require("teia.catalog").forget("prices")
-  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json", "prices-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
+  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json", "efforts-provider-synthetic.json", "efforts-provider-deepseek.json", "efforts-provider-opencode_go.json", "prices-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
   require("teia.util").rmdir(conf)
   if not ok then error(err, 0) end
 end)

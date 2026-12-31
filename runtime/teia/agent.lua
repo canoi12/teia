@@ -540,9 +540,12 @@ local function count_call(self, usage, ui, context)
   if ui.used then ui.used(self.totals, context) end
 end
 
+-- The id of this conversation for providers that ask for one (x-opencode-session): the chat row survives restarts.
+local function session_of(self) return self.chat_id and ("teia-" .. tostring(self.chat_id)) or nil end
+
 local function summarize(self, messages, turn, ui, on_text)
   local msg, info = llm.complete(self.provider, messages, nil,
-    { turn = turn, on_text = on_text, on_retry = ui.retry })
+    { turn = turn, on_text = on_text, on_retry = ui.retry, session = session_of(self) })
   if turn.cancelled then return nil, "cancelled" end
   if not msg then return nil, info end
   count_call(self, info and info.usage, ui)
@@ -843,7 +846,8 @@ function Session:run(input, turn, ui, sent_at, image_ids)
   while true do
     step = step + 1
     local specs = tools.specs(ctx)
-    local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry, on_effort_refused = function(level, why)
+    local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry, session = session_of(self),
+      on_effort_refused = function(level, why)
       ui.notify(("%s does not take the effort %s, going on without it: %s"):format(self.provider.ref, level, util.oneline(tostring(why), 200)))
     end, on_temperature_refused = function(why)
       ui.notify(("%s does not take the temperature of the settings, going on without it: %s"):format(self.provider.ref, util.oneline(tostring(why), 200)))

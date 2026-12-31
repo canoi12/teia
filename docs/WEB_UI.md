@@ -593,8 +593,9 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   at the end; Pi and OpenCode tell the cost of each call, and OpenCode does not tell the size of the context; Codex tells
   its tokens at the end and nothing of the context.
 - **Told and estimated costs:** a cost with **~** is estimated by teia, because the agent does not tell it; any other was told by
-  the agent. teia estimates for Codex, and for Aranha with a provider that publishes its prices (OpenRouter) or with OpenAI and
-  Gemini directly. The prices come from the public catalog of OpenRouter (or that of the provider itself), read when the page opens or asks
+  the agent. teia estimates for Codex, and for Aranha with a provider that publishes its prices in its own catalog (OpenRouter,
+  Synthetic, OpenCode Go) or with OpenAI, Gemini and DeepSeek directly, the last three priced by the OpenRouter catalog (DeepSeek by the
+  `price_refs` of its provider file). The prices come from the public catalog of OpenRouter (or that of the provider itself), read when the page opens or asks
   for the usage, at most once an hour, and kept in `prices-provider-*.json` beside the database; no key is needed or
   sent for it, and `enabled = false` in `providers/openrouter.lua` turns it off. The estimate is written when the worker
   ends and does not change later. Cached tokens count at their own price, or as normal input when none is published; if the
@@ -639,7 +640,7 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   worktrees, and bot directories share a reusable file explorer (tree or icon grid with a
   syntax-highlighted viewer/editor; a `.pdf` opens in the browser's own viewer).
 - **Usage & Quotas:** click **Usage** in the top bar to inspect live agent and provider quotas
-  (`claude`, `codex`, `opencode`, `agy`, `openrouter`, and custom probes) alongside local usage
+  (`claude`, `codex`, `opencode`, `agy`, `openrouter`, `opencode_go`, and custom probes) alongside local usage
   tracked in `teia.db` across `5h`, `24h`, `7d`, and `All` windows (3-minute cache with manual
   refresh). **Compare workers** has a line for each agent, model and effort, with the time, calls, tokens and cost that one
   worker takes on average. Only those that ended well count, without the time spent waiting for you, and

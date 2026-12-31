@@ -158,6 +158,9 @@ local function attempt(provider, body, turn, on_text)
   local headers = { "Content-Type: application/json", "Accept: text/event-stream", "Expect:" }
   if provider.api_key then headers[#headers + 1] = "Authorization: Bearer " .. provider.api_key end
   for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
+  if provider.session_header and provider.session_id then
+    headers[#headers + 1] = provider.session_header .. ": " .. provider.session_id
+  end
   local req = core.http({
     url = provider.base_url .. "/chat/completions", method = "POST", headers = headers, body = body,
     idle_s = provider.idle_timeout or 300,
@@ -310,9 +313,18 @@ local function refuses_images(err, r)
   return (s:find("image", 1, true) or s:find("multimodal", 1, true) or s:find("vision", 1, true) or s:find("mmproj", 1, true)) ~= nil
 end
 
--- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err), on_images_refused(err) }
+-- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err), on_images_refused(err),
+--   session }
+-- session: an id of this conversation, sent in provider.session_header by the providers that want one.
 -- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
+  -- A copy: the provider table may be shared, and its session is this request's alone.
+  if opts.session and provider.session_header and not provider.session_id then
+    local copy = {}
+    for k, v in pairs(provider) do copy[k] = v end
+    copy.session_id = opts.session
+    provider = copy
+  end
   tools = tools and #tools > 0 and tools or nil
   local mode, again, level = healed[key_of(provider)], false, effort_of(provider)
   local temperature = tuning.of(provider).temperature

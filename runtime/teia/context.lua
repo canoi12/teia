@@ -139,30 +139,57 @@ local function headers_of(provider)
 end
 
 -- What the catalog says about each model. OpenRouter also tells what its main upstream takes, which may be less.
+-- OpenCode's catalog (models.dev) gives it as limit.context.
 local function parse_catalog(body)
   local out = {}
   for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
     m = tbl(m)
-    local n, top = tokens(m.context_length) or tokens(m.context_window), tokens(tbl(m.top_provider).context_length)
+    local n, top = tokens(m.context_length) or tokens(m.context_window) or tokens(tbl(m.limit).context),
+      tokens(tbl(m.top_provider).context_length)
     if type(m.id) == "string" then out[m.id] = n and top and math.min(n, top) or n end
   end
   return next(out) and out or nil
 end
 
--- The reasoning effort of each model, in the lists that tell it (the format of OpenRouter).
+-- The effort levels of one model of a catalog, or nil when it says nothing. Each catalog has a shape of its own.
+local function model_efforts(m)
+  local syn = tbl(m.reasoning_parameters)
+  if type(syn.efforts) == "table" then
+    local default = syn.default_effort or syn.default
+    return { levels = effort.levels(syn.efforts), default = effort.valid(default) and default or nil }
+  end
+  local ds = tbl(m.effort)
+  if type(ds.supported_levels) == "table" then
+    -- "none" turns thinking off: it is not listed, but reasoning_effort takes it. levels() drops a repeated one.
+    local list = { "none" }
+    for _, l in ipairs(ds.supported_levels) do list[#list + 1] = l end
+    return { levels = effort.levels(list), default = effort.valid(ds.default_level) and ds.default_level or nil }
+  end
+  local oc = tbl(tbl(m.capabilities).reasoning)
+  if type(oc.effort) == "table" then
+    -- The default comes as { type = "effort", value = "high" }; a plain string is taken too.
+    local d = oc.default
+    if type(d) == "table" then d = type(d.value) == "string" and d.value or nil end
+    return { levels = effort.levels(oc.effort), default = effort.valid(d) and d or nil }
+  end
+  -- One that says it has no reasoning: the page offers no level. A reasoning model with no list keeps the provider's.
+  if oc.supported == false then return { levels = core.json_array() } end
+  if type(m.supported_parameters) ~= "table" then return nil end
+  local r, takes = tbl(m.reasoning), false
+  for _, name in ipairs(m.supported_parameters) do takes = takes or name == "reasoning" or name == "reasoning_effort" end
+  local levels = effort.levels(r.supported_efforts)
+  -- Without a list, any effort becomes a budget of tokens.
+  if takes and #levels == 0 then levels = effort.levels({ "low", "medium", "high" }) end
+  return { levels = takes and levels or core.json_array(), default = takes and effort.valid(r.default_effort) and r.default_effort or nil }
+end
+
+-- The reasoning effort of each model, in the catalogs that tell it: OpenRouter, Synthetic, DeepSeek and OpenCode
+-- Go (capabilities.reasoning).
 local function parse_efforts(body)
   local out = {}
   for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
     m = tbl(m)
-    if type(m.id) == "string" and type(m.supported_parameters) == "table" then
-      local r, takes = tbl(m.reasoning), false
-      for _, name in ipairs(m.supported_parameters) do takes = takes or name == "reasoning" or name == "reasoning_effort" end
-      local levels = effort.levels(r.supported_efforts)
-      -- Without a list, any effort becomes a budget of tokens.
-      if takes and #levels == 0 then levels = effort.levels({ "low", "medium", "high" }) end
-      out[m.id] = { levels = takes and levels or core.json_array(),
-        default = takes and effort.valid(r.default_effort) and r.default_effort or nil }
-    end
+    if type(m.id) == "string" then out[m.id] = model_efforts(m) end
   end
   return next(out) and out or nil
 end
