@@ -220,6 +220,66 @@ def ask_read_only():
     b_cont = requests[-1][1]
     cont_tools = {t["function"]["name"] for t in b_cont["tools"]}
     check({"edit_file", "write_file", "run_command"} <= cont_tools, cont_tools)
+
+@test
+def ask_edit_and_commands():
+    # --edit --json sends exact { "search", "code" } tools (10 tools) and coder role, omits orchestration/meta.
+    rc, out, err = ask("--edit", "--json", "hi edit")
+    check(rc == 0, (rc, out, err))
+    b = requests[-1][1]
+    tool_names = {t["function"]["name"] for t in b["tools"]}
+    expected_search_code = {
+        "read_file", "read_pdf", "list_dir", "find_files", "search_text", "outline_file", "search_knowledge",
+        "edit_file", "write_file", "run_command",
+    }
+    check(tool_names == expected_search_code and len(b["tools"]) == 10, (len(b["tools"]), tool_names))
+    sys_msg = b["messages"][0]["content"]
+    check("Your role in this conversation is coder:" in sys_msg, sys_msg)
+    check("Linux /bin/sh" in sys_msg or "macOS /bin/sh" in sys_msg or "Windows cmd.exe" in sys_msg, sys_msg)
+    for omitted in ("Available agents:", "@skills/orchestration/SKILL.md", "run_lua", "offer to keep it as a tool with save_tool"):
+        check(omitted not in sys_msg, (omitted, sys_msg))
+
+    # --edit auto-approves edit_file, but still denies run_command without --commands/--approvals.
+    put(P + "/src/edit_tmp.txt", "before\n")
+    rc, out, err = ask("--edit", "--json", 'tool edit_file {"path":"src/edit_tmp.txt","old_text":"before","new_text":"after"}')
+    check(rc == 0, (rc, out, err))
+    res_edit = json.loads(out.splitlines()[-1])["text"]
+    check("RESULT<" in res_edit and "did not authorize" not in res_edit, res_edit)
+    with open(P + "/src/edit_tmp.txt") as f:
+        check(f.read() == "after\n", "edit_tmp.txt not updated")
+
+    rc, out, err = ask("--edit", "--json", 'tool run_command {"command":"echo blocked"}')
+    check(rc == 0, (rc, out, err))
+    res_cmd = json.loads(out.splitlines()[-1])["text"]
+    check("did not authorize" in res_cmd, res_cmd)
+
+    # --commands conflicts with --read-only.
+    rc, out, err = ask("--read-only", "--commands", "hi")
+    check(rc != 0 and "cannot be used together" in (out + err), (rc, out, err))
+
+    # --commands --json uses { "search", "code" }, ROLES.coder, and auto-approves both edit_file and run_command.
+    rc, out, err = ask("--commands", "--json", 'tool edit_file {"path":"src/edit_tmp.txt","old_text":"after","new_text":"again"}')
+    check(rc == 0, (rc, out, err))
+    b_cmd = requests[-1][1]
+    check({t["function"]["name"] for t in b_cmd["tools"]} == expected_search_code, b_cmd["tools"])
+    check("Your role in this conversation is coder:" in b_cmd["messages"][0]["content"], b_cmd["messages"][0]["content"])
+    res_cmd_edit = json.loads(out.splitlines()[-1])["text"]
+    check("RESULT<" in res_cmd_edit and "did not authorize" not in res_cmd_edit, res_cmd_edit)
+
+    rc, out, err = ask("--commands", "--json", 'tool run_command {"command":"echo cmd_ok"}')
+    check(rc == 0, (rc, out, err))
+    res_cmd_run = json.loads(out.splitlines()[-1])["text"]
+    check("cmd_ok" in res_cmd_run and "did not authorize" not in res_cmd_run, res_cmd_run)
+    os.remove(P + "/src/edit_tmp.txt")
+
+    # --groups basic --edit --json sends only the 6 basic tools and ROLES.coder.
+    rc, out, err = ask("--groups", "basic", "--edit", "--json", "hi basic")
+    check(rc == 0, (rc, out, err))
+    b_basic = requests[-1][1]
+    basic_names = {t["function"]["name"] for t in b_basic["tools"]}
+    check(basic_names == {"read_file", "search_text", "find_files", "edit_file", "write_file", "run_command"} and len(b_basic["tools"]) == 6,
+          (len(b_basic["tools"]), basic_names))
+    check("Your role in this conversation is coder:" in b_basic["messages"][0]["content"], b_basic["messages"][0]["content"])
 @test
 def provider_errors():
     rc, out, err = ask("401"); check(rc == 1 and "bad key" in err and hits["401"] == 1, err)
@@ -325,7 +385,7 @@ def delegation():
     check(out.count("done by the worker") == 2, out)
     out = tool("delegate", tasks=[{"agent": "opencode", "prompt": "a"}, {"agent": "opencode", "prompt": "EDIT", "mode": "edit"}])
     check("did not authorize" in out and not os.path.exists(P + "/edited.txt"), out)
-    out = ask("--edit", 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}')[1]
+    out = ask("--edit", "--groups", "all", 'tool delegate {"tasks":[{"agent":"opencode","prompt":"EDIT","mode":"edit"}]}')[1]
     check("did not authorize" in out and not os.path.exists(P + "/edited.txt"), "--edit does not unlock non-separating edit delegation")
     check("unknown agent" in tool("delegate", tasks=[{"agent": "x", "prompt": "a"}]), "agent")
 
@@ -460,7 +520,7 @@ if sys.platform == "linux":
         check("no tools yet" in teia()[1], "empty list")
         # nothing is written without a passing test and an approval, and --edit is not one
         refused("did not authorize")
-        check("did not authorize" in ask("--edit", "tool save_tool " + json.dumps(spec()))[1] and not os.path.exists(root), "--edit")
+        check("did not authorize" in ask("--edit", "--groups", "all", "tool save_tool " + json.dumps(spec()))[1] and not os.path.exists(root), "--edit")
         refused("the test failed", test='assert(tool({ text = "NEEDLE" }) == 7)')
         refused("never called tool", test="return true")
         refused("tool:1:", code="this is not lua")
@@ -527,7 +587,7 @@ def task_and_agent_management():
     check("status: cancelled" in st2 and "error: stop now" in st2, st2)
 
     # delete_task: refused in ask (even with --edit), and refused while task is running
-    check("did not authorize" in ask("--edit", f'tool delete_task {{"id":{tid}}}')[1], "--edit does not unlock delete_task")
+    check("did not authorize" in ask("--edit", "--groups", "all", f'tool delete_task {{"id":{tid}}}')[1], "--edit does not unlock delete_task")
     check("done by the worker" in tool("read_task", id=tid), "still exists after denied delete")
     out = ask(f"delete_sleep {tid + 2}")[1]
     check("cancel it first" in out, out)
@@ -536,7 +596,7 @@ def task_and_agent_management():
     ml = tool("manage_agents", action="list")
     check("opencode (installed, built-in" in ml, ml)
     agent_file = T.name + "/conf/agents/helper.lua"
-    refused = ask("--edit", 'tool manage_agents {"action":"save","name":"helper","base":"opencode","model":"glm-test","description":"fast helper"}')[1]
+    refused = ask("--edit", "--groups", "all", 'tool manage_agents {"action":"save","name":"helper","base":"opencode","model":"glm-test","description":"fast helper"}')[1]
     check("did not authorize" in refused and not os.path.exists(agent_file), refused)
     for bad in ("../x", "Bad", "", "x" * 41):
         check("lowercase" in tool("manage_agents", action="save", name=bad, base="opencode"), bad)

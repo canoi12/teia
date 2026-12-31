@@ -12,7 +12,9 @@ local ROLES = {
     .. "Split the work, give each agent a clear task, check what comes back and tell the user the result. "
     .. "You do not change the project yourself; what you can answer without an agent, answer directly.",
   coder = "Your role in this conversation is coder: you do the implementation yourself. "
-    .. "Read what you are about to change, keep the change to what was asked, and check it before saying it is done.",
+    .. "Read the relevant code before editing, prefer targeted edit_file changes over rewriting whole files with write_file, "
+    .. "batch independent edits, chain dependent commands with &&, "
+    .. "keep the change focused on what was asked, and run the project's build or tests to verify before saying it is done.",
   reader = "Your role in this conversation is reader: you investigate, explain and review. "
     .. "You cannot change files here; when a change is needed, say what and where.",
 }

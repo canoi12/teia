@@ -97,9 +97,10 @@ local function system_prompt(self, allowed, ctx, project)
     lines[#lines + 1] = "Make every read and search you already know you need in the same response; they run in parallel."
   end
   if has("edit_file") or has("write_file") or has("run_command") then
+    local shell = util.is_windows and "Windows cmd.exe" or (util.is_macos and "macOS /bin/sh" or "Linux /bin/sh")
     lines[#lines + 1] = has("delegate")
-      and "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval. Do the work yourself; use delegate for independent tasks that can run in parallel, or when the user asks for another agent."
-      or "You can make direct edits (edit_file, write_file) and run commands (run_command) with user approval."
+      and ("You can edit files (edit_file, write_file) and run commands (run_command, " .. shell .. ") with user approval. Do the work yourself; use delegate for parallel tasks or when asked.")
+      or ("You can edit files (edit_file, write_file) and run commands (run_command, " .. shell .. ") with user approval.")
   end
   -- Only what this turn offers is named: small models read every word of a small prompt.
   local function offers(name)

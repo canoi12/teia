@@ -1281,6 +1281,16 @@ test("command and parser: aranha", function()
   assert(has_pair(ce.argv, "-m", "openai/gpt-5"))
   assert(has_pair(ce.argv, "--session", "42"))
 
+  local cc = aranha.command({ mode = "edit", level = "commands", prompt = "fix" })
+  assert(has(cc.argv, "--commands"))
+  assert(not has(cc.argv, "--edit"))
+  assert(not has(cc.argv, "--approvals"))
+
+  local ca = aranha.command({ mode = "edit", ask = "commands", level = "commands", prompt = "fix" })
+  assert(has(ca.argv, "--approvals"))
+  assert(has(ca.argv, "--edit"))
+  assert(not has(ca.argv, "--commands"))
+
   local r, evs = {}, {}
   local function emit(ev) evs[#evs + 1] = ev end
   for _, l in ipairs({
@@ -13383,6 +13393,9 @@ test("policy.READ_ONLY and chat ask --read-only --edit conflict", function()
     assert(p.id ~= "read_only", "READ_ONLY must not be in policy.presets()")
   end
   throws("cannot be used together", chat.ask, { "ask", "--read-only", "--edit", "hi" })
+  throws("cannot be used together", chat.ask, { "ask", "--read-only", "--commands", "hi" })
+  throws("--groups needs", chat.ask, { "ask", "--groups" })
+  throws("unknown tool group", chat.ask, { "ask", "--groups", "nonexistent_group", "hi" })
 end)
 
 test("core.sha256: known vectors and binary safety", function()

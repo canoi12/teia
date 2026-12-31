@@ -8,6 +8,7 @@ local future = require("teia.future")
 local policy = require("teia.policy")
 local store = require("teia.store")
 local Turn = require("teia.turn")
+local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
 local util = require("teia.util")
 
@@ -79,7 +80,7 @@ local function make_ui(opts)
   local last = future.new()
   last:resolve(true)
   function ui.approve(question, kind)
-    if not opts.interactive then return kind == "edit" and opts.approve_edits == true end
+    if not opts.interactive then return (kind == "edit" and opts.approve_edits == true) or (kind == "cmd" and opts.approve_commands == true) end
     local turn, mine, before = opts.turn(), future.new(), last
     last = mine
     before:wait_done()
@@ -259,7 +260,7 @@ local function make_json_ui(opts)
   end
   function ui.used(totals, context) emit({ type = "usage", usage = totals, context = context }) end
   function ui.approve(question, kind, info)
-    if kind == "edit" and opts.approve_edits then return true end
+    if (kind == "edit" and opts.approve_edits) or (kind == "cmd" and opts.approve_commands) then return true end
     return opts.ask ~= nil and opts.ask(question, kind, info) or false
   end
   return ui
@@ -301,14 +302,20 @@ local function start_approvals()
   return prompt.value, ask
 end
 
--- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit.
+-- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit or --commands.
 function M.ask(args)
-  local words, approve_edits, read_only, ref, use_stdin, json_mode, resume_id = {}, false, false, nil, false, false, nil
-  local level, approvals, max_steps, ask
+  local words, approve_edits, approve_commands, read_only, ref, use_stdin, json_mode, resume_id = {}, false, false, false, nil, false, false, nil
+  local level, approvals, max_steps, ask, explicit_groups
   local i = 2
   while args[i] do
     if args[i] == "--edit" then approve_edits = true
+    elseif args[i] == "--commands" then approve_edits = true; approve_commands = true
     elseif args[i] == "--read-only" then read_only = true
+    elseif args[i] == "--groups" then
+      i = i + 1
+      local raw = args[i] or error("--groups needs a comma-separated list of tool groups", 0)
+      explicit_groups = tools.parse_groups(raw) or error("--groups needs a comma-separated list of tool groups", 0)
+      tools.choose(explicit_groups)
     elseif args[i] == "--stdin" then use_stdin = true
     elseif args[i] == "--json" then json_mode = true
     elseif args[i] == "--approvals" then approvals = true
@@ -330,26 +337,31 @@ function M.ask(args)
     else words[#words + 1] = args[i] end
     i = i + 1
   end
+  if read_only and approve_commands then error("--read-only and --commands cannot be used together", 0) end
   if read_only and approve_edits then error("--read-only and --edit cannot be used together", 0) end
   if approvals and not json_mode then error("--approvals needs --json", 0) end
   local prompt
   if approvals then prompt, ask = start_approvals()
   else prompt = use_stdin and (io.stdin:read("*a") or "") or table.concat(words, " ") end
   if approvals or use_stdin then prompt = prompt:match("^%s*(.-)%s*$") end
-  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit | --read-only] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
+  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit | --commands | --read-only] [--groups <g1,g2,...>] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
   local ui = json_mode
-    and make_json_ui({ approve_edits = approve_edits, ask = ask })
-    or make_ui({ interactive = false, approve_edits = approve_edits, turn = function() return current end })
+    and make_json_ui({ approve_edits = approve_edits, approve_commands = approve_commands, ask = ask })
+    or make_ui({ interactive = false, approve_edits = approve_edits, approve_commands = approve_commands, turn = function() return current end })
   if not read_only then tools_user.load_all(function(s) ui.info("! " .. s) end) end
   local provider = config.model(ref)
   provider.effort = level
+  local tool_groups = explicit_groups
+    or (read_only and { "search" })
+    or (approve_edits and { "search", "code" })
+    or nil
   local session = agent.new({
     provider = provider,
     cwd = core.cwd(),
     resume = resume_id,
     max_steps = max_steps,
-    tool_groups = read_only and { "search" } or nil,
-    persist_tool_groups = not read_only,
+    tool_groups = tool_groups,
+    persist_tool_groups = not read_only and (explicit_groups ~= nil or not approve_edits),
   })
   local turn_policy = read_only and policy.READ_ONLY or nil
   interrupts()

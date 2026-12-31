@@ -76,7 +76,8 @@ return {
     end
     if opts.max_cost_usd then error("aranha has no cost limit (max_cost_usd)", 0) end
     local argv = { assert(core.exepath()), "ask", "--json", opts.ask and "--approvals" or "--stdin" }
-    if opts.mode == "edit" then argv[#argv + 1] = "--edit"
+    if opts.mode == "edit" then
+      argv[#argv + 1] = (not opts.ask and policy.auto_approves(opts.level, "cmd")) and "--commands" or "--edit"
     else argv[#argv + 1] = "--read-only" end
     if opts.model and opts.model ~= "" then
       check_model(opts.model)
