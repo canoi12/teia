@@ -31,9 +31,12 @@ the one the running binary was installed to, else `~/.local`.
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
-`ollama`, `lmstudio`, `openai`, `openrouter`, `opencode_go`, `deepseek`, `groq`, `gemini`, `cline`, `synthetic`, and `litellm` are built in. The local
+`ollama`, `lmstudio`, `openai`, `anthropic`, `openrouter`, `requesty`, `nanogpt`, `chutes`, `deepinfra`, `vercel`, `opencode_go`, `opencode_console`, `deepseek`, `groq`, `gemini`, `cline`, `synthetic`, and `litellm` are built in. The local
 `ollama` and `lmstudio` need no key; for a provider that does, just set its environment variable (`teia providers` shows
-the name of a missing one).
+the name of a missing one). Requesty, NanoGPT, Chutes, DeepInfra and Vercel AI Gateway publish their catalogs
+without a key, so their models, context windows, prices and reasoning levels are read before you add one.
+`anthropic` speaks Anthropic's own API through its OpenAI-compatible layer; its catalog needs the key, so
+no model is listed before you set `ANTHROPIC_API_KEY`.
 
 ```lua
 -- providers/work.lua  ->  use it as work/<model>
@@ -49,7 +52,8 @@ return {
   context = 32768,                     -- optional: context window in tokens (>= 1024), or one for each
                                        -- model: { ["big-model"] = 1000000, ["small-model"] = 32768 }
   context_url = "https://...",         -- optional: model list that tells the windows (OpenAI format, with
-                                       -- context_length or context_window in each model; OpenCode Go: limit.context)
+                                       -- context_length or context_window in each model; OpenCode Go: limit.context,
+                                       -- DeepInfra: metadata.context_length, Anthropic: max_input_tokens)
   price_refs = { ["my-model"] = "vendor/model" }, -- optional: ids in the OpenRouter catalog that price this provider's models
 }
 ```
@@ -57,8 +61,9 @@ return {
 `context` (or `TEIA_CONTEXT` with `TEIA_BASE_URL`) sizes tool results, history pruning and automatic
 compaction of teia's own agent. Without it, teia asks a server on this machine or local network
 (Ollama, llama.cpp, LM Studio) what it loaded, which may be a smaller window than the model supports:
-Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter, OpenCode Go, Synthetic and the `vendor/model`
-ones of Cline it reads the model list of the provider, once an hour (`context_url`). A `cline-pass/...` model gets the
+Ollama's is set with `OLLAMA_CONTEXT_LENGTH`. For DeepSeek, Groq, OpenRouter, Requesty, NanoGPT, Chutes, DeepInfra,
+Vercel AI Gateway, OpenCode Go, Synthetic, Anthropic directly (its catalog holds `max_input_tokens`) and the
+`vendor/model` ones of Cline it reads the model list of the provider, once an hour (`context_url`). A `cline-pass/...` model gets the
 window of the same model in the Cline catalog, when that is unambiguous. The other providers do not
 publish it. Where the window is unknown, automatic compaction only happens after the provider refuses a
 request, unless `context` or the limit in Settings says it. A wrong value here is worse than none.
@@ -76,6 +81,13 @@ which wins field by field. They count for teia's own agent, its workers included
 
 They are kept in `prefs.json`: `{"models": {"ollama/*": {"context": 16384}, "cline/cline-pass/<model>": {"context": 200000,
 "compact_at": 80, "temperature": 0.2}}}`.
+
+The same tab turns providers on and off. A provider whose API key is not set does not appear in the
+model list; the ones you do not use can be disabled there with the checkbox of their row, which hides
+them everywhere teia lists or chooses providers, while they stay in Settings so they can be turned back
+on. That is kept in `prefs.json` as `{"providers": {"disabled": {"opencode_go": true}}}`, and an empty
+map drops the preference. `enabled = false` in a provider file is the other way: it hides the provider
+for good and drops it from Settings too.
 
 The page shows what is in the context after the last call to the model: what it read, cached or not, plus
 what it wrote, reasoning included. teia compacts only the conversations of its own agent, when the next
@@ -130,6 +142,21 @@ return { model = "provider/model", timeout = 900 }
 return { base = "claude", model = "opus", description = "careful code review" }
 ```
 
+Claude Code uses whatever credentials its environment gives it: any `ANTHROPIC_API_KEY` there replaces the
+subscription login (billing per token), and `ANTHROPIC_AUTH_TOKEN` outranks that key. The `claude` agent
+therefore takes `auth`, one of `subscription` (the Claude Code login), `api` (the key of
+`ANTHROPIC_API_KEY`, from the environment or `secrets.env`) or `auto` (the default: the login when it is
+found, else the key, else the environment untouched). `auto` reads the local state only
+(`CLAUDE_CODE_OAUTH_TOKEN` and `~/.claude/.credentials.json`), and one mode never falls back to another.
+teia runs the CLI with the other variables removed, which Claude Code cannot do for itself; a variable
+in the `env` block of `~/.claude/settings.json` is out of its reach. `auth = "api"` is the only way the key
+of `secrets.env` reaches a child process: it is read in Lua only and passed to no other.
+
+```lua
+-- agents/claude.lua: use the subscription login even when the key is exported
+return { base = "claude", auth = "subscription" }
+```
+
 All the built-in agents take a reasoning effort. The levels belong to the model, and teia reads them from what
 each agent or provider tells. The first of these that is set counts:
 
@@ -148,11 +175,16 @@ Workers follow the same order, without a conversation of their own. Settings kee
 A name that already says the level wins: `gemini-4-neon-high` (agy), `provider/model#high` (opencode),
 `provider/model:high` (pi).
 
-Aranha sends `reasoning_effort` to its providers. OpenRouter, Synthetic, DeepSeek and OpenCode Go publish the
-levels of each model in their catalogs (Synthetic in `reasoning_parameters`, DeepSeek direct in `effort`, to which
-teia adds `none`, which turns thinking off, and OpenCode Go in `capabilities.reasoning`). For the others teia
+Aranha sends `reasoning_effort` to its providers. OpenRouter, Synthetic, DeepSeek, OpenCode Go, Requesty, NanoGPT
+and Vercel AI Gateway publish the levels of each model in their catalogs (Synthetic in `reasoning_parameters`,
+DeepSeek direct in `effort`, to which teia adds `none`, which turns thinking off, OpenCode Go in
+`capabilities.reasoning`, Requesty in `reasoning.supported_efforts`, NanoGPT in `reasoning_efforts` with
+`reasoning.default_effort`, and Vercel in the `effort` values of `reasoning_options`). For the others teia
 offers `efforts = { "low", "medium", "high" }`, which a
-provider file may change. A model that refuses the effort gets the request again without it, with a notice.
+provider file may change. Anthropic's OpenAI-compatible layer ignores `reasoning_effort`, and its thinking is
+only a native field of its own that teia cannot set for a level: its provider offers none
+(`efforts = {}`), so the page shows no choice of effort for it. A model that refuses the effort gets the
+request again without it, with a notice.
 
 The model sees `description` and uses it to choose whom to delegate to. For a new CLI, define
 `command`; see `runtime/teia/agents/` for examples.

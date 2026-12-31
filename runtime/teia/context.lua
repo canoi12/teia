@@ -139,13 +139,14 @@ local function headers_of(provider)
 end
 
 -- What the catalog says about each model. OpenRouter also tells what its main upstream takes, which may be less.
--- OpenCode's catalog (models.dev) gives it as limit.context.
+-- OpenCode's catalog (models.dev) gives it as limit.context, DeepInfra as metadata.context_length,
+-- Anthropic's native one as max_input_tokens (null when it does not say).
 local function parse_catalog(body)
   local out = {}
   for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
     m = tbl(m)
-    local n, top = tokens(m.context_length) or tokens(m.context_window) or tokens(tbl(m.limit).context),
-      tokens(tbl(m.top_provider).context_length)
+    local n, top = tokens(m.context_length) or tokens(m.context_window) or tokens(tbl(m.limit).context)
+      or tokens(tbl(m.metadata).context_length) or tokens(m.max_input_tokens), tokens(tbl(m.top_provider).context_length)
     if type(m.id) == "string" then out[m.id] = n and top and math.min(n, top) or n end
   end
   return next(out) and out or nil
@@ -174,17 +175,30 @@ local function model_efforts(m)
   end
   -- One that says it has no reasoning: the page offers no level. A reasoning model with no list keeps the provider's.
   if oc.supported == false then return { levels = core.json_array() } end
+  -- Vercel AI Gateway lists its options: a toggle, or the levels reasoning takes.
+  if type(m.reasoning_options) == "table" then
+    for _, opt in ipairs(m.reasoning_options) do
+      local levels = type(opt) == "table" and opt.type == "effort" and effort.levels(opt.values)
+      if levels and #levels > 0 then return { levels = levels } end
+    end
+  end
+  -- OpenRouter names reasoning in supported_parameters; Requesty lists reasoning.supported_efforts without it,
+  -- and NanoGPT writes that same list as reasoning_efforts at the top, with reasoning.default_effort.
+  local r = tbl(m.reasoning)
+  local listed = r.supported_efforts
+  if type(m.reasoning_efforts) == "table" and #m.reasoning_efforts > 0 then listed = m.reasoning_efforts end
+  local levels = effort.levels(listed)
+  if #levels > 0 then return { levels = levels, default = effort.valid(r.default_effort) and r.default_effort or nil } end
   if type(m.supported_parameters) ~= "table" then return nil end
-  local r, takes = tbl(m.reasoning), false
+  local takes = false
   for _, name in ipairs(m.supported_parameters) do takes = takes or name == "reasoning" or name == "reasoning_effort" end
-  local levels = effort.levels(r.supported_efforts)
   -- Without a list, any effort becomes a budget of tokens.
-  if takes and #levels == 0 then levels = effort.levels({ "low", "medium", "high" }) end
+  if takes then levels = effort.levels({ "low", "medium", "high" }) end
   return { levels = takes and levels or core.json_array(), default = takes and effort.valid(r.default_effort) and r.default_effort or nil }
 end
 
--- The reasoning effort of each model, in the catalogs that tell it: OpenRouter, Synthetic, DeepSeek and OpenCode
--- Go (capabilities.reasoning).
+-- The reasoning effort of each model, in the catalogs that tell it: OpenRouter, Synthetic, DeepSeek, OpenCode
+-- Go (capabilities.reasoning), Requesty, NanoGPT and Vercel (reasoning_options).
 local function parse_efforts(body)
   local out = {}
   for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do

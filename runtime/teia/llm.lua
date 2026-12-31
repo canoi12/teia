@@ -407,7 +407,8 @@ function M.complete(provider, messages, tools, opts)
 end
 
 -- Ids the provider lists in GET /models, or in models_url under the key models_list, for providers
--- whose /models is not the list to use. Returns a list or nil, err.
+-- whose /models is not the list to use. A provider's models_filter(entry) says which entries are chat.
+-- Returns a list or nil, err.
 function M.models(provider, opts)
   local done, out, headers = future.new(), {}, {}
   local url = provider.models_url or provider.base_url .. "/models"
@@ -428,8 +429,9 @@ function M.models(provider, opts)
   if done.value.err then return nil, done.value.err end
   if done.value.status ~= 200 then return nil, http_error(done.value.status, body) end
   local ids = {}
+  local filter = provider.models_filter
   for _, m in ipairs(tbl(tbl((core.json_decode(body)))[provider.models_list or "data"])) do
-    if str(tbl(m).id) then ids[#ids + 1] = m.id end
+    if str(tbl(m).id) and (type(filter) ~= "function" or filter(m)) then ids[#ids + 1] = m.id end
   end
   if #ids == 0 then return nil, "the provider listed no models" end
   table.sort(ids)

@@ -44,7 +44,7 @@ SRC=$(cd "$(dirname "$0")/.." && pwd)
 mkdir "$T/empty"
 names() { env -u TEIA_RUNTIME -u MICO_RUNTIME TEIA_CONFIG_DIR="$T/empty" "$T_BIN" "$1" | awk '{printf "%s ", $1}'; }
 [ "$(names agents)" = "agy aranha claude codex hermes opencode pi " ] || die "built-in agents: $(names agents)"
-[ "$(names providers)" = "cline deepseek gemini groq litellm lmstudio ollama openai opencode_go openrouter synthetic " ] || die "built-in providers: $(names providers)"
+[ "$(names providers)" = "anthropic chutes cline deepinfra deepseek gemini groq litellm lmstudio nanogpt ollama openai opencode_console opencode_go openrouter requesty synthetic vercel " ] || die "built-in providers: $(names providers)"
 FILES='local u = require("teia.util"); assert(#u.runtime_file("extensions.md") > 0 and #u.runtime_file("preact.js") > 0)'
 env -u TEIA_RUNTIME -u MICO_RUNTIME "$T_BIN" -e "$FILES" || die "runtime files of the build"
 TEIA_RUNTIME="$SRC/runtime" "$T_BIN" -e "$FILES" || die "runtime files of the source"

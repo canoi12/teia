@@ -2,6 +2,7 @@
 require("teia.service.admin_tools") -- registers the admin tool group the assistant uses
 local assistant = require("teia.service.assistant")
 local block_types = require("teia.service.block_types")
+local config = require("teia.config")
 local plugins = require("teia.service.plugins")
 local core = require("teia.core")
 local dev = require("teia.web.dev")
@@ -503,15 +504,23 @@ local POST = {
       if type(b.models) ~= "table" then util.raise(400, "models must be an object") end
       patch.models = b.models
     end
+    if b.providers ~= nil then
+      if type(b.providers) ~= "table" then util.raise(400, "providers settings must be an object") end
+      patch.providers = b.providers
+    end
     if b.appearance ~= nil then
       if type(b.appearance) ~= "table" then util.raise(400, "appearance settings must be an object") end
       local theme = b.appearance.theme
       if type(theme) == "string" and theme ~= "" and not ui_files.has_theme(theme) then util.raise(400, "no such theme") end
       patch.appearance = b.appearance
     end
-    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts, models or appearance settings must be provided") end
+    if next(patch) == nil then util.raise(400, "voice, permissions, agent, workers, efforts, models, appearance or providers settings must be provided") end
     call_api(prefs.save, patch)
     if patch.voice then voice.sync() end
+    if patch.providers then
+      config.reload_providers()
+      webchat.forget_models()
+    end
     return settings.view()
   end },
   { "^/api/reload$", function(b)

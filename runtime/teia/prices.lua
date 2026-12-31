@@ -45,19 +45,58 @@ local function text_prices(t)
   return { input = i, output = o, cache_read = per_million(cache.read), cache_write = per_million(cache.write) }
 end
 
--- The prices of each model in a decoded catalog, in the format of OpenRouter: dollars per token, as text.
+-- Requesty's pricing is a list of tiers, the cheapest prompt threshold first, with floats in dollars for one
+-- token; cached_price is what a cached read costs and caching_price what writing it costs. The base tier is used.
+local function requesty_prices(tiers)
+  local t = tbl(tiers[1])
+  local i, o = price(t.input_price), price(t.output_price)
+  if not i or not o then return nil end
+  return { input = i, output = o, cache_read = price(t.cached_price), cache_write = price(t.caching_price) }
+end
+
+-- Chutes and NanoGPT write their prices as numbers for a MILLION tokens under pricing.prompt/completion; a number
+-- there is the discriminator, since OpenRouter and Synthetic write text in dollars for one token. NanoGPT names
+-- its cached prices for a thousand tokens (cacheReadInputPer1kTokens), Chutes' input_cache_read is for a million.
+local function million_prices(p)
+  local i, o = per_million(p.prompt), per_million(p.completion)
+  if not i or not o then return nil end
+  local function per_thousand(v)
+    return type(v) == "number" and v == v and v >= 0 and price(v / 1e3) or nil
+  end
+  return { input = i, output = o,
+    cache_read = per_million(p.input_cache_read) or per_thousand(p.cacheReadInputPer1kTokens),
+    cache_write = per_million(p.input_cache_write) or per_thousand(p.cacheWriteInputPer1kTokens) }
+end
+
+-- DeepInfra puts the prices in metadata, in dollars for a million tokens, under input_tokens/output_tokens.
+local function metadata_prices(meta)
+  local i, o = per_million(meta.input_tokens), per_million(meta.output_tokens)
+  if not i or not o then return nil end
+  return { input = i, output = o, cache_read = per_million(meta.cache_read_tokens), cache_write = nil }
+end
+
+-- The prices of each model in a decoded catalog, in the format of OpenRouter: dollars per token.
 function M.parse(list)
   local out = {}
   for _, m in ipairs(type(list) == "table" and list or {}) do
-    local p = type(m) == "table" and type(m.id) == "string" and type(m.pricing) == "table" and m.pricing
-    local text = type(m) == "table" and type(m.id) == "string" and type(m.cost) == "table" and type(m.cost.text) == "table"
-      and m.cost.text
-    if p then
-      out[m.id] = read({ input = p.prompt, output = p.completion,
-        input_cache_read = p.input_cache_read or p.input_cache_reads,
-        input_cache_write = p.input_cache_write or p.input_cache_writes })
-    elseif text then
-      out[m.id] = text_prices(text)
+    if type(m) == "table" and type(m.id) == "string" then
+      local p = type(m.pricing) == "table" and m.pricing
+      local text = type(m.cost) == "table" and type(m.cost.text) == "table" and m.cost.text
+      local meta = type(m.metadata) == "table" and type(m.metadata.pricing) == "table" and m.metadata.pricing
+      if p then
+        if type(p[1]) == "table" then out[m.id] = requesty_prices(p)
+        elseif type(p.prompt) == "number" or type(p.completion) == "number" then out[m.id] = million_prices(p)
+        else
+          -- OpenRouter and Synthetic use prompt/completion, Vercel input/output; all text in dollars for one token.
+          out[m.id] = read({ input = p.prompt or p.input, output = p.completion or p.output,
+            input_cache_read = p.input_cache_read or p.input_cache_reads,
+            input_cache_write = p.input_cache_write or p.input_cache_writes })
+        end
+      elseif text then
+        out[m.id] = text_prices(text)
+      elseif meta then
+        out[m.id] = metadata_prices(meta)
+      end
     end
   end
   return next(out) and out or nil
