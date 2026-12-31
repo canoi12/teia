@@ -451,7 +451,11 @@ try:
     check(b"HTTP/1.1 200" in head, "the big body starts")
     began = time.time()
     check(get("/api/state")[0] == 200 and time.time() - began < 3, "a stalled body does not block the server")
-    time.sleep(11) # TEIA_STREAM_IDLE_MS
+    # Well past TEIA_STREAM_IDLE_MS (10s), counted from the write the server completed last: the
+    # deadline restarts on every piece sent, so a client that resumes reading a moment before it
+    # would restart it and drain the whole file. Sleeping twice the limit leaves room for a runner
+    # slow to fill the socket buffers.
+    time.sleep(20)
     stalled.settimeout(10)
     got = len(head)
     try:
