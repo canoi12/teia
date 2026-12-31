@@ -2178,3 +2178,88 @@ button.g-bot-chip:hover { background:color-mix(in srgb, var(--steel-19) 95%, tra
 .phone-code { font:16px var(--mono); color:var(--fg); }
 .phone-ok { color:var(--ok); }
 .phone-row > span { flex:1; min-width:0; display:flex; flex-direction:column; }
+
+/* The floating Teia assistant: button, panel and point-at-an-element (visual prototype, teia_bot.js) */
+.tb-fab { position:fixed; right:12px; bottom:12px; z-index:90; width:56px; height:56px; padding:0; border:0; border-radius:50%;
+  display:grid; place-items:center; cursor:pointer; color:light-dark(var(--bg), var(--contrast));
+  background:linear-gradient(160deg, color-mix(in srgb, var(--accent) 86%, var(--contrast)), color-mix(in srgb, var(--accent) 70%, var(--shade)));
+  box-shadow:0 10px 26px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 color-mix(in srgb, var(--contrast) 25%, transparent);
+  transition:transform .18s ease, box-shadow .18s ease; }
+.tb-fab svg { display:block; animation:tb-bob 3.6s ease-in-out infinite; }
+.tb-fab:hover { transform:translateY(-2px) scale(1.04);
+  box-shadow:0 14px 32px color-mix(in srgb, var(--accent) 55%, transparent), inset 0 1px 0 color-mix(in srgb, var(--contrast) 25%, transparent); }
+.tb-fab:active { transform:translateY(0) scale(.98); }
+.tb-fab:hover svg { animation-duration:1.2s; }
+.tb-fab.tb-open svg { animation:none; }
+@keyframes tb-bob { 0%, 100% { transform:translateY(0) rotate(0deg); } 50% { transform:translateY(-2px) rotate(2deg); } }
+
+.tb-panel { position:fixed; right:12px; bottom:84px; z-index:89; width:min(360px, calc(100vw - 32px)); height:min(470px, calc(100vh - 120px));
+  display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--edge); border-radius:18px;
+  background:var(--glass); backdrop-filter:blur(18px) saturate(1.2); -webkit-backdrop-filter:blur(18px) saturate(1.2);
+  box-shadow:0 24px 70px color-mix(in srgb, var(--shade) 60%, transparent); animation:tb-in .16s var(--ease-pop) both; }
+@keyframes tb-in { from { opacity:0; transform:translateY(10px) scale(.98); } to { opacity:1; transform:none; } }
+
+.tb-head { display:flex; align-items:center; gap:10px; padding:12px 12px 10px; border-bottom:1px solid var(--edge); }
+.tb-avat { width:32px; height:32px; flex:none; display:grid; place-items:center; border-radius:50%; overflow:hidden; color:light-dark(var(--bg), var(--contrast));
+  background:linear-gradient(160deg, color-mix(in srgb, var(--accent) 86%, var(--contrast)), color-mix(in srgb, var(--accent) 70%, var(--shade)));
+  box-shadow:inset 0 1px 0 color-mix(in srgb, var(--contrast) 25%, transparent); }
+.tb-avat svg { display:block; }
+.tb-name { flex:1; min-width:0; }
+.tb-name b { display:block; font-size:13px; font-weight:600; }
+.tb-name span { display:block; font-size:11px; color:var(--muted); }
+.tb-head-btn { width:30px; height:30px; flex:none; padding:0; display:grid; place-items:center; border-radius:9px;
+  border:1px solid var(--line); background:transparent; color:var(--muted); cursor:pointer; }
+.tb-head-btn:hover { color:var(--fg); border-color:var(--dim); }
+.tb-head-btn.on { color:var(--fg); border-color:var(--accent-48); background:var(--accent-14); }
+
+.tb-body { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:9px; padding:12px; }
+.tb-b { max-width:88%; padding:9px 12px; border-radius:13px; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.tb-bot { align-self:flex-start; background:var(--card); border:1px solid var(--line); }
+.tb-you { align-self:flex-end; background:var(--accent-14); border:1px solid var(--accent-48); }
+.tb-typing { color:var(--muted); font-style:italic; }
+.tb-chip { display:inline-flex; align-items:center; align-self:flex-start; gap:6px; padding:5px 9px; border-radius:999px;
+  border:1px solid var(--accent-48); background:var(--accent-14); color:var(--fg); font-size:11.5px; }
+
+.tb-prop { align-self:stretch; width:100%; padding:10px 11px; border:1px solid var(--line); border-radius:13px;
+  background:color-mix(in srgb, var(--panel) 70%, transparent); font-size:12px; }
+.tb-prop h5 { margin:0 0 6px; font-size:11px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); }
+.tb-prop-row { display:flex; justify-content:space-between; gap:8px; padding:5px 0; border-top:1px dashed var(--line); font-size:11.5px; }
+.tb-prop-row:first-of-type { border-top:0; }
+.tb-prop-row em { font-style:normal; color:var(--muted); }
+.tb-prop-row b { font-weight:500; color:var(--accent-text-20); text-align:right; }
+.tb-prop-acts { display:flex; gap:6px; margin-top:9px; }
+.tb-prop-acts button { padding:5px 10px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--fg); font:inherit; font-size:11.5px; cursor:pointer; }
+.tb-approve { background:color-mix(in srgb, var(--ok) 12%, transparent); border-color:color-mix(in srgb, var(--ok) 38%, transparent); color:color-mix(in srgb, var(--ok) 70%, var(--contrast)); }
+.tb-approved { margin:9px 0 0; font-size:11.5px; color:color-mix(in srgb, var(--ok) 70%, var(--contrast)); }
+
+.tb-suggest { display:flex; flex-wrap:wrap; gap:6px; padding:0 12px 10px; }
+.tb-suggest button { padding:6px 10px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--muted); font:inherit; font-size:11.5px; cursor:pointer; }
+.tb-suggest button:hover { color:var(--fg); border-color:var(--dim); }
+
+.tb-foot { display:flex; align-items:flex-end; gap:8px; padding:10px 12px 12px; border-top:1px solid var(--edge); }
+.tb-input { flex:1; min-width:0; height:36px; max-height:96px; resize:none; padding:9px 11px; border:1px solid var(--line); border-radius:11px;
+  background:var(--bg); color:var(--fg); font:inherit; font-size:12.5px; outline:none; }
+.tb-input:focus { border-color:var(--accent-48); }
+.tb-send { width:36px; height:36px; flex:none; padding:0; display:grid; place-items:center; border:0; border-radius:11px; cursor:pointer; color:light-dark(var(--bg), var(--contrast));
+  background:linear-gradient(145deg, color-mix(in srgb, var(--accent) 86%, var(--contrast)), color-mix(in srgb, var(--accent) 70%, var(--shade))); }
+
+/* Pointing at an element: the outline follows the pointer, the banner says how to leave. */
+body.tb-picking, body.tb-picking * { cursor:crosshair !important; }
+.tb-hl { outline:2px dashed var(--accent); outline-offset:3px; border-radius:10px; }
+.tb-pick-banner { position:fixed; left:50%; top:14px; transform:translateX(-50%); z-index:96; pointer-events:none; padding:7px 14px; border-radius:999px;
+  background:var(--glass); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border:1px solid var(--accent-48);
+  color:var(--fg); font-size:12px; box-shadow:0 10px 30px color-mix(in srgb, var(--shade) 50%, transparent); }
+
+/* The zoom controls already sit bottom-right: give the button its corner. */
+body:has(.tb-fab) .tools { right:76px; }
+
+@media (max-width: 920px) {
+  .tb-fab { right:12px; bottom:calc(96px + env(safe-area-inset-bottom, 0px)); width:52px; height:52px; }
+  .tb-panel { right:12px; bottom:calc(156px + env(safe-area-inset-bottom, 0px)); width:min(360px, calc(100vw - 24px)); height:min(60vh, calc(100vh - 180px)); }
+  body:has(.tb-fab) .tools { right:72px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tb-fab svg, .tb-panel { animation:none; }
+  .tb-fab, .tb-fab:hover, .tb-fab:active { transition:none; transform:none; }
+}

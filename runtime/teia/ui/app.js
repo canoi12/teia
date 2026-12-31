@@ -15,6 +15,7 @@ import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
 import { Choice, ClosedPanel, askClosing, askDeleting, closedByOwner } from "./closed.js";
 import { ContextMenuHost, openPromptModal } from "./contextmenu.js";
+import { TeiaBot } from "./teia_bot.js";
 import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
@@ -944,7 +945,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
         defaults=${home} catalog=${catalog} refreshModels=${refreshModels} ruleTypes=${ruleTypes}
         camera=${camera} setCamera=${setCamera} act=${act} />
       ${saved && !workspace.projects.length && !workspace.bots.length && html`<p class="welcome">Add a project to this workspace to start, and a bot to work on it.</p>`}
-      <div class="tools">
+      <div class="tools" data-pick="canvas tools">
         <span class="group">
           <button type="button" class="tool-icon" aria-label="Zoom out" title="Zoom out" onClick=${() => zoom(1 / 1.25)}><${MinusIcon} /></button>
           ${!sceneDef && html`<button type="button" title="Back to 100%" onClick=${() => zoom(1 / camera.z)}>${Math.round(camera.z * 100)}%</button>`}
@@ -1022,7 +1023,7 @@ function WorkspaceSwitcher({ workspaces, current, active, onSelect, onCreate }) 
     }
   };
   return html`<div class="ws-switch" ref=${rootRef}>
-    <button type="button" class=${"ws-btn" + (open ? " open" : "")} aria-haspopup="menu" aria-expanded=${open}
+    <button type="button" class=${"ws-btn" + (open ? " open" : "")} aria-haspopup="menu" aria-expanded=${open} data-pick="workspace switcher"
       title=${"Workspace: " + current.name} onClick=${() => setOpen(o => !o)}>
       <${Dot} activity=${curAct} />
       <span class="ws-btn-name">${current.name}</span>
@@ -1361,7 +1362,7 @@ function App() {
           await act.reload();
           act.go(r.id);
         }} />
-      <div class="mode-switch" role="group" aria-label="View mode">
+      <div class="mode-switch" role="group" aria-label="View mode" data-pick="view mode">
         <button type="button" class=${mode === "chat" ? "active" : ""} aria-pressed=${mode === "chat"}
           title="Chat focus mode" onClick=${() => switchMode("chat")}>
           <${ChatModeIcon} /><span>Chat</span>
@@ -1454,6 +1455,7 @@ function App() {
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     ${asking && html`<${Choice} ask=${asking} />`}
     <${ContextMenuHost} />
+    <${TeiaBot} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 

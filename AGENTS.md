@@ -98,7 +98,7 @@ the real CLI and say so in your report.
 | `runtime/teia/ui/plan.js`, `botdoc.js`, `filetree.js`, `filegrid.js`, `explorer.js`, `highlight.js`, `skills_panel.js`, `usage.js` | Interactive plans, bot docs, file tree/grid/explorer, syntax highlighting, skills/tools manager, usage panel |
 | `runtime/teia/ui/inbox.js`, `notify.js` | What waits for the user, answered there; the count in the title and the notifications. A hidden page asks only `/api/inbox`, which must not close workers |
 | `runtime/teia/ui/installed.js`, `sw.js`, `app/` | The page as an installed app: install tab, service worker (only says that teia is stopped and takes the click on a notification to the page), manifest and icons |
-| `runtime/teia/ui/index.html`, `app.css`, `api.js` | The page's shell and styles; its requests to the server and its token |
+| `runtime/teia/ui/index.html`, `app.css`, `api.js`, `teia_bot.js` | The page's shell and styles; its requests to the server and its token; the floating Teia panel (visual prototype) and the point-at-an-element mode |
 | `runtime/teia/ui/contextmenu.js`, `picker.js`, `markdown.js` | Right-click menu and prompt modal; choosing the agent and model; Markdown built as elements, never markup |
 | `runtime/teia/ui/sketch.js`, `widget.js`, `artifact_shell.js`, `voice.js` | Windows of a sketch and of a sandboxed widget, each with its chat; the shared side-chat base (state, tabs, body); the microphone button |
 | `runtime/teia/ui/plugin.js`, `settings_plugins.js` | The window of a plugin (sandboxed view over one JSON document of a bot, its bridge and side chat); the Settings tab that reviews each plugin (manifest, files with SHA-256, skill and view) before installing or revoking it |
