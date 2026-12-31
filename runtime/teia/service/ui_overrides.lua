@@ -236,12 +236,13 @@ function M.revert(path)
   if not real or not util.inside(real, root) then error("interface path escapes its directory", 0) end
   local ok, err = os.remove(real)
   if not ok then error(tostring(err or ("cannot remove " .. path)), 0) end
-  local parent = real:match("^(.*)/[^/]+$")
+  -- realpath gives the platform separators, so split on both: a Windows path has no forward slash.
+  local parent = real:match("^(.*)[/\\][^/\\]+$")
   while parent and not util.same_path(parent, root) and util.inside(parent, root) do
     local entries = core.scandir(parent)
     if entries and #entries > 0 then break end
     util.rmdir(parent)
-    parent = parent:match("^(.*)/[^/]+$")
+    parent = parent:match("^(.*)[/\\][^/\\]+$")
   end
   rev = rev + 1
   local committed = commit(path, "Interface override reverted: " .. path)

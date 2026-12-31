@@ -34,6 +34,12 @@ local function absolute(path)
   return type(path) == "string" and (path:sub(1, 1) == "/" or (util.is_windows and path:match("^%a:[/\\]")))
 end
 
+-- The filesystem root: "/" on POSIX, a drive like "C:\\" on Windows. Never a place to build in.
+local function is_root(path)
+  if util.is_windows then return path:match("^%a:[/\\]?$") ~= nil end
+  return path == "/"
+end
+
 -- A teia checkout: an absolute existing directory with the files of the build, and nothing that would
 -- let cmake write outside it. `/` and the home directory are never built in.
 function M.repo(dir)
@@ -44,7 +50,7 @@ function M.repo(dir)
   local st = core.stat(real)
   if not st or st.type ~= "dir" then error("not a directory: " .. dir, 0) end
   local home = util.home()
-  if real == "/" or (home and home ~= "" and util.same_path(real, home)) then
+  if is_root(real) or (home and home ~= "" and util.same_path(real, home)) then
     error("refusing to build in " .. real, 0)
   end
   if util.is_link(real, "build") then error("refusing: " .. real .. "/build is a link", 0) end
