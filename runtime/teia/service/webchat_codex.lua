@@ -253,6 +253,11 @@ function M.new(deps)
     else
       if joins then store.set_chat_workspace(id, workspace_id) end
       if ref and ref ~= c.model then store.set_chat_model(id, ref) end
+      -- A conversation the page opened has not chosen its agent yet: the first message does, and where it runs.
+      if not c.engine then
+        store.set_chat_blank(id, engine, cwd ~= c.cwd and cwd or nil)
+        if chosen_model ~= c.model then store.set_chat_model(id, chosen_model) end
+      end
     end
     if req_effort then store.set_chat_effort(id, chat_effort) end
     local user_row = store.add_message(id, core.json_encode({ role = "user", content = util.utf8(text), teia_images = image_ids }), sent_at)

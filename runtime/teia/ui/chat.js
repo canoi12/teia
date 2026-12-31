@@ -629,8 +629,11 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   const modeKey = id ? "chat:" + id : key;
   const about = widgetContext ? widgetContext.slug : sketchContext ? sketchContext.slug
     : pluginContext ? pluginContext.type + "/" + pluginContext.slug : "";
-  const place = id ? modeKey : [start, cwd, about].filter(Boolean).join(" ");
   const [chat, setChat] = useState(EMPTY);
+  // Nothing said yet: the agent, the model and the tools are still to be chosen here, and what is left
+  // unsent belongs to where a new conversation would start, so that it comes back to the next one.
+  const blank = !id || (chat !== EMPTY && !chat.busy && chat.items.length === 0);
+  const place = blank ? [start, cwd, about].filter(Boolean).join(" ") : "chat:" + id;
   const [model, setModel] = useState("");
   const [delegateAgent, setDelegateAgent] = useState("");
   const [delegateModel, setDelegateModel] = useState("");
@@ -649,19 +652,19 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   const [away, setAway] = useState(""); // "up": the reader left the end; "new": and something came since
   const log = useRef(), pinned = useRef(true), lastTop = useRef(0), known = useRef({});
   const input = useRef(), delegateDirty = useRef(false), toolGroupsDirty = useRef(false), effortDirty = useRef(false), permissionsPending = useRef(0);
+  const chatLoaded = chat !== EMPTY;
   const pickerAgent = chat.engine || delegateAgent;
   const agentModels = useAgentModels(pickerAgent);
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
-  const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
+  const directEngine = chat.engine || (blank && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
   const botId = isBot ? (widgetContext ? widgetContext.botId : sketchContext ? sketchContext.botId : pluginContext ? pluginContext.botId : +(start?.match(/^\/api\/bots\/(\d+)\/chats$/)?.[1] || 0)) : 0;
   // The assistant of the editor is in no workspace, so it comes as the prop.
   const botObj = bot || (botId && defaults && defaults.workspaces ? defaults.workspaces.flatMap(w => w.bots || []).find(b => b.id === botId) : null);
-  const policyActive = id ? !!chat.policy_active : (!directEngine && !!(botObj && (botObj.policy || botObj.policy_error)));
-  useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
+  const policyActive = !blank ? !!chat.policy_active : (!directEngine && !!(botObj && (botObj.policy || botObj.policy_error)));
+  useEffect(() => { if (!id || id === born || blank) input.current.focus({ preventScroll: true }); }, [chatLoaded]);
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
   useEffect(() => { setWorkerLevel(workerLevels.get(modeKey) || ""); }, [modeKey]);
   useEffect(() => { setMaxSteps(stepLimits.get(modeKey) ?? ""); }, [modeKey]);
-  const chatLoaded = chat !== EMPTY;
   useEffect(() => {
     if (!id || !chatLoaded || permissionsPending.current > 0) return;
     const savedApproval = chat.chat_approval_mode || "";
@@ -706,7 +709,14 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
     }
   };
 
-  useEffect(() => { if (draft || images.list.length) keepDraft(key, place, draft); }, [place]); // the text goes along when a widget starts the conversation
+  // The text goes along when the place of the window changes (a widget starts the conversation), and one
+  // that has none yet takes what belongs to where it now is (a conversation the page opened without text).
+  useEffect(() => {
+    if (draft || images.list.length) return keepDraft(key, place, draft);
+    const stored = draftOf(key, place);
+    if (stored.text) setText(stored.text);
+    if (stored.images && stored.images.length) images.put(stored.images);
+  }, [place]);
 
   useEffect(() => {
     if (!draftInject || !draftInject.seq || injected.has(draftInject)) return;
@@ -886,21 +896,21 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
       if (mode === "queue" || mode === "steer") body.mode = mode;
       if (!id && cwd) body.cwd = cwd;
       if (approvalMode && !policyActive) body.approval_mode = approvalMode;
-      if (id ? effortDirty.current : effort) body.effort = effort;
+      if (blank ? effort : effortDirty.current) body.effort = effort;
       if (directEngine) {
-        if (!id) body.engine = directEngine;
+        if (blank) body.engine = directEngine;
         if (delegateModel) body.model = delegateModel;
       } else {
         if (maxSteps !== "") body.max_steps = maxSteps;
         if (workerLevel) body.worker_level = workerLevel;
         if (model) body.model = model;
-        if (!id || delegateDirty.current) {
+        if (blank || delegateDirty.current) {
           if (delegateAgent || id) {
             body.delegate_agent = delegateAgent;
             body.delegate_model = delegateModel;
           }
         }
-        if (!id) {
+        if (blank) {
           if (toolGroups.length > 0) body.tool_groups = toolGroups;
         } else if (toolGroupsDirty.current) {
           body.tool_groups = toolGroups;
@@ -921,14 +931,17 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
       setSwitchDismissed(false);
       delegateDirty.current = false;
       toolGroupsDirty.current = effortDirty.current = false;
-      if (!id) {
+      if (blank) {
         const newId = r.chat_id ?? r.id;
-        if (approvalMode) approvalModes.set("chat:" + newId, approvalMode);
-        approvalModes.delete(key);
-        if (maxSteps !== "") stepLimits.set("chat:" + newId, maxSteps);
-        stepLimits.delete(key);
-        if (workerLevel) workerLevels.set("chat:" + newId, workerLevel);
-        workerLevels.delete(key);
+        const bornKey = "chat:" + newId;
+        if (bornKey !== key) { // the window had a key of its own until now
+          if (approvalMode) approvalModes.set(bornKey, approvalMode);
+          approvalModes.delete(key);
+          if (maxSteps !== "") stepLimits.set(bornKey, maxSteps);
+          stepLimits.delete(key);
+          if (workerLevel) workerLevels.set(bornKey, workerLevel);
+          workerLevels.delete(key);
+        }
         if (approvalMode || workerLevel) {
           await api(`/api/chats/${newId}/permissions`, {
             ...(approvalMode ? { approval_mode: approvalMode } : {}),
@@ -1166,7 +1179,7 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
       <div class="composer-bar">
         <div class="composer-left">
           <${AgentSelect} value=${chat.engine || delegateAgent} agents=${catalog && catalog.agents}
-            directAcp=${!id} locked=${!!chat.engine}
+            directAcp=${blank} locked=${!!chat.engine}
             lockedTag=${selectedAgentObj && selectedAgentObj.acp ? "ACP" : "CLI"}
             onSelect=${a => { delegateDirty.current = true; setDelegateAgent(a); setDelegateModel(""); setEffort(""); }} />
           ${!pickerAgent

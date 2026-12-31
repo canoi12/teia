@@ -5734,6 +5734,60 @@ try:
         check(req("/api/bots/%d/remove" % bid, {})[0] == 409, "still cannot be removed")
 
     @test
+    def conversation_made_before_it_is_written():
+        # A window is a row from the start, so the page knows the key of the conversation it is writing in.
+        st, made = req("/api/workspaces/1/projects/1/chats/new", {})
+        check(st == 200 and isinstance(made.get("id"), int) and made["id"] > 0, (st, made))
+        empty = made["id"]
+        listed = req("/api/workspaces/1/projects/1/chats")[1]["chats"]
+        row = next((c for c in listed if c["id"] == empty), None)
+        check(row is not None and row["title"] == "" and isinstance(row["updated_at"], int) and row["updated_at"] > 0, row)
+        st, v = req("/api/chats/%d" % empty)
+        check(st == 200 and v["items"] == [] and not v["busy"] and normp(v["cwd"]) == normp(P), v)
+        check(req("/api/workspaces/1/projects/1/chats/new", {}, {"X-Teia-Token": None})[0] == 403, "token")
+        check(req("/api/workspaces/1/projects/9999/chats/new", {})[0] == 404, "unknown project")
+        check(req("/api/workspaces/9999/projects/1/chats/new", {})[0] == 404, "unknown workspace")
+        check(req("/api/workspaces/1/projects/1/chats/new", {"cwd": "/tmp"})[0] == 400, "a directory outside the project")
+        check(req("/api/chats/9999/discard", {})[0] == 404, "unknown conversation")
+
+        # Nothing said yet: the agent is still to be chosen, and the first message keeps the row.
+        check(req("/api/chats/%d" % empty, {"text": "x", "engine": "nope"})[0] == 400, "unknown agent")
+        st, sg = req("/api/chats/%d/suggest" % empty, {"what": "commands", "engine": "opencode"})
+        check(st == 200, (st, sg))
+        check(req("/api/chats/%d" % empty)[1].get("engine") is None, "asking what an agent offers does not choose it")
+        send("first words", empty, engine="opencode", model="anthropic/claude-test")
+        v = finish(empty)
+        check(v["engine"] == "opencode" and v["items"][-1]["text"].startswith("acp("), v)
+        check(req("/api/chats/%d" % empty, {"text": "x", "engine": "agy"})[0] == 400, "cannot change the engine")
+        check(req("/api/chats/%d/discard" % empty, {})[1] == {"removed": False}, "a conversation with text stays")
+        kept = req("/api/chats/%d" % empty)[1]
+        check(kept["engine"] == "opencode" and len(kept["items"]) == len(v["items"]), kept)
+        # One with something in it comes before the empty ones.
+        st, later = req("/api/workspaces/1/projects/1/chats/new", {})
+        ids = [c["id"] for c in req("/api/workspaces/1/projects/1/chats")[1]["chats"]]
+        check(st == 200 and ids.index(later["id"]) > ids.index(empty), ids)
+
+        # Blank, and left blank: it goes without a trace.
+        check(req("/api/chats/%d/discard" % later["id"], {})[1] == {"removed": True}, "an empty conversation goes")
+        check(req("/api/chats/%d" % later["id"])[0] == 404, "gone")
+        check(all(c["id"] != later["id"] for c in req("/api/workspaces/1/projects/1/chats")[1]["chats"]), "not listed")
+
+        # A bot's conversation is made the same way; its first message chooses the agent and the directory.
+        bot_id = req("/api/workspaces/1/bots", {"name": "BlankBot"})[1]["id"]
+        bot_dir = req("/api/bots/%d" % bot_id)[1]["dir"]
+        check(req("/api/bots/%d/projects" % bot_id, {"project": 1, "connected": True})[0] == 200, "link")
+        st, made_b = req("/api/bots/%d/chats/new" % bot_id, {})
+        check(st == 200 and made_b.get("id"), (st, made_b))
+        vb = req("/api/chats/%d" % made_b["id"])[1]
+        check(vb["bot"] == bot_id and vb["items"] == [] and normp(vb["cwd"]) == normp(bot_dir), vb)
+        send("hello bot", made_b["id"], engine="opencode", model="anthropic/claude-test")
+        vb = finish(made_b["id"])
+        check(vb["engine"] == "opencode" and normp(vb["cwd"]) == normp(P), vb)
+        st, gone_b = req("/api/bots/%d/chats/new" % bot_id, {})
+        check(st == 200 and req("/api/chats/%d/discard" % gone_b["id"], {})[1] == {"removed": True}, gone_b)
+        req("/api/bots/%d/remove" % bot_id, {})
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

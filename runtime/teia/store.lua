@@ -573,10 +573,18 @@ end
 
 -- cwd is the project or worktree, or, for a conversation with a bot, the directory of the bot.
 function M.create_chat(cwd, model, workspace, bot, engine, project_cwd)
+  M.prune_empty_chats()
   if not bot then M.add_project(project_cwd or cwd) end
   conn():query("INSERT INTO chats (cwd, model, workspace_id, bot_id, engine, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     cwd, model, workspace, bot, engine, core.now())
   return db:last_id()
+end
+
+-- A conversation the page opened has said nothing yet: its first message picks the agent and the directory.
+function M.set_chat_blank(id, engine, cwd)
+  local blank = "id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = ?)"
+  if engine ~= nil then conn():query("UPDATE chats SET engine = ? WHERE " .. blank, engine, id, id) end
+  if cwd ~= nil then conn():query("UPDATE chats SET cwd = ? WHERE " .. blank, cwd, id, id) end
 end
 
 function M.last_chat(cwd)
@@ -592,16 +600,28 @@ function M.chat(id)
     LEFT JOIN projects p ON p.path = c.cwd AND c.bot_id IS NULL WHERE c.id = ?]], id)[1]
 end
 
--- Latest conversations that have messages, with the first message of each.
-local function chats(where, a, b, limit)
-  return conn():query([[SELECT * FROM (SELECT id, cwd, model, engine,
+-- A conversation the page opened and closed without a message waits a week for one, then goes.
+local EMPTY_CHAT_MS = 7 * 24 * 3600 * 1000
+
+-- Latest conversations, with the first message of each. One without a message yet is listed too, after
+-- the ones with something in them, so that the window the page just opened is there without being the first.
+local TELLING = "EXISTS (SELECT 1 FROM messages WHERE chat_id = c.id)"
+local function listing(where, args, limit)
+  if type(limit) ~= "number" or limit < 1 then limit = 50 end
+  local columns = [[SELECT id, cwd, model, engine,
       (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
       (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last,
-      (SELECT max(at) FROM messages WHERE chat_id = c.id) AS updated_at FROM chats c WHERE ]] .. where .. [[)
-    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?3]], a, b, limit)
+      coalesce((SELECT max(at) FROM messages WHERE chat_id = c.id), created_at) AS updated_at
+    FROM chats c WHERE ]] .. where
+  local tail = (" ORDER BY updated_at DESC, last DESC, id DESC LIMIT %.0f"):format(limit)
+  local out = conn():query(columns .. " AND " .. TELLING .. tail, unpack(args))
+  local empty = conn():query(columns .. (" AND NOT %s AND created_at > %.0f"):format(TELLING, core.now() - EMPTY_CHAT_MS) .. tail,
+    unpack(args))
+  for _, row in ipairs(empty) do out[#out + 1] = row end
+  return out
 end
 function M.chats(cwd, workspace, limit)
-  return chats("bot_id IS NULL AND cwd = ?1 AND ifnull(workspace_id, ?2) = ?2", cwd, workspace, limit)
+  return listing("bot_id IS NULL AND cwd = ? AND ifnull(workspace_id, ?) = ?", { cwd, workspace, workspace }, limit)
 end
 function M.chats_in(cwds, workspace, limit)
   if #cwds == 0 then return {} end
@@ -612,15 +632,11 @@ function M.chats_in(cwds, workspace, limit)
   end
   args[#args + 1] = workspace
   args[#args + 1] = workspace
-  args[#args + 1] = limit
-  return conn():query([[SELECT * FROM (SELECT id, cwd, model, engine,
-      (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
-      (SELECT max(id) FROM messages WHERE chat_id = c.id) AS last,
-      (SELECT max(at) FROM messages WHERE chat_id = c.id) AS updated_at FROM chats c
-      WHERE bot_id IS NULL AND cwd IN (]] .. table.concat(marks, ",") .. [[) AND ifnull(workspace_id, ?) = ?)
-    WHERE last IS NOT NULL ORDER BY last DESC LIMIT ?]], unpack(args))
+  return listing("bot_id IS NULL AND cwd IN (" .. table.concat(marks, ",") .. ") AND ifnull(workspace_id, ?) = ?", args, limit)
 end
-function M.bot_chats(bot, limit) return chats("bot_id = ?1 AND ?2", bot, 1, limit) end
+function M.bot_chats(bot, limit)
+  return listing("bot_id = ? AND ?", { bot, 1 }, limit)
+end
 
 -- Changes whenever a message is added or removed.
 function M.chat_rev(id)
@@ -704,6 +720,15 @@ function M.delete_chat(id)
     disconnect_extensions("chat:" .. id)
     db:query("DELETE FROM chats WHERE id = ?", id)
   end)
+end
+
+-- The windows the page opened without ever sending anything, after a week. Those with workers stay.
+function M.prune_empty_chats()
+  local old = conn():query([[SELECT c.id FROM chats c WHERE c.created_at < ?
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = c.id)
+    AND NOT EXISTS (SELECT 1 FROM tasks WHERE chat_id = c.id)]], core.now() - EMPTY_CHAT_MS)
+  for _, row in ipairs(old) do M.delete_chat(row.id) end
+  return #old
 end
 
 -- Empties a conversation: its messages and images go, and an external agent starts a new session next time.

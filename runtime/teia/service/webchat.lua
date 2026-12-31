@@ -1132,17 +1132,28 @@ local function parse_send(text, ref, opts)
   }
 end
 
+-- One directory is all an external agent works in: the directory of a bot, with its soul and its skills, is not one.
+local function bot_root(b)
+  for _, r in ipairs(bots.roots(b)) do
+    local st = r.path and core.stat(r.path)
+    if st and st.type == "dir" then return r.path end
+  end
+  refuse(400, "the bot has no connected project for an external agent")
+end
+
 local function resolve_send_target(id, place, req)
   local c = id and chat(id)
   local b = place.bot and bot(place.bot)
   if c and c.bot then b = store.bot(c.bot) or refuse(409, "the bot of this conversation was removed") end
-  if c and req.engine and req.engine ~= c.engine then
+  -- A conversation without a message has settled nothing yet: this one may still choose its agent.
+  local blank = c ~= nil and not c.ext_session_id and not store.first_message(c.id)
+  if c and not blank and req.engine and req.engine ~= c.engine then
     refuse(400, "cannot change the engine of an existing conversation")
   end
   local req_cwd = req.opts.cwd ~= core.null and req.opts.cwd or nil
   if req_cwd ~= nil and type(req_cwd) ~= "string" then refuse(400, "cwd must be a string") end
-  if req_cwd ~= nil and (id or b) then refuse(400, "cwd can only be set for a new project conversation") end
-  local engine = c and c.engine or req.engine
+  if req_cwd ~= nil and ((c and not blank) or b) then refuse(400, "cwd can only be set for a new project conversation") end
+  local engine = req.engine or (c and c.engine)
   if (req.effort or "") ~= "" and engine and not effort.known(worker.profile(engine)) then
     refuse(400, "effort cannot be chosen for this agent")
   end
@@ -1153,30 +1164,21 @@ local function resolve_send_target(id, place, req)
   if b then workspace_id = b.workspace end
   local joins = c and not b and not c.workspace and workspace_id ~= nil
   if joins then placed(type(workspace_id) == "number" and workspace_id or -1, chat_project(c)) end
+  -- Where it runs is not settled either while there is no message: the same choices as for a new one.
   local cwd, project_cwd = c and c.cwd, nil
-  if not cwd then
-    if b then
-      if engine then
-        local usable
-        for _, r in ipairs(bots.roots(b)) do
-          local st = r.path and core.stat(r.path)
-          if st and st.type == "dir" then usable = r.path; break end
-        end
-        if not usable then refuse(400, "the bot has no connected project for an external agent") end
-        cwd = usable
-      else
-        cwd = bots.dir(b)
-      end
+  if b and engine and (blank or not cwd) then
+    cwd = bot_root(b)
+  elseif not b and (blank or not cwd) then
+    local proj = placed((c and c.workspace) or workspace_id, place.project or chat_project(c))
+    project_cwd = proj.path
+    if req_cwd ~= nil then
+      cwd = is_project_worktree(proj.path, req_cwd)
+      if not cwd then refuse(400, "cwd is not a worktree of this project") end
     else
-      local proj = placed(workspace_id, place.project)
-      project_cwd = proj.path
-      if req_cwd ~= nil then
-        cwd = is_project_worktree(proj.path, req_cwd)
-        if not cwd then refuse(400, "cwd is not a worktree of this project") end
-      else
-        cwd = proj.path
-      end
+      cwd = cwd or proj.path
     end
+  elseif not cwd then
+    cwd = bots.dir(b)
   end
   if not b and not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
   return {
@@ -1188,6 +1190,26 @@ local function resolve_send_target(id, place, req)
     cwd = cwd,
     project_cwd = project_cwd,
   }
+end
+
+-- The conversation of a window the page opens before anything is said: the row is there from the start, so
+-- the window has the key it really has, and the first message is written into it.
+function M.new_chat(place)
+  local b = place.bot and bot(place.bot)
+  local workspace_id, project_cwd, cwd = place.workspace, nil, nil
+  if b then
+    workspace_id, cwd = b.workspace, bots.dir(b)
+  else
+    local proj = placed(workspace_id, place.project)
+    project_cwd, cwd = proj.path, proj.path
+    if place.cwd ~= nil and place.cwd ~= core.null then
+      if type(place.cwd) ~= "string" then refuse(400, "cwd must be a string") end
+      cwd = is_project_worktree(proj.path, place.cwd)
+      if not cwd then refuse(400, "cwd is not a worktree of this project") end
+    end
+  end
+  if not core.stat(cwd) then refuse(400, "the directory is gone: " .. cwd) end
+  return { id = store.create_chat(cwd, nil, workspace_id, b and b.id or nil, nil, project_cwd) }
 end
 
 M.suggest = webchat_suggest(resolve_send_target)
@@ -1603,6 +1625,19 @@ function M.remove_chat(id, workers)
   webchat_subagents.forget(id)
   store.delete_chat(id)
   return { ok = true }
+end
+
+-- The conversation the page opened and closed again without writing anything: it leaves nothing behind.
+function M.discard_empty(id)
+  chat(id)
+  if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
+  if store.first_message(id) or #store.query("SELECT id FROM tasks WHERE chat_id = ?", id) > 0 then
+    return { removed = false }
+  end
+  turns[id], queues[id] = nil, nil
+  webchat_subagents.forget(id)
+  store.delete_chat(id)
+  return { removed = true }
 end
 
 -- Empties the conversation in place: the page asked for it with /clear. Messages and images go; an

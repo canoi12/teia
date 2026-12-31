@@ -91,8 +91,19 @@ function usePoll(path, ms, initial) {
   return [data, problem, setData, () => again.current()];
 }
 
-const fresh = {}; // workspace -> windows without a conversation yet, which only exist in this page
-const isNew = key => key.startsWith("new:");
+// The conversation exists before it has a message: the row is made when its window opens, so the window
+// has its key at once, and the page and the sidebar talk about the same one. 0 when it could not be made.
+async function newChatRow(workspace, board, cwd, onProblem) {
+  const [kind, id] = (board || "").split(":");
+  const path = kind === "bot" ? `/api/bots/${id}/chats/new` : `/api/workspaces/${workspace}/projects/${id}/chats/new`;
+  try {
+    const r = await api(path, cwd ? { cwd } : {});
+    return (r && r.id) || 0;
+  } catch (e) {
+    if (onProblem) onProblem(e.message);
+    return 0;
+  }
+}
 
 // Saved positions and open windows. Changes show at once and are stored when `save` is called.
 function useLayout(workspace, onProblem) {
@@ -115,10 +126,9 @@ function useLayout(workspace, onProblem) {
     let timer, stopped = false;
     const load = () => api(path).then(r => {
       if (stopped) return;
-      const kept = fresh[workspace] || { items: {}, chats: {} };
-      now.current = { ...r.items, ...kept.items };
-      setChats({ ...Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id,
-        { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title, cwd: c.cwd, artifact: c.artifact || null }])), ...kept.chats });
+      now.current = r.items;
+      setChats(Object.fromEntries(Object.entries(r.chats).map(([id, c]) => ["chat:" + id,
+        { board: c.bot ? "bot:" + c.bot : "project:" + c.project, title: c.title, cwd: c.cwd, artifact: c.artifact || null }])));
       setPlans(prev => {
         const next = {};
         for (const [k, p] of Object.entries(r.plans || {})) {
@@ -139,13 +149,9 @@ function useLayout(workspace, onProblem) {
     load();
     return () => { stopped = true; clearTimeout(timer); };
   }, []);
-  useEffect(() => {
-    const keep = o => Object.fromEntries(Object.entries(o).filter(([key]) => isNew(key)));
-    if (saved) fresh[workspace] = { items: keep(saved), chats: keep(chats) };
-  }, [saved, chats]);
   const save = () => {
     const items = {};
-    for (const key of dirty.current) if (!isNew(key)) items[key] = now.current[key] || null;
+    for (const key of dirty.current) items[key] = now.current[key] || null;
     dirty.current.clear();
     if (Object.keys(items).length) api(path, { items }).then(() => onProblem(""), e => onProblem("layout not saved: " + e.message));
   };
@@ -176,8 +182,6 @@ function storedSpread() {
   const v = parseFloat(localStorage.getItem("teia graph spread") ?? localStorage.getItem("mico graph spread"));
   return Number.isFinite(v) ? Math.max(0.7, Math.min(2, v)) : 1;
 }
-
-let windows = 0;
 
 // The canvas of one workspace. request is what the sidebar or palette asked to see: { board?, chat?, title?, create?, details?, task?, focusKey?, action? }.
 function AsideResizeHandle({ onResize, onReset }) {
@@ -340,7 +344,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       .sort((a, b) => (saved[b].at || 0) - (saved[a].at || 0))[0];
     if (latest) {
       const c = chats[latest];
-      onFocusChat(id, { key: latest, id: isNew(latest) ? null : +latest.slice(5), board: c.board, title: c.title || "", cwd: c.cwd }, true);
+      onFocusChat(id, { key: latest, id: +latest.slice(5), board: c.board, title: c.title || "", cwd: c.cwd }, true);
     }
   }, [saved]);
 
@@ -399,9 +403,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
   });
   const raise = key => {
     if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current }));
-    if ((key.startsWith("chat:") || isNew(key)) && chats[key]) {
+    if (key.startsWith("chat:") && chats[key]) {
       const c = chats[key];
-      onFocusChat(id, { key, id: isNew(key) ? null : +key.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
+      onFocusChat(id, { key, id: +key.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
     }
   };
   const openWindow = (key, board, title, patch, cwd) => {
@@ -411,7 +415,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       ...(current.current[board] || {}).min && { [board]: { min: false } },
     });
     if (order[key] !== top.current || !top.current) setOrder(o => ({ ...o, [key]: ++top.current }));
-    onFocusChat(id, { key, id: isNew(key) ? null : +key.slice(5), board, title: title || "", cwd });
+    onFocusChat(id, { key, id: +key.slice(5), board, title: title || "", cwd });
   };
   const act = {
     change, save, raise, select: selectPanel,
@@ -569,10 +573,9 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       setChats(c => (c["chat:" + chatId] || {}).title === title ? c : { ...c, ["chat:" + chatId]: { ...c["chat:" + chatId], title } });
       onChatTitle(chatId, title);
     },
-    newChat: (board, cwd) => {
-      const key = "new:" + ++windows;
-      openWindow(key, board, "", undefined, cwd);
-      showChat(key, null, board, "", cwd);
+    newChat: async (board, cwd) => {
+      const chatId = await newChatRow(id, board, cwd, onProblem);
+      if (chatId) act.openChat(board, chatId, "", cwd);
     },
     openChat: (board, chatId, title, cwd) => {
       const key = "chat:" + chatId;
@@ -590,8 +593,11 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       }
     },
     created: (key, chatId) => {
-      const place = current.current[key], prev = chats[key] || {};
+      const prev = chats[key] || {};
       const nextKey = "chat:" + chatId;
+      // The window already has the key of its conversation: there is nothing to rename, only to fill in.
+      if (nextKey === key) return;
+      const place = current.current[key];
       if (graphRef.current && graphRef.current.rename) graphRef.current.rename(key, nextKey);
       setChats(c => {
         const next = { ...c, [nextKey]: { board: prev.board, title: "", cwd: prev.cwd } };
@@ -619,16 +625,23 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
       setModal(m => m && m.key === key ? { kind: "chat", key: nextKey, id: chatId, board: prev.board, title: "", cwd: prev.cwd } : m);
     },
     closeChat: async key => {
-      const mine = isNew(key) ? [] : tasks.filter(t => "chat:" + t.chat_id === key);
+      const chatId = +key.slice(5);
+      const mine = tasks.filter(t => "chat:" + t.chat_id === key);
       const answer = await askClosing(choose, mine);
       if (!answer) return;
       if (answer === "stop") {
-        const chatId = +key.slice(5);
         if ((home.active || []).some(a => a.chat === chatId)) await ask(`/api/chats/${chatId}/cancel`, {});
         else for (const t of mine.filter(t => t.status === "running" || t.status === "queued")) await ask(`/api/tasks/${t.id}/cancel`, {});
       }
-      if (isNew(key)) setChats(c => { const next = { ...c }; delete next[key]; return next; });
-      change({ [key]: isNew(key) ? null : { open: false } });
+      // A conversation nobody wrote in leaves with its window: the sidebar keeps no empty names.
+      let removed = false;
+      try { removed = (await api(`/api/chats/${chatId}/discard`, {})).removed === true; } catch {}
+      if (removed) {
+        setChats(c => { const next = { ...c }; delete next[key]; return next; });
+        change({ [key]: null }, false);
+      } else {
+        change({ [key]: { open: false } });
+      }
       collapseChat(key);
       setSelected(s => s === "closed:" + key ? null : s);
       setModal(m => m && m.key === key ? null : m);
@@ -637,7 +650,7 @@ function Workspace({ workspace, home, tasks, closed, now, catalog, refreshModels
         .sort((a, b) => (current.current[b].at || 0) - (current.current[a].at || 0))[0];
       if (remaining) {
         const c = chats[remaining];
-        onFocusChat(id, { key: remaining, id: isNew(remaining) ? null : +remaining.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
+        onFocusChat(id, { key: remaining, id: +remaining.slice(5), board: c.board, title: c.title || "", cwd: c.cwd });
       } else {
         onFocusChat(id, null);
       }
@@ -1236,17 +1249,8 @@ function App() {
   const switchMode = next => {
     if (next === mode) return;
     localStorage.setItem("teia view", next);
-    if (next === "canvas" && workspace && focusChat) {
-      if (focusChat.id) {
-        setRequest({ workspace: workspace.id, board: focusChat.board, chat: focusChat.id, title: focusChat.title, cwd: focusChat.cwd, behind: isNarrow() });
-      } else if (isNew(focusChat.key)) {
-        const kept = fresh[workspace.id] || { items: {}, chats: {} };
-        fresh[workspace.id] = {
-          items: { ...kept.items, [focusChat.key]: { open: true, min: false, at: Date.now() } },
-          chats: { ...kept.chats, [focusChat.key]: { board: focusChat.board, title: "", cwd: focusChat.cwd } },
-        };
-        setRequest({ workspace: workspace.id, board: focusChat.board, focusKey: focusChat.key });
-      }
+    if (next === "canvas" && workspace && focusChat && focusChat.id) {
+      setRequest({ workspace: workspace.id, board: focusChat.board, chat: focusChat.id, title: focusChat.title, cwd: focusChat.cwd, behind: isNarrow() });
     }
     setMode(next);
   };
@@ -1305,7 +1309,7 @@ function App() {
         return false;
       }
     },
-    go: (id, what) => {
+    go: async (id, what) => {
       if (what && what.assistant) return openAssistant(what.assistant);
       localStorage.setItem("workspace", id);
       setChosen(id);
@@ -1323,7 +1327,8 @@ function App() {
           return;
         }
         if (what.create) {
-          setFocusChat(id, { key: "new:" + ++windows, id: null, board: what.board, title: "", cwd: what.cwd });
+          const chatId = await newChatRow(id, what.board, what.cwd, setProblem);
+          if (chatId) setFocusChat(id, { key: "chat:" + chatId, id: chatId, board: what.board, title: "", cwd: what.cwd });
           setRequest(what.details || isPhone() ? { ...what, workspace: id } : null);
           return;
         }
@@ -1413,12 +1418,17 @@ function App() {
           request=${request && request.workspace === workspace.id ? request : null} onDone=${() => setRequest(null)}
           onFocusChat=${chatObj => setFocusChat(workspace.id, chatObj)}
           onBack=${() => setFocusChat(workspace.id, null)}
-          onNewChat=${(board, cwd) => setFocusChat(workspace.id, { key: "new:" + ++windows, id: null, board, title: "", cwd })}
+          onNewChat=${async (board, cwd) => {
+            const chatId = await newChatRow(workspace.id, board, cwd, setProblem);
+            if (chatId) setFocusChat(workspace.id, { key: "chat:" + chatId, id: chatId, board, title: "", cwd });
+          }}
           onCreated=${(key, chatId) => {
             setFocusByWs(prev => {
               const cur = prev[workspace.id];
               if (!cur || cur.key !== key) return prev;
-              return { ...prev, [workspace.id]: { ...cur, key: "chat:" + chatId, id: chatId, title: "" } };
+              const nextKey = "chat:" + chatId;
+              if (nextKey === cur.key) return prev; // the row was there from the start
+              return { ...prev, [workspace.id]: { ...cur, key: nextKey, id: chatId, title: "" } };
             });
             act.reload();
           }}
