@@ -995,7 +995,7 @@ for name, limits in (("watch", "quiet = 0.4, idle_timeout = 0.8"), ("watch-noend
 # A subagent-aware silence profile: its subagents' transcripts keep it alive.
 put(conf + "/agents/watch-sub.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 0.4, idle_timeout = 0.8 }')
 put(conf + "/agents/watch-sub-cap.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 0.4, idle_timeout = 0.8, subagent_idle_cap = 0.3 }')
-put(conf + "/agents/watch-sub-noend.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 0.2, idle_timeout = false }')
+put(conf + "/agents/watch-sub-noend.lua", 'return { base = "agy", cancel_grace = 0.2, quiet = 2, idle_timeout = false }')
 # Agents that advertise modes of their own, with the mappings of the built-ins they come from.
 for name, base, offer in (("modes-option", "opencode", "option"), ("modes-list", "agy", "list"),
                           ("modes-narrow", "agy", "narrow")):
@@ -2004,11 +2004,11 @@ try:
 
     @test
     def acp_subagent_progress_silences_the_quiet_warning():
-        # idle_timeout is off and only `quiet` is active: the poll must still run.
+        # idle_timeout is off and only `quiet` is active: the poll must still run. A first sighting of a transcript is a baseline only, so growth counts a poll later: the window has to outlast the agent's start and two polls, or a slow runner warns before any byte counts.
         sub = os.path.join(T.name, ".gemini", "antigravity-cli", "brain", "sub-keep", ".system_generated", "logs", "transcript.jsonl")
         id = send("SUBAGENT_KEEP", engine="watch-sub-noend")
         await_file(sub)
-        keep_growing(sub, 0.8, pause=0.1)
+        keep_growing(sub, 3.0, pause=0.15)
         v = req("/api/chats/%d" % id)[1]
         check(v["busy"] and not silent_log(v), v)
         req("/api/chats/%d/cancel" % id, {})

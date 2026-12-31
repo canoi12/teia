@@ -4872,7 +4872,7 @@ test("ui_overrides: validation, round trip, rev, git and links", function()
       assert(ui_overrides.write("one.js", "1\n"))
       assert(ui_overrides.write("two.js", "2\n"))
       local function git(args)
-        local p = io.popen(("git -C %q "):format(ui_overrides.root()) .. args .. " 2>/dev/null")
+        local p = io.popen(("git -C %q "):format(ui_overrides.root()) .. args .. (util.is_windows and " 2>NUL" or " 2>/dev/null")) -- cmd.exe has no /dev/null
         local out = p:read("*a"); p:close(); return out
       end
       assert(git("log -1 --format=%s"):find("Interface override: two.js", 1, true))
