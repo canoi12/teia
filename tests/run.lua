@@ -6354,8 +6354,8 @@ test("edit_file: a failed match shows the most similar place", function()
     ["a.lua"] = filler .. "local function add(a, b)\n  local sum = a + b\n  return sum\nend\n",
     ["crlf.txt"] = "first line\r\nsecond line\r\n",
     ["ops.lua"] = "local x = {}\n  return a + b\nend\n\n  return a * b\nend\n",
-    [".env"] = "TOKEN=hunter2hunter2\n",
-  }, function(_, call, ctx)
+    [".env"] = "TOKEN=hunter2hunter2\nTOKEN=hunter2hunter2\n",
+  }, function(proj, call, ctx)
     local function edit(path, old, c)
       local res, ok = call("edit_file", { path = path, old_text = old, new_text = "zzz" }, c)
       eq(ok, false)
@@ -6376,8 +6376,12 @@ test("edit_file: a failed match shows the most similar place", function()
     assert(not res:find("whitespace", 1, true), res) -- without the numbers it matches
     res = edit("ops.lua", "return a * b * c") -- the operator tells the two apart
     assert(res:find("\n5\t  return a * b", 1, true) and not res:find("a + b", 1, true), res)
-    res = edit("crlf.txt", "first line\nsecond line")
-    assert(res:find("CRLF", 1, true), res)
+    res = edit("crlf.txt", "first line\nwrong line")
+    assert(res:find("1\tfirst line", 1, true), res)
+    local ok
+    res, ok = call("edit_file", { path = "crlf.txt", old_text = "first line\nsecond line", new_text = "FIRST\nSECOND" })
+    eq(ok, true)
+    eq(util.read_file(proj .. "/crlf.txt", 1024), "FIRST\r\nSECOND\r\n")
     res = edit("a.lua", "nothing of the kind here")
     assert(res:find("read the file again", 1, true) and not res:find("\t", 1, true), res)
 
@@ -6388,8 +6392,117 @@ test("edit_file: a failed match shows the most similar place", function()
     res = edit("a.lua", "local sum = a - b", asking)
     assert(not res:find("a + b", 1, true), res)
 
-    res = call("edit_file", { path = "a.lua", old_text = "local unrelated = 0", new_text = "x" })
+    -- Duplicate matches show context when readable, and never when secret or read_project != allow.
+    res, ok = call("edit_file", { path = "a.lua", old_text = "local unrelated = 0", new_text = "x" })
+    eq(ok, false)
     assert(res:find("appears 30 times (lines 1, 2, 3, 4, 5, ...)", 1, true), res)
+    assert(res:find("1\tlocal unrelated = 0", 1, true) and res:find("\n--\n", 1, true), res)
+
+    res, ok = call("edit_file", { path = ".env", old_text = "TOKEN=hunter2hunter2", new_text = "x" })
+    eq(ok, false)
+    assert(res:find("appears 2 times (lines 1, 2)", 1, true), res)
+    assert(not res:find("1\tTOKEN=", 1, true), res)
+
+    res, ok = call("edit_file", { path = "a.lua", old_text = "local unrelated = 0", new_text = "x" }, asking)
+    eq(ok, false)
+    assert(res:find("appears 30 times (lines 1, 2, 3, 4, 5, ...)", 1, true), res)
+    assert(not res:find("1\tlocal unrelated", 1, true), res)
+  end)
+end)
+
+test("edit_file: batch edits are atomic and validate shapes", function()
+  with_project({
+    ["f.lua"] = "local a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 4\n",
+  }, function(proj, call, ctx)
+    local asked, last_q = 0, nil
+    local c = {
+      cwd = ctx.cwd,
+      turn = ctx.turn,
+      approve = function(q) asked = asked + 1; last_q = q; return true end,
+    }
+    local res, ok = call("edit_file", {
+      path = "f.lua",
+      edits = {
+        { old_text = "local a = 1", new_text = "local a = 10" },
+        { old_text = "local d = 4", new_text = "local d = 40" },
+      },
+    }, c)
+    eq(ok, true)
+    eq(asked, 1)
+    assert(last_q:find("-local a = 1\n+local a = 10", 1, true), last_q)
+    assert(last_q:find("-local d = 4\n+local d = 40", 1, true), last_q)
+    eq(res, "edited f.lua (2 replacements); lines 1, 4")
+    eq(util.read_file(proj .. "/f.lua", 1024), "local a = 10\nlocal b = 2\nlocal c = 3\nlocal d = 40\n")
+
+    -- Failure on edit 2 rolls back atomically and does not prompt for approval.
+    local before = util.read_file(proj .. "/f.lua", 1024)
+    res, ok = call("edit_file", {
+      path = "f.lua",
+      edits = {
+        { old_text = "local a = 10", new_text = "local a = 99" },
+        { old_text = "missing", new_text = "x" },
+      },
+    }, c)
+    eq(ok, false)
+    eq(asked, 1)
+    assert(res:find("edit 2: old_text not found", 1, true), res)
+    eq(util.read_file(proj .. "/f.lua", 1024), before)
+
+    -- Invalid shapes.
+    local bads = {
+      { { path = "f.lua", old_text = "a", new_text = "b", edits = { { old_text = "a", new_text = "b" } } }, "not both" },
+      { { path = "f.lua", replace_all = true, edits = { { old_text = "a", new_text = "b" } } }, "not both" },
+      { { path = "f.lua", edits = {} }, "non-empty array" },
+      { { path = "f.lua" }, "provide old_text and new_text, or edits" },
+      { { path = "f.lua", edits = { { old_text = "", new_text = "b" } } }, "non-empty string" },
+      { { path = "f.lua", edits = { { old_text = "a", new_text = "a" } } }, "identical" },
+    }
+    local big = {}
+    for i = 1, 51 do big[i] = { old_text = "a", new_text = "b" } end
+    bads[#bads + 1] = { { path = "f.lua", edits = big }, "too many edits" }
+    for _, case in ipairs(bads) do
+      res, ok = call("edit_file", case[1], c)
+      eq(ok, false)
+      assert(res:find(case[2], 1, true), res)
+    end
+    eq(asked, 1)
+  end)
+end)
+
+test("edit_file: trailing whitespace fallback and compact return", function()
+  with_project({
+    ["ws.lua"] = "  local x = 1   \n  local y = 2\t\n",
+    ["dup.lua"] = "  local x = 1  \n  local x = 1\t\n",
+    ["crlf_ws.txt"] = "alpha   \r\nbeta\t\r\n",
+  }, function(proj, call, ctx)
+    local last_q
+    local c = { cwd = ctx.cwd, turn = ctx.turn, approve = function(q) last_q = q; return true end }
+
+    local res, ok = call("edit_file", {
+      path = "ws.lua",
+      old_text = "  local x = 1\n  local y = 2",
+      new_text = "  local x = 10\n  local y = 20",
+    }, c)
+    eq(ok, true)
+    eq(res, "edited ws.lua (1 replacement); lines 1-2")
+    assert(not res:find("@@", 1, true) and not res:find("+  local x = 10", 1, true), res)
+    assert(last_q:find("-  local x = 1   \n-  local y = 2\t\n+  local x = 10\n+  local y = 20", 1, true), last_q)
+    eq(util.read_file(proj .. "/ws.lua", 1024), "  local x = 10\n  local y = 20\n")
+
+    -- Trailing space in old_text must not match mid-line ("alpha " must not match "alpha_beta").
+    res, ok = call("edit_file", { path = "ws.lua", old_text = "  local ", new_text = "x" }, c)
+    eq(ok, false)
+
+    -- Ambiguous trailing-whitespace match fails with duplicate error and context.
+    res, ok = call("edit_file", { path = "dup.lua", old_text = "  local x = 1", new_text = "  local x = 2" }, c)
+    eq(ok, false)
+    assert(res:find("appears 2 times (lines 1, 2)", 1, true), res)
+    assert(res:find("1\t  local x = 1", 1, true), res)
+
+    -- CRLF + trailing whitespace preserves CRLF on replacement.
+    res, ok = call("edit_file", { path = "crlf_ws.txt", old_text = "alpha\nbeta", new_text = "ALPHA\nBETA" }, c)
+    eq(ok, true)
+    eq(util.read_file(proj .. "/crlf_ws.txt", 1024), "ALPHA\r\nBETA\r\n")
   end)
 end)
 

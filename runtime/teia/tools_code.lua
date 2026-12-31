@@ -173,23 +173,79 @@ local function edit_question(full, decision)
   return decision, "edit"
 end
 
+local MAX_EDITS = 50
+
+local function normalize_edits(a)
+  if a.edits ~= nil then
+    if a.old_text ~= nil or a.new_text ~= nil or a.replace_all ~= nil then
+      error("pass either old_text/new_text or edits, not both", 0)
+    end
+    local n = #a.edits
+    if n == 0 then error("edits must be a non-empty array", 0) end
+    if n > MAX_EDITS then error(("too many edits (%d, max %d)"):format(n, MAX_EDITS), 0) end
+    local count = 0
+    for k in pairs(a.edits) do
+      if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
+        error("edits must be a dense array", 0)
+      end
+      count = count + 1
+    end
+    if count ~= n then error("edits must be a dense array", 0) end
+    for i = 1, n do
+      local item = a.edits[i]
+      if type(item) ~= "table" then error(("edit %d must be an object"):format(i), 0) end
+      if type(item.old_text) ~= "string" or item.old_text == "" then
+        error(("edit %d: old_text must be a non-empty string"):format(i), 0)
+      end
+      if type(item.new_text) ~= "string" then
+        error(("edit %d: new_text must be a string"):format(i), 0)
+      end
+      if item.old_text == item.new_text then
+        error(("edit %d: new_text is identical to old_text"):format(i), 0)
+      end
+      if item.replace_all ~= nil and type(item.replace_all) ~= "boolean" then
+        error(("edit %d: replace_all must be a boolean"):format(i), 0)
+      end
+    end
+    return a.edits
+  end
+  if a.old_text == nil or a.new_text == nil then
+    error("provide old_text and new_text, or edits", 0)
+  end
+  if a.old_text == "" then error("old_text cannot be empty", 0) end
+  if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
+  return { { old_text = a.old_text, new_text = a.new_text, replace_all = a.replace_all } }
+end
+
 tools.register({
   name = "edit_file", access = "write", capability = "write_project",
   advice = "read the file again and copy old_text exactly, with fewer lines, or use write_file",
-  description = "Replaces exact literal text in an existing file. Asks approval with a diff preview.",
+  description = "Replaces text in a file.",
   parameters = {
-    path = { type = "string", description = "Path relative to the project (or <project>/... for bots)" },
-    old_text = { type = "string", description = "Exact literal text to find and replace" },
-    new_text = { type = "string", description = "Replacement text" },
-    replace_all = { type = "boolean", description = "Replace every occurrence instead of requiring a unique match" },
+    path = { type = "string", description = "File path" },
+    old_text = { type = "string" },
+    new_text = { type = "string" },
+    replace_all = { type = "boolean" },
+    edits = {
+      type = "array",
+      description = "Batch edits",
+      items = {
+        type = "object",
+        required = { "old_text", "new_text" },
+        properties = {
+          old_text = { type = "string" },
+          new_text = { type = "string" },
+          replace_all = { type = "boolean" },
+        },
+      },
+    },
   },
-  required = { "path", "old_text", "new_text" },
+  required = { "path" },
   run = function(a, ctx)
     local decision = policy.decide_for(ctx, "write_project", "ask")
     if decision == "deny" then error("policy denies write_project: cannot edit file", 0) end
     check_not_skills(a.path)
-    if a.old_text == "" then error("old_text cannot be empty", 0) end
-    if a.old_text == a.new_text then error("new_text is identical to old_text", 0) end
+    local list = normalize_edits(a)
     local full = files.resolve(a.path, ctx, "Edit")
     if files.own(full, ctx) then error(OWN_MSG, 0) end
     local kind, max_preview
@@ -205,20 +261,24 @@ tools.register({
 
       -- The excerpt of a failed match shows the file: only where reading it needs no question of its own.
       local readable = not files.secret(full) and policy.decide_for(ctx, "read_project", "allow") == "allow"
-      local new_content, n = edit.replace(old_content, a.old_text, a.new_text, a.replace_all, a.path, readable)
+      local new_content, n, ranges = edit.apply(old_content, list, a.path, readable)
       if #new_content > MAX_FILE then error(("edited file too large (%d bytes, max %d)"):format(#new_content, MAX_FILE), 0) end
 
-      local preview = diff.unified(old_content, new_content, a.path, { max_bytes = max_preview or 3500 })
-      if decision == "ask" and not ctx.approve("Edit " .. full .. "?\n" .. preview, kind) then
-        error("the user did not authorize the edit", 0)
+      if decision == "ask" then
+        local preview = diff.unified(old_content, new_content, a.path, { max_bytes = max_preview or 3500 })
+        if not ctx.approve("Edit " .. full .. "?\n" .. preview, kind) then
+          error("the user did not authorize the edit", 0)
+        end
       end
       if ctx.turn.cancelled then error("cancelled", 0) end
       if util.read_file(full, MAX_FILE) ~= old_content then
         error(a.path .. " changed while waiting for approval", 0)
       end
       util.write_file(full, new_content)
-      return ("edited %s (%d replacement%s)%s\n%s"):format(a.path, n, n == 1 and "" or "s",
-        parse_warning(a.path, old_content, new_content), preview)
+      local ranges_str = edit.format_ranges(ranges)
+      local range_suffix = ranges_str ~= "" and ("; " .. ranges_str) or ""
+      return ("edited %s (%d replacement%s)%s%s"):format(a.path, n, n == 1 and "" or "s",
+        range_suffix, parse_warning(a.path, old_content, new_content))
     end)
   end,
 })
