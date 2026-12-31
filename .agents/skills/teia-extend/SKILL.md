@@ -38,6 +38,9 @@ To change the defaults of an existing CLI, or add a variant of it, `base` is eno
 return { base = "claude", model = "opus", description = "careful code review" }
 ```
 
+The `claude` profile also takes `auth` (`subscription`, `api` or `auto`, the default) for which credentials
+its CLI is given; see [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md).
+
 For a new CLI, look for its headless mode and JSON output, then write a profile:
 
 ```lua

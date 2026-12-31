@@ -19,6 +19,7 @@ local APPEARANCE_KEYS = { theme = true }
 -- approval_mode unset: the one of the conversation.
 local WORKERS_KEYS = { close_minutes = { 0, 1440 }, max_finished = { 1, 50 }, max_steps = { 0, 1000 }, approval_mode = true }
 local DEV_KEYS = { repo = true, prefix = true }
+local PROVIDERS_KEYS = { disabled = true }
 -- Where a ~ is the home directory: the paths of a section that stand for a place on disk.
 local PATH_KEYS = { voice = { models_dir = true }, dev = { repo = true, prefix = true } }
 
@@ -173,6 +174,25 @@ local function validate_dev_field(k, v)
   return check_path_str("dev", k, v)
 end
 
+-- The providers the user turned off in Settings: { [name] = true }. Every other provider is on, so the
+-- map only carries the disabled ones and an empty map means the preference is gone.
+local function validate_providers_field(k, v)
+  if not PROVIDERS_KEYS[k] then error(("unknown providers preference: %s"):format(tostring(k)), 0) end
+  if is_unset(v) then return nil end
+  if type(v) ~= "table" then error("invalid providers.disabled: expected an object of provider names", 0) end
+  local out, count = {}, 0
+  for name, on in pairs(v) do
+    if type(name) ~= "string" or #name > 64 or not name:match("^[%w_-]+$") then
+      error("invalid provider name in providers.disabled: use letters, digits, '_' or '-' (max 64 chars)", 0)
+    end
+    if on ~= true then error(("invalid providers.disabled.%s: expected true"):format(name), 0) end
+    count = count + 1
+    if count > 100 then error("too many providers in providers.disabled (max 100)", 0) end
+    out[name] = true
+  end
+  return next(out) and out or nil
+end
+
 local ALLOWED_SECTIONS = {
   models = { validate = validate_models_field }, -- one key for each model or provider
   efforts = { validate = validate_efforts_field }, -- one key for each agent
@@ -182,6 +202,7 @@ local ALLOWED_SECTIONS = {
   voice = { keys = VOICE_KEYS, validate = validate_voice_field },
   permissions = { keys = PERMISSIONS_KEYS, validate = validate_permissions_field },
   dev = { keys = DEV_KEYS, validate = validate_dev_field },
+  providers = { keys = PROVIDERS_KEYS, validate = validate_providers_field },
 }
 
 local function read_raw()

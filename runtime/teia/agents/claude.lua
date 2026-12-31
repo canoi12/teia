@@ -36,6 +36,15 @@ local function claude_dir()
   return cfg_dir
 end
 
+-- The OAuth token of the subscription login, from the file usage() also reads. macOS keeps the login in
+-- the keychain instead, where this does not see it: a Mac without CLAUDE_CODE_OAUTH_TOKEN looks like no login.
+local function oauth_token()
+  local raw = util.read_file(claude_dir() .. "/.credentials.json", 128 * 1024)
+  local d = raw and core.json_decode(raw)
+  local oauth = type(d) == "table" and type(d.claudeAiOauth) == "table" and d.claudeAiOauth
+  return oauth and type(oauth.accessToken) == "string" and oauth.accessToken ~= "" and oauth.accessToken or nil
+end
+
 -- The catalog of models that the CLI keeps, the newest one. nil before its first use.
 local function catalog()
   local dir = claude_dir() .. "/cache/model-catalog"
@@ -112,10 +121,7 @@ local function parse_usage(body)
 end
 
 local function usage(opts)
-  local raw = util.read_file(claude_dir() .. "/.credentials.json", 128 * 1024)
-  local d = raw and core.json_decode(raw)
-  local oauth = type(d) == "table" and type(d.claudeAiOauth) == "table" and d.claudeAiOauth
-  local token = oauth and type(oauth.accessToken) == "string" and oauth.accessToken ~= "" and oauth.accessToken
+  local token = oauth_token()
   if not token then return nil, "no Claude OAuth credentials" end
   local status, body, err = util.http_get("https://api.anthropic.com/api/oauth/usage", {
     "Authorization: Bearer " .. token,
@@ -134,6 +140,31 @@ local SUBAGENT_TOOLS = { Agent = true, Task = true }
 
 local function non_empty(v)
   return type(v) == "string" and v ~= "" and v or nil
+end
+
+-- Whether a login of the subscription is here, without starting a process: command() is also called
+-- synchronously, outside a coroutine, where waiting would block.
+local function subscription_login()
+  return non_empty(os.getenv("CLAUDE_CODE_OAUTH_TOKEN")) ~= nil or oauth_token() ~= nil
+end
+
+-- The environment of the child process. Claude Code uses any ANTHROPIC_API_KEY it finds instead of the
+-- subscription login, and ANTHROPIC_AUTH_TOKEN over that key: false removes a variable it would inherit
+-- (src/process.c), so the choice holds. A variable in the `env` block of ~/.claude/settings.json is out
+-- of reach here. nil leaves the environment as it is.
+local function auth_env(auth)
+  auth = auth or "auto"
+  if auth ~= "subscription" and auth ~= "api" and auth ~= "auto" then
+    error("claude auth must be subscription, api or auto", 0)
+  end
+  local key
+  if auth ~= "subscription" then key = require("teia.config").secret("ANTHROPIC_API_KEY") end
+  if auth == "subscription" or (auth == "auto" and subscription_login()) then
+    return { ANTHROPIC_API_KEY = false, ANTHROPIC_AUTH_TOKEN = false }
+  end
+  if auth == "api" and not key then error("claude auth api needs ANTHROPIC_API_KEY (environment or secrets.env)", 0) end
+  if key then return { ANTHROPIC_API_KEY = key, ANTHROPIC_AUTH_TOKEN = false } end
+  return nil
 end
 
 local function extract_content(c)
@@ -513,6 +544,9 @@ return {
   parse_commands = parse_commands,
   commands = commands,
   description = "Claude Code; good at complex code, review and investigation",
+  -- Which credentials the child takes: "subscription" (the Claude Code login), "api" (the key of
+  -- ANTHROPIC_API_KEY), or "auto": the subscription when a login is found, else that key. See auth_env.
+  auth = "auto",
   parse_models = parse_models,
   models = models,
   parse_efforts = parse_efforts,
@@ -531,6 +565,7 @@ return {
   -- o.ask ("ask" or "edits"): the caller answers questions; the result says so with approvals = true
   -- and stdin is then only the first line of an input that must stay open.
   command = function(o)
+    local env = auth_env(o.auth)
     local argv = { "claude", "-p", "--output-format", "stream-json", "--verbose" }
     local function add(...) for _, a in ipairs({ ... }) do argv[#argv + 1] = a end end
     if o.ask then
@@ -561,9 +596,9 @@ return {
         if not o.ask then add("--input-format", "stream-json") end
       end
       local message = { type = "user", message = { role = "user", content = content } }
-      return { argv = argv, stdin = core.json_encode(message) .. "\n", approvals = o.ask and true or nil, images = pictures and true or nil }
+      return { argv = argv, stdin = core.json_encode(message) .. "\n", env = env, approvals = o.ask and true or nil, images = pictures and true or nil }
     end
-    return { argv = argv, stdin = o.prompt }
+    return { argv = argv, stdin = o.prompt, env = env }
   end,
   on_line = function(line, r, emit)
     local ev = core.json_decode(line)

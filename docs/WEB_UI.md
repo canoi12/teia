@@ -567,6 +567,10 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   its actions and its summary.
 - **Reasoning effort:** chosen beside the model, with the levels that model has. **Default** follows Settings
   (Agents tab), where each agent, provider and model can have its own; see [CONFIGURATION.md](CONFIGURATION.md).
+- **Model list:** only the providers whose key is set show their models in the picker. Settings → Providers
+  has an **Enabled** checkbox in each row that turns a provider off or on: one turned off disappears from
+  the pickers and from every list, and stays in Settings to be turned back on. See
+  [CONFIGURATION.md](CONFIGURATION.md#providers).
 - **Context meter:** beside the send button, how full the context was after the last call to the model.
   A click shows what is in it (input from cache, new input, output, free) and when it compacts; the mark
   on the bar is that point. An agent that only tells the total shows one part, and without a known size
@@ -594,8 +598,8 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
   its tokens at the end and nothing of the context.
 - **Told and estimated costs:** a cost with **~** is estimated by teia, because the agent does not tell it; any other was told by
   the agent. teia estimates for Codex, and for Aranha with a provider that publishes its prices in its own catalog (OpenRouter,
-  Synthetic, OpenCode Go) or with OpenAI, Gemini and DeepSeek directly, the last three priced by the OpenRouter catalog (DeepSeek by the
-  `price_refs` of its provider file). The prices come from the public catalog of OpenRouter (or that of the provider itself), read when the page opens or asks
+  Synthetic, OpenCode Go, Requesty, NanoGPT, Chutes, DeepInfra, Vercel AI Gateway) or with OpenAI, Gemini, DeepSeek and Anthropic directly, the last four priced by the OpenRouter catalog (DeepSeek and Anthropic by the
+  `price_refs` of their provider files). The prices come from the public catalog of OpenRouter (or that of the provider itself), read when the page opens or asks
   for the usage, at most once an hour, and kept in `prices-provider-*.json` beside the database; no key is needed or
   sent for it, and `enabled = false` in `providers/openrouter.lua` turns it off. The estimate is written when the worker
   ends and does not change later. Cached tokens count at their own price, or as normal input when none is published; if the

@@ -54,6 +54,8 @@ local function secrets()
 end
 
 local function secret(name) return env(name) or secrets()[name] end
+-- Exported for the modules that start a CLI of their own: agents/claude.lua reads ANTHROPIC_API_KEY this way.
+M.secret = secret
 
 -- The context window the user declares, in tokens.
 local function check_context(v, what)
@@ -150,6 +152,26 @@ local function all(kind)
   return cache[kind]
 end
 
+-- The providers turned off in Settings. Read lazily: prefs.lua requires this file.
+local function turned_off()
+  local ok, prefs = pcall(require, "teia.prefs")
+  if not ok then return {} end
+  local known, section = pcall(prefs.get, "providers")
+  local disabled = known and type(section) == "table" and section.disabled
+  return type(disabled) == "table" and disabled or {}
+end
+
+-- The providers every other module sees: those of `all("providers")` minus the ones turned off in Settings.
+local live_providers
+local function providers_all()
+  if not live_providers then
+    local out, off = {}, turned_off()
+    for name, p in pairs(all("providers")) do if not off[name] then out[name] = p end end
+    live_providers = out
+  end
+  return live_providers
+end
+
 local function sorted_names(t)
   local names = {}
   for name in pairs(t) do names[#names + 1] = name end
@@ -170,25 +192,34 @@ function M.reload_agents()
   return M.agents()
 end
 
--- Sorted list for display: { name, base_url, model, description, key_env, ready, price_refs }
-function M.providers()
-  local out, ps = {}, all("providers")
+-- Sorted list for display: { name, base_url, model, description, key_env, ready, price_refs }.
+-- include_disabled: also the providers turned off in Settings, each marked disabled = true (Settings itself,
+-- which must be able to turn them back on). Providers with enabled = false in their file are in neither.
+function M.providers(include_disabled)
+  local out, ps = {}, include_disabled and all("providers") or providers_all()
+  local off = include_disabled and turned_off() or nil
   for _, name in ipairs(sorted_names(ps)) do
     local p = ps[name]
     out[#out + 1] = { name = name, base_url = p.base_url, model = p.model, description = p.description, efforts = p.efforts,
       context = type(p.context) == "number" and p.context or nil, temperature = type(p.extra) == "table" and p.extra.temperature or nil,
       price_refs = type(p.price_refs) == "table" and p.price_refs or nil,
-      key_env = p.api_key_env, ready = not p.api_key_env or secret(p.api_key_env) ~= nil }
+      key_env = p.api_key_env, ready = not p.api_key_env or secret(p.api_key_env) ~= nil,
+      disabled = off and off[name] and true or nil }
   end
   return out
+end
+
+function M.reload_providers()
+  cache.providers, live_providers = nil, nil
+  return M.providers()
 end
 
 -- Provider ready to use, without requiring a model. listing: only to list its models, which may
 -- not need a key.
 function M.provider(name, listing)
-  local p = all("providers")[name]
+  local p = providers_all()[name]
   if not p then
-    error(("unknown provider: %s (available: %s)"):format(tostring(name), table.concat(sorted_names(all("providers")), ", ")), 0)
+    error(("unknown provider: %s (available: %s)"):format(tostring(name), table.concat(sorted_names(providers_all()), ", ")), 0)
   end
   if type(p.base_url) ~= "string" then error("provider " .. name .. " needs base_url", 0) end
   local out = {}

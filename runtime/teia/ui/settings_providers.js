@@ -1,6 +1,6 @@
 // Providers tab of Settings: what is configured, and how teia's own agent uses their models.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
-import { useAgentModels } from "./picker.js";
+import { forgetAgentModels, useAgentModels } from "./picker.js";
 import { AddModel, useSave } from "./settings_fields.js";
 
 const COMPACT_AT = [50, 55, 60, 65, 70, 75, 80, 85, 90];
@@ -87,7 +87,15 @@ function Tuning({ provider, data, models, onError, onSaved }) {
 
 export function ProvidersPane({ title, data, onError, onSaved }) {
   const { entry } = useAgentModels("aranha");
+  const [busy, save] = useSave({ onError, onSaved });
   const providers = (data && data.providers) || [], defaultModel = data && data.default_model;
+  const disabled = Object.fromEntries(providers.filter(p => p.disabled).map(p => [p.name, true]));
+  // The whole map of turned-off providers goes to the server: {} clears the preference.
+  const toggle = async p => {
+    const next = { ...disabled };
+    if (next[p.name]) delete next[p.name]; else next[p.name] = true;
+    if (await save({ providers: { disabled: next } })) forgetAgentModels();
+  };
   return html`<div class="settings-section settings-section-list">
     <div class="settings-section-head">
       <h3>${title}</h3>
@@ -102,19 +110,26 @@ export function ProvidersPane({ title, data, onError, onSaved }) {
       : providers.length === 0
       ? html`<div class="settings-empty">No providers configured.</div>`
       : html`<div class="settings-list">
-        <small class="settings-hint">For conversations and workers of Aranha, from their next message on. The context limit is how much teia uses: it never makes
-          the model larger, and the size a local server loads is set in that server (in Ollama, OLLAMA_CONTEXT_LENGTH). When the size
-          of a model is unknown, the limit also tells teia when to compact.</small>
-        ${providers.map(p => html`<div key=${p.name} class="settings-item">
+        <small class="settings-hint">For conversations and workers of Aranha, from their next message on. A provider whose key is not set does not
+          appear in the model list; turn off here the ones you do not use (enabled = false in their provider file hides one for good).
+          The context limit is how much teia uses: it never makes the model larger, and the size a local server loads is set in that
+          server (in Ollama, OLLAMA_CONTEXT_LENGTH). When the size of a model is unknown, the limit also tells teia when to compact.</small>
+        ${providers.map(p => html`<div key=${p.name} class=${p.disabled ? "settings-item off" : "settings-item"}>
           <div class="settings-item-head">
             <b>${p.name}</b>
-            <span class=${p.ready ? "settings-pill ok" : "settings-pill warn"}>
-              ${p.ready ? "ready" : (p.key_env ? `needs ${p.key_env}` : "needs key")}
+            <span class=${p.disabled ? "settings-pill muted" : p.ready ? "settings-pill ok" : "settings-pill warn"}>
+              ${p.disabled ? "disabled" : p.ready ? "ready" : (p.key_env ? `needs ${p.key_env}` : "needs key")}
             </span>
             ${p.model && html`<code class="settings-item-model" title=${p.model}>${p.model}</code>`}
           </div>
           ${p.base_url && html`<div class="settings-item-url" title=${p.base_url}>${p.base_url}</div>`}
           ${p.description && html`<div class="settings-item-desc">${p.description}</div>`}
+          <label class="settings-check" title=${p.disabled ? `Turn ${p.name} back on in the model list` : `Hide ${p.name} from the model list`}>
+            <input type="checkbox" checked=${!p.disabled} disabled=${busy}
+              aria-label=${`Show ${p.name} in the model list`}
+              onChange=${() => toggle(p)} />
+            <span>${p.disabled ? "Disabled: hidden from the model list" : "Enabled"}</span>
+          </label>
           <${Tuning} provider=${p} data=${data} models=${(entry && entry.models) || []} onError=${onError} onSaved=${onSaved} />
         </div>`)}
       </div>`}

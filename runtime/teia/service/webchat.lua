@@ -1690,6 +1690,14 @@ function M.models(refresh)
 end
 
 local agent_pending = {}
+-- The providers changed in Settings: the cached lists of models are stale. Only when nothing is being
+-- fetched, since a request in flight still appends to the list it started with.
+function M.forget_models()
+  if not pending or pending == 0 then models, fetched = nil, 0 end
+  agent_pending = {}
+  models_mod.clear_cache()
+end
+
 function M.agent_models(name, refresh)
   local profile = worker.profile(name)
   if not profile then refuse(404, "unknown agent: " .. name) end

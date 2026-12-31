@@ -1651,6 +1651,36 @@ try:
         check(req("/api/agents/nope/models")[0] == 404, "unknown agent")
 
     @test
+    def disable_provider_in_settings():
+        def save(value): return req("/api/settings", {"providers": {"disabled": value}})
+        def listed(path):
+            for _ in range(100):
+                r = req(path)[1]
+                if not r.get("loading"): return r
+                time.sleep(0.05)
+            return r
+        try:
+            st, s = save({"small": True})
+            check(st == 200, s)
+            rows = {p["name"]: p for p in s["providers"]}
+            check(rows["small"].get("disabled") is True and not rows["fake"].get("disabled"), rows)
+            # Settings keeps showing it, so it can be turned back on; the model lists drop it.
+            check(any(p["name"] == "small" and p.get("disabled") for p in req("/api/settings")[1]["providers"]), "in settings")
+            r = listed("/api/models")
+            check(not any(m.startswith("small/") for m in r["models"]) and any(m.startswith("fake/") for m in r["models"]), r)
+            check(not any(p["name"] == "small" for p in r["providers"]), r)
+            ar = listed("/api/agents/aranha/models")
+            check(not any(m.startswith("small/") for m in ar["models"]) and any(m.startswith("fake/") for m in ar["models"]), ar)
+            check(not any(p["name"] == "small" for p in ar["providers"]), ar)
+            check(save({"bad name": True})[0] == 400, "invalid provider name")
+            check(save({"small": False})[0] == 400, "disabled must be true")
+        finally:
+            st, s = save({})
+            check(st == 200 and not any(p.get("disabled") for p in s["providers"]), s)
+        r = listed("/api/models")
+        check(any(m.startswith("small/") for m in r["models"]), r)
+
+    @test
     def delegation_preference_and_usage():
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "delegate_agent": "nope"})[0] == 400, "unknown delegate_agent")
         check(req("/api/workspaces/1/projects/1/chats", {"text": "x", "delegate_model": "m"})[0] == 400, "delegate_model without agent")

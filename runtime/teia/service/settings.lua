@@ -153,7 +153,7 @@ function M.view()
     model_windows = known_windows(mp),
     default_compact_at = tuning.COMPACT_AT,
     default_model = ok and m.ref or nil,
-    providers = core.json_array(config.providers()),
+    providers = core.json_array(config.providers(true)),
     agents = agents,
     mcp = {
       transport = "stdio",

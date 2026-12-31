@@ -1224,6 +1224,7 @@ pre.explorer-code { flex:1; min-height:0; margin:0; padding:10px 12px; overflow:
 .settings-item { display:flex; flex-direction:column; gap:4px; padding:9px 10px; background:var(--bg); border:1px solid transparent;
   border-radius:8px; min-width:0; transition:border-color .16s var(--ease-spring), background .16s var(--ease-spring); }
 .settings-item:hover { border-color:var(--dim-45); background:var(--accent-3); }
+.settings-item.off { opacity:.65; }
 .settings-item-head { display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap; }
 .settings-item-head b { font-size:13px; font-weight:600; color:var(--fg); }
 .settings-item-model { margin-left:auto; max-width:240px; font-family:var(--mono); font-size:12px; color:var(--steel-text-75);

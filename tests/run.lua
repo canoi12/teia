@@ -574,6 +574,94 @@ test("prices: Synthetic's format and the reference ids of a direct provider", fu
   eq(prices.of("deepseek/unknown-model"), nil); eq(prices.of("deepseek/deepseek-chat"), nil)
   catalog.forget("prices")
 end)
+test("prices: Anthropic direct is priced by the reference ids of its provider file", function()
+  local prices, catalog = require("teia.prices"), require("teia.catalog")
+  local function near(a, b) assert(a and math.abs(a - b) < 1e-9, tostring(a) .. " is not " .. b) end
+  -- The catalog of Anthropic publishes no prices: the reference one prices each model the provider file names.
+  prices.remember("openrouter", prices.parse({
+    { id = "anthropic/claude-opus-5.6", pricing = { prompt = "0.000004", completion = "0.00002",
+      input_cache_read = "0.0000002", input_cache_write = "0.000005" } },
+    { id = "anthropic/claude-haiku-4.5", pricing = { prompt = "0.000001", completion = "0.000005",
+      input_cache_read = "0.0000001", input_cache_write = "0.00000125" } },
+  }))
+  local opus = assert(prices.of("anthropic/claude-opus-5-6"))
+  near(opus.input, 4e-6); near(opus.output, 2e-5); near(opus.cache_read, 2e-7); near(opus.cache_write, 5e-6)
+  near(prices.estimate("anthropic/claude-opus-5-6", { input = 1000, output = 100, cache_hit = 600 }), 400 * 4e-6 + 600 * 2e-7 + 100 * 2e-5)
+  -- The dated snapshot and the dateless alias of a model before the 4.6 generation are one price.
+  for _, model in ipairs({ "claude-haiku-4-5", "claude-haiku-4-5-20251001" }) do
+    near(assert(prices.of("anthropic/" .. model)).input, 1e-6)
+  end
+  eq(prices.of("anthropic/claude-opus-4-20250514"), nil) -- no entry in the reference catalog: no price
+  catalog.forget("prices")
+end)
+test("prices: Requesty, Chutes, NanoGPT, DeepInfra and Vercel catalogs", function()
+  local prices, catalog = require("teia.prices"), require("teia.catalog")
+  local function near(a, b) assert(a and math.abs(a - b) < 1e-9, tostring(a) .. " is not " .. b) end
+  -- Requesty: a list of tiers, the base first, in dollars for token; cached_price reads, caching_price writes.
+  local req = prices.parse({
+    { id = "tencent/hy4.1-flash", pricing = {
+      { prompt_tokens_threshold = 0, input_price = 7e-08, caching_price = 7e-08, cached_price = 3e-09, output_price = 2.81e-07 },
+      { prompt_tokens_threshold = 272000, input_price = 2e-07, output_price = 8e-07 } } },
+    { id = "typesafe/jev-1.16.0", pricing = { { prompt_tokens_threshold = 0, input_price = 0, output_price = 0 } } },
+    { id = "unit", pricing = { { input_price = 5, output_price = 10 } } },
+  })
+  eq(req.unit, nil)
+  prices.remember("requesty", req)
+  near(prices.estimate("requesty/tencent/hy4.1-flash", { input = 1000, output = 100, cache_hit = 600 }), 400 * 7e-8 + 600 * 3e-9 + 100 * 2.81e-7)
+  eq(prices.estimate("requesty/typesafe/jev-1.16.0", { input = 1000, output = 100 }), 0)
+  eq(prices.of("requesty/none"), nil)
+  catalog.forget("prices")
+
+  -- Chutes and NanoGPT write numbers for a MILLION tokens under pricing.prompt/completion; OpenRouter writes text.
+  local chutes = prices.parse({
+    { id = "deepseek-ai/DeepSeek-V3.2-TEE", pricing = { prompt = 1.42, completion = 4.7, input_cache_read = 0.2982 } },
+    { id = "google/gemma-4-26B-A4B-it-TEE", pricing = { prompt = 0.04, completion = 0.146, input_cache_read = 0.0108 } },
+  })
+  prices.remember("chutes", chutes)
+  near(prices.estimate("chutes/deepseek-ai/DeepSeek-V3.2-TEE", { input = 1000, output = 100, cache_hit = 600 }), 400 * 1.42e-6 + 600 * 0.2982e-6 + 100 * 4.7e-6)
+  catalog.forget("prices")
+
+  local nano = prices.parse({
+    { id = "particle-ai/particle-1", pricing = { prompt = 0.25, completion = 1, cacheReadInputPer1kTokens = 3e-05,
+      currency = "USD", unit = "per_million_tokens" } },
+    { id = "anthropic/claude-sonnet-5.6", pricing = { prompt = 2, completion = 10, cacheReadInputPer1kTokens = 0.0002,
+      cacheWriteInputPer1kTokens = 0.0025, currency = "USD", unit = "per_million_tokens" } },
+    { id = "qwen/qwen3.5-omni-flash", pricing = { currency = "USD", unit = "per_million_tokens", note = "varies_by_modality" } },
+  })
+  eq(nano["qwen/qwen3.5-omni-flash"], nil)
+  prices.remember("nanogpt", nano)
+  near(prices.estimate("nanogpt/particle-ai/particle-1", { input = 1000, output = 100, cache_hit = 600 }), 400 * 0.25e-6 + 600 * 0.03e-6 + 100 * 1e-6)
+  near(prices.estimate("nanogpt/anthropic/claude-sonnet-5.6", { input = 1000, output = 100, cache_hit = 600, cache_write = 100 }),
+    300 * 2e-6 + 600 * 0.2e-6 + 100 * 2.5e-6 + 100 * 10e-6)
+  catalog.forget("prices")
+
+  -- DeepInfra: metadata.pricing, in dollars for a million tokens.
+  local deep = prices.parse({
+    { id = "zai-org/GLM-5.3", metadata = { pricing = { input_tokens = 0.5625, output_tokens = 2.5, cache_read_tokens = 0.125 } } },
+    { id = "anthropic/claude-opus-4-7", metadata = { pricing = { input_tokens = 5.0, output_tokens = 25.0 } } },
+    { id = "sentence-transformers/all-MiniLM-L12-v2", metadata = { pricing = { input_tokens = 0.005 } } },
+  })
+  eq(deep["sentence-transformers/all-MiniLM-L12-v2"], nil)
+  prices.remember("deepinfra", deep)
+  near(prices.estimate("deepinfra/zai-org/GLM-5.3", { input = 1000, output = 100, cache_hit = 600 }), 400 * 0.5625e-6 + 600 * 0.125e-6 + 100 * 2.5e-6)
+  near(prices.estimate("deepinfra/anthropic/claude-opus-4-7", { input = 1000, output = 100 }), 1000 * 5e-6 + 100 * 25e-6)
+  catalog.forget("prices")
+
+  -- Vercel: per-token text strings under input/output, with the cached ones in input_cache_read/input_cache_write.
+  local vercel = prices.parse({
+    { id = "alibaba/qwen3.5-plus", pricing = { input = "0.0000004", output = "0.0000024", input_cache_read = "0.00000004",
+      input_cache_write = "0.0000005", input_tiers = { { cost = "0.0000004", min = 0, max = 256001 }, { cost = "0.0000005", min = 256001 } } } },
+    { id = "alibaba/qwen3.7-flash", pricing = { input = "0.00000003", output = "0.00000013", input_cache_read = "0.000000006",
+      input_cache_write = "0.000000038" } },
+    { id = "vercel/auto", pricing = core.null },
+  })
+  eq(vercel["vercel/auto"], nil)
+  prices.remember("vercel", vercel)
+  near(prices.estimate("vercel/alibaba/qwen3.5-plus", { input = 1000, output = 100, cache_hit = 600, cache_write = 100 }),
+    300 * 4e-7 + 600 * 4e-8 + 100 * 5e-7 + 100 * 2.4e-6)
+  near(prices.estimate("vercel/alibaba/qwen3.7-flash", { input = 1000, output = 100, cache_hit = 600 }), 400 * 3e-8 + 600 * 6e-9 + 100 * 1.3e-7)
+  catalog.forget("prices")
+end)
 test("workers: the effort, the calls to the model and the wait are written down", function()
   local worker = require("teia.worker")
   local function agent(name, extra)
@@ -672,6 +760,55 @@ test("command: claude", function()
   for _, bad in ipairs({ "extreme", "High", "", 3 }) do
     throws("effort must be low, medium, high, xhigh or max", claude.command, { mode = "read", prompt = "hi", effort = bad })
   end
+end)
+
+test("command: claude chooses its authentication", function()
+  local claude = require("teia.agents.claude")
+  local tmp = tmp_root .. "/teia-claude-auth-" .. util.random_hex()
+  assert(core.mkdir(tmp .. "/claude"))
+  local creds = tmp .. "/claude/.credentials.json"
+  util.write_file(creds, '{"claudeAiOauth":{"accessToken":"oauth-token"}}')
+  local orig_getenv, fake = os.getenv, {}
+  os.getenv = function(k)
+    if k == "CLAUDE_CONFIG_DIR" then return tmp .. "/claude" end
+    if k == "ANTHROPIC_API_KEY" or k == "ANTHROPIC_AUTH_TOKEN" or k == "CLAUDE_CODE_OAUTH_TOKEN" then return fake[k] end
+    return orig_getenv(k)
+  end
+  local ok, err = xpcall(function()
+    local function env(o) o.prompt, o.mode = "x", "read"; return claude.command(o).env end
+    local function removed(e) eq(e.ANTHROPIC_API_KEY, false); eq(e.ANTHROPIC_AUTH_TOKEN, false) end
+    -- The subscription login, even with the key exported.
+    fake.ANTHROPIC_API_KEY = "sk-test"
+    removed(env({ auth = "subscription" }))
+    -- The key the child takes, without the token that would outrank it.
+    local e = env({ auth = "api" })
+    eq(e.ANTHROPIC_API_KEY, "sk-test"); eq(e.ANTHROPIC_AUTH_TOKEN, false)
+    -- Both return paths carry it: the one with a question or an image, and the plain one.
+    eq(claude.command({ prompt = "x", mode = "read", auth = "api", ask = "ask" }).env.ANTHROPIC_API_KEY, "sk-test")
+    eq(claude.command({ prompt = "x", mode = "read", auth = "api", images = { { mime = "image/png", data = "AA" } } }).env.ANTHROPIC_API_KEY, "sk-test")
+    -- auto: the login while the credentials file has one, even with the key set...
+    removed(env({ auth = "auto" })); removed(env({}))
+    -- ...and the key when it does not.
+    os.remove(creds)
+    eq(env({ auth = "auto" }).ANTHROPIC_API_KEY, "sk-test")
+    -- Neither: the environment of the child stays as it is.
+    fake.ANTHROPIC_API_KEY = nil
+    eq(env({ auth = "auto" }), nil); eq(env({}), nil)
+    -- A token in the environment is a login too, and it keeps auto from taking the key.
+    fake.ANTHROPIC_API_KEY, fake.CLAUDE_CODE_OAUTH_TOKEN = "sk-test", "oauth-token"
+    removed(env({ auth = "auto" }))
+    fake.CLAUDE_CODE_OAUTH_TOKEN = nil
+    fake.ANTHROPIC_API_KEY = nil
+    throws("claude auth api needs ANTHROPIC_API_KEY", claude.command, { prompt = "x", mode = "read", auth = "api" })
+    for _, bad in ipairs({ "key", "Subscription", "", 3 }) do
+      throws("claude auth must be subscription, api or auto", claude.command, { prompt = "x", mode = "read", auth = bad })
+    end
+  end, debug.traceback)
+  os.getenv = orig_getenv
+  os.remove(creds)
+  util.rmdir(tmp .. "/claude")
+  util.rmdir(tmp)
+  if not ok then error(err, 0) end
 end)
 
 test("command: claude takes effort from an agent file", function()
@@ -1730,6 +1867,130 @@ test("providers: opencode_go is built in", function()
   eq(go.models_url, "https://opencode.ai/inference/go/v1/models")
   eq(go.session_header, "x-opencode-session")
   eq(go.headers["User-Agent"], "teia/" .. core.version)
+end)
+
+test("providers: opencode_console is built in", function()
+  local found
+  for _, p in ipairs(require("teia.config").providers()) do
+    if p.name == "opencode_console" then found = p; break end
+  end
+  assert(found, "opencode_console must be in built-in providers")
+  eq(found.key_env, "OPENCODE_API_KEY")
+  eq(found.description, "OpenCode Console")
+  assert(found.base_url:match("/inference/openai/v1$"), "expected /inference/openai/v1 suffix in " .. tostring(found.base_url))
+  local console = require("teia.providers.opencode_console")
+  eq(console.models_url, "https://opencode.ai/inference/v1/models")
+  eq(console.session_header, "x-opencode-session")
+  eq(console.headers["User-Agent"], "teia/" .. core.version)
+  eq(console.parse_usage, nil); eq(console.usage, nil) -- this plan has no quota endpoint
+end)
+
+test("providers: requesty, nanogpt, chutes, deepinfra and vercel are built in", function()
+  local config = require("teia.config")
+  -- name, key env, description, base URL and the public catalog that lists models, context and prices.
+  local want = {
+    { "chutes", "CHUTES_API_KEY", "Chutes", "https://llm.chutes.ai/v1", "https://llm.chutes.ai/v1/models" },
+    { "deepinfra", "DEEPINFRA_API_KEY", "DeepInfra", "https://api.deepinfra.com/v1/openai", "https://api.deepinfra.com/v1/openai/models" },
+    { "nanogpt", "NANOGPT_API_KEY", "NanoGPT", "https://nano-gpt.com/api/v1", "https://nano-gpt.com/api/v1/models?detailed=true" },
+    { "requesty", "REQUESTY_API_KEY", "Requesty", "https://router.requesty.ai/v1", "https://router.requesty.ai/v1/models" },
+    { "vercel", "AI_GATEWAY_API_KEY", "Vercel AI Gateway", "https://ai-gateway.vercel.sh/v1", "https://ai-gateway.vercel.sh/v1/models" },
+  }
+  local listed = {}
+  for _, p in ipairs(config.providers()) do listed[p.name] = p end
+  for _, w in ipairs(want) do
+    local p = assert(listed[w[1]], w[1] .. " must be in built-in providers")
+    eq(p.key_env, w[2]); eq(p.description, w[3]); eq(p.base_url, w[4])
+    local full = config.provider(w[1], true) -- lists its models without a key
+    eq(full.models_url, w[5]); eq(full.context_url, w[5])
+    eq(full.parse_usage, nil); eq(full.usage, nil) -- no quota endpoint
+  end
+end)
+
+test("providers: anthropic is built in", function()
+  local config = require("teia.config")
+  local found
+  for _, p in ipairs(config.providers()) do
+    if p.name == "anthropic" then found = p; break end
+  end
+  assert(found, "anthropic must be in built-in providers")
+  eq(found.key_env, "ANTHROPIC_API_KEY"); eq(found.description, "Anthropic")
+  eq(found.base_url, "https://api.anthropic.com/v1")
+  -- The compatible layer ignores reasoning_effort: no levels, so the page hides the choice.
+  assert(type(found.efforts) == "table"); eq(next(found.efforts), nil)
+  -- Its catalog needs the key, so no models_url: listing its models says which variable is missing.
+  local file = require("teia.providers.anthropic")
+  eq(file.context_url, "https://api.anthropic.com/v1/models"); eq(file.models_url, nil)
+  -- Anthropic publishes no prices: each model names its entry in the reference catalog.
+  local refs = assert(found.price_refs)
+  eq(refs["claude-opus-5-6"], "anthropic/claude-opus-5.6")
+  eq(refs["claude-sonnet-4-6"], "anthropic/claude-sonnet-4.6")
+  eq(refs["claude-haiku-4-5"], "anthropic/claude-haiku-4.5")
+  eq(refs["claude-haiku-4-5-20251001"], "anthropic/claude-haiku-4.5")
+  for model, ref in pairs(refs) do assert(ref:match("^anthropic/claude%-"), model .. " -> " .. ref) end
+  local orig_getenv = os.getenv
+  local ok, err = xpcall(function()
+    os.getenv = function(k) if k == "ANTHROPIC_API_KEY" then return nil end return orig_getenv(k) end
+    throws("needs the environment variable ANTHROPIC_API_KEY", config.provider, "anthropic", true)
+    os.getenv = function(k) if k == "ANTHROPIC_API_KEY" then return "sk-test" end return orig_getenv(k) end
+    eq(config.provider("anthropic", true).api_key, "sk-test")
+  end, debug.traceback)
+  os.getenv = orig_getenv
+  if not ok then error(err, 0) end
+end)
+
+test("providers: disabled in prefs hides them, and Settings still lists them", function()
+  local config, prefs = require("teia.config"), require("teia.prefs")
+  local orig_dir, tmp = config.dir, os.tmpname() .. "-providers"
+  config.dir = function() return tmp end
+  local function find(list, name)
+    for _, p in ipairs(list) do if p.name == name then return p end end
+  end
+  local function has(list, name) return find(list, name) ~= nil end
+  local ok, err = xpcall(function()
+    local saved = prefs.save({ providers = { disabled = { opencode_go = true, opencode_console = true } } })
+    eq(saved.providers.disabled.opencode_go, true)
+    eq(prefs.get("providers").disabled.opencode_console, true)
+    throws("invalid provider name in providers.disabled", prefs.save, { providers = { disabled = { ["bad name"] = true } } })
+    throws("invalid provider name in providers.disabled", prefs.save, { providers = { disabled = { [string.rep("a", 65)] = true } } })
+    throws("invalid providers.disabled.opencode_go", prefs.save, { providers = { disabled = { opencode_go = 1 } } })
+    throws("invalid providers.disabled.opencode_go", prefs.save, { providers = { disabled = { opencode_go = false } } })
+    throws("invalid providers.disabled", prefs.save, { providers = { disabled = "opencode_go" } })
+    throws("unknown providers preference", prefs.save, { providers = { other = true } })
+
+    -- A provider with enabled = false in its file stays hidden in both views.
+    assert(core.mkdir(tmp .. "/providers"))
+    util.write_file(tmp .. "/providers/gone.lua", 'return { base_url = "http://127.0.0.1:9/v1", enabled = false }')
+
+    config.reload_providers()
+    local live = config.providers()
+    assert(not has(live, "opencode_go") and not has(live, "opencode_console"), "disabled ones are hidden")
+    assert(has(live, "openai") and not has(live, "gone"), "the others show, enabled = false does not")
+    local all = config.providers(true)
+    eq(find(all, "opencode_go").disabled, true)
+    eq(find(all, "opencode_console").disabled, true)
+    eq(find(all, "openai").disabled, nil)
+    eq(find(all, "opencode_go").key_env, "OPENCODE_API_KEY") -- the usual summary fields are still there
+    assert(has(all, "openai") and not has(all, "gone"), "enabled = false stays hidden in Settings too")
+    local p_ok, p_err = pcall(config.provider, "opencode_go")
+    assert(not p_ok and tostring(p_err):find("unknown provider: opencode_go", 1, true), tostring(p_err))
+    assert(not tostring(p_err):find("opencode_console", 1, true), "nor listed as available: " .. tostring(p_err))
+    local listed
+    for _, p in ipairs(require("teia.models").overview().providers) do if p.name == "opencode_go" then listed = p end end
+    eq(listed, nil) -- what the model picker is told follows too
+
+    -- An empty map drops the preference and the providers come back.
+    eq(prefs.save({ providers = { disabled = {} } }).providers.disabled, nil)
+    eq(next(prefs.get("providers")), nil)
+    config.reload_providers()
+    local back = config.providers()
+    assert(has(back, "opencode_go") and has(back, "opencode_console"), "back in the list")
+    eq(find(back, "opencode_go").disabled, nil)
+    eq(config.provider("opencode_go", true).name, "opencode_go")
+  end, debug.traceback)
+  config.dir = orig_dir
+  config.reload_providers()
+  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(tmp))
+  if not ok then error(err, 0) end
 end)
 
 test("usage: profile inheritance and local_stats", function()
@@ -10230,14 +10491,16 @@ test("context: the catalog of a provider, asked once for all its models", functi
   local list = { data = {
     { id = "v/a", context_length = 400000, top_provider = { context_length = 272000 } },
     { id = "v/b", context_window = 8192 }, { id = "v/c" }, { id = "v/d", context_length = "9000" },
-    { id = "v/e", limit = { context = 272000, output = 64000 } } } }
+    { id = "v/e", limit = { context = 272000, output = 64000 } },
+    { id = "v/f", metadata = { context_length = 1000000 } } } }
   context.forget()
   eq(context.cached(p("v/a")), nil)
   with_http({ ["/v1/models"] = list }, function(asked)
     eq(context.window(p("v/a")), 272000); eq(context.window(p("v/b")), 8192)
     eq(context.window(p("v/c")), nil); eq(context.window(p("v/d")), nil); eq(context.window(p("a")), nil)
-    -- OpenCode's catalog (models.dev) gives the window as limit.context.
+    -- OpenCode's catalog (models.dev) gives the window as limit.context; DeepInfra as metadata.context_length.
     eq(context.window({ name = "x", base_url = "https://api.example.com/v1", context_url = url, model = "v/e" }), 272000)
+    eq(context.window(p("v/f")), 1000000)
     eq(#asked, 1)
     assert(asked[1].headers:find("Bearer k1", 1, true), asked[1].headers)
     eq(context.window(p("v/a", { context = 2048 })), 2048)
@@ -10348,6 +10611,35 @@ test("effort: levels of the other agents and of the providers", function()
     eq(levels(known["opencode_go/claude-haiku-5-5"]), "low medium high"); eq(known["opencode_go/claude-haiku-5-5"].default, "medium")
     eq(levels(known["opencode_go/embed"]), ""); eq(known["opencode_go/plain"], nil)
 
+    -- Requesty lists the levels in reasoning.supported_efforts without supported_parameters; NanoGPT has the
+    -- same list as reasoning_efforts at the top with reasoning.default_effort; Vercel gives its options in reasoning_options.
+    local shapes = {
+      { "requesty", { data = {
+        { id = "tencent/hy4.1-flash", reasoning = { supported_efforts = { "none", "low", "medium", "high", "xhigh", "max" } } },
+        { id = "plain", supports_reasoning = false } } } },
+      { "nanogpt", { data = {
+        { id = "particle-ai/particle-1", reasoning_efforts = { "none", "minimal", "low", "medium", "high", "xhigh", "max" },
+          reasoning = { supported_efforts = { "none", "minimal", "low", "medium", "high", "xhigh", "max" }, default_effort = "high" } },
+        { id = "meta/muse-spark-open", reasoning_efforts = { "low", "medium", "high", "xhigh" }, reasoning = { default_effort = "medium" } } } } },
+      { "vercel", { data = {
+        { id = "alibaba/qwen-3-32b", supported_parameters = { "reasoning" },
+          reasoning_options = { { type = "effort", values = { "low", "high", "max" } } } },
+        { id = "toggle-only", supported_parameters = { "reasoning" }, reasoning_options = { { type = "toggle" } } } } } },
+    }
+    for _, shape in ipairs(shapes) do
+      context.forget()
+      with_http({ ["/v1/models"] = shape[2] }, function()
+        context.refresh({ name = shape[1], model = "m", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+      end)
+    end
+    known = aranha.efforts()
+    eq(levels(known["requesty/tencent/hy4.1-flash"]), "none low medium high xhigh max"); eq(known["requesty/tencent/hy4.1-flash"].default, nil)
+    eq(known["requesty/plain"], nil)
+    eq(levels(known["nanogpt/particle-ai/particle-1"]), "none minimal low medium high xhigh max"); eq(known["nanogpt/particle-ai/particle-1"].default, "high")
+    eq(levels(known["nanogpt/meta/muse-spark-open"]), "low medium high xhigh"); eq(known["nanogpt/meta/muse-spark-open"].default, "medium")
+    eq(levels(known["vercel/alibaba/qwen-3-32b"]), "low high max"); eq(known["vercel/alibaba/qwen-3-32b"].default, nil)
+    eq(levels(known["vercel/toggle-only"]), "low medium high")
+
     local function got(model, chosen) return effort.resolve("aranha", aranha, model, chosen) end
     eq(got("openrouter/v/a"), nil)
     prefs.save({ efforts = { aranha = { default = "low", models = { ["openrouter/*"] = "medium", ["openrouter/v/c"] = "high" } } } })
@@ -10395,9 +10687,31 @@ test("effort: levels of the other agents and of the providers", function()
   end, debug.traceback)
   config.dir, store.path = dir, path
   effort.forget(); require("teia.context").forget(); require("teia.catalog").forget("prices")
-  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json", "efforts-provider-synthetic.json", "efforts-provider-deepseek.json", "efforts-provider-opencode_go.json", "prices-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
+  for _, f in ipairs({ "prefs.json", "efforts-pi.json", "efforts-agy.json", "efforts-opencode.json", "efforts-provider-openrouter.json", "efforts-provider-synthetic.json", "efforts-provider-deepseek.json", "efforts-provider-opencode_go.json", "efforts-provider-requesty.json", "efforts-provider-nanogpt.json", "efforts-provider-vercel.json", "prices-provider-openrouter.json" }) do os.remove(conf .. "/" .. f) end
   require("teia.util").rmdir(conf)
   if not ok then error(err, 0) end
+end)
+
+test("models: a provider's filter keeps only the chat entries", function()
+  local llm = require("teia.llm")
+  local function ids_of(provider, body)
+    local ids
+    with_http({ ["/v1/models"] = body }, function()
+      ids = assert(llm.models({ name = provider.name, base_url = "https://api.example.com/v1",
+        models_url = "https://api.example.com/v1/models", models_filter = provider.models_filter }))
+    end)
+    return table.concat(ids, " ")
+  end
+  local mixed = { data = {
+    { id = "a/chat", api = "chat", type = "language" }, { id = "a/image", api = "image", type = "image" },
+    { id = "b/chat", api = "chat", type = "language" }, { id = "b/video", api = "chat", type = "video" }, { id = "no/id" } } }
+  eq(ids_of(require("teia.providers.requesty"), mixed), "a/chat b/chat b/video")
+  eq(ids_of(require("teia.providers.vercel"), mixed), "a/chat b/chat")
+  eq(ids_of(require("teia.providers.deepinfra"), { data = {
+    { id = "chat/m", metadata = { tags = { "chat", "reasoning" } } },
+    { id = "embed/m", metadata = { tags = { "embed" } } }, { id = "no/tags" } } }), "chat/m")
+  -- A provider without a filter (Chutes, NanoGPT) lists every entry with an id.
+  eq(ids_of({}, mixed), "a/chat a/image b/chat b/video no/id")
 end)
 
 test("llm: the cached part is in the input, also when the server counts it apart", function()
@@ -10923,6 +11237,24 @@ test("context: provider context_lookup hook for cline-pass", function()
       eq(context.cached(p("cline-pass/deepseek-v4.1-flash-1017")), 200000)
       eq(context.known(p("cline-pass/deepseek-v4.1-flash-1017")), 1048576)
     end)
+  end)
+  context.forget()
+end)
+
+test("context: Anthropic's native catalog tells max_input_tokens", function()
+  local context = require("teia.context")
+  context.forget()
+  local url = "https://api.example.com/v1/models"
+  local function p(model) return { name = "anthropic", model = model, base_url = "https://api.example.com/v1", context_url = url, api_key = "sk-test" } end
+  with_http({ ["/v1/models"] = { data = {
+    { id = "claude-opus-5-6", max_input_tokens = 200000, max_tokens = 64000 },
+    { id = "claude-haiku-4-5", max_input_tokens = core.null, max_tokens = 64000 }, -- null: says nothing
+    { id = "claude-mythos-5-2" },
+  }, has_more = false } }, function()
+    eq(context.window(p("claude-opus-5-6")), 200000)
+    eq(context.window(p("claude-haiku-4-5")), nil)
+    eq(context.window(p("claude-mythos-5-2")), nil)
+    eq(context.window(p("claude-unknown")), nil)
   end)
   context.forget()
 end)

@@ -7,6 +7,9 @@ import { useBack } from "./back.js";
 const MAX_SHOW = 120;
 const agentCache = new Map(); // agent name -> { models, providers, default, listable }
 
+// The providers changed on the server (Settings turned one off or on): every cached list of models is stale.
+export const forgetAgentModels = () => { agentCache.clear(); };
+
 export const shortModel = id => (id ? id.split("/").pop() : "");
 
 // An agent has its own icon in agent-<name>.svg, or the common one.
