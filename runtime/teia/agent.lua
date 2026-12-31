@@ -160,13 +160,6 @@ local function system_prompt(self, allowed, ctx, project)
       lines[#lines + 1] = ("Preferred delegation agent for this conversation: %s%s. Use it unless the user asks for another.")
         :format(self.delegate_agent, self.delegate_model and (" (model: " .. self.delegate_model .. ")") or "")
     end
-    local own = {}
-    for i, t in ipairs(store.user_tasks(self.chat_id)) do
-      own[i] = ("- #%d %s, %s: %s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 150))
-    end
-    if #own > 0 then
-      lines[#lines + 1] = "\nTasks the user started here without you (read_task has the answers):\n" .. table.concat(own, "\n")
-    end
   end
   return table.concat(lines, "\n")
 end
@@ -330,8 +323,8 @@ local function with_extra(m) return m.teia_extra and m.content .. "\n\n" .. m.te
 
 -- Strip internal teia (and legacy mico) keys; reasoning only goes back to the provider that produced it.
 -- bare: a request that takes none. What llm would leave out goes here too, so sizes count what is sent.
-local function outgoing(m, provider, bare)
-  local drop = m.role == "assistant" and llm.has_reasoning(m) and (bare or llm.omits_reasoning(provider, m))
+local function outgoing(m, provider, bare, in_current_turn)
+  local drop = m.role == "assistant" and llm.has_reasoning(m) and (bare or llm.omits_reasoning(provider, m, nil, in_current_turn))
   if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms or m.teia_extra or m.teia_images) then
     return m
   end
@@ -475,15 +468,32 @@ end
 -- The request without its system message.
 local function view(self, upto, bare)
   local out = M.prune_messages(self.messages, { from = start_of(self.messages), upto = upto })
-  for i, m in ipairs(out) do out[i] = outgoing(m, self.provider, bare) end
+  local last_user = 0
+  for i = #out, 1, -1 do
+    if out[i].role == "user" then last_user = i; break end
+  end
+  for i, m in ipairs(out) do out[i] = outgoing(m, self.provider, bare, i > last_user) end
   return out
 end
 
 local function bytes(v) return #(core.json_encode(v) or "") + (v.images and #v.images * images.COST or 0) end
 
-local function total_bytes(list)
+local function msg_bytes(m, memo)
+  if memo and memo[m] then return memo[m] end
+  local n
+  if type(m.content) == "string" and not m.tool_calls and not m.images
+    and not m.reasoning_details and not m.reasoning_content and not m.reasoning then
+    n = #m.content + 40
+  else
+    n = bytes(m)
+  end
+  if memo then memo[m] = n end
+  return n
+end
+
+local function total_bytes(list, memo)
   local n = 0
-  for _, m in ipairs(list) do n = n + bytes(m) end
+  for _, m in ipairs(list) do n = n + msg_bytes(m, memo) end
   return n
 end
 
@@ -493,19 +503,20 @@ local COMPACT_SYSTEM = "Summarize this conversation concisely for continuing the
 -- first, at a point that keeps every tool result with its call.
 local function compaction_request(self, limit, prune, focus)
   local body = view(self, prune and #self.messages or 0, true)
+  local memo = {}
   if limit then
     local max = limit * 3
-    local size = total_bytes(body)
+    local size = total_bytes(body, memo)
     if size > max and not prune then
       body = view(self, #self.messages, true)
-      size = total_bytes(body)
+      size = total_bytes(body, memo)
     end
     if size > max then
       -- An earlier summary stands for all that came before: it is the last thing to lose.
-      local head = is_summary(self.messages[start_of(self.messages)]) and bytes(body[1]) <= max / 2 and body[1] or nil
+      local head = is_summary(self.messages[start_of(self.messages)]) and msg_bytes(body[1], memo) <= max / 2 and body[1] or nil
       local i = head and 2 or 1
       while i <= #body and (size > max or body[i].role == "tool") do
-        size = size - bytes(body[i])
+        size = size - msg_bytes(body[i], memo)
         i = i + 1
       end
       if i > #body then return nil, "the last messages alone do not fit the context" end
@@ -588,10 +599,10 @@ end
 -- Messages for the next step: the watermark moves or the history is compacted as the window asks.
 -- force: the server refused the request as too large. Returns nil when cancelled, or when forced
 -- and nothing could be made smaller.
-local function fit(self, system, specs, turn, ui, force)
+local function fit(self, system, specs, specs_bytes, turn, ui, force)
   local state, window = self.state, self.window
   local full = window and window * tuning.compact_share(self.provider) -- compacted past this
-  local overhead = #system.content + bytes(specs)
+  local overhead = #system.content + specs_bytes
   if window and not state.warned and overhead / 3 > window * 0.5 then
     state.warned = true
     ui.notify(("tools and instructions take about %d of the model's %d tokens; choose fewer tool groups or a larger context")
@@ -599,6 +610,7 @@ local function fit(self, system, specs, turn, ui, force)
   end
   if state.mark > #self.messages then state.mark = 0 end -- another process compacted the history
   local from, request, est
+  local memo = {}
   local function build()
     from = start_of(self.messages)
     request = view(self, state.mark)
@@ -606,11 +618,11 @@ local function fit(self, system, specs, turn, ui, force)
     local basis = state.basis
     if basis and basis.at >= from and basis.at <= #self.messages then
       local rest = 0
-      for i = basis.at - from + 2, #request do rest = rest + bytes(request[i]) end
+      for i = basis.at - from + 2, #request do rest = rest + msg_bytes(request[i], memo) end
       -- Some servers leave the cached part out of the count: no text is this dense.
-      est = math.max(basis.tokens + rest / 3, (overhead + total_bytes(request)) / 8)
+      est = math.max(basis.tokens + rest / 3, (overhead + total_bytes(request, memo)) / 8)
     else
-      est = (overhead + total_bytes(request)) / 3
+      est = (overhead + total_bytes(request, memo)) / 3
     end
   end
   build()
@@ -650,7 +662,7 @@ local function fit(self, system, specs, turn, ui, force)
   if not due and window then
     -- A history that is small next to the tools and instructions has nothing to give, and when those
     -- alone pass the limit no summary would be enough.
-    due = est > full and overhead / 3 < full and total_bytes(request) / 3 >= window * 0.1
+    due = est > full and overhead / 3 < full and total_bytes(request, memo) / 3 >= window * 0.1
       and (not state.failed_at or est >= state.failed_at + window * 0.1)
   end
   if due and since >= 4 then
@@ -829,6 +841,18 @@ function Session:run(input, turn, ui, sent_at, image_ids)
       question.teia_extra = question.teia_extra and (question.teia_extra .. "\n\n" .. block) or block
     end
   end
+  if allowed == nil or allowed.names.delegate or allowed.names.read_task then
+    local own = {}
+    for i, t in ipairs(store.user_tasks(self.chat_id)) do
+      own[i] = ("- #%d %s, %s: %s"):format(t.id, t.agent, t.status, util.oneline(t.prompt, 150))
+    end
+    local tasks_state = #own > 0 and table.concat(own, "\n") or nil
+    if tasks_state and tasks_state ~= self.state.user_tasks then
+      self.state.user_tasks = tasks_state
+      local block = "Tasks the user started here without you (read_task has the answers):\n" .. tasks_state
+      question.teia_extra = question.teia_extra and (question.teia_extra .. "\n\n" .. block) or block
+    end
+  end
   if question.teia_extra then store.update_message(question_row, assert(core.json_encode(question))) end
   -- A model that is not loaded will often have a small window: the least there is.
   local project = instructions.project(ctx, self.unloaded and context.budget(0) or ctx.max_output,
@@ -844,9 +868,10 @@ function Session:run(input, turn, ui, sent_at, image_ids)
     append(self, { role = "assistant", content = "[interrupted by the user]" })
     return nil, "cancelled"
   end
+  local specs = tools.specs(ctx)
+  local specs_bytes = bytes(specs)
   while true do
     step = step + 1
-    local specs = tools.specs(ctx)
     local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry, session = session_of(self),
       on_effort_refused = function(level, why)
       ui.notify(("%s does not take the effort %s, going on without it: %s"):format(self.provider.ref, level, util.oneline(tostring(why), 200)))
@@ -856,14 +881,14 @@ function Session:run(input, turn, ui, sent_at, image_ids)
       ui.notify(("%s does not take images, going on without the ones of before: %s"):format(self.provider.ref, util.oneline(tostring(why), 200)))
     end }
     local msg, info, partial
-    local messages = fit(self, system, specs, turn, ui)
+    local messages = fit(self, system, specs, specs_bytes, turn, ui)
     if messages then msg, info, partial = llm.complete(self.provider, messages, specs, opts) end
     if not msg and not forced and not turn.cancelled and partial == "" and context_exceeded(info) then
       forced = true
       -- The failed request loaded the model: the server may say its window now.
       self.window = context.window(self.provider, turn, true) or self.window
       ctx.max_output = context.budget(self.window)
-      local smaller = fit(self, system, specs, turn, ui, true)
+      local smaller = fit(self, system, specs, specs_bytes, turn, ui, true)
       if smaller then msg, info, partial = llm.complete(self.provider, smaller, specs, opts) end
     end
     if turn.cancelled then
@@ -907,6 +932,13 @@ function Session:run(input, turn, ui, sent_at, image_ids)
     local args = {} -- as the model sent them: run_tools replaces invalid ones
     for i, call in ipairs(msg.tool_calls) do args[i] = call["function"].arguments end
     local results, ran = run_tools(self, msg.tool_calls, ctx, info.finish == "length")
+    for i, call in ipairs(msg.tool_calls) do
+      if ran[i] and call["function"].name == "save_tool" then
+        specs = tools.specs(ctx)
+        specs_bytes = bytes(specs)
+        break
+      end
+    end
     store.update_message(row, assert(core.json_encode(msg)))
     local now = fingerprint(msg.tool_calls, args, results)
     same, last = now == last and same + 1 or 1, now

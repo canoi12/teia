@@ -39,9 +39,13 @@ end
 local function key_of(provider) return tostring(provider.name) .. "\n" .. tostring(provider.base_url) end
 
 -- A local server has a small context: it only gets the reasoning of tool calls, unless it asked for all.
-function M.omits_reasoning(provider, m, mode)
-  if m.role ~= "assistant" or m.tool_calls then return false end
-  return (mode or healed[key_of(provider)]) ~= "fill" and context.is_local(provider.base_url)
+-- Some providers (DeepSeek) only want reasoning from the current turn's tool-call loop.
+function M.omits_reasoning(provider, m, mode, in_current_turn)
+  if m.role ~= "assistant" then return false end
+  if (mode or healed[key_of(provider)]) == "fill" then return false end
+  if provider.reasoning_turn_only == true and in_current_turn == false then return true end
+  if m.tool_calls then return false end
+  return context.is_local(provider.base_url)
 end
 
 -- Joins the stream's deltas into one message.
@@ -103,6 +107,7 @@ local function collector(on_text)
         input = tonumber(u.prompt_tokens),
         output = tonumber(u.completion_tokens),
         cache_hit = tonumber(u.prompt_cache_hit_tokens) or tonumber(pd.cached_tokens) or tonumber(u.cache_read_input_tokens),
+        cache_write = tonumber(u.cache_creation_input_tokens),
         cache_miss = tonumber(u.prompt_cache_miss_tokens),
         reasoning = tonumber(cd.reasoning_tokens), -- already part of the output
         cost = cost,
@@ -231,11 +236,59 @@ local function with_images(m, room)
   return copy, #parts - 1
 end
 
+local function uses_prompt_cache(provider)
+  if provider.prompt_cache == "anthropic" then return true end
+  return provider.prompt_cache == "anthropic_models"
+    and type(provider.model) == "string" and provider.model:sub(1, 10) == "anthropic/"
+end
+
+local function mark_cached(m)
+  if type(m.content) == "string" then
+    if m.content == "" then return m end
+    local copy = {}
+    for k, v in pairs(m) do copy[k] = v end
+    copy.content = { { type = "text", text = m.content, cache_control = { type = "ephemeral" } } }
+    return copy
+  elseif type(m.content) == "table" and #m.content > 0 then
+    local copy, parts = {}, {}
+    for k, v in pairs(m) do copy[k] = v end
+    for i, block in ipairs(m.content) do parts[i] = block end
+    local last = {}
+    for k, v in pairs(parts[#parts]) do last[k] = v end
+    last.cache_control = { type = "ephemeral" }
+    parts[#parts] = last
+    copy.content = parts
+    return copy
+  end
+  return m
+end
+
+local function cacheable_msg(m) return m and (m.role == "user" or m.role == "tool") end
+
+local function apply_prompt_cache(history)
+  if #history == 0 then return history end
+  local marks = {}
+  if history[1] and history[1].role == "system" then marks[1] = true end
+  if #history > 1 then
+    if cacheable_msg(history[#history]) then marks[#history] = true end
+    for i = #history - 1, 2, -1 do
+      if cacheable_msg(history[i]) then
+        marks[i] = true
+        break
+      end
+    end
+  end
+  for i in pairs(marks) do history[i] = mark_cached(history[i]) end
+  return history
+end
+
 -- The history as this request sends it, and whether it holds any reasoning. mode: see healed.
-local function prepare(provider, messages, tools, mode, blind)
+local function prepare(provider, messages, tools, mode, blind, cache_on)
   local out, sent = {}, false
   local room, shown = blind and 0 or MAX_IMAGES, {}
+  local last_user = 0
   for i = #messages, 1, -1 do
+    if last_user == 0 and messages[i].role == "user" then last_user = i end
     if messages[i].images then
       local n
       shown[i], n = with_images(messages[i], room)
@@ -247,7 +300,7 @@ local function prepare(provider, messages, tools, mode, blind)
     if m.role == "assistant" then
       local has = M.has_reasoning(m)
       -- Without tools nobody asks for it back.
-      if has and (mode == "bare" or not tools or M.omits_reasoning(provider, m, mode)) then
+      if has and (mode == "bare" or not tools or M.omits_reasoning(provider, m, mode, i > last_user)) then
         m, has = M.strip_reasoning(m), false
       end
       if not has and mode == "fill" and tools then
@@ -258,6 +311,7 @@ local function prepare(provider, messages, tools, mode, blind)
     end
     out[i] = m
   end
+  if cache_on then apply_prompt_cache(out) end
   return out, sent
 end
 
@@ -275,6 +329,7 @@ end
 local refused = {} -- by provider and model: the effort it does not take, not sent again
 local refused_temperature = {} -- likewise
 local refused_images = {} -- likewise: true
+local refused_cache = {} -- likewise: true
 
 local function model_key(provider) return key_of(provider) .. "\n" .. tostring(provider.model) end
 
@@ -313,6 +368,10 @@ local function refuses_images(err, r)
   return (s:find("image", 1, true) or s:find("multimodal", 1, true) or s:find("vision", 1, true) or s:find("mmproj", 1, true)) ~= nil
 end
 
+local function refuses_cache_control(err, r)
+  return (r.status == 400 or r.status == 422) and not r.started and err:lower():find("cache_control", 1, true) ~= nil
+end
+
 -- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err), on_images_refused(err),
 --   session }
 -- session: an id of this conversation, sent in provider.session_header by the providers that want one.
@@ -333,8 +392,9 @@ function M.complete(provider, messages, tools, opts)
   -- A model that sees no images still goes on with a conversation that had some, but not with a new one.
   local new_images, old_images = count_images(messages)
   local blind = new_images == 0 and refused_images[model_key(provider)] == true
+  local cache_on = uses_prompt_cache(provider) and not refused_cache[model_key(provider)]
   while true do
-    local history, sent = prepare(provider, messages, tools, mode, blind)
+    local history, sent = prepare(provider, messages, tools, mode, blind, cache_on)
     local req = { model = provider.model, messages = history, tools = tools, stream = true,
       stream_options = { include_usage = true } }
     for k, v in pairs(provider.extra or {}) do req[k] = v end
@@ -366,6 +426,9 @@ function M.complete(provider, messages, tools, opts)
       refused[model_key(provider)] = level
       if opts.on_effort_refused then opts.on_effort_refused(level, err) end
       level = nil
+    elseif cache_on and refuses_cache_control(err, r) then
+      refused_cache[model_key(provider)] = true
+      cache_on = false
     elseif not blind and new_images + old_images > 0 and refuses_images(err, r) then
       if new_images > 0 then
         err = ("%s did not take the image; choose a model that sees images, or send it without them (%s)"):format(tostring(provider.model), err)

@@ -7,6 +7,7 @@
 return {
   base_url = "https://api.anthropic.com/v1", api_key_env = "ANTHROPIC_API_KEY", description = "Anthropic",
   efforts = {},
+  prompt_cache = "anthropic",
   context_url = "https://api.anthropic.com/v1/models",
   -- The API publishes no prices, and names its snapshots otherwise than OpenRouter: the reference catalog
   -- prices them. Only ids that catalog lists: the dateless aliases of models before the 4.6 generation

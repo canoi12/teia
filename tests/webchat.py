@@ -1545,7 +1545,7 @@ try:
         check(t["status"] == "succeeded" and t["mode"] == "edit" and t["chat_id"] == c and t["changes"] == "no files changed", t)
         s, r = act(edit["id"], "continue", {"prompt": "go on", "mode": "read"}); check(s == 200, r); t = ended(r["id"])
         check(t["prompt"] == "go on" and t["mode"] == "read" and t["session_id"] == edit["session_id"] and "changes" not in t, t)
-        finish(send("hi", c)); check("- #%d opencode, succeeded: go on" % t["id"] in requests[-1]["messages"][0]["content"], "the model knows")
+        finish(send("hi", c)); check("- #%d opencode, succeeded: go on" % t["id"] in requests[-1]["messages"][-1]["content"], "the model knows")
         for bad in ({}, {"prompt": " ", "mode": "read"}, {"prompt": 3, "mode": "read"}, {"prompt": "x"}, {"prompt": "x", "mode": "all"}):
             check(act(edit["id"], "continue", bad)[0] == 400, bad)
         for what in ("repeat", "continue", "cancel", "remove"):

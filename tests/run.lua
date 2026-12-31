@@ -15341,6 +15341,220 @@ env = { TOKEN = "codex-secret" }
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
 
+test("llm: prompt caching for anthropic and openrouter anthropic/*, self-healing, and cache_write", function()
+  local llm = require("teia.llm")
+  local anthropic = require("teia.providers.anthropic")
+  local openrouter = require("teia.providers.openrouter")
+  local turn = require("teia.turn")
+  eq(anthropic.prompt_cache, "anthropic")
+  eq(openrouter.prompt_cache, "anthropic_models")
+
+  local orig_http = core.http
+  local sent = {}
+  local next_status, next_body
+  core.http = function(o)
+    sent[#sent + 1] = teia.json.decode(o.body)
+    if next_status and next_status ~= 200 then
+      o.on_data(next_body, next_status)
+      o.on_done(next_status)
+      next_status, next_body = nil, nil
+    else
+      local sse = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":25}}\n\n'
+      o.on_data(sse, 200)
+      o.on_done(200)
+    end
+    return { cancel = function() end }
+  end
+
+  local ok, err = xpcall(function()
+    local function complete(provider, messages)
+      return llm.complete(provider, messages, nil, { turn = turn.new(), on_text = function() end })
+    end
+
+    local messages = {
+      { role = "system", content = "sys" },
+      { role = "user", content = "u1" },
+      { role = "assistant", content = "a1" },
+      { role = "tool", tool_call_id = "c1", content = "t1" },
+      { role = "assistant", content = "a2" },
+      { role = "user", content = { { type = "text", text = "u2" }, { type = "image_url", image_url = { url = "data:image/png;base64,AA==" } } } },
+    }
+    local p_anth = { name = "anthropic", model = "claude-sonnet-4-6", base_url = "https://api.anthropic.com/v1", prompt_cache = anthropic.prompt_cache }
+    local msg, info = complete(p_anth, messages)
+    eq(msg.content, "ok")
+    eq(info.usage.cache_hit, 40)
+    eq(info.usage.cache_write, 25)
+
+    -- Stored messages must not be mutated.
+    eq(type(messages[1].content), "string")
+    eq(type(messages[4].content), "string")
+    eq(messages[6].content[2].cache_control, nil)
+
+    local req = sent[#sent].messages
+    -- Breakpoints at system (1), previous cacheable frontier tool (4), and final user (6) => 3 total.
+    eq(req[1].content[1].cache_control.type, "ephemeral")
+    eq(type(req[2].content), "string")
+    eq(type(req[3].content), "string")
+    eq(req[4].content[1].cache_control.type, "ephemeral")
+    eq(type(req[5].content), "string")
+    eq(req[6].content[1].cache_control, nil)
+    eq(req[6].content[2].cache_control.type, "ephemeral")
+
+    -- OpenRouter applies cache_control only for anthropic/* models.
+    local p_or_claude = { name = "openrouter", model = "anthropic/claude-sonnet-4.6", base_url = "https://openrouter.ai/api/v1", prompt_cache = openrouter.prompt_cache }
+    complete(p_or_claude, { { role = "system", content = "sys" }, { role = "user", content = "hi" } })
+    eq(sent[#sent].messages[1].content[1].cache_control.type, "ephemeral")
+    eq(sent[#sent].messages[2].content[1].cache_control.type, "ephemeral")
+
+    local p_or_ds = { name = "openrouter", model = "deepseek/deepseek-v4.1-flash", base_url = "https://openrouter.ai/api/v1", prompt_cache = openrouter.prompt_cache }
+    complete(p_or_ds, { { role = "system", content = "sys" }, { role = "user", content = "hi" } })
+    eq(type(sent[#sent].messages[1].content), "string")
+    eq(type(sent[#sent].messages[2].content), "string")
+
+    -- Self-healing: HTTP 400 mentioning cache_control retries without it and remembers for that model.
+    local p_heal = { name = "anthropic", model = "claude-heal-test", base_url = "https://api.anthropic.com/v1", prompt_cache = "anthropic" }
+    next_status, next_body = 400, '{"error":{"message":"unknown field cache_control"}}'
+    local before = #sent
+    msg = complete(p_heal, { { role = "system", content = "sys" }, { role = "user", content = "hi" } })
+    eq(msg.content, "ok")
+    eq(#sent, before + 2)
+    eq(sent[before + 1].messages[1].content[1].cache_control.type, "ephemeral")
+    eq(type(sent[before + 2].messages[1].content), "string")
+
+    -- Subsequent request for the same model skips cache_control immediately.
+    complete(p_heal, { { role = "system", content = "sys" }, { role = "user", content = "again" } })
+    eq(#sent, before + 3)
+    eq(type(sent[before + 3].messages[1].content), "string")
+  end, debug.traceback)
+
+  core.http = orig_http
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("llm and agent: reasoning_turn_only keeps current turn reasoning and strips earlier turns", function()
+  local llm, agent = require("teia.llm"), require("teia.agent")
+  local deepseek = require("teia.providers.deepseek")
+  local turn = require("teia.turn")
+  eq(deepseek.reasoning_turn_only, true)
+
+  local p = { name = "deepseek", ref = "deepseek/deepseek-reasoner", model = "deepseek-reasoner",
+    base_url = "https://api.deepseek.com/v1", reasoning_turn_only = deepseek.reasoning_turn_only }
+
+  -- Direct omits_reasoning checks.
+  local a_tc = { role = "assistant", content = core.null, tool_calls = { { id = "c1" } }, reasoning_content = "step" }
+  eq(llm.omits_reasoning(p, a_tc, nil, true), false)
+  eq(llm.omits_reasoning(p, a_tc, nil, false), true)
+  eq(llm.omits_reasoning(p, a_tc, "fill", false), false)
+
+  -- Multi-turn prepare via llm.complete.
+  local orig_http = core.http
+  local sent = {}
+  core.http = function(o)
+    sent[#sent + 1] = teia.json.decode(o.body)
+    o.on_data('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n', 200)
+    o.on_done(200)
+    return { cancel = function() end }
+  end
+  local ok, err = xpcall(function()
+    local msgs = {
+      { role = "user", content = "turn 1" },
+      { role = "assistant", content = core.null, tool_calls = { { id = "c1", type = "function", ["function"] = { name = "list_dir", arguments = "{}" } } }, reasoning_content = "OLD-TURN" },
+      { role = "tool", tool_call_id = "c1", content = "files" },
+      { role = "assistant", content = "done 1", reasoning_content = "OLD-FINAL" },
+      { role = "user", content = "turn 2" },
+      { role = "assistant", content = core.null, tool_calls = { { id = "c2", type = "function", ["function"] = { name = "list_dir", arguments = "{}" } } }, reasoning_content = "CURR-TURN" },
+      { role = "tool", tool_call_id = "c2", content = "files 2" },
+    }
+    local fake_tools = { { type = "function", ["function"] = { name = "list_dir", parameters = { type = "object" } } } }
+    llm.complete(p, msgs, fake_tools, { turn = turn.new(), on_text = function() end })
+    local req = sent[#sent].messages
+    eq(req[2].reasoning_content, nil)
+    eq(req[4].reasoning_content, nil)
+    eq(req[6].reasoning_content, "CURR-TURN")
+
+    -- End-to-end with agent.new: earlier turn reasoning is stripped in agent's view too.
+    local orig_complete, agent_sent = llm.complete, {}
+    llm.complete = function(_, m)
+      agent_sent[#agent_sent + 1] = teia.json.decode(teia.json.encode(m))
+      return { role = "assistant", content = "ans", reasoning_content = "THINK" }, {}
+    end
+    local ok2, err2 = xpcall(function()
+      local s = agent.new({ provider = p, cwd = core.cwd() })
+      s:run("q1", turn.new(), { text = function() end, notify = function() end, retry = function() end })
+      local s2 = agent.new({ provider = p, cwd = core.cwd(), resume = s.chat_id })
+      s2:run("q2", turn.new(), { text = function() end, notify = function() end, retry = function() end })
+      local last_msgs = agent_sent[#agent_sent]
+      for _, m in ipairs(last_msgs) do
+        if m.role == "assistant" then eq(m.reasoning_content, nil) end
+      end
+    end, debug.traceback)
+    llm.complete = orig_complete
+    if not ok2 then error(err2, 0) end
+  end, debug.traceback)
+
+  core.http = orig_http
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("agent: user_tasks stay out of system prompt and deduplicate in user teia_extra", function()
+  local llm, agent, store = require("teia.llm"), require("teia.agent"), require("teia.store")
+  local turn = require("teia.turn")
+  local orig_complete, sent = llm.complete, {}
+  llm.complete = function(_, messages)
+    sent[#sent + 1] = teia.json.decode(teia.json.encode(messages))
+    return { role = "assistant", content = "ok" }, {}
+  end
+  local ok, err = xpcall(function()
+    local p = { name = "p", ref = "p/m", model = "m", base_url = "https://api.example.com/v1" }
+    local s = agent.new({ provider = p, cwd = core.cwd() })
+    local tid = store.create_task({ chat = s.chat_id, by_user = true, agent = "opencode", prompt = "background job" })
+    assert(tid)
+    s:run("first", turn.new(), { text = function() end, notify = function() end, retry = function() end })
+    local m1 = sent[#sent]
+    assert(not m1[1].content:find("Tasks the user started here without you", 1, true), "system prompt must not include user_tasks")
+    assert(m1[#m1].content:find("Tasks the user started here without you", 1, true), "user message must include user_tasks")
+    assert(m1[#m1].content:find("background job", 1, true))
+
+    -- Unchanged tasks are not re-appended on the next turn.
+    s:run("second", turn.new(), { text = function() end, notify = function() end, retry = function() end })
+    local m2 = sent[#sent]
+    assert(not m2[#m2].content:find("Tasks the user started here without you", 1, true), "unchanged user_tasks should not repeat")
+  end, debug.traceback)
+  llm.complete = orig_complete
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("context: openai and gemini context_lookup resolve windows without cross-origin headers", function()
+  local context = require("teia.context")
+  local openai = require("teia.providers.openai")
+  local gemini = require("teia.providers.gemini")
+  eq(openai.context_url, "https://openrouter.ai/api/v1/models")
+  eq(gemini.context_url, "https://openrouter.ai/api/v1/models")
+
+  context.forget()
+  local list = { data = {
+    { id = "openai/gpt-5", context_length = 400000 },
+    { id = "openai/gpt-4o", context_length = 128000 },
+    { id = "google/gemini-2.5-pro", context_length = 1048576 },
+  } }
+  with_http({ ["/api/v1/models"] = list }, function(asked)
+    local po1 = { name = "openai", model = "gpt-5", base_url = openai.base_url, context_url = openai.context_url,
+      context_lookup = openai.context_lookup, api_key = "sk-openai-secret" }
+    local po2 = { name = "openai", model = "gpt-4o-2024-11-20", base_url = openai.base_url, context_url = openai.context_url,
+      context_lookup = openai.context_lookup, api_key = "sk-openai-secret" }
+    local pg = { name = "gemini", model = "gemini-2.5-pro", base_url = gemini.base_url, context_url = gemini.context_url,
+      context_lookup = gemini.context_lookup, api_key = "sk-gemini-secret" }
+
+    eq(context.window(po1), 400000)
+    eq(context.window(po2), 128000)
+    eq(context.window(pg), 1048576)
+    eq(#asked, 1)
+    assert(not asked[1].headers:find("sk-openai-secret", 1, true))
+    assert(not asked[1].headers:find("sk-gemini-secret", 1, true))
+  end)
+  context.forget()
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end
