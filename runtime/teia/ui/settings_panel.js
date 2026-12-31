@@ -12,7 +12,6 @@ import { AgentsPane, AranhaPane } from "./settings_agents.js";
 import { AppearancePane } from "./settings_appearance.js";
 import { McpPane } from "./settings_mcp.js";
 import { PermissionsPane, WorkersPane } from "./settings_permissions.js";
-import { ProvidersPane } from "./settings_providers.js";
 import { VoicePane } from "./settings_voice.js";
 
 export const SettingsIcon = () => html`<${Svg} name="settings" size=${16} />`;
@@ -24,8 +23,6 @@ const ShieldIcon = () => html`<${Svg} name="permissions" size=${16} />`;
 const MicIcon = () => html`<${Svg} name="mic" size=${16} />`;
 
 const AppearanceIcon = () => html`<${Svg} name="appearance" size=${16} />`;
-
-const ProvidersIcon = () => html`<${Svg} name="provider" size=${16} />`;
 
 const AgentsIcon = () => html`<${Svg} name="agents" size=${16} />`;
 
@@ -44,14 +41,13 @@ const BellIcon = () => html`<${Svg} name="bell" size=${16} />`;
 const WorkersIcon = () => html`<${Svg} name="agent" size=${16} />`;
 
 const TABS = [
+  { id: "aranha", name: "Aranha", title: "Aranha", Icon: AranhaTabIcon, Pane: AranhaPane },
   { id: "permissions", title: "Permissions", Icon: ShieldIcon, Pane: PermissionsPane },
   { id: "workers", title: "Workers", Icon: WorkersIcon, Pane: WorkersPane },
   { id: "notifications", title: "Notifications", Icon: BellIcon, Pane: NotificationsPane },
   { id: "appearance", title: "Appearance", Icon: AppearanceIcon, Pane: AppearancePane },
   { id: "voice", name: "Voice", title: "Voice (Speech-to-Text)", Icon: MicIcon, Pane: VoicePane },
-  { id: "providers", title: "Providers", Icon: ProvidersIcon, Pane: ProvidersPane },
   { id: "agents", title: "Agents", Icon: AgentsIcon, Pane: AgentsPane },
-  { id: "aranha", name: "Aranha", title: "Aranha (Native Tools)", Icon: AranhaTabIcon, Pane: AranhaPane },
   { id: "mcp", title: "MCP", Icon: McpIcon, Pane: McpPane },
   { id: "plugins", title: "Plugins", Icon: PluginsIcon, Pane: PluginsPane },
   { id: "dev", title: "Developer", Icon: DevIcon, Pane: DevPane },
@@ -60,7 +56,7 @@ const TABS = [
 ];
 
 export function SettingsPanel({ onClose, onSaved }) {
-  const [tab, setTab] = useState("permissions");
+  const [tab, setTab] = useState("aranha");
   const [data, setData] = useState(null);
   const [devAvailable, setDevAvailable] = useState(false);
   const [loading, setLoading] = useState(true);

@@ -1,15 +1,13 @@
 // Permissions and Workers tabs of Settings.
 import { html } from "./vendor/preact.js";
 import { WORKER_LEVELS } from "./chat.js";
-import { SaveForm, useSave } from "./settings_fields.js";
-
-const STEP_LIMITS = ["20", "40", "100", "200", "0"];
+import { SaveForm, STEP_LIMITS, useSave } from "./settings_fields.js";
 
 export function PermissionsPane({ title, data, draft, onDraft, onError, onSaved }) {
   const saved = data ? data.permissions : {};
-  const { approvalMode, maxSteps } = { approvalMode: saved.approval_mode || "ask", maxSteps: String(saved.max_steps ?? 40), ...draft };
-  const edit = change => onDraft({ ...draft, ...change });
-  const toPatch = () => ({ permissions: { approval_mode: approvalMode, max_steps: Number(maxSteps) } });
+  const approvalMode = (draft && draft.approvalMode) || saved.approval_mode || "ask";
+  const edit = value => onDraft({ approvalMode: value });
+  const toPatch = () => ({ permissions: { approval_mode: approvalMode } });
   return html`<${SaveForm} ...${{ draft, onDraft, toPatch, onError, onSaved }} disabled=${!data}>
     <div class="settings-section">
       <div class="settings-section-head">
@@ -19,23 +17,13 @@ export function PermissionsPane({ title, data, draft, onDraft, onError, onSaved 
       <label class="settings-field">
         <span>Default approval level</span>
         <select value=${approvalMode} disabled=${!data}
-          onChange=${e => edit({ approvalMode: e.currentTarget.value })}>
+          onChange=${e => edit(e.currentTarget.value)}>
           <option value="ask">Ask every time (safest)</option>
           <option value="edits">Auto-approve file edits</option>
           <option value="commands">Auto-approve edits & commands</option>
           <option value="full">Full auto (edits, commands & reads)</option>
         </select>
         <small class="settings-hint">Bot memory, skills, and self-made tools always require explicit approval.</small>
-      </label>
-
-      <label class="settings-field">
-        <span>Step limit per turn</span>
-        <select value=${maxSteps} disabled=${!data}
-          onChange=${e => edit({ maxSteps: e.currentTarget.value })}>
-          ${!STEP_LIMITS.includes(maxSteps) && html`<option key=${maxSteps} value=${maxSteps}>${maxSteps} (saved)</option>`}
-          ${STEP_LIMITS.map(v => html`<option key=${v} value=${v}>${v === "0" ? "No limit" : v === "40" ? "40 (default)" : v}</option>`)}
-        </select>
-        <small class="settings-hint">A step is one model response, which may call several tools. The agent asks before going on past the limit.</small>
       </label>
     </div>
   <//>`;

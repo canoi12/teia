@@ -2,6 +2,9 @@
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { api } from "./api.js";
 
+// The choices of a step limit per turn (0 means no limit).
+export const STEP_LIMITS = ["20", "40", "100", "200", "0"];
+
 // save(patch) stores some preferences and gives the new settings to onSaved. False if it failed.
 export function useSave({ onError, onSaved }) {
   const [busy, setBusy] = useState(false);
