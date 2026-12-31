@@ -2,6 +2,7 @@
 -- Snapshots use an index and an object directory of their own, so the repository is only read.
 local core = require("teia.core")
 local exec = require("teia.exec")
+local files = require("teia.files")
 local future = require("teia.future")
 local util = require("teia.util")
 
@@ -9,12 +10,12 @@ local M = {}
 local MAX_DIFF, MAX_OUTPUT, MAX_INDEX = 200000, 2 * 1024 * 1024, 64 * 1024 * 1024
 local FLAGS = { "core.fsmonitor=false", "core.hooksPath=/dev/null", "core.quotePath=false", "advice.addEmbeddedRepo=false" }
 
-local function git(dir, env, args, timeout)
+local function git(dir, env, args, timeout, turn)
   local argv = { "git", "-C", dir }
   for _, f in ipairs(FLAGS) do argv[#argv + 1] = "-c"; argv[#argv + 1] = f end
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   env.GIT_DIR, env.GIT_WORK_TREE = false, false
-  return exec(argv, { env = env, timeout = timeout, max_output = MAX_OUTPUT })
+  return exec(argv, { env = env, timeout = timeout, max_output = MAX_OUTPUT, turn = turn })
 end
 
 local function remove_tree(path)
@@ -104,6 +105,53 @@ function M.since(snap)
   local summary, patch = diff_snap(snap, 30)
   M.discard(snap)
   return summary, patch
+end
+
+-- A line whose path looks secret is dropped: `git status` lists an untracked .env.
+local function any_secret(text)
+  if not text or text == "" then return false end
+  if files.secret(text) or files.secret("/" .. text) then return true end
+  local a, b = text:match("^(.-) %-> (.*)$")
+  if not a then a, b = text:match("^(.-) => (.*)$") end
+  return a and (any_secret(a) or any_secret(b)) or false
+end
+
+local function drop_secret_lines(text, is_stat)
+  local out = {}
+  for line in (text:gsub("\r\n", "\n"):gsub("\r", "\n") .. "\n"):gmatch("([^\n]*)\n") do
+    if line ~= "" then
+      local secret = false
+      if is_stat then
+        local path = line:match("^(.-)%s+|")
+        secret = path and any_secret(path) or false
+      elseif line:sub(1, 2) ~= "##" then
+        secret = any_secret(line:sub(4))
+      end
+      if not secret then out[#out + 1] = line end
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+-- What the working tree already holds when a turn starts, one short block, or nil.
+-- Must run inside a future.go coroutine. `turn` is threaded to exec, which kills it on cancellation.
+function M.state(cwd, timeout, turn)
+  if type(cwd) ~= "string" or cwd == "" or not util.which("git") then return nil end
+  -- Both commands would refresh the index of the repository on disk: keep them from writing it.
+  local env = { GIT_OPTIONAL_LOCKS = "0" }
+  local status = git(cwd, env, { "status", "--short", "--branch" }, timeout or 10, turn)
+  if not status.ok then return nil end
+  -- A repository with no commit yet fails on HEAD: keep the status alone.
+  local diff = git(cwd, env, { "-c", "diff.autoRefreshIndex=false", "diff", "--stat", "HEAD" }, timeout or 10, turn)
+  local status_text = drop_secret_lines(status.stdout, false)
+  local diff_text = diff.ok and drop_secret_lines(diff.stdout, true) or ""
+  if status_text:gsub("^##[^\n]*\n?", ""):match("^%s*$") and diff_text == "" then return nil end
+  local blocks = {}
+  if status_text ~= "" then blocks[#blocks + 1] = status_text end
+  if diff_text ~= "" then blocks[#blocks + 1] = diff_text end
+  local text, cut = util.cut(table.concat(blocks, "\n"), 4000)
+  if cut then text = text .. "\n[cut: the working tree state is too long]" end
+  return text
 end
 
 -- Parses `git worktree list --porcelain` output into an array of worktree descriptors.

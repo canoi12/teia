@@ -16,7 +16,7 @@ runtime/teia/          Agent (headless: CLI, scripts, MCP, workers, tools)
 
 Everything required to run teia as a standalone terminal agent, script runner, or MCP server:
 - Scheduler & primitives: `boot.lua`, `init.lua`, `future.lua`, `async.lua`, `config.lua`, `prefs.lua`, `util.lua`
-- Storage & git: `store.lua`, `images.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`
+- Storage & git: `store.lua`, `images.lua`, `changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`, `symbols.lua`
 - Agent loop & providers: `agent.lua`, `instructions.lua`, `llm.lua`, `turn.lua`, `chat.lua`, `models.lua`, `usage.lua`,
   `context.lua`, `effort.lua`, `tuning.lua`, `prices.lua`, `catalog.lua`, `providers/`
 - Delegation & external agents: `worker.lua`, `acp.lua`, `delegation.lua`, `agents/`

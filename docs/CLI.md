@@ -41,7 +41,7 @@ teia ask "..."                           # a single question; --edit approves ed
 |---|---|
 | `read_file`, `list_dir`, `find_files`, `search_text` | Direct reading by teia |
 | `outline_file` | Lists functions, classes, types, or headings with line numbers before reading large files |
-| `search_knowledge` | BM25 full-text search (SQLite FTS5) across project files and bot `@me/` knowledge |
+| `search_knowledge` | BM25 full-text search (SQLite FTS5) across project files and bot `@me/` knowledge; scope `symbols` finds definitions, `map` lists files with their symbols |
 | `read_pdf` | Reads the text of a `.pdf` page by page through poppler's `pdftotext`; a scanned PDF has no text to read |
 | `edit_file`, `write_file`, `run_command` | Direct file edits (with diff preview), file writes, and shell commands after approval |
 | `delegate` | Up to 8 parallel tasks for `aranha` (teia itself, always available), `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes` |

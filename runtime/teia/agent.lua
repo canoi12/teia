@@ -1,5 +1,6 @@
 -- The agent loop: model -> tools -> model, until the final answer.
 local bots = require("teia.bots")
+local changes = require("teia.changes")
 local commands = require("teia.commands")
 local context = require("teia.context")
 local core = require("teia.core")
@@ -7,6 +8,7 @@ local future = require("teia.future")
 local images = require("teia.images")
 local instructions = require("teia.instructions")
 local llm = require("teia.llm")
+local policy = require("teia.policy")
 local prefs = require("teia.prefs")
 local skills = require("teia.skills")
 local store = require("teia.store")
@@ -377,19 +379,91 @@ function M.watermark(messages, keep)
   return 0
 end
 
+-- Short, safe description of a tool call's arguments: never content, old_text, new_text or code.
+local function short_args(name, a)
+  if type(a) ~= "table" then return "" end
+  if name == "read_file" then
+    local parts = {}
+    if type(a.path) == "string" then parts[#parts + 1] = util.oneline(a.path, 100) end
+    if a.offset ~= nil then parts[#parts + 1] = "offset=" .. tostring(a.offset) end
+    if a.limit ~= nil then parts[#parts + 1] = "limit=" .. tostring(a.limit) end
+    return table.concat(parts, " ")
+  end
+  if name == "outline_file" then
+    return type(a.path) == "string" and util.oneline(a.path, 120) or ""
+  end
+  if name == "search_text" then
+    if type(a.query) == "string" then return util.oneline(a.query, 100) end
+    if type(a.queries) == "table" then
+      local q = {}
+      for i = 1, math.min(#a.queries, 4) do q[#q + 1] = tostring(a.queries[i]) end
+      return util.oneline(table.concat(q, " | "), 100)
+    end
+    return ""
+  end
+  if name == "search_knowledge" then
+    return type(a.query) == "string" and util.oneline(a.query, 100) or ""
+  end
+  if name == "list_dir" then
+    return type(a.path) == "string" and util.oneline(a.path, 120) or ""
+  end
+  if name == "find_files" then
+    local parts = {}
+    if type(a.name) == "string" then parts[#parts + 1] = util.oneline(a.name, 80) end
+    if type(a.path) == "string" then parts[#parts + 1] = util.oneline(a.path, 80) end
+    return table.concat(parts, " ")
+  end
+  if name == "run_command" then
+    return type(a.command) == "string" and util.oneline(a.command, 60) or ""
+  end
+  return ""
+end
+
+local function parse_args(fn)
+  local raw = fn and fn.arguments
+  if type(raw) ~= "string" or raw == "" then return nil end
+  local ok, a = pcall(core.json_decode, raw)
+  return ok and type(a) == "table" and a or nil
+end
+
+-- What a pruned tool result was, so the model still knows what it had read.
+local function pruned_marker(m, fn)
+  local name = type(fn) == "table" and fn.name or nil
+  if type(name) ~= "string" or name == "" then return nil end
+  local head = "[pruned: " .. name
+  local a = short_args(name, parse_args(fn))
+  if a ~= "" then head = head .. " " .. a end
+  head = head .. ("; %d bytes"):format(#m.content)
+  if name == "run_command" or name == "search_text" then
+    local preview = util.oneline(m.content, 80)
+    if preview ~= "" then head = head .. "; preview: " .. preview end
+  end
+  return util.oneline(head, 155) .. "]"
+end
+
 -- messages[opts.from ..] with the big tool outputs up to index opts.upto replaced by a preview, on a
 -- shallow copy: self.messages and SQLite keep the full history. upto defaults to the watermark.
 function M.prune_messages(messages, opts)
   opts = opts or {}
   local upto = opts.upto or M.watermark(messages, opts.keep_recent)
-  local out = {}
+  local out, calls = {}, {}
   for i = opts.from or 1, #messages do
     local m = messages[i]
+    if m.role == "assistant" and type(m.tool_calls) == "table" then
+      -- Parallel calls share one assistant message, so keep a map by call id.
+      for _, call in ipairs(m.tool_calls) do
+        local fn = call["function"]
+        if call.id and type(fn) == "table" then calls[call.id] = fn end
+      end
+    end
     if i <= upto and prunable(m, opts.threshold) then
+      local content = m.tool_call_id and calls[m.tool_call_id] and pruned_marker(m, calls[m.tool_call_id])
+      if not content then
+        content = ("[pruned old tool output: %d bytes; preview: %s]"):format(#m.content, util.oneline(m.content, 160))
+      end
       local copy = {}
       for k, v in pairs(m) do copy[k] = v end
-      copy.content = ("[pruned old tool output: %d bytes; preview: %s]"):format(
-        #m.content, util.oneline(m.content, 160))
+      copy.content = content
       m = copy
     end
     out[#out + 1] = m
@@ -742,6 +816,15 @@ function Session:run(input, turn, ui, sent_at, image_ids)
   ctx.allowed_tools = allowed
   ctx.max_output = context.budget(self.window)
   question.teia_extra = commands.extra(question.content, ctx)
+  if type(ctx.cwd) == "string" and ctx.cwd ~= "" and policy.decide_for(ctx, "read_project") == "allow" then
+    local state = changes.state(ctx.cwd, nil, turn)
+    if state and state ~= self.state.git_state then
+      self.state.git_state = state
+      local block, cut = util.cut("[working tree at the start of this message]\n" .. state, 1200)
+      if cut then block = block .. "\n[cut: the working tree state is too long]" end
+      question.teia_extra = question.teia_extra and (question.teia_extra .. "\n\n" .. block) or block
+    end
+  end
   if question.teia_extra then store.update_message(question_row, assert(core.json_encode(question))) end
   -- A model that is not loaded will often have a small window: the least there is.
   local project = instructions.project(ctx, self.unloaded and context.budget(0) or ctx.max_output,

@@ -1236,6 +1236,40 @@ test("changes: peek is non-destructive and since cleans up", function()
   rm(dir)
 end)
 
+test("changes: state tells what the tree holds and never writes the index", function()
+  local changes = require("teia.changes")
+  local dir = tmp_root .. "/teia-test-state-" .. util.random_hex()
+  local plain = dir .. "-plain"
+  assert(core.mkdir(dir)); assert(core.mkdir(plain))
+  local function git(...)
+    local argv = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t" }
+    for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+    local r = teia.exec(argv)
+    assert(r.ok, r.stderr)
+  end
+  local ok, err = xpcall(function()
+    git("init", "-q")
+    util.write_file(dir .. "/a.txt", "before\n")
+    util.write_file(dir .. "/same.txt", "same\n")
+    git("add", "a.txt", "same.txt")
+    git("commit", "-qm", "init")
+    util.write_file(dir .. "/a.txt", "after, longer\n")
+    util.write_file(dir .. "/new.txt", "new\n")
+    util.write_file(dir .. "/.env", "KEY=1\n")
+    set_mtime(dir .. "/same.txt", "2001-01-01T00:00:00Z", 978307200000) -- stale in the index
+    local index = util.read_file(dir .. "/.git/index", 1024 * 1024)
+    local state = changes.state(dir)
+    assert(state and state:find("a.txt", 1, true) and state:find("new.txt", 1, true), state)
+    assert(not state:find(".env", 1, true), state)
+    eq(util.read_file(dir .. "/.git/index", 1024 * 1024), index)
+    -- A broken .git file keeps git from finding a repository above the temporary directory.
+    util.write_file(plain .. "/.git", "gitdir: /nonexistent\n")
+    eq(changes.state(plain), nil)
+  end, debug.traceback)
+  rm_tree(dir); rm_tree(plain)
+  if not ok then error(err, 0) end
+end)
+
 test("changes: snapshot cleans up temp dir on failure or error", function()
   local changes = require("teia.changes")
   local dir = tmp_root .. "/teia-test-snap-cleanup-" .. util.random_hex()
@@ -5088,6 +5122,7 @@ test("outline: extract and format across languages", function()
   eq(r_lua.symbols[1].line, 2); eq(r_lua.symbols[1].kind, "fn"); eq(r_lua.symbols[1].sig, "local function helper(a, b)")
   eq(r_lua.symbols[2].line, 5); eq(r_lua.symbols[2].sig, "function M.run(ctx)")
   eq(r_lua.symbols[3].line, 7); eq(r_lua.symbols[3].sig, "M.extra = function(x)")
+  eq(r_lua.symbols[1].name, "helper"); eq(r_lua.symbols[2].name, "M.run"); eq(r_lua.symbols[3].name, "M.extra")
   local fmt = outline.format(r_lua)
   assert(fmt:find("^8 lines, 3 symbols:\nL2  fn  local function helper%(a, b%)\nL5  fn  function M%.run%(ctx%)"))
 
@@ -5253,6 +5288,10 @@ test("agent.prune_messages: non-destructive pruning of old large tool outputs", 
   for i = 5, 10 do
     eq(pruned[i].content, orig[i].content)
   end
+  -- With the call known, the marker says what was read.
+  orig[2] = { role = "assistant", tool_calls = { { id = "t1", type = "function",
+    ["function"] = { name = "read_file", arguments = '{"path":"big.txt","offset":20}' } } } }
+  eq(agent.prune_messages(orig)[3].content, "[pruned: read_file big.txt offset=20; 1500 bytes]")
 end)
 
 test("search.build_fts_query: sanitizes operators and punctuation", function()
@@ -5483,11 +5522,143 @@ test("search_knowledge tool: project and bot scopes and confinement", function()
     eq(c_ok, true)
     assert(c_out:find("engine.lua", 1, true), c_out)
     assert(not c_out:find("@me/", 1, true), c_out)
+
+    -- A bot has no ctx.cwd: symbols and map come from its connected projects.
+    local y_out, y_ok = tools.call("search_knowledge", core.json_encode({ query = "calibrate_flux", scope = "symbols" }), bot_ctx)
+    eq(y_ok, true)
+    assert(y_out:find("engine.lua:1 (fn) calibrate_flux", 1, true), y_out)
+    local m_out, m_ok = tools.call("search_knowledge", core.json_encode({ scope = "map" }), bot_ctx)
+    eq(m_ok, true)
+    assert(m_out:find("engine.lua (1 lines): calibrate_flux:1", 1, true), m_out)
   end, debug.traceback)
 
   search.clear_cache()
   config.dir = orig_dir
   rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("search: chunks are labelled by symbol and a capped index says so", function()
+  local search = require("teia.search")
+  local tools = require("teia.tools")
+  require("teia.tools_search")
+  local tmp = tmp_root .. "/teia-test-search-cap-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local orig = {}
+  for k, v in pairs(search.LIMITS) do orig[k] = v end
+  local function ask()
+    search.clear_cache()
+    local out, ok = tools.call("search_knowledge", core.json_encode({ query = "zirconium_flux", scope = "code" }),
+      { cwd = tmp, turn = require("teia.turn").new(), approve = function() return false end })
+    eq(ok, true)
+    return out
+  end
+  local ok, err = xpcall(function()
+    -- Each function is long enough to be a chunk of its own.
+    local pad = ("  -- padding\n"):rep(55)
+    util.write_file(tmp .. "/a.lua", "local function first_one()\n" .. pad .. "end\n"
+      .. "local function second_one()\n  return 'zirconium_flux'\nend\n")
+    local whole = ask()
+    assert(whole:find("(second_one)", 1, true), whole)
+    assert(not whole:find("not indexed", 1, true), whole)
+
+    util.write_file(tmp .. "/b.lua", "return 1\n")
+    search.LIMITS.files = 1
+    local capped = ask()
+    assert(capped:find("(second_one)", 1, true), capped)
+    assert(capped:find("[the index stopped at 1 files", 1, true), capped)
+
+    search.LIMITS.files, search.LIMITS.file_bytes = orig.files, 64
+    local big = ask()
+    assert(big:find("no matches for zirconium_flux\n[1 file over", 1, true), big)
+  end, debug.traceback)
+  for k, v in pairs(orig) do search.LIMITS[k] = v end
+  search.clear_cache()
+  rm_tree(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("symbols: search ranks names, skips secrets; map keeps its budget and limits", function()
+  local symbols = require("teia.symbols")
+  local tools = require("teia.tools")
+  require("teia.tools_search")
+  local tmp = tmp_root .. "/teia-test-symbols-" .. util.random_hex()
+  assert(core.mkdir(tmp)); assert(core.mkdir(tmp .. "/lib"))
+  local orig = {}
+  for k, v in pairs(symbols.LIMITS) do orig[k] = v end
+  local ok, err = xpcall(function()
+    util.write_file(tmp .. "/a.lua", "local function load_all_flux()\nend\nlocal function flux_reset()\nend\n")
+    util.write_file(tmp .. "/lib/b.lua", "local function flux()\nend\n")
+    util.write_file(tmp .. "/secrets.lua", "local function flux_token()\nend\n")
+    util.write_file(tmp .. "/credentials.py", "def flux_password():\n    pass\n")
+    local roots = { { name = "project", path = tmp } }
+    symbols.clear_cache()
+
+    local names = {}
+    for i, h in ipairs(symbols.search(roots, "flux")) do names[i] = h.path .. ":" .. h.name end
+    -- Exact name, then prefix, then substring.
+    eq(table.concat(names, " "), "lib/b.lua:flux a.lua:flux_reset a.lua:load_all_flux")
+
+    local map = symbols.map(roots, 4000)
+    eq(map, "a.lua (4 lines): load_all_flux:1, flux_reset:3\nlib/b.lua (2 lines): flux:1")
+    symbols.clear_cache()
+    eq(symbols.map(roots, 4000), map)
+    eq(symbols.map(roots, 4000, { path = "lib/" }), "lib/b.lua (2 lines): flux:1")
+    local small = symbols.map(roots, #map - 1)
+    assert(#small <= #map - 1, small)
+    assert(small:find("[map cut: ", 1, true), small)
+    eq(symbols.map(roots, #map - 1), small)
+
+    local ctx = { cwd = tmp, turn = require("teia.turn").new(), approve = function() return false end }
+    local function call(args) return tools.call("search_knowledge", core.json_encode(args), ctx) end
+    local out, call_ok = call({ query = "flux_reset", scope = "symbols" })
+    eq(call_ok, true)
+    assert(out:find("1. a.lua:3 (fn) flux_reset", 1, true), out)
+    assert(not out:find("not indexed", 1, true), out)
+    out, call_ok = call({ scope = "map" })
+    eq(call_ok, true); eq(out, map)
+    out, call_ok = call({ scope = "symbols" })
+    eq(call_ok, false); assert(out:find("query is empty", 1, true), out)
+    out, call_ok = call({ query = "flux", scope = "nope" })
+    eq(call_ok, false); assert(out:find("scope must be one of", 1, true), out)
+
+    symbols.LIMITS.files = 1
+    symbols.clear_cache()
+    eq(symbols.index(tmp).truncated, true)
+    local note = "[the index stopped at 1 files / 8 MB; some files were not indexed — search_text scans the whole tree]"
+    out = call({ scope = "map" })
+    eq(out, "a.lua (4 lines): load_all_flux:1, flux_reset:3\n" .. note)
+    local tight = symbols.map(roots, #note + 20)
+    assert(#tight <= #note + 20 and tight:sub(-#note) == note, tight)
+    -- A path that was never read is not reported as having no symbols without saying so.
+    eq(call({ scope = "map", path = "lib" }), "no symbols found under lib\n" .. note)
+    out = call({ query = "flux_reset", scope = "symbols" })
+    assert(out:find("1. a.lua:3 (fn) flux_reset", 1, true), out)
+    assert(out:find("\n[the index stopped at 1 files", 1, true), out)
+    out = call({ query = "absent_name", scope = "symbols" })
+    assert(out:find("no symbols matching absent_name\n[the index stopped at 1 files", 1, true), out)
+
+    symbols.LIMITS.files, symbols.LIMITS.file_bytes = orig.files, 40
+    symbols.clear_cache()
+    eq(symbols.index(tmp).skipped_big, 1)
+    local big = "[1 file over 0 KB were not indexed]"
+    eq(call({ scope = "map" }), "lib/b.lua (2 lines): flux:1\n" .. big)
+    local bounded = symbols.map(roots, #big + 10)
+    assert(#bounded <= #big + 10 and bounded:sub(-#big) == big, bounded)
+    -- Both notes apply: truncation first.
+    util.write_file(tmp .. "/lib/c.lua", "local function c()\nend\n")
+    symbols.LIMITS.files = 1
+    symbols.clear_cache()
+    eq(call({ scope = "map" }), "lib/b.lua (2 lines): flux:1\n" .. note .. "\n" .. big)
+    assert(os.remove(tmp .. "/lib/c.lua"))
+    symbols.LIMITS.files = orig.files
+    symbols.clear_cache()
+    out = call({ query = "flux_reset", scope = "symbols" })
+    assert(out:find("no symbols matching flux_reset\n[1 file over", 1, true), out)
+  end, debug.traceback)
+  for k, v in pairs(orig) do symbols.LIMITS[k] = v end
+  symbols.clear_cache()
+  rm_tree(tmp)
   if not ok then error(err, 0) end
 end)
 
@@ -5920,7 +6091,7 @@ test("tools: argument errors and empty searches say what to do", function()
     res, ok = call("search_text", { query = "ONE", ignore_case = "true" })
     eq(ok, true); assert(res:find("a.txt:1: one", 1, true), res)
     res = call("search_knowledge", { query = "one", scope = "nope" })
-    assert(res:find("scope must be one of: all, code, bot", 1, true), res)
+    assert(res:find("scope must be one of: all, code, bot, symbols, map", 1, true), res)
 
     res = call("search_text", { query = "ONE" })
     assert(res:find("^nothing found %(literal text, case%-sensitive unless ignore_case"), res)
@@ -10348,7 +10519,7 @@ end
 local function pruned_in(messages)
   local n = 0
   for _, m in ipairs(messages) do
-    if m.role == "tool" and m.content:find("^%[pruned old tool output") then n = n + 1 end
+    if m.role == "tool" and m.content:find("^%[pruned") then n = n + 1 end
   end
   return n
 end

@@ -49,62 +49,72 @@ end
 local function strip_brace(s) return (s:gsub("%s*{%s*$", "")) end
 
 local function match_lua(t)
-  if t:match("^local%s+function%s+[%w_.:]+") or t:match("^function%s+[%w_.:]+") then
-    return "fn", t
-  end
-  if t:match("^[%w_.]+%s*=%s*function%s*%(") or t:match("^local%s+[%w_]+%s*=%s*function%s*%(") then
-    return "fn", t
-  end
+  local name = t:match("^local%s+function%s+([%w_.:]+)") or t:match("^function%s+([%w_.:]+)")
+  if name then return "fn", t, name end
+  name = t:match("^local%s+([%w_]+)%s*=%s*function%s*%(") or t:match("^([%w_.]+)%s*=%s*function%s*%(")
+  if name then return "fn", t, name end
 end
 
 local function match_js(t)
   local p = t:gsub("^export%s+", ""):gsub("^default%s+", ""):gsub("^declare%s+", "")
   local q = p:gsub("^async%s+", "")
-  if q:match("^function%*?%s+[%w_$]+") or q:match("^function%*?%s*%(") then
-    return "fn", strip_brace(t)
+  local name = q:match("^function%*?%s+([%w_$]+)")
+  if name or q:match("^function%*?%s*%(") then
+    return "fn", strip_brace(t), name or (t:match("^export%s+default%s+") and "default" or nil)
   end
   local cls = p:gsub("^abstract%s+", "")
-  if cls:match("^class%s+[%w_$]+") then return "class", strip_brace(t) end
-  if p:match("^interface%s+[%w_$]+") then return "interface", strip_brace(t) end
-  if p:match("^type%s+[%w_$]+%s*[=<]") then return "type", strip_brace(t) end
-  local rhs = p:match("^const%s+[%w_$]+%s*=%s*(.+)$")
-    or p:match("^let%s+[%w_$]+%s*=%s*(.+)$")
-    or p:match("^var%s+[%w_$]+%s*=%s*(.+)$")
+  name = cls:match("^class%s+([%w_$]+)")
+  if name then return "class", strip_brace(t), name end
+  name = p:match("^interface%s+([%w_$]+)")
+  if name then return "interface", strip_brace(t), name end
+  name = p:match("^type%s+([%w_$]+)%s*[=<]")
+  if name then return "type", strip_brace(t), name end
+  local vname, rhs = p:match("^const%s+([%w_$]+)%s*=%s*(.+)$")
+  if not vname then vname, rhs = p:match("^let%s+([%w_$]+)%s*=%s*(.+)$") end
+  if not vname then vname, rhs = p:match("^var%s+([%w_$]+)%s*=%s*(.+)$") end
   if rhs then
     rhs = rhs:gsub("^async%s+", "")
     local _, rest = rhs:match("^(%b())(.*)$")
     if rest and (rest:match("^%s*=>") or rest:match("^%s*:[^=]+=>")) then
-      return "fn", strip_brace(t)
+      return "fn", strip_brace(t), vname
     end
   end
 end
 
 local function match_py(t)
-  if t:match("^async%s+def%s+[%w_]+") or t:match("^def%s+[%w_]+") then return "fn", t end
-  if t:match("^class%s+[%w_]+") then return "class", t end
+  local name = t:match("^async%s+def%s+([%w_]+)") or t:match("^def%s+([%w_]+)")
+  if name then return "fn", t, name end
+  name = t:match("^class%s+([%w_]+)")
+  if name then return "class", t, name end
 end
 
 local function match_rs(t)
   local p = t:gsub("^pub%s*%b()%s*", ""):gsub("^pub%s+", "")
   p = p:gsub("^unsafe%s+", ""):gsub("^async%s+", "")
   local fn_p = p:gsub("^const%s+", "")
-  if fn_p:match("^fn%s+[%w_]+") then return "fn", strip_brace(t) end
+  local name = fn_p:match("^fn%s+([%w_]+)")
+  if name then return "fn", strip_brace(t), name end
   for _, kw in ipairs({ "struct", "enum", "trait", "mod" }) do
-    if p:match("^" .. kw .. "%s+[%w_]+") then return kw, strip_brace(t) end
+    name = p:match("^" .. kw .. "%s+([%w_]+)")
+    if name then return kw, strip_brace(t), name end
   end
-  if p:match("^impl[%s<]") then return "impl", strip_brace(t) end
+  if p:match("^impl[%s<]") then
+    local impl_name = p:match("^impl%s+([%w_:]+)") or p:match("^impl%s*%b<>%s*([%w_:]+)")
+    return "impl", strip_brace(t), impl_name
+  end
 end
 
 local function match_c(t, raw)
-  if t:match("^#%s*define%s+[%w_]+") then return "macro", (t:gsub("%s*\\%s*$", "")) end
+  local macro_name = t:match("^#%s*define%s+([%w_]+)")
+  if macro_name then return "macro", (t:gsub("%s*\\%s*$", "")), macro_name end
   local td, kw, rest = t:match("^(typedef%s+)([%w_]+)%s+(.*)$")
   if not kw then kw, rest = t:match("^([%w_]+)%s+(.*)$") end
   if kw == "struct" or kw == "enum" or kw == "union" or kw == "class" then
-    local has_name = rest:match("^[%w_]+")
+    local has_name = rest:match("^([%w_]+)")
     local paren, brace = t:find("(", 1, true), t:find("{", 1, true)
     local is_fn = not td and paren and (not brace or paren < brace)
     if has_name and not is_fn and (td or not t:match(";%s*$")) then
-      return kw, strip_brace(t)
+      return kw, strip_brace(t), has_name
     end
   end
   if raw:match("^%s") or t == "" or t:match("^[#/*}\"]") or t:match(";%s*$") then return end
@@ -112,22 +122,31 @@ local function match_c(t, raw)
   if not pre or pre == "" or pre:find("[;=\"]") then return end
   local first, callee = pre:match("^([%w_]+)"), pre:match("([%w_]+)%s*$")
   if not callee or C_SKIP[first] or C_SKIP[callee] then return end
-  return "fn", strip_brace(t)
+  return "fn", strip_brace(t), pre:match("([%w_:]+)%s*$")
 end
 
 local function match_go(t)
-  if t:match("^func%s+") then return "fn", strip_brace(t) end
-  local rest = t:match("^type%s+[%w_]+(.*)$")
+  if t:match("^func%s+") then
+    local recv, mname = t:match("^func%s*(%b())%s*([%w_]+)")
+    local name
+    if recv and mname then
+      local rtype = recv:match("([%w_]+)%s*%)$")
+      name = rtype and (rtype .. "." .. mname) or mname
+    else
+      name = t:match("^func%s+([%w_]+)")
+    end
+    return "fn", strip_brace(t), name
+  end
+  local name, rest = t:match("^type%s+([%w_]+)(.*)$")
   if rest then
-    if rest:match("%f[%w]struct%f[%W]") then return "struct", strip_brace(t) end
-    if rest:match("%f[%w]interface%f[%W]") then return "interface", strip_brace(t) end
+    if rest:match("%f[%w]struct%f[%W]") then return "struct", strip_brace(t), name end
+    if rest:match("%f[%w]interface%f[%W]") then return "interface", strip_brace(t), name end
   end
 end
 
 local function match_sh(t)
-  if t:match("^function%s+[%w_-]+") or t:match("^[%w_-]+%s*%(%s*%)%s*{?%s*$") then
-    return "fn", strip_brace(t)
-  end
+  local name = t:match("^function%s+([%w_-]+)") or t:match("^([%w_-]+)%s*%(%s*%)%s*{?%s*$")
+  if name then return "fn", strip_brace(t), name end
 end
 
 local MATCHERS = { lua = match_lua, js = match_js, py = match_py, rs = match_rs, c = match_c, go = match_go, sh = match_sh }
@@ -142,7 +161,7 @@ function M.extract(text, path_or_ext)
     total = total + 1
     if lang and not truncated then
       local t = raw:match("^%s*(.-)%s*$")
-      local kind, sig
+      local kind, sig, name
       if lang == "md" then
         local fence = t:match("^(`+)") or t:match("^(~+)")
         if fence and #fence >= 3 then
@@ -154,17 +173,17 @@ function M.extract(text, path_or_ext)
         elseif not fence_char then
           local hashes, title = t:match("^(#+)%s+(.+)$")
           if hashes and #hashes >= 1 and #hashes <= 4 and title ~= "" then
-            kind, sig = "h" .. #hashes, t
+            kind, sig, name = "h" .. #hashes, t, title
           end
         end
       elseif t ~= "" then
-        kind, sig = matcher(t, raw)
+        kind, sig, name = matcher(t, raw)
       end
       if kind then
         if #symbols >= MAX_SYMBOLS then
           truncated = true
         else
-          symbols[#symbols + 1] = { line = total, kind = kind, sig = util.oneline(sig, 120) }
+          symbols[#symbols + 1] = { line = total, kind = kind, sig = util.oneline(sig, 120), name = name }
         end
       end
     end
