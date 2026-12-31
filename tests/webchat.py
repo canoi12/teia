@@ -3583,7 +3583,8 @@ try:
         check(status == 200, f"presets status {status}")
         ids = [p["id"] for p in r["presets"]]
         check(ids == ["ask", "edits", "commands", "full", "orchestrator"], f"preset ids {ids}")
-        check(len(r["capabilities"]) == 9, "nine capabilities")
+        check(len(r["capabilities"]) == 10, "ten capabilities")
+        check("manage_canvas" in r["capabilities"], "manage_canvas is a capability")
         for p in r["presets"]:
             check(sorted(p["policy"]) == sorted(r["capabilities"]), f"{p['id']} covers every capability")
             check(p["label"] and p["description"], f"{p['id']} has label and description")
@@ -5697,6 +5698,40 @@ try:
 
         st, discovered = req("/api/mcp/discovered")
         check(st == 200 and isinstance(discovered.get("servers"), list), (st, discovered))
+
+    @test
+    def assistant():
+        # The editor's assistant: one global bot, outside every workspace, and a real chat with it.
+        check(req("/api/assistant")[1] is None, "no assistant yet")
+        st, first = req("/api/assistant", {})
+        check(st == 200 and first.get("name") == "Teia" and first.get("id"), (st, first))
+        st, again = req("/api/assistant", {})
+        check(st == 200 and again["id"] == first["id"], (st, again))
+        bid = first["id"]
+        check(req("/api/bots/%d" % (bid + 1))[0] == 404, "ensure made one bot")
+        check("admin" in first["tool_groups"] and "editor" in first["tool_groups"] and "code" not in first["tool_groups"], first)
+        v = req("/api/bots/%d" % bid)[1]
+        check(v["name"] == "Teia" and v["tool_groups"] == first["tool_groups"], v)
+        # It belongs to no workspace: /api/home never lists it.
+        h = req("/api/home")[1]
+        check(all(x["id"] != bid for w in h["workspaces"] for x in w["bots"]), h["workspaces"])
+        check(req("/api/bots/%d/remove" % bid, {})[0] == 409, "cannot be removed")
+        # A conversation with it starts with no workspace and resumes.
+        c = req("/api/bots/%d/chats" % bid, {"text": "hello assistant"})[1]["id"]
+        v = finish(c)
+        check(v["bot"] == bid and v.get("project") is None, v)
+        check(v["items"][-1]["text"] == "echo: hello assistant", v)
+        send("again", c); v = finish(c)
+        check(v["items"][-1]["text"] == "echo: again" and len(v["items"]) == 4, v)
+        # An admin tool called from its chat always asks; the answer creates the workspace.
+        c = req("/api/bots/%d/chats" % bid, {"text": "tool admin_workspace_create " + json.dumps({"name": "Assistant Canvas"})})[1]["id"]
+        v = until(c, lambda v: v.get("approval") or not v["busy"], "admin")
+        check(v.get("approval") and "create the workspace" in v["approval"]["question"], v)
+        req("/api/chats/%d/approve" % c, {"approval": v["approval"]["id"], "allow": True})
+        v = finish(c)
+        check(v["items"][1]["result"].startswith("created the workspace"), v["items"])
+        check("Assistant Canvas" in [w["name"] for w in req("/api/home")[1]["workspaces"]], "workspace created")
+        check(req("/api/bots/%d/remove" % bid, {})[0] == 409, "still cannot be removed")
 
     @test
     def ctrl_c_stops_the_workers():

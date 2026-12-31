@@ -8,6 +8,7 @@ M.CAPABILITIES = {
   run_command = true,
   write_home = true,
   write_prompt_state = true,
+  manage_canvas = true,
   delegate_read = true,
   delegate_edit = true,
   delegate_command = true,
@@ -37,6 +38,7 @@ M.BOT_ORCHESTRATOR = {
   run_command = "deny",
   write_home = "allow",
   write_prompt_state = "ask",
+  manage_canvas = "deny",
   delegate_read = "allow",
   delegate_edit = "ask",
   delegate_command = "ask",
@@ -51,6 +53,7 @@ M.READ_ONLY = {
   run_command = "deny",
   write_home = "deny",
   write_prompt_state = "deny",
+  manage_canvas = "deny",
   delegate_read = "deny",
   delegate_edit = "deny",
   delegate_command = "deny",
@@ -64,6 +67,7 @@ local PRESETS = {
     run_command = "ask",
     write_home = "allow",
     write_prompt_state = "ask",
+    manage_canvas = "ask",
     delegate_read = "allow",
     delegate_edit = "ask",
     delegate_command = "ask",
@@ -75,6 +79,7 @@ local PRESETS = {
     run_command = "ask",
     write_home = "allow",
     write_prompt_state = "ask",
+    manage_canvas = "ask",
     delegate_read = "allow",
     delegate_edit = "allow",
     delegate_command = "ask",
@@ -86,6 +91,7 @@ local PRESETS = {
     run_command = "allow",
     write_home = "allow",
     write_prompt_state = "ask",
+    manage_canvas = "ask",
     delegate_read = "allow",
     delegate_edit = "allow",
     delegate_command = "allow",
@@ -97,6 +103,7 @@ local PRESETS = {
     run_command = "allow",
     write_home = "allow",
     write_prompt_state = "ask",
+    manage_canvas = "ask",
     delegate_read = "allow",
     delegate_edit = "allow",
     delegate_command = "allow",
@@ -118,6 +125,9 @@ local function check_decision(decision, capability)
   if capability == "write_prompt_state" and decision == "allow" then
     error("write_prompt_state cannot be allow: memory and skills always ask", 0)
   end
+  if capability == "manage_canvas" and decision == "allow" then
+    error("manage_canvas cannot be allow: workspaces, projects and bots always ask", 0)
+  end
 end
 
 -- Returns a fresh capability -> decision table for a legacy approval level.
@@ -130,7 +140,7 @@ local PRESET_INFO = {
 }
 function M.capability_list()
   return core.json_array({ "read_project", "write_project", "run_command", "write_home", "write_prompt_state",
-    "delegate_read", "delegate_edit", "delegate_command", "read_outside" })
+    "manage_canvas", "delegate_read", "delegate_edit", "delegate_command", "read_outside" })
 end
 
 function M.presets()

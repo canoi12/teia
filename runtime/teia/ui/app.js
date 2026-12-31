@@ -15,7 +15,7 @@ import { GraphOverlay } from "./overlay.js";
 import { BotPanel } from "./bot.js";
 import { Choice, ClosedPanel, askClosing, askDeleting, closedByOwner } from "./closed.js";
 import { ContextMenuHost, openPromptModal } from "./contextmenu.js";
-import { TeiaBot } from "./teia_bot.js";
+import { TeiaBot, openAssistant } from "./teia_bot.js";
 import { ExplorerPanel } from "./explorer.js";
 import { TaskPanel } from "./task.js";
 import { UsagePanel } from "./usage.js";
@@ -1306,6 +1306,7 @@ function App() {
       }
     },
     go: (id, what) => {
+      if (what && what.assistant) return openAssistant(what.assistant);
       localStorage.setItem("workspace", id);
       setChosen(id);
       if (what) uncover();
@@ -1343,7 +1344,7 @@ function App() {
   const newer = hidden && hidden.now > now; // until the page is seen and asks again
   const inbox = inboxOf(newer ? { ...home, active: hidden.active, flows: hidden.flows } : home, newer ? hidden.tasks : tasks, workspace);
   useNotifications([...inbox.asks, ...inbox.broken], home.workspaces.length > 0 ? now : 0, go => {
-    if (go.workspace) act.go(go.workspace, go.what);
+    if (go.workspace || go.what?.assistant) act.go(go.workspace, go.what);
     else setShowInbox(n => n + 1);
   });
 
@@ -1455,7 +1456,8 @@ function App() {
       onCanvasAction=${action => workspace && setRequest({ workspace: workspace.id, action })} />
     ${asking && html`<${Choice} ask=${asking} />`}
     <${ContextMenuHost} />
-    <${TeiaBot} />
+    <${TeiaBot} home=${home} catalog=${catalog} refreshModels=${() => loadModels(true)}
+      onTask=${task => workspace && act.go(workspace.id, { task })} />
     <datalist id="models">${catalog.models.map(m => html`<option key=${m} value=${m} />`)}</datalist>`;
 }
 

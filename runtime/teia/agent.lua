@@ -251,7 +251,11 @@ local function choose_tools(self, ctx, turn)
   local window, why = context.window(self.provider, turn)
   self.window = window or context.cached(self.provider)
   self.unloaded = why == "unloaded"
-  local groups, default = self.tool_groups, nil
+  local groups, default, from_bot = self.tool_groups, nil, false
+  if not groups and self.bot and self.bot.tool_groups then
+    groups = tools.parse_groups(self.bot.tool_groups)
+    from_bot = groups ~= nil
+  end
   if not groups then
     default = prefs.get("agent").tool_groups or "auto"
     if default == "auto" then
@@ -260,12 +264,14 @@ local function choose_tools(self, ctx, turn)
       groups = default == "all" and { "all" } or default
     end
   end
-  self.chosen = default ~= "auto"
+  -- The groups of the bot are a fixed list, like one the user picked; Auto is the only choice that
+  -- says nothing about the role (see instructions.role).
+  self.chosen = from_bot or default ~= "auto"
   local allowed, list = tools.choose(groups, true)
   -- Auto leaves the opt-in groups out; an explicit list, "all" or the picker brings them in.
   if default == "auto" and list == nil then allowed = tools.auto_filter() end
   self.used_groups = list or { "all" }
-  self.state.active = default and self.used_groups or nil
+  self.state.active = (from_bot or default) and self.used_groups or nil
   return tools.visible(ctx, allowed)
 end
 

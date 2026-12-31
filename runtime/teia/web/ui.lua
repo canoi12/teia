@@ -1,4 +1,6 @@
 -- `teia ui`: the web page, on the loopback interface. Routes and access checks.
+require("teia.service.admin_tools") -- registers the admin tool group the assistant uses
+local assistant = require("teia.service.assistant")
 local block_types = require("teia.service.block_types")
 local plugins = require("teia.service.plugins")
 local core = require("teia.core")
@@ -300,6 +302,7 @@ local GET = {
   { "^/api/workspaces/(%d+)/projects/(%d+)/chats$", function(_, w, p) return webchat.list(tonumber(w), tonumber(p)) end },
   { "^/api/chats/(%d+)$", function(_, id) return webchat.view(tonumber(id)) end },
   { "^/api/chats/(%d+)%?rev=([%d-]+)$", function(_, id, rev) return webchat.view(tonumber(id), rev) end },
+  { "^/api/assistant$", function() return assistant.get() end },
   { "^/api/bots/(%d+)$", function(_, b) return with_look(webchat.bot(tonumber(b))) end },
   { "^/api/bots/(%d+)/chats$", function(_, b) return webchat.bot_list(tonumber(b)) end },
   { "^/api/bots/(%d+)/plans$", function(_, b) return webchat.list_plans(tonumber(b)) end },
@@ -419,6 +422,7 @@ local POST = {
   { "^/api/bots/(%d+)/chats/suggest$", function(b, id) return webchat.suggest(nil, { bot = tonumber(id) }, b) end },
   { "^/api/chats/(%d+)/suggest$", function(b, id) return webchat.suggest(tonumber(id), {}, b) end },
   { "^/api/workspaces/(%d+)/bots$", function(b, w) return webchat.create_bot(tonumber(w), b.name, b.policy) end },
+  { "^/api/assistant$", function() return assistant.ensure() end },
   { "^/api/bots/(%d+)$", function(b, id) return update_bot(tonumber(id), b) end },
   { "^/api/bots/(%d+)/files$", function(b, id) return webchat.read_bot_file(tonumber(id), b.path) end },
   { "^/api/bots/(%d+)/files/remove$", function(b, id) return webchat.remove_bot_file(tonumber(id), b.path) end },

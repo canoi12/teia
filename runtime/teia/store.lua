@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 26
+local VERSION = 27
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -54,8 +54,8 @@ CREATE TABLE IF NOT EXISTS canvas (
   workspace_id INTEGER NOT NULL REFERENCES workspaces(id), key TEXT NOT NULL, json TEXT NOT NULL,
   PRIMARY KEY (workspace_id, key));
 CREATE TABLE IF NOT EXISTS bots (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, policy TEXT, label TEXT, created_at INTEGER NOT NULL);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER REFERENCES workspaces(id),
+  name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, policy TEXT, label TEXT, tool_groups TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_projects (
   bot_id INTEGER NOT NULL REFERENCES bots(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   PRIMARY KEY (bot_id, project_id));
@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS workflow_state (block_id INTEGER PRIMARY KEY, memory 
 ]]
 
 local function upgrade(h)
+  -- The rebuild of bots drops a referenced table; foreign keys stay off for the whole upgrade, as
+  -- SQLite recommends, and are put back before the connection is used again.
+  local fk = h:query("PRAGMA foreign_keys")[1].foreign_keys
+  if fk == 1 then h:exec("PRAGMA foreign_keys = OFF") end
   h:exec("BEGIN IMMEDIATE") -- two teia instances may open an old database at the same time
   local version = h:query("PRAGMA user_version")[1].user_version
   if version < VERSION then
@@ -208,11 +212,27 @@ local function upgrade(h)
         if not has[col:match("^%S+")] then h:exec("ALTER TABLE chats ADD COLUMN " .. col) end
       end
     end
+    if version > 0 and version < 27 then
+      -- SQLite cannot drop NOT NULL, so bots is rebuilt. The saved sequence is restored after the
+      -- rename, or an id of a removed bot could be used again (see remove_bot below).
+      local seq = h:query("SELECT seq FROM sqlite_sequence WHERE name = 'bots'")[1]
+      h:exec([[
+        CREATE TABLE bots_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER REFERENCES workspaces(id),
+          name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, model TEXT, color TEXT, avatar TEXT, style TEXT, policy TEXT, label TEXT, tool_groups TEXT, created_at INTEGER NOT NULL);
+        INSERT INTO bots_new (id, workspace_id, name, dir, model, color, avatar, style, policy, label, tool_groups, created_at)
+          SELECT id, workspace_id, name, dir, model, color, avatar, style, policy, label, NULL, created_at FROM bots;
+        DROP TABLE bots;
+        ALTER TABLE bots_new RENAME TO bots;
+      ]])
+      if seq then h:query("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bots'", seq.seq) end
+    end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
     h:exec("PRAGMA user_version = " .. VERSION)
   end
   h:exec("COMMIT")
+  if fk == 1 then h:exec("PRAGMA foreign_keys = ON") end
 end
 
 local function env(name)
@@ -433,14 +453,20 @@ function M.unplace_project(project, workspace)
   end)
 end
 
--- A bot lives in one workspace. dir names the directory with its soul and memory; see bots.lua.
-function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style, policy, label FROM bots ORDER BY id") end
-function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style, policy, label FROM bots WHERE id = ?", id)[1] end
+-- A bot lives in a workspace, or in none: the editor's assistant is the global bot. dir names the
+-- directory with its soul and memory; see bots.lua and service/assistant.lua.
+function M.bots() return conn():query("SELECT id, workspace_id, name, dir, model, color, avatar, style, policy, label, tool_groups FROM bots ORDER BY id") end
+function M.bot(id) return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style, policy, label, tool_groups FROM bots WHERE id = ?", id)[1] end
+-- The bot with no workspace: the editor's own assistant. The first one, if a database has several.
+function M.global_bot()
+  return conn():query("SELECT id, workspace_id AS workspace, name, dir, model, color, avatar, style, policy, label, tool_groups FROM bots WHERE workspace_id IS NULL ORDER BY id LIMIT 1")[1]
+end
 function M.bot_dir_used(dir) return conn():query("SELECT 1 FROM bots WHERE dir = ?", dir)[1] ~= nil end
 function M.create_bot(workspace, name, dir, policy)
   conn():query("INSERT INTO bots (workspace_id, name, dir, policy, created_at) VALUES (?, ?, ?, ?, ?)", workspace, name, dir, policy, core.now())
   return db:last_id()
 end
+function M.set_bot_tool_groups(id, tool_groups) conn():query("UPDATE bots SET tool_groups = ? WHERE id = ?", tool_groups, id) end
 function M.update_bot(id, name, model, color, avatar, style, policy, label)
   conn():query("UPDATE bots SET name = ?, model = ?, color = ?, avatar = ?, style = ?, policy = ?, label = ? WHERE id = ?", name, model, color, avatar, style, policy, label, id)
 end

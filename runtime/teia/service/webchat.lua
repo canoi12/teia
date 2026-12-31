@@ -346,45 +346,50 @@ function M.home()
   end
   local links, bot_rows = {}, {}
   for _, b in ipairs(store.bots()) do
-    links[b.id] = core.json_array()
-    bot_rows[b.id] = b
-    local flist = bots.files(b)
-    local entry = bot_home_cache(b)
-    local seen_files = {}
-    for _, f in ipairs(flist) do seen_files[entry.dir .. "/" .. f.path] = true end
-    local avatar_url
-    if b.avatar == "image" then
-      avatar_url = cached_stat_doc(entry.docs, "avatar", entry.dir .. "/avatar.data", function(st)
-        return st and bot_assets.read_avatar(b) or nil
-      end)
-    else
-      entry.docs.avatar = nil
+    -- A bot without a workspace is the editor's assistant: it has no node on any canvas.
+    if b.workspace_id ~= nil then
+      links[b.id] = core.json_array()
+      bot_rows[b.id] = b
+      local flist = bots.files(b)
+      local entry = bot_home_cache(b)
+      local seen_files = {}
+      for _, f in ipairs(flist) do seen_files[entry.dir .. "/" .. f.path] = true end
+      local avatar_url
+      if b.avatar == "image" then
+        avatar_url = cached_stat_doc(entry.docs, "avatar", entry.dir .. "/avatar.data", function(st)
+          return st and bot_assets.read_avatar(b) or nil
+        end)
+      else
+        entry.docs.avatar = nil
+      end
+      local bot_plans = core.json_array(bots.plans(b, flist, entry.files))
+      local bot_sketches = core.json_array(bot_assets.sketches(b, flist, entry.files))
+      local bot_widgets = core.json_array(bot_assets.widgets(b, flist, entry.files))
+      local bot_plugin_docs = core.json_array(plugins.bot_docs(b, flist, entry.files))
+      for k in pairs(entry.files) do
+        if not seen_files[k] then entry.files[k] = nil end
+      end
+      local ok_bp, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
+      table.insert(by_id[b.workspace_id].bots, {
+        id = b.id, name = b.name, label = b.label, model = b.model, color = b.color,
+        avatar = b.avatar, style = b.style,
+        avatar_url = avatar_url,
+        policy = ok_bp and bot_policy or nil,
+        policy_error = not ok_bp and tostring(bot_policy) or nil,
+        projects = links[b.id],
+        plans = bot_plans,
+        sketches = bot_sketches,
+        widgets = bot_widgets,
+        plugin_docs = bot_plugin_docs,
+        has_soul = has_doc(b, "soul", entry),
+        has_memory = has_doc(b, "memory", entry),
+      })
     end
-    local bot_plans = core.json_array(bots.plans(b, flist, entry.files))
-    local bot_sketches = core.json_array(bot_assets.sketches(b, flist, entry.files))
-    local bot_widgets = core.json_array(bot_assets.widgets(b, flist, entry.files))
-    local bot_plugin_docs = core.json_array(plugins.bot_docs(b, flist, entry.files))
-    for k in pairs(entry.files) do
-      if not seen_files[k] then entry.files[k] = nil end
-    end
-    local ok_bp, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
-    table.insert(by_id[b.workspace_id].bots, {
-      id = b.id, name = b.name, label = b.label, model = b.model, color = b.color,
-      avatar = b.avatar, style = b.style,
-      avatar_url = avatar_url,
-      policy = ok_bp and bot_policy or nil,
-      policy_error = not ok_bp and tostring(bot_policy) or nil,
-      projects = links[b.id],
-      plans = bot_plans,
-      sketches = bot_sketches,
-      widgets = bot_widgets,
-      plugin_docs = bot_plugin_docs,
-      has_soul = has_doc(b, "soul", entry),
-      has_memory = has_doc(b, "memory", entry),
-    })
   end
   prune_home_cache(bot_rows)
-  for _, l in ipairs(store.bot_links()) do table.insert(links[l.bot_id], l.project_id) end
+  for _, l in ipairs(store.bot_links()) do
+    if links[l.bot_id] then table.insert(links[l.bot_id], l.project_id) end
+  end
   local runs = plans.home_plan_runs(bot_rows)
   local ok, p = pcall(config.model)
   table.sort(active, function(x, y) return x.chat < y.chat end)
@@ -394,7 +399,7 @@ function M.home()
     types[i] = { id = t.id, title = t.title, modal = t.modal, doc = t.doc, tools = core.json_array(t.tools),
       trust = t.trust, group = t.group, skill = t.skill, icon = t.icon, description = t.description }
   end
-  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts"), block_types = types, plugins = plugins.approved() }
+  return { workspaces = spaces, projects = out, active = active, plan_runs = runs, model = ok and p.ref or nil, problem = not ok and tostring(p) or nil, approval_mode = approval_mode, efforts = prefs.get("efforts"), block_types = types, plugins = plugins.approved(), assistant = (store.global_bot() or {}).id }
 end
 
 local function name_of(name)
@@ -448,6 +453,7 @@ end
 
 function M.bot(id)
   local b, projects = bot(id), core.json_array()
+  local tg = tools.parse_groups(b.tool_groups)
   for i, p in ipairs(store.bot_projects(id)) do projects[i] = p.id end
   local ok_p, bot_policy = pcall(policy.resolve, { bot = b.policy, bot_name = b.name })
   local out = {
@@ -457,6 +463,7 @@ function M.bot(id)
     policy = ok_p and bot_policy or nil,
     policy_error = not ok_p and tostring(bot_policy) or nil,
     projects = projects, dir = util.utf8(bots.dir(b)),
+    tool_groups = tg and core.json_array(tg) or nil,
   }
   for _, what in ipairs({ "soul", "memory" }) do
     local ok, text = pcall(bots.read, b, what)
@@ -584,7 +591,8 @@ end
 
 -- The files stay in its directory.
 function M.remove_bot(id)
-  bot(id)
+  local b = bot(id)
+  if not b.workspace then refuse(409, "the editor assistant cannot be removed") end
   idle("this bot is still working", function(c) return c.bot == id end)
   store.remove_bot(id)
   plans.clear_bot_runs(id)
@@ -1141,7 +1149,8 @@ local function resolve_send_target(id, place, req)
   if engine and req.tool_groups ~= nil then
     refuse(400, "tool_groups is only supported for native chats")
   end
-  local workspace_id = b and b.workspace or place.workspace
+  local workspace_id = place.workspace
+  if b then workspace_id = b.workspace end
   local joins = c and not b and not c.workspace and workspace_id ~= nil
   if joins then placed(type(workspace_id) == "number" and workspace_id or -1, chat_project(c)) end
   local cwd, project_cwd = c and c.cwd, nil

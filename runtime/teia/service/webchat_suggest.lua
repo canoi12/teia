@@ -33,9 +33,17 @@ local function of_teia(id, target, groups)
   local c, b = target.chat, target.bot
   local ok, pol = pcall(policy.resolve, { chat = c and c.policy, bot = b and b.policy, bot_name = b and b.name })
   if not ok then refuse(400, tostring(pol)) end
+  local saved = false -- a stored list, unlike one from the request, may name groups unknown here
   if groups == nil and c and c.tool_groups then groups = tools.parse_groups(c.tool_groups) end
-  if type(groups) ~= "table" or #groups == 0 then groups = agent.active_groups(id) end -- what Auto took, if known
-  local fine, allowed = pcall(tools.choose, groups)
+  if groups == nil and b and b.tool_groups then
+    groups = tools.parse_groups(b.tool_groups)
+    saved = groups ~= nil
+  end
+  if type(groups) ~= "table" or #groups == 0 then
+    groups = agent.active_groups(id) -- what the bot or the preference took, if known
+    saved = groups ~= nil
+  end
+  local fine, allowed = pcall(tools.choose, groups, saved)
   if not fine then refuse(400, tostring(allowed)) end
   return commands.list({ bot = b, policy = pol, allowed_tools = allowed })
 end

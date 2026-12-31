@@ -7163,6 +7163,186 @@ test("agent: tool_groups persistence, filtering, and adaptive system prompt", fu
   if not ok then error(err, 0) end
 end)
 
+test("agent: a bot's own tool groups come before the preference, after the conversation", function()
+  local agent = require("teia.agent")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local llm = require("teia.llm")
+  local prefs = require("teia.prefs")
+  local Turn = require("teia.turn")
+
+  local orig_complete, orig_dir = llm.complete, config.dir
+  local tmp = tmp_root .. "/teia-test-bot-groups-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+  local specs, chats = {}, {}
+  local ok, err = xpcall(function()
+    llm.complete = function(_, _, tool_specs)
+      specs[#specs + 1] = tool_specs
+      return { role = "assistant", content = "ok" }, { finish = "stop" }
+    end
+    local ui = { text = function() end, tool = function() end, tool_error = function() end, notify = function() end,
+      retry = function() end, approve = function() return false end }
+    local provider = { name = "fake", ref = "fake/m1" }
+    local function offered(list)
+      local set = {}
+      for _, sp in ipairs(list) do set[sp["function"].name] = true end
+      return set
+    end
+    local ws = store.workspaces()[1] and store.workspaces()[1].id or store.create_workspace("bot-groups-ws")
+    local bid = bots.create(ws, "Groups Bot")
+    store.set_bot_tool_groups(bid, "search")
+    local bot = assert(store.bot(bid))
+    eq(bot.tool_groups, "search")
+    prefs.save({ agent = { tool_groups = { "lua" } } })
+    -- The list of the bot beats the preference and is not frozen into the conversation.
+    local s = agent.new({ provider = provider, cwd = bots.dir(bot), bot = bot })
+    eq(s:run("bot groups", Turn.new(), ui), "ok")
+    local set = offered(specs[#specs])
+    assert(set.read_file and set.search_text and not set.run_lua, "the bot's groups")
+    eq(store.chat(s.chat_id).tool_groups, nil)
+    eq(agent.active_groups(s.chat_id)[1], "search")
+    -- The list of the conversation beats the bot.
+    local s2 = agent.new({ provider = provider, cwd = bots.dir(bot), bot = bot, tool_groups = { "lua" } })
+    eq(s2:run("conversation groups", Turn.new(), ui), "ok")
+    eq(store.chat(s2.chat_id).tool_groups, "lua")
+    assert(offered(specs[#specs]).run_lua and not offered(specs[#specs]).read_file, "the conversation's groups")
+    -- Resuming without a list of its own reads the bot's again.
+    local s3 = agent.new({ provider = provider, cwd = bots.dir(bot), bot = bot, resume = s.chat_id })
+    eq(s3.tool_groups, nil)
+    eq(s3:run("resume", Turn.new(), ui), "ok")
+    assert(offered(specs[#specs]).read_file and not offered(specs[#specs]).run_lua, "the bot's groups after resuming")
+    -- Without a list of its own, the bot falls back to the preference.
+    store.set_bot_tool_groups(bid, nil)
+    local s4 = agent.new({ provider = provider, cwd = bots.dir(bot), bot = assert(store.bot(bid)) })
+    eq(s4:run("preference", Turn.new(), ui), "ok")
+    assert(offered(specs[#specs]).run_lua and not offered(specs[#specs]).read_file, "the preference")
+    chats = { s.chat_id, s2.chat_id, s3.chat_id, s4.chat_id }
+    store.remove_bot(bid)
+  end, debug.traceback)
+
+  llm.complete, config.dir = orig_complete, orig_dir
+  for _, id in ipairs(chats) do store.delete_chat(id) end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("assistant: one global bot, created once, with its own groups", function()
+  local assistant = require("teia.service.assistant")
+  local bots = require("teia.bots")
+  local config = require("teia.config")
+  local policy = require("teia.policy")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-assistant-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+  local created
+  local ok, err = xpcall(function()
+    created = assistant.ensure()
+    local second = assistant.ensure()
+    eq(created.id, second.id)
+    local bot = assert(store.global_bot())
+    eq(bot.id, created.id)
+    eq(bot.workspace, nil)
+    eq(assert(store.bot(created.id)).workspace, nil)
+    eq(bot.name, "Teia")
+    eq(bot.tool_groups, "search,bot,lua,editor,admin")
+    eq(assistant.get().id, created.id)
+    -- Its soul and default skills are written once, and its policy is the seeded one.
+    local stored = assert(store.bot(created.id))
+    assert(bots.read(stored, "soul") == assistant.soul())
+    assert(core.stat(bots.dir(stored) .. "/skills/bot-memory/SKILL.md").type == "file")
+    local resolved = policy.resolve({ bot = stored.policy, bot_name = stored.name })
+    eq(policy.decide(resolved, "read_project"), "allow")
+    eq(policy.decide(resolved, "write_home"), "allow")
+    eq(policy.decide(resolved, "delegate_read"), "allow")
+    eq(policy.decide(resolved, "write_project"), "ask")
+    eq(policy.decide(resolved, "run_command"), "ask")
+    eq(policy.decide(resolved, "write_prompt_state"), "ask")
+    eq(resolved.manage_canvas, "ask") -- the editor assistant may never allow it
+  end, debug.traceback)
+
+  config.dir = orig_dir
+  if created then store.remove_bot(created.id) end
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("admin tools: manage_canvas always asks and the group is registered", function()
+  local policy = require("teia.policy")
+  require("teia.service.admin_tools") -- registers the group and its tools
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local util = require("teia.util")
+
+  -- The capability is in every preset, always "ask", and can never be allowed.
+  for _, level in ipairs({ "ask", "edits", "commands", "full" }) do
+    eq(policy.decide(policy.preset(level), "manage_canvas"), "ask")
+  end
+  eq(policy.decide(policy.READ_ONLY, "manage_canvas"), "deny")
+  eq(policy.decide(policy.BOT_ORCHESTRATOR, "manage_canvas"), "deny")
+  throws("cannot be allow", policy.merge, nil, { manage_canvas = "allow" })
+  throws("cannot be allow", policy.decide, { manage_canvas = "allow" }, "manage_canvas")
+
+  -- The group is there and brings its tools in by name.
+  local filter, list = tools.choose({ "admin" })
+  eq(list[1], "admin")
+  for _, name in ipairs(tools.GROUPS.admin) do eq(filter.names[name], true) end
+  assert(tools.GROUPS.admin[1] == "admin_inspect")
+
+  local wname = "admin-test-" .. util.random_hex()
+  local w = store.create_workspace(wname)
+  local asked, allow = 0, true
+  local function ctx(pol)
+    asked = 0
+    return { bot = {}, turn = Turn.new(), policy = pol,
+      approve = function(_, kind) asked = asked + 1; eq(kind, "canvas"); return allow end }
+  end
+  local function call(name, args, c) return tools.call(name, core.json_encode(args), c) end
+
+  local ok, err = xpcall(function()
+    -- Reading needs no question.
+    local res, read_ok = call("admin_inspect", {}, ctx(policy.preset("ask")))
+    eq(read_ok, true); eq(asked, 0)
+    assert(res:find(wname, 1, true), res)
+
+    -- At full, which auto-answers edits and commands, the canvas still asks with kind "canvas".
+    local name = "admin-made-" .. util.random_hex()
+    local made, made_ok = call("admin_workspace_create", { name = name }, ctx(policy.preset("full")))
+    eq(made_ok, true); eq(asked, 1)
+    assert(made:find(name, 1, true), made)
+    local made_id
+    for _, row in ipairs(store.workspaces()) do if row.name == name then made_id = row.id end end
+    assert(made_id, "the workspace was created")
+    store.remove_workspace(made_id)
+
+    -- A deny policy refuses before asking, and a refused question changes nothing.
+    local denied, denied_ok = call("admin_workspace_create", { name = "nope-" .. util.random_hex() }, ctx({ manage_canvas = "deny" }))
+    eq(denied_ok, false); eq(asked, 0)
+    assert(denied:find("denies manage_canvas", 1, true), denied)
+    allow = false
+    local refused, refused_ok = call("admin_workspace_create", { name = "nope-" .. util.random_hex() }, ctx(policy.preset("ask")))
+    eq(refused_ok, false); eq(asked, 1)
+    assert(refused:find("did not authorize", 1, true), refused)
+  end, debug.traceback)
+
+  store.remove_workspace(w)
+  if not ok then error(err, 0) end
+end)
+
 test("agy: subagent parser and transcript reader security", function()
   local agy = require("teia.agents.agy")
   local config = require("teia.config")
@@ -8484,7 +8664,7 @@ test("policy: presets cover every capability and return fresh tables", function(
   local policy = require("teia.policy")
   local caps = {
     "read_project", "write_project", "run_command", "write_home",
-    "write_prompt_state", "delegate_read", "delegate_edit", "delegate_command", "read_outside",
+    "write_prompt_state", "manage_canvas", "delegate_read", "delegate_edit", "delegate_command", "read_outside",
   }
   local cap_count = 0
   for _, c in ipairs(caps) do

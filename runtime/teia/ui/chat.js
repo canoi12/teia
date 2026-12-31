@@ -17,7 +17,7 @@ const BUSY_MS = 250, SUBAGENT_MS = 1000, IDLE_MS = 3000;
 
 // "#12" in a progress line opens that task on the board.
 const withTasks = (line, onTask) => line.split(/(#\d+)/).map(part =>
-  /^#\d+$/.test(part) ? html`<button class="link" onClick=${() => onTask(+part.slice(1))}>${part}</button>` : part);
+  /^#\d+$/.test(part) ? html`<button class="link" onClick=${() => onTask && onTask(+part.slice(1))}>${part}</button>` : part);
 
 function summary({ name, args }) {
   try {
@@ -338,6 +338,7 @@ const TOOL_GROUPS = [
   { id: "editor", label: "editor", desc: "list_ui_files, read_ui_file, edit_ui_file, write_ui_file, revert_ui_file" },
   { id: "extensions", label: "extensions", desc: "read_extension, save_extension" },
   { id: "plugins", label: "plugins", desc: "list_plugins, read_plugin, save_plugin", botOnly: true },
+  { id: "admin", label: "admin", desc: "admin_inspect, create and change workspaces, projects and bots", botOnly: true },
   { id: "bot", label: "bot memory & files", wide: true, desc: "update_memory, write_own_file, delete_own_file", botOnly: true },
   { id: "lua", label: "lua", desc: "run_lua" },
   { id: "user", label: "user", desc: "custom saved tools" },
@@ -346,7 +347,7 @@ const TOOL_GROUPS = [
 const TOOL_SECTIONS = [
   { label: "Code", groups: ["search", "code", "basic"] },
   { label: "Orchestration", groups: ["dispatch", "orchestration", "plans"] },
-  { label: "Interface", groups: ["widgets", "sketches", "blocks", "editor", "plugins", "extensions"] },
+  { label: "Interface", groups: ["widgets", "sketches", "blocks", "editor", "plugins", "extensions", "admin"] },
   { label: "Extras", groups: ["bot", "lua", "user"] },
 ];
 
@@ -619,8 +620,12 @@ const CompactIcon = () => html`<${Svg} name="compact" size=${13} />`;
 const BoltIcon = () => html`<${Svg} name="steer" size=${13} />`;
 const QueueIcon = () => html`<${Svg} name="queue" size=${14} />`;
 
+// The texts of draftInject already written: the window may be mounted again with the same one.
+const injected = new WeakSet();
+
 // The inside of a conversation window. id is null until the first message creates the conversation.
-export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pluginContext, pollSignal = 0, onCreated, onTitle, onTask }) {
+// draftInject: { seq, text }, added to the message being written each time it is a new one.
+export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd, start, defaults, catalog, refreshModels, sketchContext, widgetContext, pluginContext, pollSignal = 0, draftInject, onCreated, onTitle, onTask }) {
   const modeKey = id ? "chat:" + id : key;
   const about = widgetContext ? widgetContext.slug : sketchContext ? sketchContext.slug
     : pluginContext ? pluginContext.type + "/" + pluginContext.slug : "";
@@ -649,7 +654,8 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   const selectedAgentObj = (catalog && catalog.agents || []).find(a => a.name === (chat.engine || delegateAgent));
   const directEngine = chat.engine || (!id && selectedAgentObj && (selectedAgentObj.direct || selectedAgentObj.acp) ? delegateAgent : "");
   const botId = isBot ? (widgetContext ? widgetContext.botId : sketchContext ? sketchContext.botId : pluginContext ? pluginContext.botId : +(start?.match(/^\/api\/bots\/(\d+)\/chats$/)?.[1] || 0)) : 0;
-  const botObj = botId && defaults && defaults.workspaces ? defaults.workspaces.flatMap(w => w.bots || []).find(b => b.id === botId) : null;
+  // The assistant of the editor is in no workspace, so it comes as the prop.
+  const botObj = bot || (botId && defaults && defaults.workspaces ? defaults.workspaces.flatMap(w => w.bots || []).find(b => b.id === botId) : null);
   const policyActive = id ? !!chat.policy_active : (!directEngine && !!(botObj && (botObj.policy || botObj.policy_error)));
   useEffect(() => { if (!id || id === born) input.current.focus({ preventScroll: true }); }, []);
   useEffect(() => { setApprovalMode(approvalModes.get(modeKey) || ""); }, [modeKey]);
@@ -701,6 +707,19 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   };
 
   useEffect(() => { if (draft || images.list.length) keepDraft(key, place, draft); }, [place]); // the text goes along when a widget starts the conversation
+
+  useEffect(() => {
+    if (!draftInject || !draftInject.seq || injected.has(draftInject)) return;
+    injected.add(draftInject);
+    const before = draftOf(key, place).text;
+    setDraft(before + (before && !/\s$/.test(before) ? "\n" : "") + draftInject.text + " ");
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, [draftInject && draftInject.seq]);
 
   useEffect(() => {
     const el = input.current;

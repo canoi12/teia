@@ -54,8 +54,11 @@ export function inboxOf(home, tasks, current) {
       go: { workspace: place.workspace, what: { board: place.board, task: t.id, chat: place.board ? t.chat_id : null, title: "", cwd: t.cwd } } };
   };
   const chatItem = a => {
+    const item = { key: `chat:${a.chat}:${a.approval}:${a.since}`, chat: a, at: a.since };
+    // The assistant of the editor is in no workspace: its conversation is in the floating panel.
+    if (a.bot && a.bot === home.assistant) return { ...item, place: "Teia", go: { workspace: null, what: { assistant: a.chat } } };
     const place = placeOf(a, home, current);
-    return { key: `chat:${a.chat}:${a.approval}:${a.since}`, chat: a, at: a.since, place: place.name,
+    return { ...item, place: place.name,
       go: { workspace: place.workspace, what: { board: place.board, chat: a.chat, title: a.title, cwd: a.cwd } } };
   };
   const flowItem = (f, key, at, ask) => {

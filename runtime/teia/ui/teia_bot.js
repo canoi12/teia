@@ -1,42 +1,20 @@
-// The floating Teia assistant: a button, a chat panel and a point-at-an-element mode.
-// VISUAL PROTOTYPE: there is no backend, no API call, no tool and no permission here. The mock
-// conversation lives in the helpers below so it is easy to delete when the real bot arrives.
+// The floating Teia assistant: a button, a panel with the conversation of the editor's global bot, and
+// a point-at-an-element mode.
 import { html, useState, useEffect, useRef } from "./vendor/preact.js";
 import { Svg } from "./theme.js";
+import { api } from "./api.js";
+import { Chat } from "./chat.js";
 
-// A short comment above each mock keeps the real bot easy to find: none of this talks to a server.
-const GREETING = "Hi. I take care of creating and extending this editor: workspaces, bots, widgets and the interface itself. What do you want to do?";
-const SUGGESTIONS = ["create a bot", "new workspace", "change the theme", "a widget on the canvas"];
-const PROPOSAL_DEFAULT = [
-  ["create", "bot \"Reader\" (workspace main)"],
-  ["groups", "search, pdf"],
-  ["writes to", "needs your ok"],
-];
-const PROPOSAL_ELEMENT = [
-  ["pointed element", "what you clicked"],
-  ["action", "change its name"],
-];
+const SUGGESTIONS = ["Create a bot", "New workspace", "Change the theme", "Add a widget to the canvas"];
+const CHAT_KEY = "teia.assistant.chat";
 
-// What the mock answers, by keyword, the same way the prototype does.
-function mockReply(text) {
-  const t = text.toLowerCase();
-  if (t.includes("workspace") || t.includes("project")) {
-    return "I could create a new workspace with the projects you pick and put the bots inside it. Want me to set it up?";
-  }
-  if (t.includes("bot")) {
-    return "I can create a bot with its own soul, tool groups and skills — the pdf skill and the search group, for example.";
-  }
-  if (t.includes("theme") || t.includes("color")) {
-    return "That touches the editor interface: I would copy the color file to your folder and show you the diff before applying it.";
-  }
-  if (t.includes("widget")) {
-    return "I create a widget with the layout you describe, and it shows up on the canvas right away.";
-  }
-  if (t.includes("element")) {
-    return "I got the point you picked. Do you want me to change that element, or just describe it?";
-  }
-  return "Understood. Before changing any file I show you what I am going to change and wait for your ok.";
-}
+const savedChat = () => {
+  try { return +localStorage.getItem(CHAT_KEY) || null; } catch { return null; }
+};
+
+// The Inbox and notifications open the panel from outside: the assistant has no workspace to go to.
+const openers = new Set();
+export const openAssistant = chatId => openers.forEach(open => open(chatId));
 
 // The page elements that are worth pointing at. Everything else climbs to its closest one.
 const PICKABLE = "[data-pick], button, a, input, textarea, select, [role=\"button\"], [role=\"tab\"], nav, header, aside, .g-node, .composer, .plan-section, section, main";
@@ -53,71 +31,67 @@ function labelOf(el) {
   return (el.tagName || "element").toLowerCase();
 }
 
-export function TeiaBot() {
+export function TeiaBot({ home, catalog, refreshModels, onTask }) {
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState([]);
-  const said = useRef(0), idRef = useRef(0), started = useRef(false), timers = useRef(new Set());
-  const fabRef = useRef(), panelRef = useRef(), bodyRef = useRef(), inputRef = useRef();
+  const [bot, setBot] = useState(null);
+  const [chatId, setChatId] = useState(savedChat);
+  const [inject, setInject] = useState(null); // { seq, text } for the message being written
+  const [problem, setProblem] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [signal, setSignal] = useState(0); // restarts the polling of a conversation already shown
+  const loading = useRef(false);
+  const fabRef = useRef(), panelRef = useRef();
   const openRef = useRef(open), pickRef = useRef(picking);
   openRef.current = open;
   pickRef.current = picking;
 
-  const add = m => {
-    const id = ++idRef.current;
-    setMessages(prev => [...prev, { id, ...m }]);
-    return id;
-  };
-
-  // The mock answer: a thinking line, then a bubble, and a proposal after the first turn.
-  const respond = (text, turn) => {
-    const typingId = add({ kind: "typing" });
-    const timer = setTimeout(() => {
-      timers.current.delete(timer);
-      setMessages(prev => prev.filter(m => m.id !== typingId));
-      add({ kind: "bot", text: mockReply(text) });
-      if (turn === 1) {
-        add({ kind: "proposal", rows: text.toLowerCase().includes("element") ? PROPOSAL_ELEMENT : PROPOSAL_DEFAULT });
-      }
-    }, 650);
-    timers.current.add(timer);
-  };
-
-  const send = raw => {
-    const text = (raw != null ? raw : input).trim();
-    if (!text) return;
-    add({ kind: "you", text });
-    setInput("");
-    said.current += 1;
-    respond(text, said.current);
+  const keepChat = id => {
+    setChatId(id);
+    try {
+      if (id) localStorage.setItem(CHAT_KEY, id);
+      else localStorage.removeItem(CHAT_KEY);
+    } catch {} // the conversation is then only kept while the page is open
   };
 
   const closePanel = () => { setOpen(false); setPicking(false); };
   const togglePanel = () => { if (open) closePanel(); else setOpen(true); };
 
-  // The greeting appears the first time the panel is opened.
   useEffect(() => {
-    if (open && !started.current) { started.current = true; add({ kind: "bot", text: GREETING }); }
+    const show = id => { keepChat(id); setSignal(n => n + 1); setPicking(false); setOpen(true); };
+    openers.add(show);
+    return () => openers.delete(show);
+  }, []);
+
+  // The assistant is created the first time the panel opens; a failure is tried again on the next one.
+  useEffect(() => {
+    if (!open || bot || loading.current) return;
+    loading.current = true;
+    setProblem("");
+    (async () => {
+      const { id } = await api("/api/assistant", {});
+      const [full, list] = await Promise.all([api(`/api/bots/${id}`), api(`/api/bots/${id}/chats`)]);
+      // A kept conversation may be gone, or be of another database.
+      const kept = savedChat();
+      if (kept && !list.chats.some(c => c.id === kept)) keepChat(null);
+      setBot(full);
+    })().catch(e => setProblem(e.message)).finally(() => { loading.current = false; });
   }, [open]);
 
-  // A proposal only changes its own card: the buttons are a mock and never call anything.
-  const approve = id => {
-    setMessages(prev => prev.map(m => (m.id === id ? { ...m, done: true } : m)));
-    add({ kind: "bot", text: "Applied. I opened the diff for you to check." });
-  };
-  const adjust = () => {
-    add({ kind: "bot", text: "Ok, tell me what to change in the proposal." });
-    if (inputRef.current) inputRef.current.focus();
+  // A suggestion is the first message of a new conversation.
+  const start = async text => {
+    setStarting(true);
+    try {
+      const r = await api(`/api/bots/${bot.id}/chats`, { text });
+      keepChat(r.chat_id ?? r.id);
+      setProblem("");
+    } catch (e) {
+      setProblem(e.message);
+    }
+    setStarting(false);
   };
 
-  // Keep the newest message in view.
-  useEffect(() => {
-    const b = bodyRef.current;
-    if (b) b.scrollTop = b.scrollHeight;
-  }, [messages, open]);
-
-  // Following the pointer and swallowing the click are the only parts that really work here.
+  // The pointer is followed and the click is swallowed; what was picked goes into the message.
   useEffect(() => {
     if (!picking) return;
     let done = false;
@@ -146,9 +120,7 @@ export function TeiaBot() {
       if (hovered.el) { hovered.el.classList.remove("tb-hl"); hovered.el = null; }
       setPicking(false);
       setOpen(true);
-      add({ kind: "chip", text: label });
-      setInput("about this element: ");
-      requestAnimationFrame(() => inputRef.current && inputRef.current.focus());
+      setInject(was => ({ seq: (was ? was.seq : 0) + 1, text: "about this element: " + label }));
     };
     document.addEventListener("mousemove", onMove, true);
     document.addEventListener("pointerdown", onPick, true);
@@ -174,27 +146,10 @@ export function TeiaBot() {
     return () => document.removeEventListener("keydown", onKey, true);
   }, []);
 
-  useEffect(() => () => { for (const t of timers.current) clearTimeout(t); }, []);
   useEffect(() => {
     document.body.classList.toggle("tb-picking", picking);
     return () => document.body.classList.remove("tb-picking");
   }, [picking]);
-
-  const message = m => {
-    if (m.kind === "typing") return html`<div key=${m.id} class="tb-b tb-bot tb-typing">thinking…</div>`;
-    if (m.kind === "chip") return html`<div key=${m.id} class="tb-chip">◎ ${m.text}</div>`;
-    if (m.kind === "proposal") return html`<div key=${m.id} class="tb-prop">
-      <h5>proposal · waiting for your ok</h5>
-      ${m.rows.map(([k, v]) => html`<div key=${k} class="tb-prop-row"><em>${k}</em><b>${v}</b></div>`)}
-      ${m.done
-        ? html`<p class="tb-approved">✓ approved</p>`
-        : html`<div class="tb-prop-acts">
-          <button type="button" class="tb-approve" onClick=${() => approve(m.id)}>Approve</button>
-          <button type="button" onClick=${adjust}>Adjust</button>
-        </div>`}
-    </div>`;
-    return html`<div key=${m.id} class=${"tb-b " + (m.kind === "you" ? "tb-you" : "tb-bot")}>${m.text}</div>`;
-  };
 
   return html`${picking && html`<div class="tb-pick-banner" role="status">Click an element to point at it · Esc cancels</div>`}
     <button type="button" ref=${fabRef} class=${"tb-fab" + (open ? " tb-open" : "")}
@@ -204,24 +159,21 @@ export function TeiaBot() {
     ${open && html`<div class="tb-panel" ref=${panelRef} role="dialog" aria-label="Teia">
       <div class="tb-head">
         <span class="tb-avat"><${Svg} name="agent-teia" size=${20} /></span>
-        <div class="tb-name"><b>Teia</b><span>editor assistant · prototype</span></div>
+        <div class="tb-name"><b>Teia</b><span>assistant of the editor</span></div>
         <button type="button" class=${"tb-head-btn" + (picking ? " on" : "")} aria-pressed=${picking}
           title="Point at an element" aria-label="Point at an element" onClick=${() => setPicking(p => !p)}><${Svg} name="point" size=${15} /></button>
         <button type="button" class="tb-head-btn" title="Close" aria-label="Close" onClick=${closePanel}><${Svg} name="close" size=${15} /></button>
       </div>
-      <div class="tb-body" ref=${bodyRef}>${messages.map(message)}</div>
-      <div class="tb-suggest">
-        ${SUGGESTIONS.map(s => html`<button type="button" key=${s} onClick=${() => send(s)}>${s}</button>`)}
-      </div>
-      <div class="tb-foot">
-        <textarea class="tb-input" ref=${inputRef} rows="1" placeholder="What do you want to create or change?" value=${input}
-          onInput=${e => {
-            setInput(e.currentTarget.value);
-            e.currentTarget.style.height = "auto";
-            e.currentTarget.style.height = Math.min(96, e.currentTarget.scrollHeight) + "px";
-          }}
-          onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-        <button type="button" class="tb-send" title="Send" aria-label="Send" onClick=${() => send()}><${Svg} name="send" size=${16} /></button>
+      ${bot && !chatId && html`<div class="tb-suggest">
+        ${SUGGESTIONS.map(s => html`<button type="button" key=${s} disabled=${starting} onClick=${() => start(s)}>${s}</button>`)}
+      </div>`}
+      ${problem && problem !== home.problem && html`<div class="problem notice">${problem}</div>`}
+      <div class="tb-body">
+        ${bot
+          ? html`<${Chat} key=${chatId ? "chat:" + chatId : "teia:new"} window="teia" id=${chatId} isBot=${true} bot=${bot}
+              start=${`/api/bots/${bot.id}/chats`} defaults=${home} catalog=${catalog} refreshModels=${refreshModels}
+              onTask=${onTask} onCreated=${keepChat} pollSignal=${signal} draftInject=${inject} />`
+          : !problem && html`<p class="hint">Loading…</p>`}
       </div>
     </div>`}`;
 }

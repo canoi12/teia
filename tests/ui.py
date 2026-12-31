@@ -317,10 +317,14 @@ try:
     check(status == 200 and "</script>" in task["prompt"] and "\ufffd" in task["text"], "task detail")
     check(task["events"][0]["stream"] == "stdout", "events")
 
-    for path in ("/api/state", "/api/tasks/1", "/api/dev"):
+    for path in ("/api/state", "/api/tasks/1", "/api/dev", "/api/assistant"):
         check(get(path, auth=False)[0] == 403, "no token on " + path)
         check(get(path, {"X-Teia-Token": "0" * 32})[0] == 403, "wrong token on " + path)
     check(get("/api/dev/install", js, "POST", auth=False, body=b"{}")[0] == 403, "no token on /api/dev/install")
+    check(get("/api/assistant", js, "POST", auth=False, body=b"{}")[0] == 403, "no token on creating the assistant")
+    made = [get("/api/assistant", js, "POST", body=b"{}") for _ in range(2)]
+    check([r[0] for r in made] == [200, 200] and json.loads(made[0][2])["id"] == json.loads(made[1][2])["id"], "one assistant")
+    check(json.loads(get("/api/home")[2])["assistant"] == json.loads(made[0][2])["id"], "home tells which bot is the assistant")
     check(get("/api/state", {"Host": "evil.example:%d" % port})[0] == 403, "foreign host")
     check(get("/", {"Host": "evil.example"}, auth=False)[0] == 403, "foreign host on the page")
     check(get("/api/state", {"Origin": "http://evil.example"})[0] == 403, "foreign origin")
