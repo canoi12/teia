@@ -1395,6 +1395,10 @@ try:
         check(save(style="orb")[0] == 200 and req("/api/settings", {"appearance": {"theme": "mine"}})[0] == 200 and look() == "planet", "both kept")
         check(save(style="")[0] == 200 and look() is None and req("/api/settings", {"appearance": {"theme": None}})[0] == 200 and look() == "orb", "forgotten in one")
         shutil.rmtree(own_theme); check(save(style="web")[0] == 200, "back")
+        # Base is a scene of its own: only block exists there, it keeps a look per bot, and teia keeps its own.
+        check(req("/api/settings", {"appearance": {"theme": "base"}})[0] == 200 and look() is None, "base starts empty")
+        check(save(style="web")[0] == 400 and save(style="block")[0] == 200 and look() == "block", "block is the look of base")
+        check(req("/api/settings", {"appearance": {"theme": None}})[0] == 200 and look() == "web", "teia keeps its own look")
         check(save(soul="lost", was={"soul": ""})[0] == 409 and save(soul="x")[0] == 409, "stale")
         for bad in ({"soul": 3}, {"soul": "x" * 16001}, {"model": 3}, {"model": "nope/x"}, {"name": " "},
                     {"label": 3}, {"label": "x" * 65},

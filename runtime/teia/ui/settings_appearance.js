@@ -77,7 +77,8 @@ export function AppearancePane({ onError }) {
         <p>Save a file such as <code>my-theme.json</code> here:</p>
         <${CopyPath} path=${`${dir}/${here.id}/colors/`} />
         <pre>${THEME_EXAMPLE}</pre>
-        <p>Then press Refresh at the top of this panel. Colors you leave out come from ${here.name}.</p>
+        <p>Then press Refresh at the top of this panel. Anything you leave out comes from ${here.name},
+        from the chain its <code>theme.json</code> declares with <code>"extends"</code>, and finally from Base.</p>
       </details>`}
     </section>`}
   </div>`;

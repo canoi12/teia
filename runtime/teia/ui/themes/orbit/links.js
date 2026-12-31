@@ -1,7 +1,24 @@
 // Straight threads, with pulses of light on those at work.
+import { ACCESS_RING } from "../../links.js";
+
 export default {
   curve: () => [],
-  draw(ctx, link, { time, seed, reduced }) {
+  draw(ctx, link, { time, seed, reduced, tint }) {
+    // The ring marks where a bot<->project thread leaves the bot, idle or not. Its radius is
+    // ACCESS_RING and the shared links.js starts the thread ACCESS_GAP away, so the ring sits just
+    // outside the card and the wire begins at its edge.
+    if (link.kind === "access") {
+      const { x, y } = link.from;
+      ctx.fillStyle = tint("bg", 1);
+      ctx.beginPath();
+      ctx.arc(x, y, ACCESS_RING, 0, 6.283);
+      ctx.fill();
+      ctx.strokeStyle = link.active ? `hsla(${link.hue}, 90%, 70%, 0.95)` : tint("dim", 0.8);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, ACCESS_RING, 0, 6.283);
+      ctx.stroke();
+    }
     if (!link.active) return;
     ctx.strokeStyle = `hsla(${link.hue}, 90%, 70%, 0.35)`;
     ctx.lineWidth = 3;

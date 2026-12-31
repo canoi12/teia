@@ -1,4 +1,6 @@
 // Threads of silk that float gently, with pulses of light traveling along those at work.
+import { ACCESS_RING } from "../../links.js";
+
 const TAU = Math.PI * 2, MAX_PARTICLES = 80;
 
 function drawLightPulse(ctx, link, u, fade, light) {
@@ -41,6 +43,33 @@ function drawLightPulse(ctx, link, u, fade, light) {
   ctx.fill();
 }
 
+// The port ring of a bot<->project thread: a soft halo like the pulses', brighter while the link is
+// at work. Its radius is ACCESS_RING and the shared links.js starts the thread ACCESS_GAP away, so
+// the ring sits just outside the card and the wire begins at its edge.
+function drawAccessRing(ctx, link, { reduced, light, tint }) {
+  const { x, y } = link.from, { hue, active } = link;
+  if (!reduced) {
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, ACCESS_RING * 2.6);
+    halo.addColorStop(0, `hsla(${hue}, 90%, ${light ? 48 : 72}%, ${active ? 0.5 : 0.26})`);
+    halo.addColorStop(1, `hsla(${hue}, 90%, ${light ? 46 : 68}%, 0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, ACCESS_RING * 2.6, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = tint("bg", 1);
+  ctx.beginPath();
+  ctx.arc(x, y, ACCESS_RING, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = active
+    ? `hsla(${hue}, 96%, ${light ? 42 : 78}%, 0.98)`
+    : `hsla(${hue}, 60%, ${light ? 46 : 62}%, 0.6)`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, ACCESS_RING, 0, TAU);
+  ctx.stroke();
+}
+
 export default {
   curve(a, b) {
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, bend = Math.min(9, len * 0.03);
@@ -57,7 +86,8 @@ export default {
       + 0.2 * Math.sin(u * turns * 1.8 * TAU + time * 0.65 + seed * 5));
   },
 
-  draw(ctx, link, { time: t, seed, busy, index, reduced, light }) {
+  draw(ctx, link, { time: t, seed, busy, index, reduced, light, tint }) {
+    if (link.kind === "access") drawAccessRing(ctx, link, { reduced, light, tint });
     if (!link.active) return;
     const { hue } = link;
     // Subtle lit thread so active paths stand out even with reduced motion.

@@ -74,7 +74,7 @@ def check(cond, what):
 
 try:
     check(len(token) == 32, "token length")
-    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/artifact_shell.js", "/focus.js", "/conversation.js", "/copy.js", "/extensions.js", "/workflow.js", "/rule_form.js", "/drafts.js", "/suggest.js", "/images.js", "/palette.js", "/catalog.js", "/skills_panel.js", "/settings_panel.js", "/settings_fields.js", "/settings_permissions.js", "/settings_appearance.js", "/settings_voice.js", "/settings_providers.js", "/settings_agents.js", "/settings_plugins.js", "/settings_dev.js", "/plan.js", "/sketch.js", "/widget.js", "/plugin.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/teia/icons/spider.svg", "/themes/teia/icons/widget.svg", "/themes/teia/icons/sketch.svg", "/themes/teia/colors/paper.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/themes/orbit/bots/planet.js", "/parts.js", "/links.js", "/drag.js", "/screen.js", "/back.js", "/elements.js", "/scene_view.js", "/vendor/preact.js", "/installed.js", "/inbox.js", "/notify.js", "/phone.js", "/pair.js", "/sw.js", "/app/manifest.json", "/app/icon.svg", "/app/icon-192.png"):
+    for path in ("/", "/app.js", "/app.css", "/graph.js", "/physics.js", "/fx.js", "/overlay.js", "/artifact_shell.js", "/focus.js", "/conversation.js", "/copy.js", "/extensions.js", "/workflow.js", "/rule_form.js", "/drafts.js", "/suggest.js", "/images.js", "/palette.js", "/catalog.js", "/skills_panel.js", "/settings_panel.js", "/settings_fields.js", "/settings_permissions.js", "/settings_appearance.js", "/settings_voice.js", "/settings_providers.js", "/settings_agents.js", "/settings_plugins.js", "/settings_dev.js", "/plan.js", "/sketch.js", "/widget.js", "/plugin.js", "/botdoc.js", "/filetree.js", "/filegrid.js", "/explorer.js", "/highlight.js", "/markdown.js", "/voice.js", "/bot_styles.js", "/theme.js", "/theme.css", "/shades.css", "/themes/base/icons/spider.svg", "/themes/base/icons/widget.svg", "/themes/base/icons/sketch.svg", "/themes/base/colors/paper.json", "/themes/teia/bots/web.js", "/themes/teia/bots/spider.js", "/themes/teia/gel.js", "/themes/teia/light.js", "/themes/teia/links.js", "/themes/teia/nodes/project.js", "/themes/orbit/bots/planet.js", "/parts.js", "/links.js", "/drag.js", "/screen.js", "/back.js", "/elements.js", "/scene_view.js", "/vendor/preact.js", "/installed.js", "/inbox.js", "/notify.js", "/phone.js", "/pair.js", "/sw.js", "/app/manifest.json", "/app/icon.svg", "/app/icon-192.png"):
         status, headers, body = get(path, auth=False)
         csp = headers["Content-Security-Policy"]
         check(status == 200 and body and "default-src 'none'" in csp, "asset " + path)
@@ -126,12 +126,13 @@ try:
     check(json.loads(get("/api/app-key", js, "POST", body=b"{}")[2])["key"] != key and enter(key)[0] == 403, "the next key is another")
     themes = lambda q="": json.loads(get("/api/theme" + q)[2])
     styles = lambda q="": sorted(p[5:] for p in themes(q)["parts"] if p.startswith("bots/"))
-    check(styles() == ["orb", "owl", "spider", "web"] and styles("?safe=1") == ["orb", "spider", "web"], "bot styles")
+    check(styles() == ["block", "orb", "owl", "spider", "web"] and styles("?safe=1") == ["block", "orb", "spider", "web"], "bot styles")
     put("themes/teia/bots/late.js", "// added while it runs\n")
     check("late" in styles(), "a new style needs no restart")
 
     # Themes: a style sheet and icons that complete the default ones. A theme with code is a scene, with
-    # themes of its own.
+    # themes of its own. The root scene "base" owns the identity icons and the ultimate fallback; "teia"
+    # extends it and is the theme of whoever never chose.
     shipped = ["teia", "teia/dracula", "teia/github-dark", "teia/github-light", "teia/monokai", "teia/one-dark", "teia/paper"]
     def scenes(q=""): return {w["id"]: w for w in themes(q)["scenes"]}
     def ids(scene, q=""): return [x["id"] for x in scenes(q)[scene]["themes"]]
@@ -140,17 +141,22 @@ try:
     def choose(value):
         return get("/api/settings", {"Content-Type": "application/json"}, "POST", body=json.dumps({"appearance": {"theme": value}}).encode())[0]
     t = themes()
-    check(t["active"] == "teia" and t["scene"] == "teia" and list(scenes()) == ["teia", "orbit"] and ids("teia") == shipped and ids("orbit") == ["orbit", "orbit/aurora", "orbit/mars", "orbit/nebula"] and t["icons"]["spider"].startswith("<svg"), "default theme")
-    check("--bg:#14161a;" in css() and "color-scheme:dark" in css() and "@import" not in css(), "default colors")
-    check(not any(problems(x) for x in shipped + ids("orbit")), "problems in a shipped theme")
+    check(t["active"] == "teia" and t["scene"] == "teia" and t["bot"] == "web" and t["shipped"] == ["teia", "base"]
+          and list(scenes()) == ["teia", "base", "orbit"] and ids("teia") == shipped
+          and ids("base") == ["base", "base/dracula", "base/github-dark", "base/github-light", "base/monokai", "base/one-dark", "base/paper"]
+          and ids("orbit") == ["orbit", "orbit/aurora", "orbit/mars", "orbit/nebula"] and t["icons"]["spider"].startswith("<svg"), "default theme")
+    check("--bg:#14161a;" in css() and "color-scheme:dark" in css() and css().startswith('@import url("themes/teia/style.css");'), "default colors")
+    check(not any(problems(x) for x in shipped + ids("base") + ids("orbit")), "problems in a shipped theme")
     check(get("/api/theme", auth=False)[0] == 403, "no token on the theme")
     put("themes/night/theme.json", json.dumps({"name": "Night", "colors": {"bg": "#000010", "accent": "hsl(30 90% 60%)"}, "fonts": {"text": "Georgia, serif"}}))
     put("themes/night/icons/spider.svg", "<svg>mine</svg>")
     for name in ("app", "agent-aranha", "agent-new"):
         put("themes/night/icons/%s.svg" % name, "<svg>mine</svg>")
     put("themes/night/style.css", "b { color: red }\n")
-    check(list(scenes()) == ["teia", "orbit"] and ids("teia") == shipped + ["night"], "a directory without code is a theme of the default scene")
+    check(list(scenes()) == ["teia", "base", "orbit"] and ids("teia") == shipped + ["night"], "a directory without code is a theme of the default scene")
     check(choose("night") == 200 and themes()["scene"] == "teia" and themes()["active"] == "night" and "--bg:#000010;" in css(), "and can be used")
+    check("night" not in scenes() and themes()["parts"]["nodes/bot"] == ["teia"] and themes()["parts"]["nodes/project"] == ["teia", "base"],
+          "a codeless directory rides the chain of its scene: %r" % themes()["parts"])
     for part in ("nodes/task", "nodes/chat", "links", "background", "scene", "helper", "bots/moon"):
         put("themes/night/" + part + ".js", "// mine\n")
     put("themes/bad/theme.json", json.dumps({"scheme": "blue", "colors": {"bg": "red;} b{x:y", "fg": "url(//evil.example/x)", "a;b": "#fff", "ok": 3, "err": "#f00"}, "bot": "../x", "fonts": {"text": "a;b"}}))
@@ -162,13 +168,15 @@ try:
     check(all(themes()["icons"][x] == t["icons"][x] for x in ("app", "agent-aranha")), "teia and its agents keep their icons in any theme")
     check(get("/themes/night/style.css", auth=False)[0] == 200 and css("/theme.css?12") == css(), "files of the theme")
     check("#000010" not in css("/safe/theme.css") and themes("?safe=1")["active"] == "teia"
-          and list(scenes("?safe=1")) == ["teia", "orbit"] and ids("teia", "?safe=1") == shipped, "safe theme")
+          and list(scenes("?safe=1")) == ["teia", "base", "orbit"] and ids("teia", "?safe=1") == shipped, "safe theme")
     parts = themes()["parts"]
-    check(parts["nodes/task"] == ["night", "teia"] and parts["nodes/chat"] == ["night"] and parts["nodes/bot"] == ["teia"]
-          and parts["links"] == ["night", "teia"] and parts["background"] == parts["scene"] == ["night"] and "helper" not in parts
-          and parts["bots/moon"] == ["night"] and parts["bots/web"] == ["teia"], "parts of the theme over the default: %r" % parts)
-    check(scenes()["night"]["code"] and not scenes()["teia"]["code"] and not scenes()["orbit"]["code"], "a scene with code says so")
-    check(all(v == ["teia"] for v in themes("?safe=1")["parts"].values()) and not any(x["code"] for x in scenes("?safe=1").values()), "safe parts")
+    check(parts["nodes/task"] == ["night"] and parts["nodes/chat"] == ["night"] and "nodes/bot" not in parts
+          and parts["links"] == ["night", "base"] and parts["background"] == parts["scene"] == ["night"] and "helper" not in parts
+          and parts["nodes/project"] == ["base"] and parts["bots/moon"] == ["night"]
+          and "bots/web" not in parts and parts["bots/block"] == ["base"], "parts of the theme over the base: %r" % parts)
+    check(scenes()["night"]["code"] and not scenes()["teia"]["code"] and not scenes()["base"]["code"] and not scenes()["orbit"]["code"], "a scene with code says so")
+    check(themes("?safe=1")["parts"]["nodes/project"] == ["teia", "base"] and themes("?safe=1")["parts"]["bots/web"] == ["teia"]
+          and themes("?safe=1")["parts"]["bots/block"] == ["base"] and not any(x["code"] for x in scenes("?safe=1").values()), "safe parts")
 
     # The themes of a scene change its colors and nothing else of it.
     put("themes/night/colors/dawn.json", json.dumps({"scheme": "light", "colors": {"bg": "#ffeedd"}}))
@@ -191,6 +199,64 @@ try:
     shutil.rmtree(os.path.join(env["TEIA_CONFIG_DIR"], "runtime/teia/ui/themes/worse"))
     check(themes()["active"] == "teia" and "--bg:#14161a;" in css(), "a theme that is gone")
     check(choose(None) == 200, "back to the default")
+
+    # Base is a scene of its own and is where the icons and the fallback colors live; choosing it keeps
+    # the look of its own theme.json. The ids of before still resolve.
+    check(choose("base") == 200 and themes()["active"] == themes()["scene"] == "base" and themes()["bot"] == "block", "the root scene")
+    check(css().startswith('@import url("themes/base/style.css");') and "--bg:#14161a;" in css(), "the colors and the sheet of base")
+    check(choose("base/paper") == 200 and themes()["active"] == "base/paper" and themes()["bot"] == "block" and "--bg:#f6f3ec;" in css(), "a palette of base")
+    for value, active, bot in (("teia", "teia", "web"), ("orbit", "orbit", "planet"), ("orbit/mars", "orbit/mars", "planet")):
+        check(choose(value) == 200 and themes()["active"] == active and themes()["bot"] == bot, "legacy id " + value)
+    check(choose(None) == 200, "back to the default again")
+
+    # A scene of yours extends another and overrides one file at a time; the chain decides which file of
+    # a part is used, nearest first, and ends at base.
+    put("themes/forest/theme.json", json.dumps({"name": "Forest", "extends": "teia"}))
+    put("themes/forest/nodes/project.js", "// forest\n")
+    put("themes/forest/colors/leaf.json", json.dumps({"colors": {"bg": "#0b1f0b"}}))
+    check("forest" in scenes() and scenes()["forest"]["code"] and ids("forest")[:2] == ["forest", "forest/leaf"], "a scene extends another")
+    check(choose("forest") == 200 and themes()["scene"] == "forest" and themes()["bot"] == "web" and themes()["shipped"] == ["teia", "base"], "and is chosen")
+    forest_parts = themes()["parts"]
+    check(forest_parts["nodes/project"] == ["forest", "teia", "base"] and forest_parts["nodes/task"] == ["teia"]
+          and forest_parts["bots/web"] == ["teia"] and forest_parts["bots/block"] == ["base"], "the child wins, then its parents: %r" % forest_parts)
+    check(choose("forest/leaf") == 200 and themes()["active"] == "forest/leaf" and "--bg:#0b1f0b;" in css(), "a palette of the chain")
+
+    # A directory that only declares an extends is a scene too, without code: it keeps the sheet and the
+    # icons of base, may override a normal icon, but not app or agent-*.
+    put("themes/plain/theme.json", json.dumps({"name": "Plain", "extends": "base"}))
+    put("themes/plain/icons/spider.svg", "<svg>plain</svg>")
+    put("themes/plain/icons/bell.svg", "<svg>plain-bell</svg>")
+    for name in ("app", "agent-aranha"):
+        put("themes/plain/icons/%s.svg" % name, "<svg>plain</svg>")
+    check("plain" in scenes() and not scenes()["plain"]["code"], "a codeless scene")
+    check(choose("plain") == 200 and themes()["active"] == themes()["scene"] == "plain" and themes()["bot"] == "block"
+          and themes()["shipped"] == ["base"], "a codeless child of base")
+    check(css().startswith('@import url("themes/base/style.css");'), "the sheet of base: " + css())
+    check(themes()["icons"]["spider"] == "<svg>plain</svg>" and themes()["icons"]["bell"] == "<svg>plain-bell</svg>"
+          and all(themes()["icons"][x] == t["icons"][x] for x in ("app", "agent-aranha")), "its icons, but never the identity")
+    check(ids("plain") == ["plain"] + ["plain/" + x.split("/")[1] for x in shipped if "/" in x], "the palettes of base")
+
+    # A chain that cannot be followed stops and says why, and the rest still counts.
+    put("themes/loop-a/theme.json", json.dumps({"name": "A", "extends": "loop-b"}))
+    put("themes/loop-b/theme.json", json.dumps({"name": "B", "extends": "loop-a"}))
+    check("loop-a" in scenes() and choose("loop-a") == 200 and themes()["active"] == themes()["scene"] == "loop-a", "a cycle is still a scene")
+    check(any("extends cycle" in p for p in problems("loop-a")), "a cycle says so: %r" % problems("loop-a"))
+    check(css().startswith(":root {") and themes()["bot"] == "block", "a cycle falls back to base")
+    put("themes/orphan/theme.json", json.dumps({"name": "Orphan", "extends": "nope"}))
+    check("orphan" in scenes() and choose("orphan") == 200 and themes()["active"] == themes()["scene"] == "orphan", "a missing parent is still a scene")
+    check(any("unknown scene" in p for p in problems("orphan")) and themes()["bot"] == "block"
+          and themes()["parts"]["nodes/project"] == ["base"], "a missing parent falls back to base: %r" % problems("orphan"))
+    put("themes/tricky/theme.json", json.dumps({"name": "Tricky", "extends": "../base"}))
+    check("tricky" not in scenes() and any("name of a scene" in p for p in problems("tricky")), "a parent that is not a name")
+    check(choose("tricky") == 200 and themes()["active"] == "tricky" and themes()["scene"] == "teia", "an invalid extends is a theme of the default")
+
+    # Safe mode hides the whole user tree: the scenes of yours and their parents are gone.
+    check(list(scenes("?safe=1")) == ["teia", "base", "orbit"] and not any(x in scenes("?safe=1") for x in ("forest", "plain", "loop-a", "loop-b", "orphan"))
+          and ids("teia", "?safe=1") == shipped and themes("?safe=1")["active"] == "teia", "safe hides the user scenes")
+    choose(None)
+    for gone in ("forest", "plain", "loop-a", "loop-b", "orphan", "tricky"):
+        shutil.rmtree(os.path.join(env["TEIA_CONFIG_DIR"], "runtime/teia/ui/themes", gone))
+    check(themes()["active"] == "teia" and "--bg:#14161a;" in css(), "and the default comes back")
 
     # A phone, through Tailscale Serve: it keeps the Host of the phone and says whose device it is.
     ts = "note.tail1.ts.net"

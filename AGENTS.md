@@ -68,10 +68,10 @@ the real CLI and say so in your report.
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
 | `runtime/teia/web/ui_files.lua` | Finds the files of the page: `<config dir>/runtime/teia/ui` first, then `core.runtime/teia/ui` |
 | `runtime/teia/service/ui_overrides.lua`, `ui_tools.lua` | The user's overrides of the page: the allowed names and types, the git history, and the opt-in `editor` tool group and its `editor/SKILL.md` skill (`list_ui_files`, `read_ui_file`, `edit_ui_file`, `write_ui_file`, `revert_ui_file`); its tools always ask and follow `write_prompt_state` |
-| `runtime/teia/ui/bot_styles.js`, `ui/themes/teia/` | Lists the looks of the bots; one file each in `themes/teia/bots/` |
+| `runtime/teia/ui/bot_styles.js`, `ui/themes/base/`, `ui/themes/teia/` | Lists the looks of the bots; one file each in `bots/` of a scene (`base` owns `block`) |
 | `runtime/teia/ui/parts.js`, `fx.js`, `links.js` | Load the files of a scene (a directory of `themes/` with code) that draw the canvas, run them on every frame, and shape the threads |
 | `runtime/teia/ui/scene_view.js`, `elements.js` | Run the `scene.js` of a scene in place of the canvas, with labels and windows over it; describe the elements to what draws them |
-| `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes, one file each in `colors/` of their scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
+| `runtime/teia/ui/theme.js`, `ui/shades.css`, `ui/themes/` | Themes: `themes/base/` is the root scene (icons, ultimate fallback) and `themes/teia/` extends it; one file each in `colors/` of a scene: icons (`Svg`) and colors (`var(--name)`, `tint` on canvases). No fixed colors or inline SVG elsewhere |
 | `runtime/teia/web/reload.lua` | `teia reload`: runs `teia --check` with what is on disk, waits until nobody works, then `core.restart()` runs the binary again in the same process |
 | `runtime/teia/web/dev.lua` | `teia dev install` and the Settings → Developer job: configure, build, `--check`, `cmake --install`, then restart the daemon; one job at a time, its output bounded |
 | `runtime/teia/web/daemon.lua` | `teia daemon install`, `teia open`, `teia reload`, `teia phone`; the systemd unit |

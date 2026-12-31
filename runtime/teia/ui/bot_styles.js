@@ -2,7 +2,7 @@
 import { dropPart, part, partsOf } from "./parts.js";
 import { currentTheme } from "./theme.js";
 
-const FALLBACK = "web", RADIUS = 58, MIN_RADIUS = 30;
+const FALLBACK = "block", RADIUS = 58, MIN_RADIUS = 30;
 
 // What is drawn when even the default look is missing or broken.
 const PLAIN = {

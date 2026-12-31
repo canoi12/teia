@@ -11,6 +11,13 @@ const SIZES = { wt: [148, 36], chat: [164, 52], task: [184, 58], widget: [160, 3
 const OPEN = { bot: [300, 240], project: [300, 230], chat: [420, 480], task: [400, 440], widget: [440, 360], block: [310, 240] };
 const CORNERS = { wt: 999, widget: 999, sketch: 999, chat: 18, task: 14, block: 12, planrun: 14 };
 
+// A bot<->project thread leaves the bot at the middle of the side that faces the project, pushed out
+// by this gap. The scenes draw a ring of ACCESS_RING radius (2px stroke) on that point: the two
+// numbers are one decision — the gap is the ring's radius plus half its stroke, so the wire starts at
+// the ring and the ring touches the card.
+export const ACCESS_GAP = 6;
+export const ACCESS_RING = 5;
+
 const measured = new Map();
 export function setNodeBoxes(boxes) {
   measured.clear();
@@ -58,9 +65,25 @@ function borderOffset(n, ux, uy) {
   return def && def.bare ? t : Math.max(0, t - 0.5);
 }
 
+// Where a bot<->project thread leaves the bot: the middle of the side facing the other end, pushed
+// out by ACCESS_GAP so the ring drawn there sits just outside the card.
+function accessPort(pa, na, pb) {
+  const dx = pb.x - pa.x, dy = pb.y - pa.y;
+  if (!na.expanded) {
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: pa.x + (dx / len) * (na.r + ACCESS_GAP), y: pa.y + (dy / len) * (na.r + ACCESS_GAP) };
+  }
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const sx = dx < 0 ? -1 : 1;
+    return { x: pa.x + sx * (nodeSize(na).width / 2 + ACCESS_GAP), y: pa.y };
+  }
+  const sy = dy < 0 ? -1 : 1;
+  return { x: pa.x, y: pa.y + sy * (nodeSize(na).height / 2 + ACCESS_GAP) };
+}
+
 function endpoints(pa, na, pb, nb, cls) {
   const isAccessPort = cls === "access" && na && na.kind === "bot";
-  const start = isAccessPort ? { x: pa.x + (na.expanded ? nodeSize(na).width / 2 : na.r), y: pa.y } : pa;
+  const start = isAccessPort ? accessPort(pa, na, pb) : pa;
   const dx = pb.x - start.x, dy = pb.y - start.y, len = Math.hypot(dx, dy) || 1;
   const ux = dx / len, uy = dy / len;
   let offA = isAccessPort ? 0 : borderOffset(na, ux, uy);

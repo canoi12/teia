@@ -180,10 +180,11 @@ cannot be overridden.
 ### Scenes & Themes
 
 Settings → Appearance has two choices. A **scene** is how the canvas is drawn: `Teia`, the usual
-one, `Orbit`, with planets and satellites, or one of yours with its own pieces or even in 3D. A
-**theme** is the colors and fonts of the page, and each scene has its own list. `Teia` comes with
-`Teia`, `Paper`, `One Dark`, `Dracula`, `Monokai`, `GitHub Dark` and `GitHub Light`; `Orbit`, with
-`Orbit`, `Aurora`, `Mars` and `Nebula`. Going back to a scene brings the theme last used in it.
+one, `Base`, the plain one every other scene falls back to, `Orbit`, with planets and satellites, or
+one of yours with its own pieces or even in 3D. A **theme** is the colors and fonts of the page, and
+each scene has its own list. `Teia` comes with `Teia`, `Paper`, `One Dark`, `Dracula`, `Monokai`,
+`GitHub Dark` and `GitHub Light`; `Orbit`, with `Orbit`, `Aurora`, `Mars` and `Nebula`. Going back to
+a scene brings the theme last used in it.
 
 A theme is one file in `colors/` of its scene:
 
@@ -197,20 +198,24 @@ A theme is one file in `colors/` of its scene:
 }
 ```
 
-What it leaves out comes from the scene, and then from `Teia`. A new one appears in the list, but is used
-only when you choose it.
+What it leaves out comes from the scene, then from the scenes it extends, and finally from `Base`. A
+new one appears in the list, but is used only when you choose it.
 
-A scene is a directory of `themes/` with code. Its `theme.json` has the same fields: the `name` is that of
-the scene and of its first theme, and `bot` is the look its bots start with. A directory without code, for
-a theme with icons or a style sheet, is listed among the themes of `Teia`.
+A scene is a directory of `themes/` with code or with an `"extends"`. Its `theme.json` has the same
+fields: the `name` is that of the scene and of its first theme, and `bot` is the look its bots start
+with. `"extends": "base"` (the name of another scene) makes it inherit, file by file, what it does not
+write itself: colors, palettes, fonts, icons, `style.css`, `bot` and the files of the canvas, from its
+parent and then from the parent's parent, up to `Base`. A palette is looked for along the chain too, so
+a scene may use `<scene>/paper` when only `Base` has `paper.json`. A directory without code and without
+`extends`, for a theme with icons or a style sheet, is listed among the themes of `Teia`.
 
 | File | What it changes |
 |---|---|
 | `theme.json`, `colors/<name>.json` | `scheme`: `"dark"` or `"light"`. `colors`: `bg`, `card`, `panel`, `line`, `fg` (text), `dim` (secondary text), `accent`, `ok`, `warn`, `err`, `alt`. `fonts`: `text`, `mono` |
-| `icons/<name>.svg` | One icon each, with the names of `themes/teia/icons/`. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>`. `spider` is the mark of the bots. `app` (teia) and `agent-<name>` (the agents) stay the same in every theme |
+| `icons/<name>.svg` | One icon each, with the names of `themes/base/icons/`, where the shipped icons live. `currentColor` follows the text. Only shapes with attributes are drawn: no gradients, `<style>` or `<use>`. `spider` is the mark of the bots. `app` (teia) and `agent-<name>` (the agents) stay the same in every theme: only `base` owns them |
 | `bots/`, `nodes/`, `links.js`, `background.js` | [What is drawn on the canvas](#drawing-the-canvas) |
 | `scene.js` | [The canvas itself](#replacing-the-canvas): its camera, positions and every drawing, such as a 3D one |
-| `style.css` | Any other rule, such as `@font-face` with a font file of the directory. It applies to every theme of the scene. Use `:root:root` to override a variable |
+| `style.css` | Any other rule, such as `@font-face` with a font file of the directory. The first `style.css` along the scene and its parents is the one that applies: they are not merged. Use `:root:root` to override a variable |
 
 The page mixes every other shade from these colors, in `shades.css`; `colors` may also set one of
 those by name, such as `"accent-14"`, `"muted"` (small secondary text) or `"edge"` (the light
@@ -219,8 +224,9 @@ Changes to a theme in use show when the page reloads.
 
 ### Canvas Styles of Bots
 
-Each look a bot can have on the canvas is one file of `themes/teia/bots/`, listed in the panel of the
-bot with a preview. To add one, save a file in your directory:
+Each look a bot can have on the canvas is one file of `bots/` in a scene: `themes/teia/bots/` for `Orb`,
+`Spider` and `Web`, `themes/base/bots/` for `Block`, the default. It is listed in the panel of the bot
+with a preview. To add one, save a file in your directory:
 
 ```js
 // ~/.config/teia/runtime/teia/ui/themes/teia/bots/moon.js
@@ -250,13 +256,14 @@ A new file shows up when a bot panel opens; a changed one, when the page reloads
 of a shipped style replaces it.
 
 Looks in `themes/<name>/bots/` exist only in that scene. `"bot": "planet"` in its
-`theme.json` makes `bots/planet.js` the look of bots without another choice. Such a scene remembers its
-own choice for each bot; the others share the one made in `Teia`.
+`theme.json` makes `bots/planet.js` the look of bots without another choice; a scene that declares none
+uses the `bot` of the scene it extends, ending with `block` of `Base`. A scene with a `bot` of its own
+remembers its own choice for each bot; the others share the one made in `Teia`.
 
 ### Drawing the Canvas
 
 A scene can also redraw everything else on the canvas. Each file is optional: without it, the one of
-`themes/teia/` is used.
+the scene it extends is used, and finally the one of `Base`.
 
 | File | Exports by default |
 |---|---|
@@ -292,8 +299,8 @@ export default {
 | `frame` | That of the bots, and `busy` (`nodes` and `links` at work now) with `index` (which of them this one is), to draw less on each when there are many |
 
 The threads at rest are SVG: change `.world > svg path` in `style.css`. A file that fails to load or
-draw gives way to the one of `Teia` until the page reloads, and Settings → Appearance or the bot panel
-shows why. The page asks before using a scene of yours that has code.
+draw gives way to the next one of the chain, up to `Base`, until the page reloads, and Settings →
+Appearance or the bot panel shows why. The page asks before using a scene of yours that has code.
 
 ### Replacing the Canvas
 

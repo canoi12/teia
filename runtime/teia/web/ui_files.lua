@@ -10,11 +10,13 @@ local util = require("teia.util")
 
 local M = {}
 local MAX_ICON, MAX_ICONS = 64 * 1024, 500
-local DEFAULT = "teia"
+-- The root of inheritance owns the identity icons and is the ultimate fallback; DEFAULT is the theme of
+-- whoever never chose.
+local ROOT, DEFAULT, MAX_DEPTH = "base", "teia", 8
 local NAME = "^([%w_][%w_%-]*)"
 -- The allowed names, types and trees are one definition, shared with the tools that edit the page.
 M.TYPES = ui_overrides.TYPES
-local plain, trees = ui_overrides.plain, ui_overrides.trees
+local trees = ui_overrides.trees
 
 -- The content of a file of the page and its Content-Type, or nil.
 function M.read(path, safe)
@@ -47,7 +49,7 @@ end
 local function css_font(v) return type(v) == "string" and #v <= 200 and v:match("^[%w%s,'\"-]+$") and true end
 
 -- Problems are for who writes the theme; the rest of it still counts.
-local function clean_theme(id, t)
+local function clean_theme(id, t, is_color)
   local out = { id = id, name = id, scheme = "dark", colors = {}, fonts = {}, code = false, problems = core.json_array() }
   local function problem(s, ...)
     out.problems[#out.problems + 1] = util.utf8(util.cut(util.printable(s:format(...)), 200))
@@ -66,21 +68,35 @@ local function clean_theme(id, t)
   end
   section("colors", out.colors, css_color, 'a color like "#5aa9ff"')
   section("fonts", out.fonts, css_font, "a list of font names")
+  if t.extends ~= nil then
+    if is_color then problem("a colors file cannot declare extends")
+    elseif type(t.extends) == "string" and #t.extends <= 64 and t.extends:match(NAME .. "$") then out.extends = t.extends
+    else problem("extends must be the name of a scene") end
+  end
   if type(t.bot) == "string" and #t.bot <= 64 and t.bot:match(NAME .. "$") then out.bot = t.bot
   elseif t.bot ~= nil then problem("bot must be the name of a file of bots/, without .js") end
   table.sort(out.problems)
   return out
 end
 
--- A directory of themes/ with code is a scene: it draws the canvas in its own way. Its colors/ holds more
--- themes for it, one file each. A directory without code is one more theme of the default scene.
+-- The decoded theme.json of a directory. The parents of a chain are read through here; is_scene alone
+-- decides whether a directory is one.
+local function read_meta(dir, safe)
+  local body = M.read("themes/" .. dir .. "/theme.json", safe)
+  if not body then return nil end
+  return clean_theme(dir, core.json_decode(body), false)
+end
+
+-- A directory of themes/ with code, or with an extends, is a scene: it draws the canvas in its own way,
+-- and its colors/ holds more themes for it. One with neither is one more theme of the default scene.
 local CODE_DIRS = { "", "/bots", "/nodes" }
 local function is_scene(id, safe)
-  if id == DEFAULT then return true end
+  if id == ROOT or id == DEFAULT then return true end
   for _, dir in ipairs(CODE_DIRS) do
     if names_in("themes/" .. id .. dir, "^(.+)%.js$", safe)[1] then return true end
   end
-  return false
+  local meta = read_meta(id, safe)
+  return meta ~= nil and meta.extends ~= nil
 end
 
 -- Whether the user has code in a scene: choosing it runs that code in the page.
@@ -93,16 +109,68 @@ local function has_code(id)
   return false
 end
 
--- A theme by its id: "orbit", or "orbit/mars" for colors/mars.json of the scene "orbit".
+-- The inheritance chain of a scene: itself, then each extends parent, then the root when absent. A cycle,
+-- a scene too deep or a parent that is not a scene stops it and is explained. safe hides the user tree.
+local function chain(id, safe)
+  local explicit, problems = core.json_array(), core.json_array()
+  local function problem(s, ...)
+    problems[#problems + 1] = util.utf8(util.cut(util.printable(s:format(...)), 200))
+  end
+  local seen, cur = { [id] = true }, id
+  while true do
+    explicit[#explicit + 1] = cur
+    if cur == ROOT then break end
+    local parent = read_meta(cur, safe)
+    parent = parent and parent.extends or nil
+    if not parent then break end
+    if seen[parent] then problem("extends cycle: %s -> %s", cur, parent); break end
+    if #explicit >= MAX_DEPTH then problem("extends too deep: at most %d scenes", MAX_DEPTH); break end
+    if not is_scene(parent, safe) then problem("extends unknown scene %q", parent); break end
+    seen[parent], cur = true, parent
+  end
+  local full, rooted = {}, false
+  for _, name in ipairs(explicit) do
+    full[#full + 1] = name
+    rooted = rooted or name == ROOT
+  end
+  if not rooted then full[#full + 1] = ROOT end
+  table.sort(problems)
+  return explicit, full, problems
+end
+
+-- The directories a theme takes from, nearest first: its own when it is not a scene, then the chain of its
+-- scene. Inside one directory a file of the child wins over the parent's. with_root adds the ultimate
+-- fallback of the root scene, which parts and icons have but a style.css does not.
+local function lineage(t, safe, with_root)
+  local out, seen = core.json_array(), {}
+  local function add(id) if id and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+  if not is_scene(t.dir, safe) then add(t.dir) end
+  local explicit, full = chain(t.scene, safe)
+  for _, id in ipairs(with_root and full or explicit) do add(id) end
+  return out
+end
+
+-- A theme by its id: "orbit", or "orbit/mars" for colors/mars.json of the scene "orbit". A palette is
+-- looked for along the chain of its scene, so a scene may use the palettes of its parents.
 local function read_theme(id, safe)
   local dir, colors = id:match("^([^/]+)/([^/]+)$")
   dir = dir or id
-  if colors and not is_scene(dir, safe) then return nil end
-  local path = "themes/" .. dir .. (colors and "/colors/" .. colors or "/theme") .. ".json"
-  local body = plain(path) and M.read(path, safe)
-  if not body then return nil end
-  local t = clean_theme(id, core.json_decode(body))
-  if colors and t.name == id then t.name = colors end
+  if colors then
+    if not is_scene(dir, safe) then return nil end
+    local body
+    local explicit = chain(dir, safe)
+    for _, scene in ipairs(explicit) do
+      body = M.read("themes/" .. scene .. "/colors/" .. colors .. ".json", safe)
+      if body then break end
+    end
+    if not body then return nil end
+    local t = clean_theme(id, core.json_decode(body), true)
+    if t.name == id then t.name = colors end
+    t.dir, t.scene = dir, dir
+    return t
+  end
+  local t = read_meta(dir, safe)
+  if not t then return nil end
   t.dir, t.scene = dir, is_scene(dir, safe) and dir or DEFAULT
   return t
 end
@@ -114,19 +182,29 @@ local function find_theme(id, safe)
     or read_theme(id:match("^[^/]+"), safe) or nil
 end
 
--- The theme with this id, or the default one. The base colors and fonts it lacks come from its scene and
--- from the default one.
+-- The theme with this id, or the default one. What it leaves out comes from the scenes it extends, and
+-- then from the root scene teia ships. bot_owner is the scene whose theme.json gave the look.
 local function theme(id, safe)
-  local shipped = read_theme(DEFAULT, true)
-  if not shipped then shipped = clean_theme(DEFAULT, {}); shipped.dir, shipped.scene = DEFAULT, DEFAULT end
+  local shipped = read_theme(ROOT, true)
+  if not shipped then shipped = clean_theme(ROOT, {}, false); shipped.dir, shipped.scene = ROOT, ROOT end
   local base = read_theme(DEFAULT, safe) or shipped -- the user may have changed the default one too
   local t = find_theme(id, safe) or base
-  local scene = t.id ~= t.scene and read_theme(t.scene, safe) or t
-  t.bot = scene.bot
-  if t.dir == t.scene then for k, v in pairs(scene.fonts) do t.fonts[k] = t.fonts[k] or v end end
-  for _, from in ipairs({ scene, base, shipped }) do
-    for k, v in pairs(from.colors) do if t.colors[k] == nil then t.colors[k] = v end end
+  local bot, owner
+  local _, full, problems = chain(t.scene, safe)
+  for _, problem in ipairs(problems) do t.problems[#t.problems + 1] = problem end
+  table.sort(t.problems)
+  for _, scene in ipairs(full) do
+    local from = read_theme(scene, safe)
+    if from then
+      if bot == nil and from.bot then bot, owner = from.bot, scene end
+      for k, v in pairs(from.colors) do if t.colors[k] == nil then t.colors[k] = v end end
+      for k, v in pairs(from.fonts) do if t.fonts[k] == nil then t.fonts[k] = v end end
+    end
   end
+  if bot == nil and shipped.bot then bot, owner = shipped.bot, ROOT end
+  for k, v in pairs(shipped.colors) do if t.colors[k] == nil then t.colors[k] = v end end
+  for k, v in pairs(shipped.fonts) do if t.fonts[k] == nil then t.fonts[k] = v end end
+  t.bot, t.bot_owner = bot, owner
   return t
 end
 
@@ -142,10 +220,25 @@ function M.scenes(safe)
     return t
   end
   local function add_scene(id)
-    local scene = { id = id, code = not safe and id ~= DEFAULT and has_code(id), themes = core.json_array() }
+    local explicit = chain(id, safe)
+    local scene = { id = id, code = false, themes = core.json_array() }
+    if not safe then
+      for _, s in ipairs(explicit) do
+        if s ~= ROOT and s ~= DEFAULT and has_code(s) then scene.code = true; break end
+      end
+    end
     out[#out + 1], by_id[id] = scene, scene
     scene.name = add_theme(scene, id).name
-    for _, name in ipairs(names_in("themes/" .. id .. "/colors", NAME .. "%.json$", safe)) do add_theme(scene, id .. "/" .. name) end
+    -- A file of the child wins by name; a scene shows the palettes of its whole chain.
+    local seen = {}
+    for _, s in ipairs(explicit) do
+      for _, name in ipairs(names_in("themes/" .. s .. "/colors", NAME .. "%.json$", safe)) do
+        if not seen[name] then
+          seen[name] = true
+          add_theme(scene, id .. "/" .. name)
+        end
+      end
+    end
   end
   add_scene(DEFAULT)
   for _, id in ipairs(names_in("themes", NAME .. "$", safe)) do
@@ -167,21 +260,28 @@ function M.theme_css(id, safe)
   end
   set("", t.colors)
   set("font-", t.fonts)
-  local style = "themes/" .. t.dir .. "/style.css"
-  return (M.read(style, safe) and ('@import url("%s");\n'):format(style) or "")
+  local style
+  for _, dir in ipairs(lineage(t, safe, false)) do
+    local at = "themes/" .. dir .. "/style.css"
+    if M.read(at, safe) then style = at; break end
+  end
+  return (style and ('@import url("%s");\n'):format(style) or "")
     .. ":root {\n  color-scheme:" .. t.scheme .. ";\n" .. table.concat(out, "\n") .. "\n}\n"
 end
 
 -- Who the program and the agents are does not change with the theme.
 local function is_identity(icon) return icon == "app" or icon:find("^agent%-") ~= nil end
 
--- name -> SVG source: those of the default scene, and over them those of the active one.
+-- name -> SVG source: the root first, then each scene over it, the active one last. Only the root owns
+-- the identity icons (app and agent-*).
 function M.theme_icons(id, safe)
   local icons, n = {}, 0
-  for _, name in ipairs({ DEFAULT, theme(id, safe).dir }) do
+  local line = lineage(theme(id, safe), safe, true)
+  for i = #line, 1, -1 do
+    local name = line[i]
     local dir = "themes/" .. name .. "/icons"
     for _, icon in ipairs(names_in(dir, NAME .. "%.svg$", safe)) do
-      local body = (name == DEFAULT or not is_identity(icon)) and M.read(dir .. "/" .. icon .. ".svg", safe)
+      local body = (name == ROOT or not is_identity(icon)) and M.read(dir .. "/" .. icon .. ".svg", safe)
       if body and #body <= MAX_ICON and (icons[icon] or n < MAX_ICONS) then
         if not icons[icon] then n = n + 1 end
         icons[icon] = util.utf8(body)
@@ -193,8 +293,8 @@ end
 
 -- The files that draw the canvas: "nodes/task" -> the scenes that have it, the active one first.
 function M.theme_parts(id, safe)
-  local parts, active = {}, theme(id, safe).scene
-  for _, name in ipairs(active == DEFAULT and { DEFAULT } or { active, DEFAULT }) do
+  local parts, t = {}, theme(id, safe)
+  for _, name in ipairs(lineage(t, safe, true)) do
     local function add(part)
       parts[part] = parts[part] or {}
       table.insert(parts[part], name)
@@ -217,7 +317,7 @@ function M.has_bot_style(name) return M.theme_parts(M.active_theme())["bots/" ..
 -- the one of the default theme. Stored together: "spider;orbit=planet".
 local function look_scope()
   local t = theme(M.active_theme())
-  return t.scene ~= DEFAULT and t.bot and t.scene or nil
+  return t.bot_owner ~= nil and t.bot_owner ~= DEFAULT and t.bot_owner or nil
 end
 
 function M.bot_look(stored)
@@ -240,8 +340,12 @@ end
 -- Everything the page needs of the theme, besides its style sheet.
 function M.theme_state(id, safe)
   local t = theme(id, safe)
+  local shipped = core.json_array()
+  local _, full = chain(t.scene, safe)
+  for _, scene in ipairs(full) do if read_meta(scene, true) then shipped[#shipped + 1] = scene end end
   return {
     scene = t.scene, active = t.id, bot = t.bot, scenes = M.scenes(safe), icons = M.theme_icons(id, safe), parts = M.theme_parts(id, safe),
+    shipped = shipped,
     dir = not safe and trees()[1] .. "/themes" or nil, -- where the user adds more
   }
 end

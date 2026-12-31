@@ -1,0 +1,21 @@
+/* Base strips the page's chrome: opaque surfaces, no glass, glow or pop.
+   The rounded corners, the round controls and the dot grid of .view stay as they are. */
+
+/* Opaque surfaces instead of frosted glass. A bot's orb stays transparent: the canvas draws it. */
+.g-proj-inline, .g-chat-inline, .g-task-inline, .g-widget-inline, .g-block-inline, .g-bot-inline,
+.graph-modal, .widget-shell, .widget-side-chat {
+  background:var(--bg); backdrop-filter:none; -webkit-backdrop-filter:none; }
+.g-pill, .graph-actions, .proj-badge, .g-chat-card, .g-task-card,
+.popover, .ws-menu, .inbox-menu, .fg-new-menu, .plan-popover, .graph-plan-popover {
+  background:var(--card); backdrop-filter:none; -webkit-backdrop-filter:none; }
+
+/* No depth: cards, windows and menus are flat. */
+.frame, .node, .node.task, .g-pill, .pill, .g-bot-orb,
+.g-proj-inline, .g-chat-inline, .g-task-inline, .g-widget-inline, .g-block-inline, .g-bot-inline,
+.graph-modal, .graph-actions, .widget-shell, .widget-side-chat,
+.popover, .ws-menu, .inbox-menu, .fg-new-menu, .plan-popover, .graph-plan-popover,
+.g-proj-core, .g-proj-core .proj-badge, .scene-open { box-shadow:none; }
+.scene-open, .g-bot-orb b, .g-bot-orb small, .g-proj-core b, .g-proj-core small { text-shadow:none; }
+
+/* No pop-in or jelly when a window opens. */
+.jelly-expand, .g-bot-inline, .g-chat-inline, .g-task-inline, .g-widget-inline, .g-block-inline, .graph-modal { animation:none; }

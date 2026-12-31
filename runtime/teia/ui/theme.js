@@ -15,7 +15,7 @@ export async function loadTheme() {
   } catch (e) {
     console.error("teia: the theme was not loaded:", e);
   }
-  await loadParts(theme.parts);
+  await loadParts(theme.parts, theme.shipped);
   parsed.clear();
   tints.clear();
   document.querySelector("meta[name=theme-color]")?.setAttribute("content", tint("bg")); // the title bar of the installed app

@@ -1,7 +1,7 @@
 // The parts of the canvas that a theme draws: one file each, of the active theme or, when it lacks
 // one or that one fails, of the default theme. docs/WEB_UI.md describes what each file exports.
 const SAFE = new URL(import.meta.url).pathname.startsWith("/safe/");
-const DEFAULT = "teia", TIMEOUT = 8000;
+const TIMEOUT = 8000;
 
 const parts = new Map(); // name, such as "nodes/task" -> { name, def, urls, original, error }
 const failed = new Map(); // url -> why. A changed file needs a reload: the browser keeps its modules
@@ -41,11 +41,12 @@ async function resolve(name, urls) {
   return { name, urls, url: null, def: null, error };
 }
 
-// files: name -> the themes that have it, the active one first.
-export async function loadParts(files) {
+// files: name -> the themes that have it, the active one first. shipped: the scenes of the chain that
+// teia also ships, so a broken override gives way to the copy they ship.
+export async function loadParts(files, shipped = []) {
   const next = await Promise.all(Object.entries(files || {}).map(([name, themes]) => {
     const urls = themes.map(t => `./themes/${t}/${name}.js`);
-    if (!SAFE && themes.includes(DEFAULT)) urls.push(`/safe/themes/${DEFAULT}/${name}.js`); // as shipped
+    if (!SAFE) for (const t of shipped) if (themes.includes(t)) urls.push(`/safe/themes/${t}/${name}.js`); // as shipped
     const old = parts.get(name);
     return old && old.urls.join() === urls.join() ? old : resolve(name, urls);
   }));
