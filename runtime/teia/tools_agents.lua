@@ -149,6 +149,7 @@ tools.register({
       if t.model then lines[#lines + 1] = "model: " .. t.model end
       if t.effort then lines[#lines + 1] = "effort: " .. (t.effort ~= "" and t.effort or "default of the agent") end
       if t.mode then lines[#lines + 1] = "mode: " .. t.mode end
+      if t.acp ~= nil then lines[#lines + 1] = "acp: " .. (t.acp == 1 and "true" or "false") end
       lines[#lines + 1] = "status: " .. t.status
       if t.cwd then lines[#lines + 1] = "cwd: " .. t.cwd end
       if t.session_id then lines[#lines + 1] = "session_id: " .. t.session_id end

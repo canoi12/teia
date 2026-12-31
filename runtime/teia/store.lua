@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 27
+local VERSION = 28
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
   chat_id INTEGER REFERENCES chats(id), by_user INTEGER, changes TEXT, diff TEXT,
   effort TEXT, -- '' when teia chose none, NULL when it is not known
+  acp INTEGER, -- 1 started over ACP, 0 CLI, NULL not specified or legacy
   requests INTEGER, -- answers of the model; NULL when the agent does not tell
   waited_ms INTEGER, -- part of its time spent waiting for the user
   closed INTEGER); -- off the canvas: 1 closed, 0 brought back by the user, NULL up to closing.lua
@@ -227,6 +228,13 @@ local function upgrade(h)
       ]])
       if seq then h:query("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bots'", seq.seq) end
     end
+    if version > 0 and version < 28 then
+      local has_acp = false
+      for _, col in ipairs(h:query("PRAGMA table_info(tasks)")) do
+        if col.name == "acp" then has_acp = true; break end
+      end
+      if not has_acp then h:exec("ALTER TABLE tasks ADD COLUMN acp INTEGER") end
+    end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
     h:exec("PRAGMA user_version = " .. VERSION)
@@ -329,8 +337,9 @@ function M.end_run(status)
 end
 
 function M.create_task(t)
-  conn():query([[INSERT INTO tasks (run_id, agent, model, effort, mode, cwd, prompt, chat_id, by_user, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.effort, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, core.now())
+  local acp = t.acp == true and 1 or (t.acp == false and 0 or nil)
+  conn():query([[INSERT INTO tasks (run_id, agent, model, effort, mode, cwd, prompt, chat_id, by_user, acp, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.effort, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, acp, core.now())
   return db:last_id()
 end
 

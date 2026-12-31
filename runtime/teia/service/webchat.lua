@@ -39,6 +39,7 @@ require("teia.service.plugin_tools")
 require("teia.service.extension_tools")
 require("teia.service.extensions_guide")
 require("teia.service.model_filter")
+require("teia.service.worker_pick")
 require("teia.service.guardrails")
 require("teia.service.ui_tools")
 local webchat_widgets = require("teia.service.webchat_widgets")
@@ -1568,6 +1569,7 @@ function M.repeat_task(id)
   local continued = t.session_id and store.query("SELECT 1 FROM tasks WHERE session_id = ? AND id < ? LIMIT 1", t.session_id, id)[1]
   return start_task(t, { agent = t.agent, model = t.model, mode = t.mode, cwd = t.cwd, prompt = t.prompt,
     effort = effort.known(worker.profile(t.agent)) and t.effort or nil,
+    acp = t.acp == 1 and true or (t.acp == 0 and false or nil),
     continue_task = continued and id or nil })
 end
 

@@ -244,12 +244,11 @@ local function native_plugins()
         skill = t.skill, doc = t.doc, tools = core.json_array(t.tools) }
     end
   end
-  local guardrail_rules = core.json_array()
-  local has_model_filter = false
+  local guardrail_rules, native_rules = core.json_array(), {}
   for _, t in ipairs(extensions.types()) do
     if t.builtin == true then
-      if t.name == "model-filter" then
-        has_model_filter = true
+      if t.name == "model-filter" or t.name == "worker-pick" then
+        native_rules[t.name] = true
       elseif t.plugin == "guardrails" then
         guardrail_rules[#guardrail_rules + 1] = t.name
       elseif not seen[t.name] then
@@ -264,17 +263,18 @@ local function native_plugins()
       end
     end
   end
-  if has_model_filter or #guardrail_rules > 0 then
-    if has_model_filter then
-      table.insert(guardrail_rules, 1, "model-filter")
-    end
+  if native_rules["model-filter"] or native_rules["worker-pick"] or #guardrail_rules > 0 then
+    local rules = core.json_array()
+    if native_rules["model-filter"] then rules[#rules + 1] = "model-filter" end
+    if native_rules["worker-pick"] then rules[#rules + 1] = "worker-pick" end
+    for _, name in ipairs(guardrail_rules) do rules[#rules + 1] = name end
     out[#out + 1] = {
       id = "guardrails",
       title = "Guardrails",
       description = "Built-in flow controls and safety rules for delegations and tool calls.",
       group = "extensions",
       skill = "guardrails/SKILL.md",
-      rules = guardrail_rules,
+      rules = rules,
     }
   end
   return out

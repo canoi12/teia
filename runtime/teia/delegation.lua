@@ -88,6 +88,7 @@ function M.plan(t, ctx)
       kept = old.effort
     end
     o.agent, o.session, o.cwd, o.model = old.agent, old.session_id, old.cwd, o.model or old.model
+    if o.acp == nil and old.acp ~= nil then o.acp = old.acp == 1 end
     o.continue_task = nil
   else
     if not o.agent then o.agent = ctx and ctx.delegate_agent or worker.profile("aranha") and "aranha" or nil end
@@ -109,11 +110,55 @@ function M.plan(t, ctx)
   return o
 end
 
--- Whoever runs the agent may have a say in its workers. kinds and choose are single slots, set by
--- service/model_filter.lua: kinds(ctx) lists the kinds of task to tell apart, { { name, when }, ... };
--- choose(tasks, ctx) gets the requests of one call together before they are planned and returns them, maybe
--- with another agent and model. Both may wait, and refuse with error("reason", 0), told to who asked.
-M.kinds, M.choose = nil, nil
+-- Whoever runs the agent may have a say in its workers. Choosers are a named registry, run by increasing
+-- priority (and by id on a tie). A chooser's active(ctx) says whether it applies; kinds(ctx) lists the kinds
+-- of task to tell apart, { { name, when, options? }, ... }, or nil; choose(tasks, ctx) gets the requests of
+-- one call together before they are planned and returns them, maybe with another agent and model. Both may
+-- wait, and refuse with error("reason", 0), told to who asked. `active` defaults to `kinds`.
+-- strict: an error reading a chooser propagates instead of trying the next one. kinds uses false (a broken
+-- one reads as nil); requests and the gates use true (a broken one refuses instead of being skipped).
+local choosers = {}
+local function chooser_ids()
+  local ids = {}
+  for id in pairs(choosers) do ids[#ids + 1] = id end
+  table.sort(ids, function(a, b)
+    local pa, pb = choosers[a].priority, choosers[b].priority
+    if pa ~= pb then return pa < pb end
+    return a < b
+  end)
+  return ids
+end
+function M.register_chooser(id, spec)
+  assert(type(id) == "string" and id ~= "", "invalid chooser")
+  assert(type(spec) == "table" and type(spec.kinds) == "function" and type(spec.choose) == "function", "invalid chooser")
+  local priority = spec.priority == nil and 100 or spec.priority
+  assert(type(priority) == "number", "invalid chooser")
+  local active = spec.active == nil and spec.kinds or spec.active
+  assert(type(active) == "function", "invalid chooser")
+  choosers[id] = { priority = priority, active = active, kinds = spec.kinds, choose = spec.choose }
+end
+function M.unregister_chooser(id)
+  if not choosers[id] then return false end
+  choosers[id] = nil
+  return true
+end
+function M.active_chooser(ctx, strict)
+  for _, id in ipairs(chooser_ids()) do
+    local spec = choosers[id]
+    if strict then
+      if spec.active(ctx) then return id, spec end
+    else
+      local ok, on = pcall(spec.active, ctx)
+      if ok and on then return id, spec end
+    end
+  end
+end
+function M.kinds(ctx)
+  local _, spec = M.active_chooser(ctx, false)
+  if not spec then return nil end
+  local ok, list = pcall(spec.kinds, ctx)
+  return ok and list or nil
+end
 
 -- Gates and checks are named registries, so several may contribute to a plan. A gate sees each plan at the
 -- start and may set o.alone = true (which keeps an aranha worker from starting others) or refuse it. A check
@@ -160,7 +205,9 @@ end
 
 -- Every request of a model goes through here before M.plan.
 function M.requests(tasks, ctx)
-  return M.choose and M.choose(tasks, ctx) or tasks
+  local _, spec = M.active_chooser(ctx, true)
+  if not spec then return tasks end
+  return spec.choose(tasks, ctx)
 end
 
 -- Who is about to work, for the user: with the effort, when it was asked for.

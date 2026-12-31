@@ -225,12 +225,7 @@ local function remember(id, kind, o)
   extensions.update(id, { settings = meta.settings })
 end
 
-function delegation.kinds(ctx)
-  local ok, f = pcall(active, ctx)
-  return ok and f and f.types or nil -- one that cannot be read refuses in choose
-end
-
-function delegation.choose(tasks, ctx)
+local function choose(tasks, ctx)
   local f = active(ctx)
   if not f then return tasks end
   if #f.types == 0 then
@@ -302,8 +297,20 @@ function delegation.choose(tasks, ctx)
   return out
 end
 
+-- Registered below future choosers that pick the worker before the model filter.
+delegation.register_chooser(NAME, {
+  priority = 10,
+  active = active,
+  kinds = function(ctx)
+    local f = active(ctx)
+    return f and f.types or nil -- one that cannot be read refuses in choose
+  end,
+  choose = choose,
+})
+
 -- The last word, over the plan itself: whatever got here must be in the list.
 delegation.register_gate("model-filter", function(o, ctx)
+  if delegation.active_chooser(ctx, true) ~= NAME then return end
   local f = active(ctx)
   if not f then return end
   for _, k in ipairs(f.types) do

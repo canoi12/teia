@@ -16,16 +16,17 @@ and its place and does nothing: a filter that is off does not count as the filte
 workflow does not run, by hand or by its schedule. `read_extension` and `read_workflow` say which are off. A chat may edit
 one, with approval, and it stays off: there is no tool to turn one on or off, so tell the user to do it.
 
-Two types exist. A type declares what it allows with `many` (several per place), `bots` (only to bots) and `workspace`
+Three types exist. A type declares what it allows with `many` (several per place), `bots` (only to bots) and `workspace`
 (it can be `all:<workspace>`):
 
 | Type | Title | Flags | Can connect to |
 |---|---|---|---|
 | `model-filter` | Model filter | `workspace` | bot, conversation, `all:<workspace>`; one per place |
+| `worker-pick` | Worker picker | `workspace` | bot, conversation, `all:<workspace>`; one per place |
 | `workflow` | Workflow | `many`, `bots` | a bot only; several per bot |
 
 The page's own form writes any of them. A chat writes only the types that opted in with `tool_write` + `describe` —
-today only the model filter, through `read_extension` / `save_extension`. Workflows have their own
+today the model filter and the worker picker, through `read_extension` / `save_extension`. Workflows have their own
 `read_workflow` / `save_workflow`.
 
 ## Model filter
@@ -89,6 +90,46 @@ Two rules the tool enforces: `always` cannot be set from chat (it would skip the
 task), and replacing the settings clears any `always` that was there, because the new settings carry none. The user can
 mark it again in the answer to a question or in the form.
 
+## Worker picker
+
+The worker picker is the dynamic extension for the same question as the model filter: who does each task. Its
+settings carry only the kinds of task (up to 12), with no pre-registered options. The choice of agent, model, effort
+and ACP mode is made for each request: from the recent global choices of that kind, filtered and ordered, or by
+assembling one by hand. ACP has three states in the answer: absent keeps what the request brought, `true` asks for
+ACP where the agent profile supports it, and `false` forces CLI.
+
+```json
+{
+  "types": [
+    { "name": "Planning", "when": "delivers a plan or a decision about what to do; changes no files" },
+    { "name": "Test", "when": "runs, writes, or fixes tests and reports the results",
+      "always": { "agent": "opencode", "model": "", "effort": "low", "acp": true } }
+  ]
+}
+```
+
+Each kind has a `name` (40 bytes, unique ignoring case and treating spaces, hyphens and underscores alike) and a
+`when` (200 bytes, how the model chooses the kind). There are no duplicate or empty names. An optional `always` is an
+object `{ agent, model, effort?, acp? }`, validated like an option of the model filter: the agent profile must exist,
+`acp: true` requires a profile with ACP, and an `effort` must be accepted by the agent and model. Only the user may
+set `always` (the page form or the answer to the question); chat writes refuse it, and replacing the settings clears
+any `always` that was there (the approval says so). An `always` skips the question only while it still works right
+now: the agent is available, ACP and effort are accepted, the plan passes, and the last task of that agent, model and
+ACP combination did not end in `failed`, `timeout`, `idle_timeout` or `output_limit`. When it is unavailable or
+failed, the picker falls back to asking.
+
+The question's view lists the available agents with their default model and ACP support, the kinds with their recent
+choices already filtered (available agents, supported ACP, accepted efforts, failed combinations last) and marked
+`last_failed`, and each task with its kind, prompt, continuation agent and the model's suggestion with `valid` and
+`note`. Recent choices are global, kept in the store under `worker-pick-recent`, grouped by the normalized kind name:
+up to 8 per kind and 64 kinds (the least recently used kind is dropped). They are deduplicated by agent, model, effort
+and ACP state (true, false or absent). A broken stored value reads as empty and never takes the question down.
+
+Precedence: a model filter with options (priority 10) chooses before the worker picker (priority 20). When the model
+filter is off or has no options, the worker picker takes over. The worker picker follows the same resolution order
+and targets as the model filter (`chat:<id>`, then `bot:<id>`, then `all:<workspace>`). Multi-chat and a global block
+are out of scope.
+
 ## Workflow
 
 A workflow is one Lua script connected to a bot, run in steps that survive a restart. It is created and edited from a
@@ -114,7 +155,7 @@ not extensions, and the blocks API and `save_block` never write an extension.
 
 ## Who may touch what
 
-For the **model filter**, the only type a chat may write:
+For the **model filter** and the **worker picker**, the types a chat may write:
 
 | Caller | `bot:<own>` | `chat:<own>` | `all:<workspace>` | off | another bot |
 |---|---|---|---|---|---|
@@ -139,7 +180,7 @@ The invariants, in code:
   removed. If the user edited it meanwhile, nothing is saved and the tool says so: read it again and redo the change.
 - The approval shows what the extension was and what it will be (Before / After), and says the whole workspace when the
   target is `all:<workspace>`.
-- Chat never sets `always`, and replacing the settings of a model filter clears it.
+- Chat never sets `always`, and replacing the settings of a model filter or worker picker clears it.
 - Turning on or off, disconnecting and deleting are canvas-only; there is no delete tool.
 
 ## Examples

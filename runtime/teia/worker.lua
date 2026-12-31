@@ -905,7 +905,7 @@ function M.spawn(agent, opts)
     subagent_entries = {}, subagent_by_id = {},
     questions = {}, waited = 0, cleanup = command and command.cleanup,
   }, Worker)
-  w.id = store.create_task({ agent = agent, model = o.model, effort = w.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user })
+  w.id = store.create_task({ agent = agent, model = o.model, effort = w.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user, acp = o.acp })
   M.live[w.id] = w
   queue[#queue + 1] = w
   pump()

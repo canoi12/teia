@@ -4661,6 +4661,62 @@ try:
             for i in made: req("/api/blocks/%d/remove" % i, {})
 
     @test
+    def worker_pick():
+        bid = req("/api/workspaces/1/bots", {"name": "Pick Bot"})[1]["id"]
+        req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})
+        def new(**kw): return req("/api/workspaces/1/extensions", {"type": "worker-pick", **kw})
+        def edit(id, **kw): return req("/api/extensions/%d" % id, kw)
+        def ask(task):
+            return req("/api/bots/%d/chats" % bid, {"text": tool("delegate", tasks=[task])})[1]["id"]
+        def question(id): return until(id, lambda v: v.get("approval") or not v["busy"], "question").get("approval")
+        def answer(id, q, *picks, **kw):
+            return req("/api/chats/%d/approve" % id, {"approval": q["id"], "allow": True, "form": list(picks), **kw})
+        def result(id): return next(i for i in reversed(finish(id)["items"]) if i["role"] == "tool")["result"]
+        def newest(): return req("/api/state")[1]["tasks"][-1]
+        made = []
+        try:
+            s, f = new()
+            check(s == 200 and f["kind"] == "extension" and f["parent_key"] == "workspace:1", f)
+            made.append(f["id"])
+            check(len(f["meta"]["settings"]["types"]) == 6, f)
+            check(edit(f["id"], parent_key="bot:%d" % bid)[0] == 200, "connect")
+            for bad in ({}, {"types": "x"}, {"types": [{"name": "A"}, {"name": "a"}]},
+                        {"types": [{"name": "A", "always": {"agent": "nope"}}]},
+                        {"types": [{"name": "k%d" % i} for i in range(13)]}):
+                check(edit(f["id"], settings=bad)[0] == 400, bad)
+            settings = {"types": [{"name": "WP Plan", "when": "plans things"}, {"name": "WP Small", "when": "small things"}]}
+            check(edit(f["id"], settings=settings)[0] == 200, "save kinds")
+
+            id = ask({"prompt": "x", "kind": "WP Plan", "agent": "opencode", "model": "m"})
+            q = question(id)
+            schema = next(t["function"]["parameters"]["properties"]["tasks"]["items"] for t in requests[-1]["tools"]
+                          if t["function"]["name"] == "delegate")
+            check(schema["properties"]["kind"]["enum"] == ["WP Plan", "WP Small"], schema)
+            check(q and q["form"]["type"] == "worker-pick", q)
+            check(q["form"]["tasks"][0]["kind"] == "WP Plan" and q["form"]["tasks"][0]["suggestion"]["agent"] == "opencode"
+                  and q["form"]["tasks"][0]["suggestion"]["valid"] is True, q)
+            agents = {a["name"]: a for a in q["form"]["agents"]}
+            check(agents["opencode"]["acp"] is True and isinstance(agents["opencode"].get("model"), str), agents)
+            check([k["name"] for k in q["form"]["kinds"]] == ["WP Plan", "WP Small"], q)
+
+            # An unavailable agent or a bad ACP value is refused and keeps the question open.
+            check(answer(id, q, {"kind": "WP Plan", "agent": "nope", "model": ""})[0] == 400, "unknown agent")
+            check(req("/api/chats/%d" % id)[1]["approval"]["id"] == q["id"], "still open")
+            check(answer(id, q, {"kind": "WP Plan", "agent": "opencode", "model": "", "acp": "yes"})[0] == 400, "acp type")
+            check(req("/api/chats/%d" % id)[1]["approval"]["id"] == q["id"], "still open")
+            before = newest()["id"]
+            check(answer(id, q, {"kind": "WP Plan", "agent": "opencode", "model": "", "acp": True})[0] == 200, "valid pick")
+            v = finish(id)
+            check("succeeded" in result(id), v)
+            t = newest()
+            check(t["id"] > before and t["agent"] == "opencode" and t["acp"] is True, t)
+            td = req("/api/tasks/%d" % t["id"])[1]
+            check(td["acp"] is True and td["agent"] == "opencode", td)
+        finally:
+            req("/api/bots/%d/remove" % bid, {})
+            for i in made: req("/api/blocks/%d/remove" % i, {})
+
+    @test
     def extension_tools():
         bid = req("/api/workspaces/1/bots", {"name": "Ext Tools Bot"})[1]["id"]
         req("/api/bots/%d/projects" % bid, {"project": 1, "connected": True})
@@ -5370,6 +5426,7 @@ try:
         check(native["guardrails"]["skill"] == "guardrails/SKILL.md", native["guardrails"])
         check(set(native["guardrails"]["rules"]) == {
             "model-filter",
+            "worker-pick",
             "guardrails/model-guard",
             "guardrails/protected-paths",
             "guardrails/command-safety",

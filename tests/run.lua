@@ -7154,6 +7154,59 @@ test("mcp: protocol, group filtering, tools/call, and security invariants", func
   if not ok then error(err, 0) end
 end)
 
+test("tasks: acp is saved, inherited and reported", function()
+  local delegation = require("teia.delegation")
+  local worker = require("teia.worker")
+  local tools = require("teia.tools")
+  local tasks = require("teia.service.tasks")
+  require("teia.tools_agents")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  local cwd = core.cwd()
+  local ok, err = xpcall(function()
+    local function acp_of(id) return store.query("SELECT acp FROM tasks WHERE id = ?", id)[1].acp end
+    local id_true = store.create_task({ agent = "sh", mode = "read", cwd = cwd, prompt = "a", acp = true })
+    local id_false = store.create_task({ agent = "sh", mode = "read", cwd = cwd, prompt = "b", acp = false })
+    local id_nil = store.create_task({ agent = "sh", mode = "read", cwd = cwd, prompt = "c" })
+    eq(acp_of(id_true), 1); eq(acp_of(id_false), 0); eq(acp_of(id_nil), nil)
+
+    worker.configure("acp-save", { acp = { "teia-no-such-acp-server" },
+      command = function() return { argv = { "true" } } end })
+    local w = worker.spawn("acp-save", { prompt = "x", acp = true }); w:wait(10)
+    eq(acp_of(w.id), 1)
+    local wf = worker.spawn("acp-save", { prompt = "x", acp = false }); wf:wait(10)
+    eq(acp_of(wf.id), 0)
+    local wn = worker.spawn("acp-save", { prompt = "x" }); wn:wait(10)
+    eq(acp_of(wn.id), nil)
+
+    -- A continued session keeps its ACP unless the new request says otherwise.
+    local old_acp = store.create_task({ agent = "acp-save", mode = "read", cwd = cwd, prompt = "p", acp = true })
+    store.end_task(old_acp, { status = "succeeded", session_id = "sess-acp-1" })
+    eq(delegation.plan({ continue_task = old_acp, prompt = "next" }, { cwd = cwd }).acp, true)
+    eq(delegation.plan({ continue_task = old_acp, prompt = "next", acp = false }, { cwd = cwd }).acp, false)
+    local old_cli = store.create_task({ agent = "acp-save", mode = "read", cwd = cwd, prompt = "p", acp = false })
+    store.end_task(old_cli, { status = "succeeded", session_id = "sess-cli-1" })
+    eq(delegation.plan({ continue_task = old_cli, prompt = "next" }, { cwd = cwd }).acp, false)
+    eq(delegation.plan({ continue_task = old_cli, prompt = "next", acp = true }, { cwd = cwd }).acp, true)
+    local old_unknown = store.create_task({ agent = "acp-save", mode = "read", cwd = cwd, prompt = "p" })
+    store.end_task(old_unknown, { status = "succeeded", session_id = "sess-any-1" })
+    eq(delegation.plan({ continue_task = old_unknown, prompt = "next" }, { cwd = cwd }).acp, nil)
+
+    -- The API sees boolean or nil, and read_task reports it.
+    eq(tasks.view(id_true).acp, true)
+    eq(tasks.view(id_false).acp, false)
+    eq(tasks.view(id_nil).acp, nil)
+    local status = tools.call("read_task", core.json_encode({ id = id_true, section = "status" }), { cwd = cwd })
+    assert(status:find("acp: true", 1, true), status)
+    local status_false = tools.call("read_task", core.json_encode({ id = id_false, section = "status" }), { cwd = cwd })
+    assert(status_false:find("acp: false", 1, true), status_false)
+    local status_nil = tools.call("read_task", core.json_encode({ id = id_nil, section = "status" }), { cwd = cwd })
+    assert(not status_nil:find("acp:", 1, true), status_nil)
+  end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
 test("tools_agents: batch delete_task validation, deduplication, and single approval", function()
   local tools = require("teia.tools")
   local store = require("teia.store")
@@ -12240,6 +12293,78 @@ test("aranha: a worker without a model, and no worker inside a worker", function
   if not ok then error(err, 0) end
 end)
 
+test("delegation: choosers are a named registry ordered by priority", function()
+  local delegation = require("teia.delegation")
+  local ctx = { cwd = core.cwd(), by_user = true }
+  local low = "test-chooser-low-" .. util.random_hex()
+  local high = "test-chooser-high-" .. util.random_hex()
+  local solo = "test-chooser-solo-" .. util.random_hex()
+  local function copy(tasks, picked)
+    local out = {}
+    for i, t in ipairs(tasks) do
+      local x = {}
+      for k, v in pairs(t) do x[k] = v end
+      x.picked = picked
+      out[i] = x
+    end
+    return out
+  end
+  local ok, err = xpcall(function()
+    delegation.register_chooser(high, { priority = 20,
+      kinds = function() return { { name = "high" } } end,
+      choose = function(tasks) return copy(tasks, "high") end })
+    delegation.register_chooser(low, { priority = 10,
+      active = function() return true end,
+      kinds = function() return { { name = "low" } } end,
+      choose = function(tasks) return copy(tasks, "low") end })
+    eq(delegation.active_chooser(ctx, true), low)
+    eq(delegation.kinds(ctx)[1].name, "low")
+    eq(delegation.requests({ { prompt = "x" } }, ctx)[1].picked, "low")
+    -- The other chooser takes over when the first one is not active.
+    delegation.unregister_chooser(low)
+    delegation.register_chooser(low, { priority = 10, active = function() return false end,
+      kinds = function() return { { name = "low" } } end,
+      choose = function(tasks) return copy(tasks, "low") end })
+    eq(delegation.active_chooser(ctx, true), high)
+    eq(delegation.kinds(ctx)[1].name, "high")
+    eq(delegation.requests({ { prompt = "x" } }, ctx)[1].picked, "high")
+    -- A chooser that cannot be read propagates in strict mode and is skipped otherwise.
+    delegation.unregister_chooser(low)
+    delegation.register_chooser(low, { priority = 10, active = function() error("broken chooser", 0) end,
+      kinds = function() return { { name = "broken" } } end,
+      choose = function() error("should not choose", 0) end })
+    throws("broken chooser", delegation.requests, { { prompt = "x" } }, ctx)
+    eq(delegation.kinds(ctx)[1].name, "high")
+    eq(delegation.active_chooser(ctx, false), high)
+    -- A kinds that cannot be read becomes nil.
+    delegation.unregister_chooser(low)
+    delegation.register_chooser(low, { priority = 10, active = function() return true end,
+      kinds = function() error("broken kinds", 0) end,
+      choose = function(tasks) return tasks end })
+    eq(delegation.kinds(ctx), nil)
+    -- unregister removes, and with none active requests passes through.
+    eq(delegation.unregister_chooser(low), true)
+    eq(delegation.unregister_chooser(high), true)
+    eq(delegation.unregister_chooser(low), false)
+    local tasks = { { prompt = "x" } }
+    eq(delegation.requests(tasks, ctx), tasks)
+    eq(delegation.kinds(ctx), nil)
+    eq(delegation.active_chooser(ctx, true), nil)
+    -- active defaults to kinds.
+    local calls = 0
+    delegation.register_chooser(solo, {
+      kinds = function() calls = calls + 1; return { { name = "solo" } } end,
+      choose = function(tasks) return tasks end })
+    eq(delegation.active_chooser(ctx, true), solo)
+    eq(calls, 1)
+    eq(delegation.kinds(ctx)[1].name, "solo")
+    eq(calls, 3)
+    eq(delegation.unregister_chooser(solo), true)
+  end, debug.traceback)
+  delegation.unregister_chooser(low); delegation.unregister_chooser(high); delegation.unregister_chooser(solo)
+  if not ok then error(err, 0) end
+end)
+
 test("model filter: wrong kinds go back to the model, and what cannot be read refuses", function()
   require("teia.service.model_filter")
   local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
@@ -12398,6 +12523,280 @@ test("workers: the effort of a request and of an option of the model filter", fu
     eq(#delegation.kinds(ctx)[1].options, 1); eq(delegation.kinds(ctx)[1].options[1].effort, "high")
     store.delete_chat(chat)
   end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
+test("worker picker: settings, defaults, describe and chat writes", function()
+  require("teia.service.worker_pick")
+  local extensions, worker, util = require("teia.service.extensions"), require("teia.worker"), require("teia.util")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("wp-agent", {
+    efforts = function() return { big = { levels = { "low", "high" } }, ["*"] = { levels = { "low", "medium", "high" } } } end,
+    command = function() return { argv = { "true" } } end,
+  })
+  worker.register("wp-plain", { command = function() return { argv = { "true" } } end })
+  local ok, err = xpcall(function()
+    local spec = extensions.spec("worker-pick")
+    assert(spec and spec.title == "Worker picker" and spec.builtin == true and spec.hook == "delegate" and spec.workspace == true and spec.tool_write, "registered")
+    local d = spec.defaults()
+    eq(#d.types, 6)
+    local names = {}
+    for i, k in ipairs(d.types) do names[i] = k.name; assert(k.when and k.when ~= "", k.when) end
+    eq(table.concat(names, "|"), "Planning|Research|Simple change|Complex change|Test|Plan revision")
+    eq(#spec.check(d).types, 6)
+
+    throws("two kinds", spec.check, { types = { { name = "Simple change" }, { name = " simple_change " } } })
+    throws("needs a name", spec.check, { types = { { name = " " } } })
+    local many = {}
+    for i = 1, 13 do many[i] = { name = "K" .. i } end
+    throws("up to 12", spec.check, { types = many })
+    throws("unknown agent", spec.check, { types = { { name = "Plan", always = { agent = "nope", model = "" } } } })
+    throws("does not support ACP", spec.check, { types = { { name = "Plan", always = { agent = "wp-agent", model = "", acp = true } } } })
+    throws("has no effort banana", spec.check, { types = { { name = "Plan", always = { agent = "wp-agent", model = "big", effort = "banana" } } } })
+    local good = spec.check({ types = { { name = "Plan", when = "planning", always = { agent = "wp-agent", model = "big", effort = "low", acp = false } } } })
+    eq(good.types[1].always.agent, "wp-agent"); eq(good.types[1].always.model, "big")
+    eq(good.types[1].always.effort, "low"); eq(good.types[1].always.acp, false)
+
+    local desc = spec.describe(good)
+    assert(desc:find("Kinds (1)", 1, true) and desc:find("1. Plan", 1, true) and desc:find("when: planning", 1, true), desc)
+    assert(desc:find("start: ALWAYS wp-agent · big · low · CLI", 1, true), desc)
+    assert(spec.describe(d):find("start: ask every time", 1, true))
+    throws("skips the question", spec.tool_write.check, { types = { { name = "Plan", always = { agent = "wp-agent", model = "" } } } })
+    eq(spec.tool_write.check(d).types[1].name, "Planning")
+
+    local note = spec.change_note(good, { types = { { name = "Plan", when = "planning" } } })
+    assert(note and note:find('clears "always" on: Plan (wp-agent', 1, true), note)
+    eq(spec.change_note(good, good), nil)
+
+    -- Saving new settings through the extension layer clears always too.
+    local store = require("teia.store")
+    local ws = store.create_workspace("wp-settings-" .. util.random_hex())
+    local b = extensions.create(ws, { type = "worker-pick", parent_key = "all:" .. ws, settings = good })
+    eq(extensions.get(b.id, "worker-pick").settings.types[1].always.agent, "wp-agent")
+    extensions.update(b.id, { settings = { types = { { name = "Plan", when = "planning" } } } })
+    eq(extensions.get(b.id, "worker-pick").settings.types[1].always, nil)
+  end, debug.traceback)
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
+test("worker picker: kinds, strict reads, ACP states and suggestions", function()
+  require("teia.service.worker_pick")
+  local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
+  local extensions, worker, util = require("teia.service.extensions"), require("teia.worker"), require("teia.util")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("wp-cli", {
+    efforts = function() return { ["*"] = { levels = { "low", "high" } } } end,
+    command = function() return { argv = { "true" } } end,
+  })
+  worker.register("wp-acp", {
+    acp = { "wp-acp", "acp" },
+    efforts = function() return { ["*"] = { levels = { "low", "high" } } } end,
+    command = function() return { argv = { "true" } } end,
+  })
+  local ok, err = xpcall(function()
+    store.set_setting("worker-pick-recent", "")
+    local ws = store.create_workspace("wp-kinds-" .. util.random_hex())
+    local chat = store.create_chat(core.cwd(), "m", ws)
+    local ext = extensions.create(ws, { type = "worker-pick", parent_key = "chat:" .. chat,
+      settings = { types = { { name = "Plan", when = "plans" }, { name = "Build", when = "builds" } } } })
+    local forms = 0
+    local ctx = { cwd = core.cwd(), chat = chat, turn = Turn.new(), notify = function() end, approve = function() forms = forms + 1 end }
+    local function ask(task) return delegation.requests({ task }, ctx) end
+    for _ = 1, 2 do
+      throws("does not say its kind", ask, { prompt = "x" })
+      throws('there is no kind "zzz"', ask, { prompt = "x", kind = "zzz" })
+      throws('"Plan" %(plans%); "Build" %(builds%)', ask, { prompt = "x", kind = "zzz" })
+    end
+    eq(forms, 0)
+    local ks = delegation.kinds(ctx)
+    eq(#ks, 2); eq(ks[1].name, "Plan"); eq(ks[1].when, "plans"); eq(ks[2].name, "Build")
+
+    -- A bad suggestion still opens the question; the user picks from available agents.
+    local seen
+    ctx.approve = function(_, q)
+      forms = forms + 1; seen = q.form.view
+      return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "" } })
+    end
+    local t = ask({ prompt = "x", kind = "plan", agent = "arana" })[1]
+    eq(forms, 1); eq(t.agent, "wp-cli")
+    eq(seen.type, "worker-pick")
+    eq(seen.tasks[1].suggestion.agent, "arana"); eq(seen.tasks[1].suggestion.valid, false)
+    assert(seen.tasks[1].suggestion.note and seen.tasks[1].suggestion.note ~= "", "suggestion note")
+    local agents = {}
+    for _, a in ipairs(seen.agents) do agents[a.name] = a end
+    eq(agents["wp-cli"].acp, false); eq(agents["wp-acp"].acp, true)
+    assert(type(agents["wp-cli"].model) == "string", "default model")
+
+    -- Capture the read function to try bad answers directly.
+    local read_fn, view
+    ctx.approve = function(_, q) read_fn, view = q.form.read, q.form.view; error("captured", 0) end
+    pcall(ask, { prompt = "x", kind = "Plan" })
+    assert(read_fn, "captured the form")
+    local function bad(pick, pat)
+      local fine, e = pcall(read_fn, { pick })
+      eq(fine, false)
+      assert(type(e) == "table" and e.status == 400 or tostring(e):find("400"), tostring(e))
+      if pat then assert(tostring(e):find(pat), tostring(e)) end
+    end
+    bad({ kind = "Plan", agent = "nope" }, "not an available agent")
+    bad({ kind = "Plan", agent = "wp-cli", acp = true }, "does not support ACP")
+    bad({ kind = "Plan", agent = "wp-cli", acp = "yes" }, "acp must be true or false")
+    bad({ kind = "Nope", agent = "wp-cli" }, "kind")
+
+    -- ACP in three states.
+    ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-acp", model = "m", acp = true } }) end
+    t = ask({ prompt = "x", kind = "Plan", model = "m" })[1]
+    eq(t.acp, true); eq(delegation.plan(t, ctx).acp, true)
+    ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "m", acp = false } }) end
+    t = ask({ prompt = "x", kind = "Plan", model = "m", acp = true })[1]
+    eq(t.acp, false); eq(delegation.plan(t, ctx).acp, false)
+    ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-acp", model = "m" } }) end
+    t = ask({ prompt = "x", kind = "Plan", model = "m", acp = true })[1]
+    eq(t.acp, true)
+    ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "m" } }) end
+    t = ask({ prompt = "x", kind = "Plan", model = "m" })[1]
+    eq(t.acp, nil)
+
+    -- An invalid field of the task is told before asking.
+    local before = forms
+    ctx.approve = function() forms = forms + 1 end
+    throws("task 1: mode must be", ask, { prompt = "x", kind = "Plan", mode = "bogus" })
+    throws("task 1: prompt is required", ask, { prompt = "", kind = "Plan" })
+    eq(forms, before)
+    store.delete_chat(chat)
+  end, debug.traceback)
+  store.set_setting("worker-pick-recent", "")
+  worker.reload(saved)
+  if not ok then error(err, 0) end
+end)
+
+test("worker picker: always, recent choices, filtering and precedence", function()
+  require("teia.service.worker_pick")
+  require("teia.service.model_filter")
+  local store, delegation, Turn = require("teia.store"), require("teia.delegation"), require("teia.turn")
+  local extensions, worker, util = require("teia.service.extensions"), require("teia.worker"), require("teia.util")
+  local saved = {}
+  for _, n in ipairs(worker.names()) do saved[n] = worker.profile(n) end
+  worker.register("wp-cli", {
+    efforts = function() return { ["*"] = { levels = { "low", "high" } } } end,
+    command = function() return { argv = { "true" } } end,
+  })
+  worker.register("wp-other", { command = function() return { argv = { "true" } } end })
+  worker.register("wp-gone", { bin = "teia-no-such-binary-for-worker-pick", command = function() return { argv = { "true" } } end })
+  local ok, err = xpcall(function()
+    store.set_setting("worker-pick-recent", "")
+    local ws = store.create_workspace("wp-always-" .. util.random_hex())
+    local bot = store.create_bot(ws, "WP Bot", "wp-bot-" .. util.random_hex())
+    local chat = store.create_chat(core.cwd(), "m", ws)
+    local ext = extensions.create(ws, { type = "worker-pick", parent_key = "chat:" .. chat,
+      settings = { types = { { name = "Plan", when = "plans", always = { agent = "wp-cli", model = "big" } } } } })
+    local asked = 0
+    local ctx = { cwd = core.cwd(), chat = chat, turn = Turn.new(), notify = function() end, approve = function() asked = asked + 1; error("not asked") end }
+    local t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(asked, 0); eq(t.agent, "wp-cli"); eq(t.model, "big")
+    local o = delegation.plan(t, ctx)
+    eq(delegation.authorize(o, ctx), true); eq(o.alone, true)
+    throws("not an available agent", delegation.authorize, { agent = "wp-gone", mode = "read", cwd = core.cwd(), prompt = "x" }, ctx)
+
+    -- Always pointing to an unavailable agent falls back to asking.
+    extensions.update(ext.id, { settings = { types = { { name = "Plan", when = "plans", always = { agent = "wp-gone", model = "" } } } } })
+    ctx.approve = function(_, q) asked = asked + 1; return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "small" } }) end
+    t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(asked, 1); eq(t.agent, "wp-cli"); eq(t.model, "small")
+
+    -- A recent failure of the combination also falls back to asking.
+    extensions.update(ext.id, { settings = { types = { { name = "Plan", when = "plans", always = { agent = "wp-cli", model = "big" } } } } })
+    local failed_id = store.create_task({ agent = "wp-cli", model = "big", mode = "read", cwd = core.cwd(), prompt = "failed" })
+    store.query("UPDATE tasks SET status = 'failed' WHERE id = ?", failed_id)
+    ctx.approve = function(_, q) asked = asked + 1; return q.form.read({ { kind = "Plan", agent = "wp-other", model = "" } }) end
+    t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(asked, 2); eq(t.agent, "wp-other")
+
+    -- Read with always=true remembers; always=false clears; recent choices are stored and capped.
+    local ok_id = store.create_task({ agent = "wp-cli", model = "big", mode = "read", cwd = core.cwd(), prompt = "ok" })
+    store.query("UPDATE tasks SET status = 'succeeded' WHERE id = ?", ok_id)
+    store.set_setting("worker-pick-recent", "")
+    extensions.update(ext.id, { settings = { types = { { name = "Plan", when = "plans" } } } })
+    local function pick_always(pick, want) return function(_, q) local p = {}; for k, v in pairs(pick) do p[k] = v end; p.always = want; return q.form.read({ p }) end end
+    ctx.approve = pick_always({ kind = "Plan", agent = "wp-cli", model = "big", effort = "low" }, true)
+    delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)
+    local got = extensions.get(ext.id, "worker-pick").settings.types[1].always
+    eq(got.agent, "wp-cli"); eq(got.model, "big"); eq(got.effort, "low")
+    local rec = core.json_decode(store.setting("worker-pick-recent")).by_kind["plan"]
+    eq(#rec, 1); eq(rec[1].agent, "wp-cli"); eq(rec[1].model, "big"); eq(rec[1].effort, "low"); eq(rec[1].uses, 1)
+    -- Now always answers without asking; asking again with the same pick increments the same recent entry.
+    ctx.approve = function() error("not asked") end
+    t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(t.agent, "wp-cli"); eq(t.effort, "low")
+    extensions.update(ext.id, { settings = { types = { { name = "Plan", when = "plans" } } } })
+    ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "big", effort = "low" } }) end
+    delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)
+    rec = core.json_decode(store.setting("worker-pick-recent")).by_kind["plan"]
+    eq(#rec, 1); eq(rec[1].uses, 2)
+    extensions.update(ext.id, { settings = { types = { { name = "Plan", when = "plans", always = { agent = "wp-gone", model = "" } } } } })
+    ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "big", effort = "low", always = false } }) end
+    delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)
+    eq(extensions.get(ext.id, "worker-pick").settings.types[1].always, nil)
+
+    -- 8 choices per kind, newest first.
+    store.set_setting("worker-pick-recent", "")
+    for i = 1, 10 do
+      ctx.approve = function(_, q) return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "m" .. i } }) end
+      delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)
+    end
+    rec = core.json_decode(store.setting("worker-pick-recent")).by_kind["plan"]
+    eq(#rec, 8); eq(rec[1].model, "m10"); eq(rec[8].model, "m3")
+
+    -- Recent view filters unavailable agents, unsupported ACP and bad efforts, and puts last_failed last.
+    local bad_recent = {
+      by_kind = {
+        plan = {
+          { agent = "wp-gone", model = "", effort = "", at = 5, uses = 1 },
+          { agent = "wp-cli", model = "big", effort = "", acp = true, at = 4, uses = 1 },
+          { agent = "wp-cli", model = "big", effort = "banana", at = 3, uses = 1 },
+          { agent = "wp-cli", model = "fail", effort = "", at = 2, uses = 1 },
+          { agent = "wp-cli", model = "ok", effort = "", at = 1, uses = 1 },
+        },
+      },
+    }
+    store.set_setting("worker-pick-recent", core.json_encode(bad_recent))
+    local fail_id = store.create_task({ agent = "wp-cli", model = "fail", mode = "read", cwd = core.cwd(), prompt = "old" })
+    store.query("UPDATE tasks SET status = 'timeout' WHERE id = ?", fail_id)
+    local seen_view
+    ctx.approve = function(_, q) seen_view = q.form.view; error("captured", 0) end
+    pcall(delegation.requests, { { prompt = "x", kind = "Plan" } }, ctx)
+    local recent = seen_view.kinds[1].recent
+    eq(#recent, 2); eq(recent[1].model, "ok"); eq(recent[1].last_failed, false)
+    eq(recent[2].model, "fail"); eq(recent[2].last_failed, true)
+
+    -- Precedence: a model filter with options wins; off or without options, the worker picker takes over.
+    local bot_row = store.bot(bot)
+    ctx.chat, ctx.bot = chat, bot_row
+    local mf = extensions.create(ws, { type = "model-filter", parent_key = "bot:" .. bot,
+      settings = { types = { { name = "Mine", when = "mine", options = { { agent = "wp-other", model = "m" } } } } } })
+    ctx.approve = function(_, q)
+      seen_view = q.form.view
+      if seen_view.type == "model-filter" then return q.form.read({ { kind = "Mine", agent = "wp-other", model = "m" } }) end
+      return q.form.read({ { kind = "Plan", agent = "wp-cli", model = "" } })
+    end
+    t = delegation.requests({ { prompt = "x", kind = "mine" } }, ctx)[1]
+    eq(seen_view.type, "model-filter"); eq(t.agent, "wp-other")
+    eq(delegation.kinds(ctx)[1].name, "Mine")
+    extensions.update(mf.id, { off = true })
+    t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(seen_view.type, "worker-pick"); eq(t.agent, "wp-cli")
+    eq(delegation.kinds(ctx)[1].name, "Plan")
+    extensions.update(mf.id, { off = false, settings = { types = { { name = "Mine", when = "mine", options = {} } } } })
+    t = delegation.requests({ { prompt = "x", kind = "Plan" } }, ctx)[1]
+    eq(seen_view.type, "worker-pick"); eq(t.agent, "wp-cli")
+
+    store.remove_bot(bot); store.delete_chat(chat)
+  end, debug.traceback)
+  store.set_setting("worker-pick-recent", "")
   worker.reload(saved)
   if not ok then error(err, 0) end
 end)

@@ -81,7 +81,7 @@ the real CLI and say so in your report.
 | `runtime/teia/service/canvas_tools.lua`, `bot_assets.lua`, `blocks.lua`, `block_types.lua` | What the editor adds to the agent (tool groups, role, skills); the tools for sketches, widgets and blocks; the catalog of artifact/plugin types the page can show, with the built-in ones marked native |
 | `runtime/teia/service/assistant.lua`, `admin_tools.lua` | The editor's assistant: the global bot with no workspace, its soul, groups and policy; the `admin` tool group that creates and organizes workspaces, projects and bots, every write always asked with the kind `canvas` |
 | `runtime/teia/service/plugins.lua`, `plugin_rules.lua`, `plugin_tools.lua`, `ui/rule_form.js`, `docs/PLUGINS.md` | Local plugins under `<config dir>/plugins/<id>/` (manifest, view, skill, rules, checksum approval, package tools under `tools/`); delegation rules contributed by a plugin and run in the sandbox; bot tools for plugin documents; the generated form of a rule on the page; the plugins guide |
-| `runtime/teia/service/extensions.lua`, `model_filter.lua`, `guardrails.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter and built-in guardrails (`model-guard`, `protected-paths`, `command-safety`, `prompt-gate`); the chat tools that read and save them; its form and its question; the `guardrails/SKILL.md` built-in skill |
+| `runtime/teia/service/extensions.lua`, `model_filter.lua`, `worker_pick.lua`, `guardrails.lua`, `extension_tools.lua`, `extensions_guide.lua`, `ui/extensions.js` | Extensions on the canvas; the model filter, the worker picker and built-in guardrails (`model-guard`, `protected-paths`, `command-safety`, `prompt-gate`); the chat tools that read and save them; its form and its question; the `guardrails/SKILL.md` built-in skill |
 | `runtime/teia/service/workflows.lua`, `workflow_tools.lua`, `ui/workflow.js` | Workflows: runs, steps, questions and schedule; the tools and the skill of the bots; the block |
 | `runtime/teia/service/closing.lua`, `ui/closed.js` | When finished workers leave the canvas; the list of closed ones and the questions about them. Deleting all of them at once is `remove_closed` in `tasks.lua` (`POST /api/closed-tasks/remove`) |
 | `runtime/teia/service/files_api.lua`, `voice.lua` | Scoped UI file explorer API, local Whisper voice-to-text |
@@ -139,7 +139,7 @@ Changes that touch these need a test that tries to break them.
   `delegation.choose` and `delegation.gate` may refuse a worker or change its agent there, and never let one through.
 - Extensions (`service/extensions.lua`, guide `docs/EXTENSIONS.md`) are never written by a widget, `save_block`
   or the blocks API: the page's own form writes them, and only the types that opt in with `tool_write` + `describe`
-  can be written from a chat, by `save_workflow` (whole code shown) and `save_extension` (model filters). Both declare
+  can be written from a chat, by `save_workflow` (whole code shown) and `save_extension` (model filters and worker pickers). Both declare
   `write_prompt_state`, ask with an options table so no approval level answers silently, validate before asking and
   re-check after, reach only the bot's own key, the current conversation and the workspace one, and never `always`
   (which would skip the user's question about who runs a task). One that cannot be read refuses.
