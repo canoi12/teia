@@ -1,6 +1,7 @@
 -- The model's context window in tokens: the one number that sizes what the agent sends.
 -- From the provider file, asked from a server on this machine or network, or read from the catalog the
 -- provider file names in context_url. The user may tell teia to use less (tuning.lua).
+local catalog = require("teia.catalog")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
@@ -141,9 +142,9 @@ end
 -- What the catalog says about each model. OpenRouter also tells what its main upstream takes, which may be less.
 -- OpenCode's catalog (models.dev) gives it as limit.context, DeepInfra as metadata.context_length,
 -- Anthropic's native one as max_input_tokens (null when it does not say).
-local function parse_catalog(body)
+local function parse_catalog(data)
   local out = {}
-  for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
+  for _, m in ipairs(tbl(data)) do
     m = tbl(m)
     local n, top = tokens(m.context_length) or tokens(m.context_window) or tokens(tbl(m.limit).context)
       or tokens(tbl(m.metadata).context_length) or tokens(m.max_input_tokens), tokens(tbl(m.top_provider).context_length)
@@ -199,9 +200,9 @@ end
 
 -- The reasoning effort of each model, in the catalogs that tell it: OpenRouter, Synthetic, DeepSeek, OpenCode
 -- Go (capabilities.reasoning), Requesty, NanoGPT and Vercel (reasoning_options).
-local function parse_efforts(body)
+local function parse_efforts(data)
   local out = {}
-  for _, m in ipairs(tbl(tbl(body and core.json_decode(body)).data)) do
+  for _, m in ipairs(tbl(data)) do
     m = tbl(m)
     if type(m.id) == "string" then out[m.id] = model_efforts(m) end
   end
@@ -220,22 +221,42 @@ local function catalog_window(provider, models)
   return nil
 end
 
+local function disk_key(url)
+  return "url-" .. core.sha256(url):sub(1, 16)
+end
+
+local function load_disk(url)
+  local key = disk_key(url)
+  local mt = catalog.mtime("contexts", key)
+  if not mt then return nil end
+  local age = core.now() - mt
+  if age >= M.catalog_ttl_ms then return nil end
+  local models = catalog.remembered("contexts", key, tokens)
+  if not next(models) then return nil end
+  local entry = { ok = true, models = models, at = core.hrtime() - math.max(0, age) }
+  catalogs[url] = entry
+  return entry
+end
+
 -- One request serves all the models. A failure keeps what was known.
 local function from_catalog(provider, turn)
   local url = provider.context_url
-  local entry = catalogs[url]
+  local entry = catalogs[url] or load_disk(url)
   if not entry or core.hrtime() - entry.at >= (entry.ok and M.catalog_ttl_ms or M.catalog_retry_ms) then
     -- The key and headers never go to another host.
     local headers = M.origin(url) == M.origin(provider.base_url) and headers_of(provider) or {}
     local ok, list = pcall(function()
       local body = get(url, headers, core.hrtime() + M.catalog_timeout_ms, turn)
-      local efforts = parse_efforts(body)
+      local root = body and core.json_decode(body)
+      local list_data = tbl(tbl(root).data)
+      local efforts = parse_efforts(list_data)
       if efforts and provider.name then effort.remember("provider-" .. provider.name, efforts) end
-      local priced = provider.name and prices.parse(tbl(tbl(body and core.json_decode(body)).data))
+      local priced = provider.name and prices.parse(list_data)
       if priced then prices.remember(provider.name, priced) end
-      return parse_catalog(body)
+      return parse_catalog(list_data)
     end)
     list = ok and list or nil
+    if list then catalog.remember("contexts", disk_key(url), list) end
     if not (turn and turn.cancelled and not list) then
       entry = { ok = list ~= nil, models = list or entry and entry.models or {}, at = core.hrtime() }
       catalogs[url] = entry
@@ -275,7 +296,7 @@ local function key_of(root, provider) return root .. "\n" .. tostring(provider.m
 function M.known(provider)
   if provider.context then return provider.context end
   if provider.context_url then
-    local entry = catalogs[provider.context_url]
+    local entry = catalogs[provider.context_url] or load_disk(provider.context_url)
     return entry and catalog_window(provider, entry.models) or nil
   end
   local root = root_of(provider)
@@ -320,6 +341,9 @@ function M.window(provider, turn, answered)
   return limited(provider, n), why
 end
 
-function M.forget() cache, catalogs = {}, {} end
+function M.forget()
+  cache, catalogs = {}, {}
+  catalog.forget("contexts")
+end
 
 return M

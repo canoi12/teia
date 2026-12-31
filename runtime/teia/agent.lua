@@ -828,12 +828,15 @@ function Session:run(input, turn, ui, sent_at, image_ids)
     chat = self.chat_id, model = self.provider.ref, turn = turn, ui = ui, notify = ui.notify, approve = ui.approve,
     delegate_agent = self.delegate_agent, delegate_model = self.delegate_model,
     approval_mode = self.approval_mode, worker_level = self.worker_level }
+  local git_future = type(ctx.cwd) == "string" and ctx.cwd ~= "" and policy.decide_for(ctx, "read_project") == "allow"
+    and future.go(changes.state, ctx.cwd, nil, turn) or nil
   local allowed = choose_tools(self, ctx, turn)
   ctx.allowed_tools = allowed
   ctx.max_output = context.budget(self.window)
   question.teia_extra = commands.extra(question.content, ctx)
-  if type(ctx.cwd) == "string" and ctx.cwd ~= "" and policy.decide_for(ctx, "read_project") == "allow" then
-    local state = changes.state(ctx.cwd, nil, turn)
+  if git_future then
+    git_future:wait_done()
+    local state = git_future.value[1] and git_future.value[2] or nil
     if state and state ~= self.state.git_state then
       self.state.git_state = state
       local block, cut = util.cut("[working tree at the start of this message]\n" .. state, 1200)

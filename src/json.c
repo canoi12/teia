@@ -2,6 +2,7 @@
 #include "teia.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <yyjson.h>
 
 #define ARRAY_MT "teia.json.array"
@@ -63,6 +64,20 @@ static int l_decode(lua_State *L) {
 }
 
 /* Returns NULL and sets *err on failure (no longjmp, so the doc does not leak). */
+typedef struct {
+  const char *key;
+  size_t len;
+} kv_key;
+
+static int cmp_kv_key(const void *a, const void *b) {
+  const kv_key *ka = (const kv_key *)a;
+  const kv_key *kb = (const kv_key *)b;
+  size_t min_len = ka->len < kb->len ? ka->len : kb->len;
+  int c = min_len ? memcmp(ka->key, kb->key, min_len) : 0;
+  if (c != 0) return c;
+  return (ka->len > kb->len) - (ka->len < kb->len);
+}
+
 static yyjson_mut_val *to_val(lua_State *L, int idx, yyjson_mut_doc *d, int depth, const char **err) {
   size_t len; const char *s;
   if (idx < 0) idx = lua_gettop(L) + idx + 1;
@@ -104,14 +119,54 @@ static yyjson_mut_val *to_val(lua_State *L, int idx, yyjson_mut_doc *d, int dept
         }
         return a;
       }
-      yyjson_mut_val *o = yyjson_mut_obj(d);
+      kv_key stack_keys[32];
+      kv_key *keys = stack_keys;
+      size_t cap = 32;
+      size_t count = 0;
       for (lua_pushnil(L); lua_next(L, idx); lua_pop(L, 1)) {
-        if (lua_type(L, -2) != LUA_TSTRING) { *err = "object keys must be strings"; lua_pop(L, 2); return NULL; }
+        if (lua_type(L, -2) != LUA_TSTRING) {
+          *err = "object keys must be strings";
+          lua_pop(L, 2);
+          if (keys != stack_keys) free(keys);
+          return NULL;
+        }
         s = lua_tolstring(L, -2, &len);
-        yyjson_mut_val *x = to_val(L, -1, d, depth + 1, err);
-        if (!x) { lua_pop(L, 2); return NULL; }
-        yyjson_mut_obj_add(o, yyjson_mut_strn(d, s, len), x);
+        if (count == cap) {
+          size_t new_cap = cap * 2;
+          kv_key *tmp = (kv_key *)(keys == stack_keys ? malloc(new_cap * sizeof(kv_key)) : realloc(keys, new_cap * sizeof(kv_key)));
+          if (!tmp) {
+            *err = "out of memory";
+            lua_pop(L, 2);
+            if (keys != stack_keys) free(keys);
+            return NULL;
+          }
+          if (keys == stack_keys) memcpy(tmp, stack_keys, count * sizeof(kv_key));
+          keys = tmp;
+          cap = new_cap;
+        }
+        keys[count].key = s;
+        keys[count].len = len;
+        count++;
       }
+      if (count > 1) qsort(keys, count, sizeof(kv_key), cmp_kv_key);
+      yyjson_mut_val *o = yyjson_mut_obj(d);
+      if (!o) {
+        *err = "out of memory";
+        if (keys != stack_keys) free(keys);
+        return NULL;
+      }
+      for (size_t i = 0; i < count; i++) {
+        lua_pushlstring(L, keys[i].key, keys[i].len);
+        lua_rawget(L, idx);
+        yyjson_mut_val *x = to_val(L, -1, d, depth + 1, err);
+        lua_pop(L, 1);
+        if (!x) {
+          if (keys != stack_keys) free(keys);
+          return NULL;
+        }
+        yyjson_mut_obj_add(o, yyjson_mut_strn(d, keys[i].key, keys[i].len), x);
+      }
+      if (keys != stack_keys) free(keys);
       return o;
     }
     default: break;
@@ -154,11 +209,80 @@ static int l_array(lua_State *L) {
   return 1;
 }
 
+static size_t utf8_seq_len(const unsigned char *p, size_t rem) {
+  unsigned char b0 = p[0];
+  if (b0 < 0x80) return 1;
+  if (b0 >= 0xC2 && b0 <= 0xDF) {
+    if (rem >= 2 && (p[1] & 0xC0) == 0x80) return 2;
+    return 0;
+  }
+  if (b0 == 0xE0) {
+    if (rem >= 3 && p[1] >= 0xA0 && p[1] <= 0xBF && (p[2] & 0xC0) == 0x80) return 3;
+    return 0;
+  }
+  if ((b0 >= 0xE1 && b0 <= 0xEC) || (b0 >= 0xEE && b0 <= 0xEF)) {
+    if (rem >= 3 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) return 3;
+    return 0;
+  }
+  if (b0 == 0xED) {
+    if (rem >= 3 && p[1] >= 0x80 && p[1] <= 0x9F && (p[2] & 0xC0) == 0x80) return 3;
+    return 0;
+  }
+  if (b0 == 0xF0) {
+    if (rem >= 4 && p[1] >= 0x90 && p[1] <= 0xBF && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) return 4;
+    return 0;
+  }
+  if (b0 >= 0xF1 && b0 <= 0xF3) {
+    if (rem >= 4 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) return 4;
+    return 0;
+  }
+  if (b0 == 0xF4) {
+    if (rem >= 4 && p[1] >= 0x80 && p[1] <= 0x8F && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) return 4;
+    return 0;
+  }
+  return 0;
+}
+
+static int l_utf8(lua_State *L) {
+  size_t len;
+  const char *s = luaL_checklstring(L, 1, &len);
+  const unsigned char *p = (const unsigned char *)s;
+  size_t i = 0;
+  while (i < len) {
+    size_t n = utf8_seq_len(p + i, len - i);
+    if (n == 0) break;
+    i += n;
+  }
+  if (i == len) {
+    lua_pushvalue(L, 1);
+    return 1;
+  }
+  luaL_Buffer b;
+  luaL_buffinit(L, &b);
+  if (i > 0) luaL_addlstring(&b, s, i);
+  while (i < len) {
+    size_t run_start = i;
+    while (i < len) {
+      size_t n = utf8_seq_len(p + i, len - i);
+      if (n == 0) break;
+      i += n;
+    }
+    if (i > run_start) luaL_addlstring(&b, s + run_start, i - run_start);
+    if (i < len) {
+      luaL_addlstring(&b, "\xef\xbf\xbd", 3);
+      i++;
+    }
+  }
+  luaL_pushresult(&b);
+  return 1;
+}
+
 void teia_json_init(lua_State *L) {
   luaL_newmetatable(L, ARRAY_MT);
   lua_pop(L, 1);
   lua_pushcfunction(L, l_encode); lua_setfield(L, -2, "json_encode");
   lua_pushcfunction(L, l_decode); lua_setfield(L, -2, "json_decode");
   lua_pushcfunction(L, l_array); lua_setfield(L, -2, "json_array");
+  lua_pushcfunction(L, l_utf8); lua_setfield(L, -2, "utf8");
   push_null(L); lua_setfield(L, -2, "null");
 }

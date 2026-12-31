@@ -10741,11 +10741,11 @@ test("effort: levels of the other agents and of the providers", function()
 
     local context = require("teia.context")
     context.forget()
-    with_http({ ["/v1/models"] = { data = {
+    with_http({ ["/v1/openrouter/models"] = { data = {
       { id = "v/a", context_length = 9000, supported_parameters = { "reasoning" }, reasoning = { supported_efforts = { "high", "low" }, default_effort = "high" } },
       { id = "v/b", context_length = 9000, supported_parameters = { "tools" }, pricing = { prompt = "0.000001", completion = "0.000002" } },
       { id = "v/c", context_length = 9000, supported_parameters = { "reasoning" } }, { id = "v/d", context_length = 9000 } } } }, function()
-      context.refresh({ name = "openrouter", model = "v/a", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+      context.refresh({ name = "openrouter", model = "v/a", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/openrouter/models" })
     end)
     require("teia.catalog").forget("prices") -- read back from the file
     eq(require("teia.prices").of("openrouter/v/b").output, 0.000002); eq(require("teia.prices").of("openrouter/v/a"), nil)
@@ -10755,14 +10755,15 @@ test("effort: levels of the other agents and of the providers", function()
 
     -- Synthetic and DeepSeek tell the levels each in a shape of its own.
     context.forget()
-    with_http({ ["/v1/models"] = { data = {
+    local sd_data = { data = {
       { id = "syn:large:text", reasoning_parameters = { efforts = { "none", "low", "high", "xhigh", "max" } } },
       { id = "syn:none", context_length = 9000 },
       { id = "deepseek-flash", effort = { supported_levels = { "low", "high", "max" }, default_level = "high" } },
-      { id = "deepseek-plain" } } } }, function()
+      { id = "deepseek-plain" } } }
+    with_http({ ["/v1/synthetic/models"] = sd_data, ["/v1/deepseek/models"] = sd_data }, function()
       for name, model in pairs({ synthetic = "syn:large:text", deepseek = "deepseek-flash" }) do
-        context.forget() -- the two share the URL of the fake
-        context.refresh({ name = name, model = model, base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+        context.forget()
+        context.refresh({ name = name, model = model, base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/" .. name .. "/models" })
       end
     end)
     known = aranha.efforts()
@@ -10774,13 +10775,13 @@ test("effort: levels of the other agents and of the providers", function()
 
     -- OpenCode's catalog tells the levels in capabilities.reasoning, with the default as { type = "effort", value = ... }.
     context.forget()
-    with_http({ ["/v1/models"] = { data = {
+    with_http({ ["/v1/opencode_go/models"] = { data = {
       { id = "kimi-k3", capabilities = { reasoning = { supported = true, effort = { "low", "high", "max" } } } },
       { id = "claude-haiku-5-5", capabilities = { reasoning = { supported = true, effort = { "low", "medium", "high" },
         default = { type = "effort", value = "medium" } } } },
       { id = "embed", capabilities = { reasoning = { supported = false }, tools = { supported = false } } },
       { id = "plain" } } } }, function()
-      context.refresh({ name = "opencode_go", model = "kimi-k3", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+      context.refresh({ name = "opencode_go", model = "kimi-k3", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/opencode_go/models" })
     end)
     known = aranha.efforts()
     eq(levels(known["opencode_go/kimi-k3"]), "low high max"); eq(known["opencode_go/kimi-k3"].default, nil)
@@ -10804,8 +10805,8 @@ test("effort: levels of the other agents and of the providers", function()
     }
     for _, shape in ipairs(shapes) do
       context.forget()
-      with_http({ ["/v1/models"] = shape[2] }, function()
-        context.refresh({ name = shape[1], model = "m", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/models" })
+      with_http({ ["/v1/" .. shape[1] .. "/models"] = shape[2] }, function()
+        context.refresh({ name = shape[1], model = "m", base_url = "https://api.example.com/v1", context_url = "https://api.example.com/v1/" .. shape[1] .. "/models" })
       end)
     end
     known = aranha.efforts()
@@ -15553,6 +15554,138 @@ test("context: openai and gemini context_lookup resolve windows without cross-or
     assert(not asked[1].headers:find("sk-gemini-secret", 1, true))
   end)
   context.forget()
+end)
+
+test("json: core.utf8 and util.utf8 validate and sanitize UTF-8", function()
+  local repl = "\239\191\189"
+  for _, fn in ipairs({ core.utf8, util.utf8 }) do
+    eq(fn(""), "")
+    eq(fn("hello café \240\159\154\128"), "hello café \240\159\154\128")
+    eq(fn("a\0b\0c"), "a\0b\0c")
+    eq(fn("\128"), repl)
+    eq(fn("\192\128"), repl .. repl)
+    eq(fn("\224\128\128"), repl .. repl .. repl)
+    eq(fn("\237\160\128"), repl .. repl .. repl) -- U+D800 surrogate
+    eq(fn("\244\144\128\128"), repl .. repl .. repl .. repl) -- > U+10FFFF
+    eq(fn("\194"), repl)
+    eq(fn("\226\130"), repl .. repl)
+    eq(fn("\240\159\152"), repl .. repl .. repl)
+    eq(fn("ok\255café\237\160\128!"), "ok" .. repl .. "café" .. repl .. repl .. repl .. "!")
+  end
+end)
+
+test("json: core.json_encode sorts object keys deterministically", function()
+  eq(core.json_encode({ z = 1, a = 2, m = 3 }), '{"a":2,"m":3,"z":1}')
+  eq(core.json_encode({ ab = 1, a = 2, ["\195\169"] = 3, b = 4 }), '{"a":2,"ab":1,"b":4,"\195\169":3}')
+
+  local big, expected_parts = {}, {}
+  for i = 50, 1, -1 do
+    local k = ("k%02d"):format(i)
+    big[k] = i
+  end
+  for i = 1, 50 do
+    expected_parts[i] = ('"k%02d":%d'):format(i, i)
+  end
+  eq(core.json_encode(big), "{" .. table.concat(expected_parts, ",") .. "}")
+
+  local bad, err = core.json_encode({ a = 1, [2] = "x" })
+  eq(bad, nil)
+  assert(type(err) == "string")
+end)
+
+test("context: disk cache and single decode populate contexts, prices, and efforts", function()
+  local catalog = require("teia.catalog")
+  local context = require("teia.context")
+  local effort = require("teia.effort")
+  local prices = require("teia.prices")
+  local store = require("teia.store")
+  local tmp = tmp_root .. "/teia-ctx-disk-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  local orig_path, orig_ttl = store.path, context.catalog_ttl_ms
+  store.path = function() return tmp .. "/teia.db" end
+  context.forget(); effort.forget(); catalog.forget("prices")
+
+  local ok, err = xpcall(function()
+    local url = "https://catalog.example.test/v1/models"
+    local p = { name = "disktest", model = "m1", base_url = "https://catalog.example.test/v1", context_url = url }
+    local payload = { data = {
+      {
+        id = "m1",
+        context_length = 65536,
+        pricing = { prompt = "0.000001", completion = "0.000002" },
+        reasoning_parameters = { efforts = { "low", "high" }, default_effort = "low" },
+      },
+    } }
+
+    with_http({ ["/v1/models"] = payload }, function(asked)
+      eq(context.window(p), 65536)
+      eq(#asked, 1)
+    end)
+
+    local disk_file = tmp .. "/contexts-url-" .. core.sha256(url):sub(1, 16) .. ".json"
+    assert(core.stat(disk_file) ~= nil, "disk cache file must exist")
+    local pr = prices.of("disktest/m1")
+    assert(pr and pr.input == 1e-6 and pr.output == 2e-6)
+    local ef = effort.remembered("provider-disktest")
+    assert(ef.m1 and #ef.m1.levels == 2 and ef.m1.default == "low")
+
+    -- Clear in-memory cache; disk cache should serve both known() and window() with 0 HTTP requests.
+    context.forget()
+    with_http({ ["/v1/models"] = payload }, function(asked2)
+      eq(context.known(p), 65536)
+      eq(context.window(p), 65536)
+      eq(#asked2, 0)
+    end)
+
+    -- Expired TTL forces a re-fetch.
+    context.forget()
+    context.catalog_ttl_ms = 0
+    with_http({ ["/v1/models"] = payload }, function(asked3)
+      eq(context.window(p), 65536)
+      eq(#asked3, 1)
+    end)
+  end, debug.traceback)
+
+  context.catalog_ttl_ms = orig_ttl
+  store.path = orig_path
+  context.forget(); effort.forget(); catalog.forget("prices")
+  rm_tree(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("agent: Session:run parallel startup attaches git state and handles cancellation", function()
+  local llm, agent, changes = require("teia.llm"), require("teia.agent"), require("teia.changes")
+  local turn = require("teia.turn")
+  local orig_complete, orig_state = llm.complete, changes.state
+  local sent = {}
+  llm.complete = function(_, messages)
+    sent[#sent + 1] = teia.json.decode(teia.json.encode(messages))
+    return { role = "assistant", content = "ok" }, {}
+  end
+  changes.state = function() return " M file.lua" end
+
+  local ok, err = xpcall(function()
+    local p = { name = "p", ref = "p/m", model = "m", base_url = "https://api.example.com/v1" }
+    local s = agent.new({ provider = p, cwd = core.cwd() })
+    local ans = s:run("hello", turn.new(), { text = function() end, notify = function() end, retry = function() end })
+    eq(ans, "ok")
+    local last = sent[#sent]
+    assert(last[#last].content:find("[working tree at the start of this message]", 1, true))
+    assert(last[#last].content:find(" M file.lua", 1, true))
+
+    local t = turn.new()
+    changes.state = function()
+      t:cancel()
+      return nil
+    end
+    local ans2, err2 = s:run("cancelled", t, { text = function() end, notify = function() end, retry = function() end })
+    eq(ans2, nil)
+    eq(err2, "cancelled")
+  end, debug.traceback)
+
+  llm.complete = orig_complete
+  changes.state = orig_state
+  if not ok then error(err, 0) end
 end)
 
 rm_tree(suite_cfg)

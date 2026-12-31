@@ -27,6 +27,12 @@ function M.remember(kind, source, models)
   if text and #text <= MAX then pcall(util.write_file, file, text) end -- only a cache
 end
 
+function M.mtime(kind, source)
+  local file = file_of(kind, source)
+  local st = file and core.stat(file)
+  return st and st.mtime or nil
+end
+
 -- { model = entry }. read(entry) checks one of the file, and gives nil for one that is not valid.
 function M.remembered(kind, source, read)
   local known = kept(kind)
@@ -35,7 +41,7 @@ function M.remembered(kind, source, read)
   local ok, text = pcall(util.read_file, file_of(kind, source) or "", MAX)
   local d = ok and text and core.json_decode(text)
   for model, e in pairs(type(d) == "table" and d or {}) do
-    if type(model) == "string" and type(e) == "table" then out[model] = read(e) end
+    if type(model) == "string" and e ~= nil then out[model] = read(e) end
   end
   known[source] = out
   return out

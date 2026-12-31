@@ -44,23 +44,7 @@ function M.tmpdir()
 end
 
 -- Replaces bytes that are not valid UTF-8; JSON does not accept them.
-function M.utf8(s)
-  if core.json_encode(s) then return s end
-  local out, i, n = {}, 1, #s
-  while i <= n do
-    local b = s:byte(i)
-    local len = b < 0x80 and 1 or b >= 0xC2 and b < 0xE0 and 2 or b >= 0xE0 and b < 0xF0 and 3 or b >= 0xF0 and b < 0xF5 and 4
-    local c = len and s:sub(i, i + len - 1)
-    if c and #c == len and core.json_encode(c) then
-      out[#out + 1] = c
-      i = i + len
-    else
-      out[#out + 1] = "\239\191\189"
-      i = i + 1
-    end
-  end
-  return table.concat(out)
-end
+function M.utf8(s) return core.utf8(s) end
 
 -- Text from models and workers must not send escape sequences to the terminal.
 function M.printable(s)

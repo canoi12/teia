@@ -33,7 +33,7 @@ end
 function M.remember(source, models) catalog.remember("efforts", source, models) end
 
 local function read(e)
-  return type(e.levels) == "table" and { levels = M.levels(e.levels), default = M.valid(e.default) and e.default or nil } or nil
+  return type(e) == "table" and type(e.levels) == "table" and { levels = M.levels(e.levels), default = M.valid(e.default) and e.default or nil } or nil
 end
 
 function M.remembered(source) return catalog.remembered("efforts", source, read) end

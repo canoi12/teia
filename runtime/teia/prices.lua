@@ -24,6 +24,7 @@ end
 
 -- Besides the names of OpenRouter, the cached ones come from Synthetic, which writes them as plurals.
 local function read(e)
+  if type(e) ~= "table" then return nil end
   local input, output = price(e.input), price(e.output)
   return input and output and { input = input, output = output,
     cache_read = price(e.cache_read or e.input_cache_read or e.input_cache_reads),
