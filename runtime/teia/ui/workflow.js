@@ -25,10 +25,10 @@ export function workflowSummary(block, flow) {
 }
 
 // The questions of a run, the same on the block and in the inbox. flow: { id, asks }.
-export function WorkflowAsk({ flow, ask, act }) {
+export function WorkflowAsk({ flow, ask, act, catalog, refreshModels }) {
   return html`<div key=${ask.id} class="approval" role="group" aria-label="Question of the workflow">
     <pre tabindex="0">${ask.question}</pre>
-    <${ApprovalButtons} options=${ask.options} form=${ask.form}
+    <${ApprovalButtons} options=${ask.options} form=${ask.form} catalog=${catalog} refreshModels=${refreshModels}
       onAnswer=${(allow, option, form) => act.answerFlow(flow.id, { question: ask.id, allow, option, form })} />
   </div>`;
 }
@@ -102,7 +102,7 @@ function Editor({ block, bots, busy, run }) {
 }
 
 // flow: its run under way, of /api/home, which also tells when to read it again.
-export function WorkflowPanel({ block, bots, flow, act }) {
+export function WorkflowPanel({ block, bots, flow, catalog, refreshModels, act }) {
   const [view, setView] = useState(null), [shown, setShown] = useState(null), [busy, setBusy] = useState(false), [problem, setProblem] = useState("");
   const [editing, setEditing] = useState(!(block.body || "").trim());
   const load = () => api(`/api/workflows/${block.id}${shown ? "/runs/" + shown : ""}`).then(setView, e => setProblem(e.message));
@@ -137,7 +137,7 @@ export function WorkflowPanel({ block, bots, flow, act }) {
     ${last && html`<div class="flow-run">
       <div class="flow-state" role="status" style=${{ "--state": COLORS[last.status] }}><span class="focus-task-dot"></span><b>${STATES[last.status]}</b>
         <small class="muted">${clock(last.started_at)}${last.started_by === "schedule" ? ", by itself" : ""}</small></div>
-      ${last.asks.map(a => html`<${WorkflowAsk} key=${a.id} flow=${last} ask=${a} act=${answering} />`)}
+      ${last.asks.map(a => html`<${WorkflowAsk} key=${a.id} flow=${last} ask=${a} act=${answering} catalog=${catalog} refreshModels=${refreshModels} />`)}
       ${last.steps.length > 0 && html`<ol class="flow-steps">${last.steps.map((s, idx) => html`<${Step} key=${s.id} step=${s} index=${idx + 1}
         onChat=${step => act.openChat("bot:" + bot, step.chat, step.name)} />`)}</ol>`}
       ${last.error && html`<div class="problem">${last.error}</div>`}

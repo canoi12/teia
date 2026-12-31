@@ -1107,7 +1107,8 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
             : html`<${Markdown} text=${chat.live} />`)}
           ${chat.approval && html`<div class="approval" role="alertdialog" aria-label="Approval">
             <pre>${chat.approval.question}</pre>
-            <${ApprovalButtons} key=${chat.approval.id} options=${chat.approval.options} form=${chat.approval.form} onAnswer=${answer} />
+            <${ApprovalButtons} key=${chat.approval.id} options=${chat.approval.options} form=${chat.approval.form} onAnswer=${answer}
+              catalog=${catalog} refreshModels=${refreshModels} />
           </div>`}
           ${chat.busy && !chat.approval && !chat.live && !chat.live_thought && html`<div class="step pulse">working...</div>`}
           ${chat.error && html`<div class="problem">${chat.error}</div>`}

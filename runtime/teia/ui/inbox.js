@@ -76,7 +76,7 @@ export function inboxOf(home, tasks, current) {
 
 // asks, broken: of inboxOf. show: a number that opens the list when it changes. onGo(workspace, what) shows an
 // item; onClose(ids) closes workers.
-export function Inbox({ asks, broken, now, show, act, onGo, onClose }) {
+export function Inbox({ asks, broken, now, show, act, onGo, onClose, catalog, refreshModels }) {
   const [open, setOpen] = useState(false);
   const root = useRef();
   usePopoverClose(open, setOpen, root);
@@ -94,7 +94,7 @@ export function Inbox({ asks, broken, now, show, act, onGo, onClose }) {
         <ul>${asks.map(item => {
           const { key, task: t, chat: a, at, place } = item, open = () => go(item);
           if (item.flow) return html`<${Row} key=${key} state="var(--other)" place=${place} what=${item.flow.title} at=${at} now=${now}
-            onOpen=${open}><${WorkflowAsk} flow=${item.flow} ask=${item.ask} act=${act} /></${Row}>`;
+            onOpen=${open}><${WorkflowAsk} flow=${item.flow} ask=${item.ask} act=${act} catalog=${catalog} refreshModels=${refreshModels} /></${Row}>`;
           if (t) return html`<${Row} key=${"task" + t.id} state="var(--other)" place=${place} what=${taskName(t)} at=${at} now=${now}
             onOpen=${open}><${WorkerQuestion} task=${t} act=${act} /></${Row}>`;
           return html`<${Row} key=${a.chat} state="var(--other)" place=${place} what=${a.title} at=${at} now=${now} onOpen=${open}>
@@ -102,6 +102,7 @@ export function Inbox({ asks, broken, now, show, act, onGo, onClose }) {
               <pre tabindex="0">${a.question}</pre>
               ${a.cut && html`<small class="muted">This question is too long to show whole here. Open the conversation to allow it.</small>`}
               <${ApprovalButtons} options=${a.options} form=${a.form} partial=${a.cut || !a.approval} onOpen=${open}
+                catalog=${catalog} refreshModels=${refreshModels}
                 onAnswer=${(allow, option, form) => act.answerChat(a.chat, { approval: a.approval, allow, option, form })} />
             </div>
           </${Row}>`;

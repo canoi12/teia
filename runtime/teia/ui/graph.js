@@ -23,7 +23,7 @@ import { MemoryIcon, PlanIcon, SoulIcon } from "./plan.js";
 import { ClosedButton, Countdown, isLeaving, working } from "./closed.js";
 import { SketchIcon } from "./sketch.js";
 import { ReloadIcon, WidgetFrame, WidgetIcon } from "./widget.js";
-import { ModelFilterForm, extensionSummary, isConnected, isPaused } from "./extensions.js";
+import { ModelFilterForm, WorkerPickForm, extensionSummary, isConnected, isPaused } from "./extensions.js";
 import { WorkflowPanel, workflowSummary } from "./workflow.js";
 import { RuleForm } from "./rule_form.js";
 import { AgentIcon, AgentSelect, ModelPicker, useAgentModels } from "./picker.js";
@@ -472,7 +472,8 @@ const ruleSpecOf = (block, ruleTypes) => {
 
 // An extension that is a plugin rule: not one of the built-in hand-written forms. One whose type is not in
 // the known rule types (its plugin is gone) can only be turned off or deleted.
-const isRuleBlock = block => !!block && block.kind === "extension" && !!block.meta && block.meta.type !== "model-filter" && block.meta.type !== "workflow";
+const isRuleBlock = block => !!block && block.kind === "extension" && !!block.meta
+  && block.meta.type !== "model-filter" && block.meta.type !== "worker-pick" && block.meta.type !== "workflow";
 const isLostRule = (block, ruleTypes) => isRuleBlock(block) && !ruleSpecOf(block, ruleTypes);
 
 // One menu entry per rule type a plugin contributes. Its own title, and the extension icon.
@@ -656,6 +657,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, default
           icon: "block-extension",
           children: [
             { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
+            { label: "Worker picker", icon: "block-extension", onSelect: () => act.openExtension("worker-pick", node.key) },
             { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow", node.key) },
             ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
           ],
@@ -713,6 +715,7 @@ export function nodeMenuItems(node, { act, setPlanPopoverBot, ruleTypes, default
             icon: "block-extension",
             children: [
               { label: "Model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", node.key) },
+              { label: "Worker picker", icon: "block-extension", onSelect: () => act.openExtension("worker-pick", node.key) },
               ...pluginRuleItems(ruleTypes, name => act.openExtension(name, node.key)),
             ],
           },
@@ -768,6 +771,7 @@ export function canvasMenuItems(act, opts = {}) {
       icon: "block-extension",
       children: [
         { label: "New model filter", icon: "block-extension", onSelect: () => act.openExtension("model-filter", all) },
+        { label: "New worker picker", icon: "block-extension", onSelect: () => act.openExtension("worker-pick", all) },
         { label: "New workflow", icon: "workflow", onSelect: () => act.openExtension("workflow") },
         ...pluginRuleItems(opts.ruleTypes, name => act.openExtension(name, all)),
       ],
@@ -969,6 +973,10 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
                     <button type="button" class="g-bot-act-btn"
                       onClick=${e => { e.stopPropagation(); act.openExtension("model-filter", node.key); }}>
                       <${Svg} name="block-extension" /><span>Model filter</span>
+                    </button>
+                    <button type="button" class="g-bot-act-btn"
+                      onClick=${e => { e.stopPropagation(); act.openExtension("worker-pick", node.key); }}>
+                      <${Svg} name="block-extension" /><span>Worker picker</span>
                     </button>
                     <button type="button" class="g-bot-act-btn"
                       onClick=${e => { e.stopPropagation(); act.openExtension("workflow", node.key); }}>
@@ -1178,8 +1186,8 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
     const kind = bl.kind || "note", workflow = isWorkflow(bl);
     // A plugin rule: a spec the page reads from /api/rule-types. Nil for a built-in or one whose plugin is gone.
     const spec = kind === "extension" ? ruleSpecOf(bl, ruleTypes) : null;
-    const ruleSpec = !workflow && meta.type !== "model-filter" ? spec : null;
-    const hookName = kind === "extension" ? (spec?.hook || (workflow ? "workflow" : meta.type === "model-filter" ? "delegate" : null)) : null;
+    const ruleSpec = !workflow && meta.type !== "model-filter" && meta.type !== "worker-pick" ? spec : null;
+    const hookName = kind === "extension" ? (spec?.hook || (workflow ? "workflow" : meta.type === "model-filter" || meta.type === "worker-pick" ? "delegate" : null)) : null;
     const hookBadge = hookName ? (hookName === "workflow" ? "workflow" : "on: " + hookName) : null;
     const items = kind === "checklist" && Array.isArray(meta.items) ? meta.items : null;
     const doneCount = items ? items.filter(it => it && typeof it === "object" && it.done).length : 0;
@@ -1220,9 +1228,10 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
             </div>
           </div>
           <div class="g-block-inline-body" onPointerDown=${e => e.stopPropagation()} onWheel=${e => e.stopPropagation()}>
-            ${workflow ? html`<${WorkflowPanel} key=${bl.id} block=${bl} bots=${bots} flow=${node.flow} act=${act} />`
+            ${workflow ? html`<${WorkflowPanel} key=${bl.id} block=${bl} bots=${bots} flow=${node.flow} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`
               : !extension ? null
               : meta.type === "model-filter" ? html`<${ModelFilterForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} catalog=${catalog} refreshModels=${refreshModels} act=${act} />`
+              : meta.type === "worker-pick" ? html`<${WorkerPickForm} key=${bl.id} block=${bl} bots=${bots} chats=${chats} act=${act} />`
               : ruleSpec ? html`<${RuleForm} key=${bl.id} block=${bl} spec=${ruleSpec} fields=${ruleSpec.fields} bots=${bots} chats=${chats} act=${act} />`
               : html`<p class="hint">The plugin that made this rule is not installed or not approved, so it does nothing. Turn it off, or install the plugin again.</p>`}
             ${(meta.tag || meta.source) && html`<div class="g-block-tags">
@@ -1269,7 +1278,7 @@ export function GraphNode({ node, pos, now, selected, actionActive, wireOver, ex
           ? html`<div class="g-block-preview">${doneCount}/${items.length} done</div>`
           : kind === "extension" ? html`<div class="g-block-preview">${workflow ? workflowSummary(bl, node.flow)
               : ruleSpec ? `${ruleSpec.plugin} · ${ruleSpec.title}`
-              : meta.type && meta.type !== "model-filter" ? "The plugin is not installed" : extensionSummary(bl)}</div>`
+              : meta.type && meta.type !== "model-filter" && meta.type !== "worker-pick" ? "The plugin is not installed" : extensionSummary(bl)}</div>`
           : (bl.body ? html`<div class="g-block-preview">${bl.body}</div>` : null)}
       </div>
     </div>`;

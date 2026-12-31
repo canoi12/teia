@@ -1388,7 +1388,8 @@ function App() {
         <${SearchIcon} />
         <kbd>${isMac ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
-      <${Inbox} ...${inbox} now=${now} show=${showInbox} act=${act} onGo=${act.go} onClose=${act.closeTasks} />
+      <${Inbox} ...${inbox} now=${now} show=${showInbox} act=${act} onGo=${act.go} onClose=${act.closeTasks}
+        catalog=${catalog} refreshModels=${() => loadModels(true)} />
       <button type="button" class=${"usage-btn wide-only" + (sidePanel === "skills" ? " active" : "")}
         aria-label="Skills & Tools" title="Skills & Tools"
         onClick=${() => setSidePanel(v => v === "skills" ? null : "skills")}><${SkillsIcon} /></button>
