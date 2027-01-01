@@ -967,6 +967,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif last["content"] == "401":
             self.send_response(401); self.end_headers(); self.wfile.write(b'{"error":{"message":"bad key"}}'); return
         elif last["content"] == "slow": out = [{"content": "started <b>"}, None, {"content": "end"}]
+        elif last["content"] == "think": out = [{"reasoning_content": "pondering "}, None, {"content": "answer"}]
         elif last["content"].startswith("tool "):
             _, name, args = last["content"].split(" ", 2)
             out, finish = [{"tool_calls": [{"index": 0, "id": "c1", "function": {"name": name, "arguments": args}}]}], "tool_calls"
@@ -1140,6 +1141,22 @@ try:
         req("/api/chats/%d/cancel" % id, {})
         v = finish(id)
         check("interrupted" in v["items"][-1]["text"] and v["error"] == "interrupted" and not v.get("live"), v)
+
+    @test
+    def live_thinking():
+        was = stall.is_set() # leave the stall as the other tests expect it
+        stall.clear()
+        try:
+            id = send("think")
+            v = until(id, lambda v: v.get("live_thought"), "live thought")
+            check(v["live_thought"] == "pondering " and v["busy"], v)
+            stall.set()
+            v = finish(id)
+            check(v.get("live_thought") is None, v)
+            check(v["items"][-1]["text"] == "answer", v)
+            check(all("pondering" not in json.dumps(i) for i in v["items"]), "reasoning is not kept")
+        finally:
+            stall.set() if was else stall.clear()
 
     @test
     def provider_error_gives_the_question_back():

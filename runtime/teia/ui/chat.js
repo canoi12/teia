@@ -811,7 +811,7 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
     log.current.scrollTop = log.current.scrollHeight;
     lastTop.current = log.current.scrollTop;
   };
-  const latest = [chat.items.length, (chat.live || "").length, chat.approval && chat.approval.id].join();
+  const latest = [chat.items.length, (chat.live || "").length, (chat.live_thought || "").length, chat.approval && chat.approval.id].join();
   useEffect(() => { if (!pinned.current) setAway("new"); }, [latest]);
   // Follow new text only while the reader is at the end.
   useEffect(() => { if (pinned.current) toEnd(); });

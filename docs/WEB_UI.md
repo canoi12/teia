@@ -517,7 +517,8 @@ functions of `run_lua` also work; `teia.spawn` only inside a step.
 ## Chat, Tasks, Explorer & Usage
 
 - **Chat:** shares conversations with `teia chat` with streaming, a model picker, **Stop**, and
-  **Allow**/**Deny** approvals. Each message and answer shows when it was sent, which the model does
+  **Allow**/**Deny** approvals. While the model thinks, its reasoning shows live in a collapsed card
+  and is not kept in the conversation. Each message and answer shows when it was sent, which the model does
   not see. A button copies an answer, as it was written in Markdown, or a block of code. Scrolling up stops
   following the text, and a button goes back to the end and tells of new messages. What you typed and did not send
   stays in the browser, for the last 40 conversations, and survives a reload. `@` opens a list of the files to

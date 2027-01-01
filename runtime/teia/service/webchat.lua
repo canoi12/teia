@@ -837,11 +837,12 @@ function M.view(id, rev)
   if t then
     if t.acp or t.cli then
       out.live = t.busy and util.utf8(table.concat(t.text)) or nil
-      out.live_thought = t.busy and t.thought and #t.thought > 0 and util.utf8(util.cut(table.concat(t.thought), MAX_TEXT)) or nil
       out.live_tools = core.json_array(t.live_tools or {})
     else
       out.live = t.busy and t.at == #t.session.messages and util.utf8(table.concat(t.text)) or nil
     end
+    -- Only while the turn runs: what the model thought is not kept in the conversation.
+    out.live_thought = t.busy and t.thought and #t.thought > 0 and util.utf8(util.cut(table.concat(t.thought), MAX_TEXT)) or nil
     out.log, out.error, out.lost, out.lost_images = core.json_array(t.log), t.error, t.lost, t.lost_images
     if t.approval then out.approval = { id = t.approval.id, question = t.approval.question, options = t.approval.options, form = t.approval.form and t.approval.form.view } end
   end
@@ -859,9 +860,19 @@ local function make_ui(t)
     if t.at ~= #t.session.messages then t.at, t.text = #t.session.messages, {} end
     t.text[#t.text + 1] = util.printable(s)
   end
+  function ui.reason(s)
+    -- Same as ui.text: a new message in the history means the reasoning so far belongs to the past one.
+    if t.at ~= #t.session.messages then t.at, t.text, t.thought = #t.session.messages, {}, {} end
+    t.thought = t.thought or {}
+    t.thought[#t.thought + 1] = util.printable(s)
+  end
   function ui.tool() end -- the page shows calls from the history
   function ui.tool_error(name, msg) ui.notify(("! %s: %s"):format(name, util.oneline(msg, 200))) end
-  function ui.retry(err, s) ui.notify(("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)) end
+  function ui.retry(err, s)
+    -- The attempt is repeated, so what it thought is dropped.
+    t.thought = {}
+    ui.notify(("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s))
+  end
 
   -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
