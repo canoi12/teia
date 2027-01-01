@@ -52,6 +52,8 @@ function M.new(opts)
   opts = opts or {}
   return setmetatable({
     _out = opts.out or default_out,
+    _sync = opts.sync ~= false,
+    _paste = opts.paste ~= false,
     _cols = opts.cols or default_cols,
     _rows = opts.rows or default_rows,
     _paint = opts.paint,
@@ -69,13 +71,13 @@ end
 function Screen:enter()
   if self._entered then return end
   self._entered = true
-  self._out("\27[?25l\27[?2004h")
+  self._out("\27[?25l" .. (self._paste and "\27[?2004h" or ""))
 end
 
 function Screen:leave()
   if not self._entered then return end
   self._entered = false
-  self._out("\27[?2004l\27[?25h")
+  self._out((self._paste and "\27[?2004l" or "") .. "\27[?25h")
 end
 
 function Screen:_clear_live_seq()
@@ -134,7 +136,7 @@ function Screen:live(lines, cursor)
   end
 
   local up = math.max(0, math.min(#self._live, max_rows) - (self._cursor_up or 0))
-  local buf = { "\27[?2026h" }
+  local buf = { self._sync and "\27[?2026h" or "" }
   if (self._cursor_up or 0) > 0 then
     buf[#buf + 1] = "\r"
   end
@@ -151,7 +153,7 @@ function Screen:live(lines, cursor)
   elseif self._cursor_col then
     buf[#buf + 1] = "\27[?25l"
   end
-  buf[#buf + 1] = "\27[?2026l"
+  if self._sync then buf[#buf + 1] = "\27[?2026l" end
   self._live = next_live
   self._cursor_up = next_cursor_up
   self._cursor_col = cursor_col

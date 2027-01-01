@@ -123,6 +123,7 @@ function M.new(opts)
   local set_stdin = opts.stdin or core.stdin
   local set_raw = opts.raw or core.tty_raw
   local set_resize = opts.on_resize or core.on_resize
+  local interrupt = opts.interrupt or core.interrupt
   local esc_ms = opts.esc_ms or 100
   local approve_guard_ms = opts.approve_guard_ms or 150
   local turn_key_fn = nil
@@ -138,6 +139,7 @@ function M.new(opts)
   -- Active waiter: either line_waiter or key_waiter.
   local line_waiter = nil
   local key_waiter = nil
+  local active_buf
 
   local dispatch_event
 
@@ -161,6 +163,11 @@ function M.new(opts)
   end
 
   dispatch_event = function(ev)
+    -- Raw Windows consoles deliver Ctrl-C as a key because processed input is disabled.
+    if ev.key == "ctrl-c" then
+      if interrupt then interrupt() end
+      return
+    end
     if key_waiter then
       key_waiter.on_event(ev)
     elseif line_waiter then
@@ -218,6 +225,7 @@ function M.new(opts)
     prompt = prompt or "> "
 
     local buf = ""
+    active_buf = buf
     local pos = 1
     local hist_idx = nil
     local saved_draft = ""
@@ -252,7 +260,7 @@ function M.new(opts)
         local desc = util.oneline(items[i].description or "", math.max(10, cols - name_w - 4))
         local pad = string.rep(" ", math.max(2, name_w - width.width(name) + 2))
         local line = th.paint("accent", name) .. pad .. th.paint("dim", desc)
-        out[#out + 1] = width.elide(line, cols)
+        out[#out + 1] = width.elide(line, math.max(1, cols - 1))
       end
       if more then
         out[#out + 1] = th.paint("dim", ("… %d more"):format(#items - show))
@@ -261,8 +269,9 @@ function M.new(opts)
     end
 
     local function render()
+      active_buf = buf
       local c = get_cols()
-      local lines, cursor = layout_draft(prompt, buf, pos, c)
+      local lines, cursor = layout_draft(prompt, buf, pos, math.max(1, c - 1))
       if comp_items and #comp_items > 0 then
         for _, cl in ipairs(format_completions(comp_items, c, get_rows())) do
           lines[#lines + 1] = cl
@@ -271,7 +280,7 @@ function M.new(opts)
       if get_status then
         local st = get_status(c)
         if st and st ~= "" then
-          lines[#lines + 1] = st
+          lines[#lines + 1] = width.elide(st, math.max(1, c - 1))
         end
       end
       screen:live(lines, cursor)
@@ -366,7 +375,7 @@ function M.new(opts)
           if buf:match("%S") and history[#history] ~= buf then
             history[#history + 1] = buf
           end
-          local committed = layout_draft(prompt, buf, pos, get_cols())
+          local committed = layout_draft(prompt, buf, pos, math.max(1, get_cols() - 1))
           screen:commit(committed)
           done:resolve(buf)
           return
@@ -393,7 +402,7 @@ function M.new(opts)
           end
           pos = #buf + 1
         end
-      -- Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
+      -- On POSIX, Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
       elseif k == "esc" then
         buf = ""
         pos = 1
@@ -410,6 +419,10 @@ function M.new(opts)
 
     line_waiter = {
       on_event = handle_event,
+      clear_draft = function()
+        buf, pos, hist_idx, comp_items = "", 1, nil, nil
+        render()
+      end,
       on_eof = function()
         if not done.done then
           screen:commit({})
@@ -440,7 +453,7 @@ function M.new(opts)
         -- Stdin already hit EOF before line() opened: flush any remaining
         -- type-ahead text as the final line, then return nil on the next call.
         if buf ~= "" then
-          screen:commit(layout_draft(prompt, buf, pos, get_cols()))
+          screen:commit(layout_draft(prompt, buf, pos, math.max(1, get_cols() - 1)))
           done:resolve(buf)
         else
           screen:commit({})
@@ -452,7 +465,16 @@ function M.new(opts)
       end
     end
     line_waiter = nil
+    active_buf = nil
     return done.value
+  end
+
+  function ed:has_draft() return active_buf ~= nil and active_buf ~= "" end
+  function ed:clear_draft()
+    if not self:has_draft() then return false end
+    -- Keep mutation beside line()'s local cursor and history state.
+    line_waiter.clear_draft()
+    return true
   end
 
   function ed:keyseq(valid, turn, on_resize)

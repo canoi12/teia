@@ -18,6 +18,9 @@
 #endif
 
 teia_t teia;
+#ifdef _WIN32
+int teia_vterm_ok;
+#endif
 
 /* Found once, at startup: after a rebuild the system would give "... (deleted)". */
 static char exe_path[4096];
@@ -80,6 +83,12 @@ static void on_signal(uv_signal_t *h, int sig) {
   teia.restarting = 0;
   if (teia.stopping) teia_kill_all(SIGKILL, "cancelled");
   else teia_stop(128 + sig);
+}
+
+static int l_interrupt(lua_State *L) {
+  (void)L;
+  if (teia.L) on_signal(NULL, SIGINT);
+  return 0;
 }
 
 typedef struct { uv_timer_t t; int ref; } timer_req;
@@ -249,7 +258,7 @@ static const luaL_Reg core[] = {
 #endif
   {"now", l_now},
   {"hrtime", teia_hrtime}, {"pid", l_pid}, {"alive", l_alive}, {"cwd", l_cwd}, {"exepath", l_exepath},
-  {"random", l_random}, {"on_interrupt", l_on_interrupt}, {NULL, NULL}};
+  {"random", l_random}, {"on_interrupt", l_on_interrupt}, {"interrupt", l_interrupt}, {NULL, NULL}};
 
 static int open_core(lua_State *L) {
   lua_newtable(L);
@@ -392,11 +401,14 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
+  teia_vterm_ok = 0;
   for (int i = 0; i < 2; i++) {
     HANDLE h = GetStdHandle(i == 0 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
     DWORD mode;
-    if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode))
-      SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode)) {
+      BOOL ok = SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+      if (i == 0 && ok) teia_vterm_ok = 1;
+    }
   }
 #endif
 #ifdef SIGPIPE

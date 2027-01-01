@@ -66,7 +66,7 @@ local function render_help(ctx)
     cmd_rows[#cmd_rows + 1] = { name, util.oneline(cmds[i].description or "", 60) }
   end
   local lines = format_aligned(HELP_ROWS, col_w)
-  lines[#lines + 1] = "Ctrl-C interrupts the turn; outside a turn, it exits."
+  lines[#lines + 1] = "Ctrl-C interrupts the turn or clears a draft; a second press exits."
   if #cmd_rows > 0 then
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Skills & tools:"
@@ -152,7 +152,7 @@ function M.main(args)
       return out
     end)
   end
-  chat.interrupts()
+  chat.interrupts(function() return ui.clear_draft and ui.clear_draft() or false end)
   ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
     prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
   if tty then ui.info("/help lists the commands") end

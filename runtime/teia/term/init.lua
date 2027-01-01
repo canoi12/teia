@@ -3,6 +3,7 @@ local chat_ui = require("teia.term.chat_ui")
 local editor = require("teia.term.editor")
 local plain = require("teia.term.plain")
 local screen = require("teia.term.screen")
+local util = require("teia.util")
 
 local M = {}
 
@@ -27,9 +28,12 @@ function M.ui(opts)
       return r or 24
     end
     local ui_ref
+    local modern_console = not util.is_windows or os.getenv("WT_SESSION") ~= nil
     local scr = screen.new({
       cols = get_cols,
       rows = get_rows,
+      sync = modern_console,
+      paste = modern_console,
       paint = function() return ui_ref and ui_ref._paint() or {} end,
     })
     local ed = editor.new({

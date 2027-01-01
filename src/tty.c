@@ -2,9 +2,117 @@
 #include "teia.h"
 
 #ifdef _WIN32
+/* Windows console TTY support. */
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <io.h>
 
-void teia_tty_restore(void) {}
-void teia_tty_init(lua_State *L) { (void)L; }
+static HANDLE raw_handle = INVALID_HANDLE_VALUE;
+static DWORD orig_in_mode;
+static int raw_active, atexit_registered;
+static uv_signal_t resize_sig;
+static int resize_init, resize_active, resize_ref = LUA_NOREF;
+
+static int parse_dim(const char *name, int fallback) {
+  const char *s = getenv(name);
+  if (!s || !*s) return fallback;
+  char *end = NULL;
+  errno = 0;
+  long v = strtol(s, &end, 10);
+  return errno || !end || *end || v < 1 || v > 10000 ? fallback : (int)v;
+}
+
+void teia_tty_restore(void) {
+  if (!raw_active) return;
+  raw_active = 0;
+  SetConsoleMode(raw_handle, orig_in_mode);
+  static const char seqs[] = "\x1b[?25h\x1b[?2004l\x1b[?2026l";
+  DWORD n = 0;
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), seqs, (DWORD)(sizeof seqs - 1), &n, NULL);
+}
+
+static HANDLE fd_handle(int fd) {
+  intptr_t osfd = _get_osfhandle(fd);
+  if (osfd != -1) return (HANDLE)osfd;
+  if (fd == 0) return GetStdHandle(STD_INPUT_HANDLE);
+  if (fd == 1) return GetStdHandle(STD_OUTPUT_HANDLE);
+  if (fd == 2) return GetStdHandle(STD_ERROR_HANDLE);
+  return INVALID_HANDLE_VALUE;
+}
+
+static int l_tty_size(lua_State *L) {
+  int fd = luaL_checkint(L, 1), cols = 0, rows = 0;
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  HANDLE h = fd_handle(fd);
+  if (h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &info)) {
+    cols = info.srWindow.Right - info.srWindow.Left + 1;
+    rows = info.srWindow.Bottom - info.srWindow.Top + 1;
+    if (cols < 1 || cols > 10000) cols = 0;
+    if (rows < 1 || rows > 10000) rows = 0;
+  }
+  if (!cols) cols = parse_dim("COLUMNS", 80);
+  if (!rows) rows = parse_dim("LINES", 24);
+  lua_pushinteger(L, cols); lua_pushinteger(L, rows);
+  return 2;
+}
+
+static int l_tty_raw(lua_State *L) {
+  int fd = luaL_checkint(L, 1), on = lua_toboolean(L, 2);
+  if (!on) {
+    teia_fs_stdin_raw(0);
+    teia_tty_restore();
+    lua_pushboolean(L, 1);
+    return 1;
+  }
+  if (fd != 0 || !teia_vterm_ok) { lua_pushboolean(L, 0); return 1; }
+  HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD mode;
+  if (h == INVALID_HANDLE_VALUE || !GetConsoleMode(h, &mode)) { lua_pushboolean(L, 0); return 1; }
+  if (!raw_active) {
+    raw_handle = h;
+    orig_in_mode = mode;
+    raw_active = 1;
+  }
+  teia_fs_stdin_raw(1);
+  if (!atexit_registered) { atexit(teia_tty_restore); atexit_registered = 1; }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+static void on_resize_sig(uv_signal_t *h, int sig) {
+  (void)h; (void)sig;
+  if (teia.stopping || resize_ref == LUA_NOREF) return;
+  lua_rawgeti(teia.L, LUA_REGISTRYINDEX, resize_ref);
+  teia_call(teia.L, 0);
+}
+
+static int l_on_resize(lua_State *L) {
+  if (lua_isnoneornil(L, 1)) {
+    if (resize_ref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, resize_ref);
+    resize_ref = LUA_NOREF;
+    if (resize_active) { uv_signal_stop(&resize_sig); resize_active = 0; }
+    lua_pushboolean(L, 1); return 1;
+  }
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  lua_settop(L, 1);
+  int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  if (!resize_init) {
+    if (uv_signal_init(&teia.loop, &resize_sig) != 0) { luaL_unref(L, LUA_REGISTRYINDEX, ref); lua_pushboolean(L, 0); return 1; }
+    uv_unref((uv_handle_t *)&resize_sig);
+    resize_init = 1;
+  }
+  if (!resize_active) {
+    if (uv_signal_start(&resize_sig, on_resize_sig, SIGWINCH) != 0) { luaL_unref(L, LUA_REGISTRYINDEX, ref); lua_pushboolean(L, 0); return 1; }
+    resize_active = 1;
+  }
+  if (resize_ref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, resize_ref);
+  resize_ref = ref;
+  lua_pushboolean(L, 1); return 1;
+}
+
+static const luaL_Reg tty_funcs[] = {{"tty_size", l_tty_size}, {"tty_raw", l_tty_raw}, {"on_resize", l_on_resize}, {NULL, NULL}};
+void teia_tty_init(lua_State *L) { luaL_setfuncs(L, tty_funcs, 0); }
 
 #else
 

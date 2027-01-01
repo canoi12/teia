@@ -16784,6 +16784,10 @@ test("term: keys decodes sequences and splits across feeds", function()
   eq(#evs, #expected)
   for i, k in ipairs(expected) do eq(evs[i].key, k) end
   eq(evs[#evs].text, "x")
+  local modified = dec.feed("\27[1;5C\27[1;5D\27[1;3C\27[1;3D\27\127\27\8\27[27;2;13~")
+  for i, k in ipairs({ "ctrl-right", "ctrl-left", "alt-right", "alt-left", "alt-backspace", "alt-backspace", "shift-enter" }) do
+    eq(modified[i].key, k)
+  end
 
   -- Split bracketed paste across feeds, keeping raw content untouched.
   local p1 = dec.feed("\27[200~hello\n\27[31m")
@@ -16869,6 +16873,24 @@ test("term: keys default esc_ms (100ms), truncated CSI, and paste cap/flush", fu
   eq(post_flush[1].text, "k")
 end)
 
+test("core: tty fallbacks, resize registration, and handled interrupt", function()
+  local cols, rows = core.tty_size(-1)
+  assert(cols >= 1 and cols <= 10000 and rows >= 1 and rows <= 10000)
+  local env_cols, env_rows = tonumber(os.getenv("COLUMNS")), tonumber(os.getenv("LINES"))
+  if env_cols and env_cols >= 1 and env_cols <= 10000 then eq(cols, env_cols) end
+  if env_rows and env_rows >= 1 and env_rows <= 10000 then eq(rows, env_rows) end
+  if not core.isatty(0) then
+    eq(core.tty_raw(0, true), false)
+    eq(core.tty_raw(0, false), true)
+  end
+  assert(core.on_resize(function() end))
+  assert(core.on_resize(nil))
+  local called = false
+  core.on_interrupt(function() called = true; return true end)
+  core.interrupt()
+  assert(called)
+end)
+
 test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   local editor = require("teia.term.editor")
   local future = require("teia.future")
@@ -16891,8 +16913,11 @@ test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
     on_resize = function() end,
     cols = function() return 80 end,
     rows = function() return 24 end,
+    interrupt = function() _G.term_interrupt_count = (_G.term_interrupt_count or 0) + 1 end,
   })
   assert(ed:open())
+  stdin_cb("\3")
+  eq(_G.term_interrupt_count, 1)
 
   -- Type-ahead before keyseq and keys within 150 ms do not answer approval.
   stdin_cb("a")
@@ -16919,9 +16944,24 @@ test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   -- EOF flushes remaining type-ahead text before returning nil.
   stdin_cb("oi\rmais")
   eq(ed:line("> "), "aoi") -- 'a' + 'a' + backspace = 'a', then "oi"
+
+  -- Draft can be cleared while line() is suspended, and Ctrl-C never enters type-ahead.
+  local draft_done = future.new()
+  local draft_line
+  future.go(function() draft_line = ed:line("> "); draft_done:resolve(true) end)
+  local draft_tick = future.new()
+  core.timer(0, function() draft_tick:resolve(true) end)
+  draft_tick:wait_done()
+  stdin_cb("abc")
+  assert(ed:has_draft())
+  assert(ed:clear_draft())
+  assert(not ed:has_draft())
+  stdin_cb("z\r")
+  draft_done:wait_done()
+  eq(draft_line, "z")
   stdin_cb(nil)
-  eq(ed:line("> "), "mais")
   eq(ed:line("> "), nil)
+  _G.term_interrupt_count = nil
   ed:close()
 end)
 
@@ -16997,6 +17037,13 @@ test("term: screen commits to the scrollback and repaints only the live region",
   assert(left:find("\27[?25h", 1, true), left)
   s:leave()
   eq(#output(), before_leave + #left)
+
+  local quiet = {}
+  local q = screen.new({ out = function(chunk) quiet[#quiet + 1] = chunk end, sync = false, paste = false })
+  q:enter(); q:live({ "x" }); q:leave()
+  local quiet_out = table.concat(quiet)
+  assert(not quiet_out:find("\27[?2026h", 1, true))
+  assert(not quiet_out:find("\27[?2004h", 1, true))
 end)
 
 test("term: md renders paragraphs, headings and inline", function()

@@ -22,6 +22,11 @@ local CSI_KEYS = {
   ["\27[7~"] = "home",
   ["\27[8~"] = "end",
   ["\27[13;2u"] = "shift-enter",
+  ["\27[27;2;13~"] = "shift-enter",
+  ["\27[1;5C"] = "ctrl-right",
+  ["\27[1;5D"] = "ctrl-left",
+  ["\27[1;3C"] = "alt-right",
+  ["\27[1;3D"] = "alt-left",
 }
 
 local SS3_KEYS = {
@@ -172,6 +177,11 @@ function M.new(opts)
       return true
     elseif b2 == 13 or b2 == 10 then
       events[#events + 1] = { key = "alt-enter" }
+      buf = buf:sub(3)
+      esc_at = nil
+      return true
+    elseif b2 == 127 or b2 == 8 then
+      events[#events + 1] = { key = "alt-backspace" }
       buf = buf:sub(3)
       esc_at = nil
       return true

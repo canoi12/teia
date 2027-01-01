@@ -19,12 +19,19 @@ local function utf_locale()
   return v:upper():find("UTF") ~= nil
 end
 
+local function utf_ok()
+  return utf_locale() or (util.is_windows and os.getenv("WT_SESSION") ~= nil)
+end
+
 local function shorten_cwd(cwd)
   if not cwd or cwd == "" then return "" end
-  local home = os.getenv("HOME")
-  if home and home ~= "" and cwd:sub(1, #home) == home then
+  local home = util.home()
+  local norm_cwd = cwd:gsub("\\", "/")
+  local norm_home = home and home:gsub("\\", "/")
+  if util.is_windows then norm_cwd, norm_home = norm_cwd:lower(), norm_home and norm_home:lower() end
+  if norm_home and norm_home ~= "" and norm_cwd:sub(1, #norm_home) == norm_home then
     local rest = cwd:sub(#home + 1)
-    if rest == "" or rest:sub(1, 1) == "/" then
+    if rest == "" or rest:sub(1, 1) == "/" or rest:sub(1, 1) == "\\" then
       return "~" .. rest
     end
   end
@@ -44,13 +51,13 @@ function M.ui(opts)
 
   local is_color = core.isatty(1) and not os.getenv("NO_COLOR")
   local th = theme.new(is_color)
-  local is_utf = utf_locale()
+  local is_utf = utf_ok()
   local frames = is_utf and SPINNER_UTF or SPINNER_ASCII
 
   local MAX_TURN_LINES = 2000
   local MAX_REASON_BYTES = 32 * 1024
   local md_view = md.new({
-    cols = function() return math.max(1, get_cols()) end,
+    cols = function() return math.max(1, get_cols() - 1) end,
     theme = th,
     utf = is_utf,
     max_lines = MAX_TURN_LINES,
@@ -109,7 +116,7 @@ function M.ui(opts)
     end
 
     if #parts == 0 then return "" end
-    local sep = utf_locale() and " · " or " | "
+    local sep = is_utf and " · " or " | "
     return th.paint("dim", width.elide(table.concat(parts, sep), math.max(1, cols or 80)))
   end
 
@@ -154,7 +161,7 @@ function M.ui(opts)
   end
 
   local function paint_turn()
-    local c = math.max(1, get_cols())
+    local c = math.max(1, get_cols() - 1)
     local r = math.max(4, get_rows())
     local out = {}
 
@@ -319,7 +326,7 @@ function M.ui(opts)
 
   function ui.info(s)
     if closed then return end
-    local c = math.max(1, get_cols())
+    local c = math.max(1, get_cols() - 1)
     local lines = width.wrap(util.printable(s), c)
     for i = 1, #lines do
       lines[i] = th.paint("dim", lines[i])
@@ -330,7 +337,7 @@ function M.ui(opts)
   function ui.notify(s)
     if closed then return end
     flush_text_to_scrollback()
-    local c = math.max(1, get_cols())
+    local c = math.max(1, get_cols() - 1)
     local lines = width.wrap(util.printable(s), c)
     for i = 1, #lines do
       lines[i] = th.paint("warn", lines[i])
@@ -399,7 +406,7 @@ function M.ui(opts)
     local icon = ok and th.paint("ok", "✓") or th.paint("err", "✗")
     local ms = dur_ms and (" " .. math.floor(dur_ms + 0.5) .. "ms") or ""
     local line = icon .. " " .. util.printable(name) .. th.paint("dim", ms)
-    screen:commit({ width.elide(line, math.max(1, get_cols())) })
+    screen:commit({ width.elide(line, math.max(1, get_cols() - 1)) })
     if name == "edit_file" or name == "write_file" or name == "run_command" then
       refresh_git(true)
     end
@@ -410,7 +417,7 @@ function M.ui(opts)
     if closed then return end
     flush_text_to_scrollback()
     local line = th.paint("err", "! " .. util.printable(name) .. ": " .. util.oneline(msg, 200))
-    screen:commit(width.wrap(line, math.max(1, get_cols())))
+    screen:commit(width.wrap(line, math.max(1, get_cols() - 1)))
     screen:touch()
   end
 
@@ -419,7 +426,7 @@ function M.ui(opts)
     reason_buf = ""
     flush_text_to_scrollback()
     local msg = ("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)
-    screen:commit(width.wrap(th.paint("warn", msg), math.max(1, get_cols())))
+    screen:commit(width.wrap(th.paint("warn", msg), math.max(1, get_cols() - 1)))
     screen:touch()
   end
 
@@ -501,14 +508,14 @@ function M.ui(opts)
     -- keyseq waits) and on each loop iteration (per-key recalculation).
     if type(kind) == "table" and #kind > 0 then
       local sel = 1
-      -- Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
+      -- On POSIX, Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
       local valid = { up = true, down = true, enter = true, esc = true }
       for idx = 1, math.min(9, #kind) do
         valid[tostring(idx)] = true
       end
 
       local function rebuild_panel()
-        local c = math.max(20, get_cols())
+        local c = math.max(1, get_cols() - 1)
         local r = math.max(6, get_rows())
         local max_panel = math.max(3, r - 3)
         local q_budget = math.max(0, max_panel - #kind - 1)
@@ -560,7 +567,7 @@ function M.ui(opts)
         end
       end
     else
-      -- Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
+      -- On POSIX, Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
       local prompt_raw, valid
       if info and info.limit then
         prompt_raw = th.paint("key", "? [y]es / [n]o / [u]nlimited")
@@ -574,7 +581,7 @@ function M.ui(opts)
       end
 
       local function rebuild_panel()
-        local c = math.max(20, get_cols())
+        local c = math.max(1, get_cols() - 1)
         local r = math.max(6, get_rows())
         local max_panel = math.max(3, r - 3)
         local panel = build_question_lines(question, math.max(1, max_panel - 1), c)
@@ -627,6 +634,10 @@ function M.ui(opts)
 
   function ui.read_line()
     return editor:line("> ")
+  end
+
+  function ui.clear_draft()
+    return editor and editor:clear_draft() or false
   end
 
   function ui.close()

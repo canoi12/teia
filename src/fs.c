@@ -2,6 +2,7 @@
 #include "teia.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -178,6 +179,16 @@ static int l_isatty(lua_State *L) { lua_pushboolean(L, isatty(luaL_checkint(L, 1
 
 static union { uv_tty_t tty; uv_pipe_t pipe; } in;
 static int in_ref = LUA_NOREF, in_open;
+#ifdef _WIN32
+static int stdin_raw_pending;
+int teia_fs_stdin_raw(int on) {
+  stdin_raw_pending = !!on;
+  if (!on && in_open && uv_guess_handle(0) == UV_TTY) uv_read_stop((uv_stream_t *)&in.tty);
+  return 1;
+}
+#else
+int teia_fs_stdin_raw(int on) { (void)on; return 0; }
+#endif
 
 static void in_alloc(uv_handle_t *h, size_t n, uv_buf_t *b) {
   static char buf[65536];
@@ -215,6 +226,13 @@ static int l_stdin(lua_State *L) {
     return 0;
   }
   if (rc) return luaL_error(L, "standard input: %s", uv_strerror(rc));
+#ifdef _WIN32
+  /* Set raw mode before reading: libuv may inject a synthetic Return when changing a live console reader. */
+  if (t == UV_TTY && stdin_raw_pending) {
+    int mode_rc = uv_tty_set_mode(&in.tty, UV_TTY_MODE_RAW_VT);
+    if (mode_rc) fprintf(stderr, "teia: cannot set raw console input: %s\n", uv_strerror(mode_rc));
+  }
+#endif
   in_ref = luaL_ref(L, LUA_REGISTRYINDEX);
   uv_read_start((uv_stream_t *)&in, in_alloc, in_read);
   return 0;

@@ -41,9 +41,11 @@ function M.compact(session, ui, focus)
   else ui.info(("compacted %d messages into a summary"):format(before)) end
 end
 
-function M.interrupts()
+function M.interrupts(on_idle)
   core.on_interrupt(function()
-    if not current or current.cancelled then return false end -- no turn, or second Ctrl-C: exit
+    if not current or current.cancelled then
+      return on_idle and on_idle() == true or false -- no turn, or second Ctrl-C: exit unless idle UI handled it
+    end
     current:cancel()
     return true
   end)
