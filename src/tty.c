@@ -7,6 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <io.h>
+#ifndef ENABLE_VIRTUAL_TERMINAL_INPUT
+#define ENABLE_VIRTUAL_TERMINAL_INPUT 0x0200
+#endif
 
 static HANDLE raw_handle = INVALID_HANDLE_VALUE;
 static DWORD orig_in_mode;
@@ -111,7 +114,38 @@ static int l_on_resize(lua_State *L) {
   lua_pushboolean(L, 1); return 1;
 }
 
-static const luaL_Reg tty_funcs[] = {{"tty_size", l_tty_size}, {"tty_raw", l_tty_raw}, {"on_resize", l_on_resize}, {NULL, NULL}};
+/*
+ * ConPTY is not used: it hosts a child process in a pseudo-console and forwards
+ * its VT stream to a terminal emulator, whereas teia writes to its own console.
+ * Supporting a pre-1511 Win10 console with no VT at all would instead require a
+ * WriteConsoleOutputW drawing backend. We probe VT capabilities and degrade cleanly.
+ */
+static int l_tty_info(lua_State *L) {
+  HANDLE h_in = fd_handle(0), h_out = fd_handle(1);
+  DWORD in_mode = 0, out_mode = 0;
+  int has_in = h_in != INVALID_HANDLE_VALUE && GetConsoleMode(h_in, &in_mode);
+  int has_out = h_out != INVALID_HANDLE_VALUE && GetConsoleMode(h_out, &out_mode);
+  /* console: both stdin and stdout are Win32 console handles. */
+  int console = has_in && has_out;
+  /* vt_out: stdout accepted ENABLE_VIRTUAL_TERMINAL_PROCESSING at startup. */
+  int vt_out = teia_vterm_ok != 0;
+  /* vt_in: probe ENABLE_VIRTUAL_TERMINAL_INPUT and restore immediately (may toggle mode for microseconds). */
+  int vt_in = 0;
+  if (has_in && SetConsoleMode(h_in, in_mode | ENABLE_VIRTUAL_TERMINAL_INPUT)) {
+    vt_in = 1;
+    SetConsoleMode(h_in, in_mode);
+  }
+  /* wt: running inside Windows Terminal. */
+  int wt = getenv("WT_SESSION") != NULL;
+  lua_newtable(L);
+  lua_pushboolean(L, console); lua_setfield(L, -2, "console");
+  lua_pushboolean(L, vt_out);  lua_setfield(L, -2, "vt_out");
+  lua_pushboolean(L, vt_in);   lua_setfield(L, -2, "vt_in");
+  lua_pushboolean(L, wt);      lua_setfield(L, -2, "wt");
+  return 1;
+}
+
+static const luaL_Reg tty_funcs[] = {{"tty_size", l_tty_size}, {"tty_raw", l_tty_raw}, {"tty_info", l_tty_info}, {"on_resize", l_on_resize}, {NULL, NULL}};
 void teia_tty_init(lua_State *L) { luaL_setfuncs(L, tty_funcs, 0); }
 
 #else
@@ -258,9 +292,23 @@ static int l_on_resize(lua_State *L) {
   return 1;
 }
 
+static int l_tty_info(lua_State *L) {
+  /* console: both stdin and stdout are POSIX terminals. */
+  int console = isatty(0) && isatty(1);
+  lua_newtable(L);
+  lua_pushboolean(L, console); lua_setfield(L, -2, "console");
+  /* vt_out / vt_in: POSIX terminals handle VT output and input natively. */
+  lua_pushboolean(L, 1);       lua_setfield(L, -2, "vt_out");
+  lua_pushboolean(L, 1);       lua_setfield(L, -2, "vt_in");
+  /* wt: Windows Terminal is Windows-only. */
+  lua_pushboolean(L, 0);       lua_setfield(L, -2, "wt");
+  return 1;
+}
+
 static const luaL_Reg tty_funcs[] = {
   {"tty_size", l_tty_size},
   {"tty_raw", l_tty_raw},
+  {"tty_info", l_tty_info},
   {"on_resize", l_on_resize},
   {NULL, NULL},
 };

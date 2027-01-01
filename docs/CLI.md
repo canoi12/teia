@@ -38,7 +38,7 @@ When the model emits reasoning, it is shown collapsed (`thinking ... · Ctrl+R`)
 - `Ctrl-C` first interrupts the current turn or clears a non-empty draft; a second press exits. With an empty draft and no turn, it exits; `Ctrl-D` on an empty prompt exits.
 - `--plain` or `TEIA_TERM=plain` (or `TERM=dumb`, or non-TTY input/output) falls back to plain line mode; `NO_COLOR=1` disables color without leaving the TUI.
 
-On Windows, the TUI uses Windows Terminal or conhost when standard input and output are console handles and VT output is available. Pipes, Git Bash, and mintty use plain mode.
+On Windows, the TUI requires a console with VT support (Windows Terminal or modern Windows 10/11 conhost). `teia` probes console VT output and input capabilities (for features like bracketed paste) and falls back to plain mode with a notice when VT output is unavailable. Pipes, Git Bash, and mintty use plain mode (ConPTY is not used because `teia` writes directly to its own console).
 
 ### Slash Commands & Controls
 

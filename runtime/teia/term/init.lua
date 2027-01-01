@@ -14,13 +14,30 @@ function M.mode(opts)
       or not core.isatty(0) or not core.isatty(1) or not core.tty_raw then
     return "plain"
   end
+  if core.tty_info then
+    local info = core.tty_info()
+    if not info.console or not info.vt_out then
+      return "plain"
+    end
+  end
   return "tui"
 end
 
 function M.ui(opts)
   opts = opts or {}
   local mode = M.mode(opts)
-  if mode == "plain" then return plain.ui(opts) end
+  if mode == "plain" then
+    local fallback = plain.ui(opts)
+    -- Warn once when falling back due to missing VT output on a real console, not explicit plain flags.
+    if not opts.plain and os.getenv("TEIA_TERM") ~= "plain" and os.getenv("TERM") ~= "dumb"
+        and core.isatty(0) and core.isatty(1) and core.tty_info then
+      local info = core.tty_info()
+      if info.console and not info.vt_out then
+        fallback.info("! this console does not support VT sequences; using plain output")
+      end
+    end
+    return fallback
+  end
   if mode == "tui" then
     local function get_cols() return (core.tty_size and core.tty_size(1)) or 80 end
     local function get_rows()
@@ -29,12 +46,16 @@ function M.ui(opts)
       return r or 24
     end
     local ui_ref
-    local modern_console = not util.is_windows or os.getenv("WT_SESSION") ~= nil
+    local info = core.tty_info and core.tty_info() or nil
+    -- Windows Terminal supports synchronized output (DEC 2026) and bracketed paste;
+    -- legacy conhost may lack them depending on Windows version.
+    local modern_console = not util.is_windows or (info and info.wt) or os.getenv("WT_SESSION") ~= nil
     local scr = screen.new({
       cols = get_cols,
       rows = get_rows,
       sync = modern_console,
-      paste = modern_console,
+      -- Bracketed paste requires VT input (ESC[200~ / ESC[201~) from the console.
+      paste = modern_console and (info == nil or info.vt_in ~= false),
       paint = function() return ui_ref and ui_ref._paint() or {} end,
     })
     -- Persistent prompt history lives in SQLite; fall back to an empty session history if unavailable.

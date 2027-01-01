@@ -16917,6 +16917,24 @@ test("core: tty fallbacks, resize registration, and handled interrupt", function
   assert(called)
 end)
 
+test("core: tty_info reports terminal capabilities", function()
+  assert(type(core.tty_info) == "function")
+  local info = core.tty_info()
+  assert(type(info) == "table")
+  eq(type(info.console), "boolean")
+  eq(type(info.vt_out), "boolean")
+  eq(type(info.vt_in), "boolean")
+  eq(type(info.wt), "boolean")
+  if not core.isatty(0) or not core.isatty(1) then
+    eq(info.console, false)
+  end
+  if not util.is_windows then
+    eq(info.vt_out, true)
+    eq(info.vt_in, true)
+    eq(info.wt, false)
+  end
+end)
+
 test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   local editor = require("teia.term.editor")
   local future = require("teia.future")
