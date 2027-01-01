@@ -123,6 +123,32 @@ the prepaid balance and fail with HTTP 402 if it is empty.
 `litellm` is a self-hosted proxy whose address comes from `LITELLM_API_BASE` (default
 `http://localhost:4000`) and whose key is `LITELLM_API_KEY`.
 
+### Large Requests and Gateways (400 "Could not parse request as valid JSON")
+
+Synthetic sits behind a Next.js gateway that turns away a request body over 64 KiB (65536 bytes) sent in one
+burst on a new connection: the gateway reads the body as empty and answers 400 `Could not parse request as
+valid JSON. Unexpected end of JSON input` (or `Unterminated string in JSON at position N (line 1 column N+1)`
+when it cuts the body mid-string). It was reproduced only with the mbedTLS build on Windows, on the first
+request of a process and after the keep-alive connection had been closed between turns; bodies up to 64 KiB,
+requests reusing a connection, Python and curl.exe on the same machine, and the same build on Linux always
+worked. The request teia sends there is plain HTTP/1.1 with `Content-Length`; nothing in the JSON encoder was
+wrong.
+
+teia now asks for `Expect: 100-continue` when the body is over 64 KiB (`llm.lua`, `attempt`): the client waits
+for the gateway's `100 Continue` before sending the body, and the gateway reads it whole. Smaller bodies keep
+the header suppressed, so a provider that ignores 100-continue costs no extra wait.
+
+For a similar message from another provider:
+
+- Every non-200 answer now ends with `(sent N bytes)`. A position in the provider's parse error that is smaller
+  than that means the body was cut on the way, not refused by the provider.
+- Check whether the body is over 64 KiB and the request opens a new connection: the same request on a reused
+  connection (or with a small body) succeeding is the signature of the gateway above.
+- Send the same body with another HTTP client on the same machine (`curl.exe`, Python): if that works, it is
+  the gateway or the client stack, not the network or a firewall.
+- `examples/probe_request.lua` sends requests of chosen sizes through `llm.complete`, the same path the chat
+  uses, and prints what came back: `teia examples/probe_request.lua 100 300 460 800`.
+
 ## Agents
 
 `aranha` (teia itself, always available), `claude`, `opencode`, `codex`, `pi`, `agy`, and `hermes`
