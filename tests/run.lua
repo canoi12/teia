@@ -2,7 +2,7 @@
 local store = require("teia.store")
 local core = require("teia.core")
 local util = require("teia.util")
-local tmp_root = (util.is_windows and (os.getenv("TEMP") or os.getenv("TMP")) or os.getenv("TMPDIR") or "/tmp"):gsub("\\", "/"):gsub("/+$", "")
+local tmp_root = (util.tmpdir()):gsub("/+$", "")
 local function rm_tree(p)
   for _, e in ipairs(core.scandir(p) or {}) do
     if e.type == "dir" then rm_tree(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
@@ -2278,8 +2278,14 @@ test("providers: disabled in prefs hides them, and Settings still lists them", f
   end, debug.traceback)
   config.dir = orig_dir
   config.reload_providers()
-  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(tmp))
-  if not ok then error(err, 0) end
+  local removed = false
+  for _ = 1, 5 do
+    local cmd
+    if util.is_windows then cmd = "rmdir /s /q " .. tmp:gsub("/", "\\") else cmd = "rm -rf " .. tmp end
+    local status = os.execute(cmd)
+    if status then removed = true break end
+  end
+  if not removed then error(err, 0) end
 end)
 
 test("usage: profile inheritance and local_stats", function()
@@ -6713,8 +6719,14 @@ local function with_project(files_in, fn)
     return require("teia.tools").call(name, type(args) == "string" and args or core.json_encode(args), c or ctx)
   end
   local ok, err = xpcall(function() fn(proj, call, ctx) end, debug.traceback)
-  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(proj))
-  if not ok then error(err, 0) end
+  local removed = false
+  for _ = 1, 5 do
+    local cmd
+    if util.is_windows then cmd = "rmdir /s /q " .. proj:gsub("/", "\\") else cmd = "rm -rf " .. proj end
+    local status = os.execute(cmd)
+    if status then removed = true break end
+  end
+  if not removed then error(err, 0) end
 end
 
 test("edit_file: a failed match shows the most similar place", function()
@@ -7385,8 +7397,14 @@ test("agent: the step limit follows the session and the preference", function()
     eq(prefs.save({ permissions = { max_steps = "" } }).permissions.max_steps, nil)
   end, debug.traceback)
   config.dir = orig_dir
-  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(tmp))
-  if not ok then error(err, 0) end
+  local removed = false
+  for _ = 1, 5 do
+    local cmd
+    if util.is_windows then cmd = "rmdir /s /q " .. tmp:gsub("/", "\\") else cmd = "rm -rf " .. tmp end
+    local status = os.execute(cmd)
+    if status then removed = true break end
+  end
+  if not removed then error(err, 0) end
 end)
 
 test("agent.Session:run step limit asks before continuing", function()
@@ -13003,8 +13021,14 @@ test("workers: a permission of their own, apart from that of the conversation", 
   end, debug.traceback)
   worker.interactive, config.dir = false, orig_dir
   for n, p in pairs(saved) do if p then worker.register(n, p) end end
-  os.execute((util.is_windows and "rmdir /s /q %q" or "rm -rf %q"):format(tmp))
-  if not ok then error(err, 0) end
+  local removed = false
+  for _ = 1, 5 do
+    local cmd
+    if util.is_windows then cmd = "rmdir /s /q " .. tmp:gsub("/", "\\") else cmd = "rm -rf " .. tmp end
+    local status = os.execute(cmd)
+    if status then removed = true break end
+  end
+  if not removed then error(err, 0) end
 end)
 
 if not util.is_windows then
