@@ -17496,6 +17496,135 @@ test("term: screen commits to the scrollback and repaints only the live region",
   assert(not quiet_out:find("\27[?2004h", 1, true))
 end)
 
+test("term: full enters the alternate screen and paints only changed rows", function()
+  local full = require("teia.term.full")
+  local chunks, timers = {}, {}
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 20 end, rows = function() return 8 end,
+    timer = function(ms, fn) timers[#timers + 1] = { ms = ms, fn = fn } end })
+  local output = function() return table.concat(chunks) end
+  s:enter()
+  assert(output():find("\27[?1049h", 1, true) and output():find("\27[?25l", 1, true))
+  s:commit({ "a", "b" })
+  eq(timers[1].ms, 33); timers[1].fn()
+  assert(output():find("a\27[0m", 1, true) and output():find("b\27[0m", 1, true))
+  local before = #output()
+  s:paint_now()
+  eq(#output(), before)
+  s:live({ "footer", "status" })
+  local before_footer = #output()
+  s:live({ "footer", "changed" })
+  local delta = output():sub(before_footer + 1)
+  assert(delta:find("\27[8;1H", 1, true), delta)
+  assert(not delta:find("\27[7;1H", 1, true), delta)
+  assert(not output():find("\27[K", 1, true))
+  s:leave()
+  assert(output():find("\27[?1049l", 1, true) and output():find("\27[?25h", 1, true))
+  local n = #output(); s:close(); s:close(); eq(#output(), n)
+end)
+
+test("term: full keeps a transcript, scrolls and caps it", function()
+  local full = require("teia.term.full")
+  local chunks, timers = {}, {}
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 30 end, rows = function() return 8 end, max_transcript = 12,
+    timer = function(_, fn) timers[#timers + 1] = fn end })
+  local function output() return table.concat(chunks) end
+  s:live({ "box", "status" }); s:commit({ "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10" }); timers[1]()
+  eq(s:scrolled(), 0)
+  s:scroll_by(-3); eq(s:scrolled(), 3)
+  assert(output():find("l5", 1, true) and output():find("l7", 1, true))
+  s:scroll_by(-100); eq(s:scrolled(), 4)
+  s:scroll_by(100); eq(s:scrolled(), 0)
+  s:scroll_by(-2); local old = s:scrolled(); s:commit({ "new1", "new2" }); eq(s:scrolled(), old + 2)
+  timers[#timers]()
+  s:commit({ "x1", "x2", "x3", "x4", "x5" }); timers[#timers]()
+  s:scroll_to_bottom()
+  assert(output():find("x5", 1, true))
+  local last = chunks[#chunks]
+  assert(not last:find("l1\27[0m", 1, true))
+end)
+
+test("term: full places the cursor from live() and clips the footer to its tail", function()
+  local full = require("teia.term.full")
+  local chunks = {}
+  local cols, rows = 30, 8
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return cols end, rows = function() return rows end })
+  local output = function() return table.concat(chunks) end
+  s:live({ "one", "two" }, { row = 2, col = 5 })
+  assert(output():find("\27[8;5H\27[?25h", 1, true), output())
+  s:live({ "one", "two" })
+  assert(output():find("\27[?25l", 1, true))
+  local ten = {}; for i = 1, 10 do ten[i] = "f" .. i end
+  s:live(ten, { row = 1, col = 2 })
+  assert(output():find("f6\27[0m", 1, true) and output():find("f10\27[0m", 1, true))
+  assert(not output():find("f5\27[0m", 1, true))
+  s:live(ten, { row = 9, col = 2 })
+  assert(output():find("\27[7;2H\27[?25h", 1, true))
+  s:live(ten, { row = 2, col = 2 })
+  assert(output():find("\27[?25l", 1, true))
+end)
+
+test("term: full tail lines sit in the viewport below the transcript", function()
+  local full = require("teia.term.full")
+  local chunks = {}
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 30 end, rows = function() return 8 end })
+  s:live({ "footer" }); s:commit({ "a", "b", "c", "d" }); s:tail({ "aberto" })
+  local output = table.concat(chunks)
+  for _, line in ipairs({ "a", "b", "c", "d", "aberto" }) do assert(output:find(line .. "\27[0m", 1, true), output) end
+  s:tail({})
+  assert(not chunks[#chunks]:find("aberto", 1, true))
+end)
+
+test("term: full cuts long lines and redraws everything on resize", function()
+  local full, width = require("teia.term.full"), require("teia.term.width")
+  local chunks = {}; local cols = 40
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return cols end, rows = function() return 8 end })
+  s:commit({ string.rep("x", 200), "other" }); s:paint_now()
+  local output = table.concat(chunks)
+  local cut = output:match("x+\27%[0m")
+  assert(cut and width.width(cut) <= 40)
+  local before = #output; cols = 30; s:paint_now()
+  local delta = table.concat(chunks):sub(before + 1)
+  local count = 0; for _ in delta:gmatch("\27%[%d+;1H\27%[2K") do count = count + 1 end
+  eq(count, 8)
+  for line in delta:gmatch("\27%[%d+;1H\27%[2K(.-)\27%[0m") do assert(width.width(line) <= 30) end
+  assert(delta:find("\27[0m", 1, true))
+end)
+
+test("term: full handles tiny rows and clear()", function()
+  local full = require("teia.term.full")
+  for _, rows in ipairs({ 3, 5 }) do
+    local chunks = {}
+    local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+      cols = function() return 20 end, rows = function() return rows end })
+    s:live({ "one", "two", "three", "four" }); s:commit({ "kept" }); s:paint_now()
+    local before = #table.concat(chunks)
+    s:clear()
+    local delta = table.concat(chunks):sub(before + 1)
+    assert(delta:find("\27[2J\27[H", 1, true))
+    local count = 0; for _ in delta:gmatch("\27%[%d+;1H\27%[2K") do count = count + 1 end
+    assert(count <= rows)
+    assert(delta:find("kept", 1, true))
+  end
+end)
+
+test("term: full shows the scroll indicator only when scrolled", function()
+  local full = require("teia.term.full")
+  local chunks = {}
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 40 end, rows = function() return 8 end,
+    dim = function(v) return "<" .. v .. ">" end })
+  s:live({ "footer" }); s:commit({ "a", "b", "c", "d", "e", "f", "g", "h" }); s:paint_now()
+  assert(not table.concat(chunks):find("lines below", 1, true))
+  s:scroll_by(-1)
+  assert(table.concat(chunks):find("1 lines below", 1, true))
+  assert(table.concat(chunks):find("PageDown", 1, true))
+end)
+
 test("term: md renders paragraphs, headings and inline", function()
   local md = require("teia.term.md")
   local theme = require("teia.term.theme")
