@@ -423,6 +423,13 @@ function M.http_get(url, headers, opts)
   return done.value.status, table.concat(out)
 end
 
+-- A gateway behind Next.js (Synthetic) reads a body over 64 KiB sent in one burst on a fresh connection as
+-- empty and answers 400 "Could not parse request as valid JSON"; waiting its 100-continue makes it read it
+-- whole. Smaller bodies suppress the header so a provider that ignores 100-continue costs no extra wait.
+function M.expect_header(body)
+  return #body > 64 * 1024 and "Expect: 100-continue" or "Expect:"
+end
+
 -- Whether a and b differ by at most max edits.
 function M.near(a, b, max)
   if math.abs(#a - #b) > max or #a > 100 then return false end

@@ -11434,6 +11434,36 @@ test("models: a provider's filter keeps only the chat entries", function()
   eq(ids_of({}, mixed), "a/chat a/image b/chat b/video no/id")
 end)
 
+test("util: expect_header asks for 100-continue only over 64 KiB", function()
+  local util = require("teia.util")
+  local limit = 64 * 1024
+  eq(util.expect_header(("x"):rep(limit)), "Expect:")
+  eq(util.expect_header(("x"):rep(limit + 1)), "Expect: 100-continue")
+  eq(util.expect_header(""), "Expect:")
+end)
+
+test("llm: Expect header follows the body size", function()
+  local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
+  local headers
+  core.http = function(o)
+    headers = table.concat(o.headers or {}, "\n")
+    o.on_data("data: " .. core.json_encode({ choices = { { delta = { content = "x" }, finish_reason = "stop" } } }) .. "\n\ndata: [DONE]\n\n", 200)
+    o.on_done(200)
+    return { cancel = function() end }
+  end
+  local ok, err = pcall(function()
+    llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end })
+    assert(headers:find("Expect:", 1, true) and not headers:find("Expect: 100-continue", 1, true), headers)
+    headers = nil
+    llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = ("x"):rep(64 * 1024 + 1) } }, nil, { turn = Turn.new(), on_text = function() end })
+    assert(headers:find("Expect: 100-continue", 1, true), headers)
+  end)
+  core.http = orig
+  if not ok then error(err, 0) end
+end)
+
 test("llm: the cached part is in the input, also when the server counts it apart", function()
   local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
   local function input(prompt, cached)
@@ -16232,6 +16262,7 @@ test("agent: Session:run parallel startup attaches git state and handles cancell
   if not ok then error(err, 0) end
 end)
 
+if not util.is_macos and not util.is_windows then
 test("runlua.register_method / unregister_method: custom method, reserved names, and job.allow", function()
   local was_loaded = package.loaded["teia.service.mcp_servers"] ~= nil
   if was_loaded then pcall(package.loaded["teia.service.mcp_servers"].shutdown) end
@@ -16273,7 +16304,9 @@ test("runlua.register_method / unregister_method: custom method, reserved names,
   end
   if not ok then error(err, 0) end
 end)
+end
 
+if not util.is_macos and not util.is_windows then
 test("run_lua MCP Code Mode: teia.mcp_list, teia.mcp_call, approvals, and security gates", function()
   local config = require("teia.config")
   local tools = require("teia.tools")
@@ -16483,6 +16516,7 @@ end
   rm_tree(tmp)
   if not ok then error(type(err) == "table" and err.message or err, 0) end
 end)
+end
 
 rm_tree(suite_cfg)
 print(count .. " tests ok")

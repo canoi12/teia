@@ -159,6 +159,7 @@ local function http_post(url, payload, timeout_ms, session_id, client)
   local headers = {
     "Content-Type: application/json",
     "Accept: application/json, text/event-stream",
+    util.expect_header(body),
   }
   if session_id and session_id ~= "" then
     headers[#headers + 1] = "Mcp-Session-Id: " .. session_id

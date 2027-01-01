@@ -160,10 +160,8 @@ local function attempt(provider, body, turn, on_text)
     if type(ev) == "table" then c.sse = true; c.event(ev) end
   end
 
-  -- A gateway behind Next.js (Synthetic) reads a body over 64 KiB sent in one burst on a fresh connection as
-  -- empty and answers 400 "Could not parse request as valid JSON"; waiting its 100-continue makes it read it whole.
   local headers = { "Content-Type: application/json", "Accept: text/event-stream",
-    #body > 64 * 1024 and "Expect: 100-continue" or "Expect:" }
+    util.expect_header(body) }
   if provider.api_key then headers[#headers + 1] = "Authorization: Bearer " .. provider.api_key end
   for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
   if provider.session_header and provider.session_id then
