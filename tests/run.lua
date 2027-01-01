@@ -3697,6 +3697,32 @@ test("store: worktree chats stay under parent project", function()
   eq(#only_main, 1); eq(only_main[1].id, c1); eq(only_main[1].cwd, main)
 end)
 
+test("store: input history keeps the last lines and dedupes", function()
+  local store = require("teia.store")
+  local orig_path = store.path
+  store.path = function() return ":memory:" end
+  local ok, err = xpcall(function()
+    store.add_input_history("", 3)
+    store.add_input_history("   \n\t", 3)
+    store.add_input_history("first", 3)
+    store.add_input_history("first", 3) -- dedupes consecutive identical
+    store.add_input_history("second", 3)
+    store.add_input_history("first", 3) -- non-consecutive identical is kept
+    store.add_input_history("third", 3)  -- prunes oldest ("first")
+    local h = store.input_history(10)
+    eq(#h, 3)
+    eq(h[1], "second")
+    eq(h[2], "first")
+    eq(h[3], "third")
+    local tail = store.input_history(2)
+    eq(#tail, 2)
+    eq(tail[1], "first")
+    eq(tail[2], "third")
+  end, debug.traceback)
+  store.path = orig_path
+  if not ok then error(err, 0) end
+end)
+
 test("bots: roots, files.resolve, prompt and acp_context include linked worktrees", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
@@ -16915,6 +16941,24 @@ test("core: tty fallbacks, resize registration, and handled interrupt", function
   assert(called)
 end)
 
+test("core: tty_info reports terminal capabilities", function()
+  assert(type(core.tty_info) == "function")
+  local info = core.tty_info()
+  assert(type(info) == "table")
+  eq(type(info.console), "boolean")
+  eq(type(info.vt_out), "boolean")
+  eq(type(info.vt_in), "boolean")
+  eq(type(info.wt), "boolean")
+  if not core.isatty(0) or not core.isatty(1) then
+    eq(info.console, false)
+  end
+  if not util.is_windows then
+    eq(info.vt_out, true)
+    eq(info.vt_in, true)
+    eq(info.wt, false)
+  end
+end)
+
 test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   local editor = require("teia.term.editor")
   local future = require("teia.future")
@@ -16986,6 +17030,241 @@ test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   stdin_cb(nil)
   eq(ed:line("> "), nil)
   _G.term_interrupt_count = nil
+  ed:close()
+end)
+
+test("term: editor moves in a multi-line draft before the history", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local t = 1000
+  local stdin_cb
+  local timers = {}
+  local last_live = {}
+  local last_cursor
+  local fake_screen = {
+    enter = function() end,
+    live = function(_, lines, cursor)
+      last_live = lines
+      last_cursor = cursor
+    end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local history = { "old1", "old2" }
+  local ed = editor.new({
+    screen = fake_screen,
+    history = history,
+    now = function() return t end,
+    timer = function(_, fn) timers[#timers + 1] = fn end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed:open())
+
+  local done = future.new()
+  local line
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  -- Build "aaaa\nb\ncccc" and move up from col 4 through shorter line "b" to "aaaa".
+  stdin_cb("aaaa\27\rb\27\rcccc")
+  stdin_cb("\27[A") -- to "b" (clamped to col 1)
+  stdin_cb("\27[A") -- to "aaaa" (goal_col 4 preserved)
+  stdin_cb("!")     -- "aaaa!\nb\ncccc"
+  eq(last_live[1], "> aaaa!")
+  eq(last_live[2], "  b")
+  eq(last_live[3], "  cccc")
+
+  -- On first line of draft, Up enters history ("old2", then "old1"), Down returns.
+  stdin_cb("\27[A")
+  eq(last_live[1], "> old2")
+  stdin_cb("\27[A")
+  eq(last_live[1], "> old1")
+  stdin_cb("\27[B")
+  eq(last_live[1], "> old2")
+  stdin_cb("\27[B")
+  eq(last_live[1], "> aaaa!")
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "aaaa!\nb\ncccc")
+
+  -- Multi-line history item: Up moves inside the item before jumping to older history.
+  local ed2 = editor.new({
+    screen = fake_screen,
+    history = { "old2", "x\ny" },
+    now = function() return t end,
+    timer = function(_, fn) timers[#timers + 1] = fn end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed2:open())
+  done = future.new()
+  future.go(function() line = ed2:line("> "); done:resolve(true) end)
+  tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  stdin_cb("\27[A") -- loads "x\ny" at end (row 2, col 4)
+  eq(last_live[1], "> x")
+  eq(last_live[2], "  y")
+  eq(last_cursor.row, 2)
+  stdin_cb("\27[A") -- moves to line "x" inside item (not "old2")
+  eq(last_live[1], "> x")
+  eq(last_cursor.row, 1)
+  stdin_cb("\27[A") -- now on first line -> loads "old2"
+  eq(last_live[1], "> old2")
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "old2")
+  ed2:close()
+  ed:close()
+end)
+
+test("term: editor word motion and alt-backspace (utf8)", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local stdin_cb
+  local fake_screen = {
+    enter = function() end,
+    live = function() end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local ed = editor.new({
+    screen = fake_screen,
+    now = function() return 1000 end,
+    timer = function() end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed:open())
+
+  local done = future.new()
+  local line
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  stdin_cb("oi café ação")
+  stdin_cb("\27[1;5D") -- ctrl-left -> before "ação"
+  stdin_cb("[")
+  stdin_cb("\27b")     -- alt-b -> before "café"
+  stdin_cb("{")
+  stdin_cb("\27f")     -- alt-f -> after "café"
+  stdin_cb("}")
+  stdin_cb("\27[1;5C") -- ctrl-right -> end of "ação"
+  stdin_cb("\27\127")  -- alt-backspace -> deletes "ação" cleanly
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "oi {café} [")
+
+  -- alt-backspace stops at punctuation, whereas ctrl-w deletes by whitespace.
+  done = future.new()
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+  stdin_cb("foo bar-baz")
+  stdin_cb("\27\127") -- deletes "baz"
+  stdin_cb("qux")
+  stdin_cb("\23")      -- ctrl-w deletes "bar-qux"
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "foo ")
+  ed:close()
+end)
+
+test("term: editor Tab cycles completions", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local t = 1000
+  local stdin_cb
+  local timers = {}
+  local last_live = {}
+  local last_cursor
+  local fake_screen = {
+    enter = function() end,
+    live = function(_, lines, cursor)
+      last_live = lines
+      last_cursor = cursor
+    end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local ed = editor.new({
+    screen = fake_screen,
+    now = function() return t end,
+    timer = function(_, fn) timers[#timers + 1] = fn end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+    completions = function(prefix)
+      if prefix == "/" then
+        return {
+          { name = "/model", description = "switch model" },
+          { name = "/compact", description = "compact history" },
+        }
+      end
+      return {}
+    end,
+  })
+  assert(ed:open())
+
+  local done = future.new()
+  local line
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  stdin_cb("/")
+  stdin_cb("\t") -- Tab 1: keeps common prefix "/", opens list
+  eq(last_live[1], "> /")
+  assert(#last_live >= 3)
+  stdin_cb("\t") -- Tab 2: /model
+  eq(last_live[1], "> /model")
+  stdin_cb("\t") -- Tab 3: /compact
+  eq(last_live[1], "> /compact")
+  stdin_cb("\27[Z") -- Shift-Tab: back to /model
+  eq(last_live[1], "> /model")
+
+  -- Esc closes the completion list while keeping the current draft.
+  stdin_cb("\27")
+  t = t + 200
+  timers[#timers]()
+  eq(last_live[1], "> /model")
+  eq(#last_live, 1)
+
+  -- Typing after Tab closes the list.
+  stdin_cb("\x15/") -- Ctrl-U then "/"
+  stdin_cb("\t")
+  assert(#last_live >= 3)
+  stdin_cb("m")
+  eq(last_live[1], "> /m")
+  eq(#last_live, 1)
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "/m")
   ed:close()
 end)
 
@@ -17134,13 +17413,24 @@ test("term: md lists, quotes and code fences", function()
   assert(joined:find("│ quoted text", 1, true), joined)
   assert(joined:find(string.rep("─", cols), 1, true), joined)
   assert(joined:find("  lua\n", 1, true), joined)
-  -- Code line of 32 chars cut at cols-2=16 into 3 chunks (16 + 16), not word-wrapped.
-  assert(joined:find("  local very_long_\n  identifier = 123", 1, true), joined)
+  -- Code line of 32 chars cut at cols-2=16 into 2 chunks (16 + 16), without indent on continuation.
+  assert(joined:find("  local very_long_\nidentifier = 123", 1, true), joined)
 
   -- Resize re-renders closed blocks to the new width.
   cols = 10
   local rlines = m:render()
   assert(table.concat(rlines, "\n"):find(string.rep("─", 10), 1, true))
+
+  -- With color on, known languages are highlighted while visible text stays identical.
+  local width = require("teia.term.width")
+  local mc = md.new({ cols = 80, theme = theme.new(true), utf = true })
+  mc:feed("```lua\nlocal x = \"hi\" -- c\n```\n")
+  local clines = mc:render()
+  eq(#clines, 2)
+  assert(clines[2]:find("\27[1m", 1, true), clines[2])
+  assert(clines[2]:find("\27[32m", 1, true), clines[2])
+  assert(clines[2]:find("\27[2m", 1, true), clines[2])
+  eq(width.strip(clines[2]), "  local x = \"hi\" -- c")
 end)
 
 test("term: md is incremental", function()
@@ -17246,6 +17536,89 @@ test("term: md caps a huge answer", function()
   assert(lines2[#lines2]:find("more lines", 1, true), lines2[#lines2])
 end)
 
+test("term: md renders tables", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+  local width = require("teia.term.width")
+
+  local function bar_positions(s)
+    local clean = width.strip(s)
+    local pos = {}
+    local col = 0
+    local i = 1
+    while i <= #clean do
+      local b = clean:byte(i)
+      local len = (b < 0x80) and 1 or (b < 0xE0) and 2 or (b < 0xF0) and 3 or 4
+      local ch = clean:sub(i, i + len - 1)
+      if ch == "│" or ch == "├" or ch == "┼" or ch == "┤" then
+        pos[#pos + 1] = col
+      end
+      col = col + width.width(ch)
+      i = i + len
+    end
+    return pos
+  end
+
+  local m = md.new({ cols = 80, theme = theme.new(true), utf = true })
+  m:feed("| Name | Align | Num |\n| :--- | :---: | ---: |\n| foo | x | 7 |\n| 中文 | center | 1234 |\n| a \\| b | y | 9 |\n\n")
+  local lines = m:render()
+  eq(#lines, 5)
+  assert(lines[1]:find("\27[1;37m", 1, true), lines[1])
+  assert(lines[1]:find("\27[2m│\27[0m", 1, true), lines[1])
+  assert(lines[2]:find("├", 1, true) and lines[2]:find("┼", 1, true) and lines[2]:find("┤", 1, true), lines[2])
+
+  local joined = width.strip(table.concat(lines, "\n"))
+  assert(joined:find("Name", 1, true), joined)
+  assert(joined:find("中文", 1, true), joined)
+  assert(joined:find("a | b", 1, true), joined)
+  assert(not joined:find(":---", 1, true), joined)
+  assert(not joined:find("---:", 1, true), joined)
+
+  -- All rows (including header, separator, and CJK row) share exact column bar positions.
+  local expected_bars = bar_positions(lines[1])
+  eq(#expected_bars, 4)
+  for i = 2, #lines do
+    local bp = bar_positions(lines[i])
+    eq(#bp, #expected_bars)
+    for j = 1, #expected_bars do
+      eq(bp[j], expected_bars[j])
+    end
+  end
+
+  -- Right-aligned numbers are padded on the left; centered header/cells have spaces on both sides.
+  local row1_clean = width.strip(lines[3])
+  assert(row1_clean:find("   7 │", 1, true), row1_clean)
+
+  -- Narrow terminal (cols = 40) elides wide cells with … and never exceeds cols.
+  local mn = md.new({ cols = 40, theme = theme.new(false), utf = true })
+  mn:feed("| Column One | Very Long Description Here | Value |\n| --- | --- | ---: |\n| alpha | this_is_a_very_long_cell_value_that_must_elide | 42 |\n\n")
+  local nlines = mn:render()
+  eq(#nlines, 3)
+  assert(table.concat(nlines, "\n"):find("…", 1, true), table.concat(nlines, "\n"))
+  for i = 1, #nlines do
+    assert(width.width(nlines[i]) <= 40, ("line %d exceeded 40 cols: %d"):format(i, width.width(nlines[i])))
+  end
+
+  -- Streaming: feed in two chunks with incomplete last row, then close.
+  local ms = md.new({ cols = 60, theme = theme.new(false), utf = false })
+  ms:feed("col1 | col2\n--- | ---\nval1 | ")
+  local r1 = ms:lines()
+  eq(r1.open_index, #r1.blocks)
+  eq(r1.blocks[r1.open_index].kind, "table")
+  local slines1 = ms:render()
+  assert(table.concat(slines1, "\n"):find("val1", 1, true))
+  assert(not table.concat(slines1, "\n"):find("\27[", 1, true))
+  assert(slines1[2]:find("+", 1, true), slines1[2])
+
+  ms:feed("val2\n\nafter\n")
+  local r2 = ms:lines()
+  eq(r2.blocks[1].kind, "table")
+  eq(r2.blocks[1].closed, true)
+  local slines2 = ms:render()
+  assert(table.concat(slines2, "\n"):find("val2", 1, true))
+  assert(table.concat(slines2, "\n"):find("after", 1, true))
+end)
+
 test("term: git.parse parses branch, detached HEAD and dirty status", function()
   local git = require("teia.term.git")
 
@@ -17274,6 +17647,153 @@ test("term: git.probe caches results within TTL", function()
   local sync_hit = false
   git.probe(dir, function() sync_hit = true end)
   assert(sync_hit, "expected cached git.probe to invoke callback synchronously")
+end)
+
+test("term: chat_ui status priority, context warn/err, spinner elapsed, diff wrap, and turn blanks", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local context = require("teia.context")
+  local width = require("teia.term.width")
+
+  local committed = {}
+  local fake_screen = {
+    commit = function(_, lines)
+      for _, l in ipairs(lines) do committed[#committed + 1] = l end
+    end,
+    live = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local fake_editor = {
+    line = function() return "hi" end,
+    on_turn_key = function() end,
+    close = function() end,
+  }
+
+  local t_now = 1000
+  local used_tok = 500
+  local prov = { ref = "p/m", context = 1000 }
+
+  local ui = chat_ui.ui({
+    screen = fake_screen,
+    editor = fake_editor,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+    now = function() return t_now end,
+    color = true,
+    utf = true,
+    git = { branch = "main", dirty = false },
+    provider = function() return prov end,
+    session = function()
+      return {
+        cwd = "/very/long/workspace/path/project",
+        usage = { input = used_tok },
+        totals = { requests = 1, cost = 0.0123, cost_untold = false },
+      }
+    end,
+  })
+
+  -- Status at cols = 40: model and context survive, cwd is tail-elided.
+  local st40 = width.strip(ui._status(40))
+  assert(width.width(st40) <= 40, st40)
+  assert(st40:find("p/m", 1, true), st40)
+  assert(st40:find("500/1.0k", 1, true), st40)
+  assert(st40:find("…", 1, true) and st40:find("oject", 1, true), st40)
+
+  -- Status at cols = 12: model and context remain standing when they fit (3 + 3 + 5 = 11 <= 12).
+  used_tok = 99
+  prov.context = 500
+  local st12 = width.strip(ui._status(12))
+  assert(width.width(st12) <= 12, st12)
+  assert(st12:find("p/m", 1, true), st12)
+  assert(st12:find("99/500", 1, true), st12)
+
+  -- Context coloring: warn >= 80% (\27[33m) and err >= 95% (\27[31m).
+  prov.context = 1000
+  used_tok = 800
+  assert(ui._status(80):find("\27[33m800/1.0k\27[0m", 1, true), ui._status(80))
+  used_tok = 950
+  assert(ui._status(80):find("\27[31m950/1.0k\27[0m", 1, true), ui._status(80))
+
+  -- Spinner elapsed time in paint_turn.
+  ui.tool("read_file", "foo.lua", "c1")
+  t_now = 2400
+  local painted = ui:_paint()
+  local sp_line = width.strip(painted[1])
+  assert(sp_line:find("read_file", 1, true) and sp_line:find("1.4s", 1, true), sp_line)
+  ui.tool_end("c1", "read_file", true, 1400)
+  ui.finish()
+
+  -- Turn blanks: read_line -> blank before first text/tool -> response -> blank on finish, no duplicates.
+  committed = {}
+  ui.read_line()
+  ui.text("hello\n")
+  ui.finish()
+  eq(committed[1], "")
+  eq(committed[2], "hello")
+  eq(committed[3], "")
+  eq(#committed, 3)
+
+  -- build_question_lines keeps diff color across wrapped chunks and respects max_lines.
+  local ql = ui._question("+long_added_line_that_wraps_twice", 10, 20)
+  assert(#ql >= 2, "expected wrapped diff line")
+  for _, line in ipairs(ql) do
+    assert(line:find("\27[32m", 1, true), line)
+  end
+  local capped = ui._question("a\nb\nc\nd\ne", 3, 40)
+  eq(#capped, 3)
+  assert(capped[3]:find("more lines", 1, true), capped[3])
+  assert(width.strip(ui._panel_header("edit", 40)):find("Approve edit", 1, true))
+  assert(width.strip(ui._panel_header("cmd", 40)):find("Approve command", 1, true))
+  assert(width.strip(ui._panel_header("read", 40)):find("Allow read", 1, true))
+  assert(width.strip(ui._panel_header(nil, 40)):find("Approve", 1, true))
+  assert(width.strip(ui._panel_header({ { id = "1", label = "One" } }, 40)):find("Choose", 1, true))
+
+  ui.close()
+end)
+
+test("term: hl highlights lua, sh and unknown languages", function()
+  local hl = require("teia.term.hl")
+  local theme = require("teia.term.theme")
+  local width = require("teia.term.width")
+
+  local th_color = theme.new(true)
+  local th_plain = theme.new(false)
+
+  assert(hl.lang("lua") and hl.lang("LUA") and hl.lang("bash") and hl.lang("py"))
+  assert(not hl.lang("brainfuck") and not hl.lang(""))
+
+  local lua_src = 'local n = 42 -- "hi" print(n) "ok"'
+  local lua_hi = hl.line("lua", lua_src, th_color)
+  assert(lua_hi:find("\27[1m\27[36mlocal\27[0m", 1, true), lua_hi)
+  assert(lua_hi:find("\27[36m42\27[0m", 1, true), lua_hi)
+  assert(lua_hi:find("\27[2m-- \"hi\" print(n) \"ok\"\27[0m", 1, true), lua_hi)
+  eq(width.strip(lua_hi), lua_src)
+
+  local lua_call = 'print("hi")'
+  local lua_call_hi = hl.line("Lua", lua_call, th_color)
+  assert(lua_call_hi:find("\27[1;36mprint\27[0m", 1, true), lua_call_hi)
+  assert(lua_call_hi:find("\27[32m\"hi\"\27[0m", 1, true), lua_call_hi)
+  eq(width.strip(lua_call_hi), lua_call)
+
+  -- Without color, output has no escapes and equals input.
+  eq(hl.line("lua", lua_src, th_plain), lua_src)
+
+  -- Shell: keywords, variables, strings, comments, unclosed string to EOL.
+  local sh_src = 'echo "$HOME" # note'
+  local sh_hi = hl.line("sh", sh_src, th_color)
+  assert(sh_hi:find("\27[1m\27[36mecho\27[0m", 1, true), sh_hi)
+  assert(sh_hi:find("\27[32m\"$HOME\"\27[0m", 1, true), sh_hi)
+  assert(sh_hi:find("\27[2m# note\27[0m", 1, true), sh_hi)
+  eq(width.strip(sh_hi), sh_src)
+
+  local unclosed = 'local s = "unterminated'
+  eq(width.strip(hl.line("lua", unclosed, th_color)), unclosed)
+
+  -- Unknown language is painted entirely with "code".
+  local unk = hl.line("unknown", "x = 1", th_color)
+  eq(unk, "\27[35mx = 1\27[0m")
+  eq(hl.line("unknown", "x = 1", th_plain), "x = 1")
 end)
 
 rm_tree(suite_cfg)

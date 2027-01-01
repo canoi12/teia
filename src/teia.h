@@ -57,7 +57,7 @@ void teia_serve_close(void);
 void teia_fs_init(lua_State *L);       /* core.stat, scandir, realpath, mkdir, replace_file, stdin... */
 int teia_fs_stdin_raw(int on);          /* apply raw VT mode before core.stdin starts reading */
 void teia_hash_init(lua_State *L);     /* core.sha256 */
-void teia_tty_init(lua_State *L);      /* core.tty_size, tty_raw, on_resize */
+void teia_tty_init(lua_State *L);      /* core.tty_size, tty_raw, tty_info, on_resize */
 void teia_tty_restore(void);
 #ifdef _WIN32
 extern int teia_vterm_ok;

@@ -48,10 +48,11 @@ function M.ui(opts)
     local _, r = core.tty_size(1)
     return r or 24
   end
+  local now = opts.now or core.hrtime
 
-  local is_color = core.isatty(1) and not os.getenv("NO_COLOR")
+  local is_color = opts.color ~= nil and opts.color or (core.isatty(1) and not os.getenv("NO_COLOR"))
   local th = theme.new(is_color)
-  local is_utf = utf_ok()
+  local is_utf = opts.utf ~= nil and opts.utf or utf_ok()
   local frames = is_utf and SPINNER_UTF or SPINNER_ASCII
 
   local MAX_TURN_LINES = 2000
@@ -66,9 +67,11 @@ function M.ui(opts)
   local md_capped = false
   local committed_open_lines = 0
   local total_committed_lines = 0
+  local turn_started = false
+  local last_blank = false
   local reason_buf = ""
   local reason_expanded = false
-  local git_info = nil
+  local git_info = opts.git
   local running = {}
   local spinner_idx = 1
   local spinner_active = false
@@ -83,41 +86,154 @@ function M.ui(opts)
   -- are security boundaries and always ask.
   local always_allow = {}
 
-  local function format_status(cols)
-    local provider = opts.provider and opts.provider()
-    local session = opts.session and opts.session()
-    local parts = {}
-    if provider and provider.ref then
-      parts[#parts + 1] = util.printable(provider.ref)
-      local eff = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
-      if eff and eff ~= "" then
-        parts[#parts + 1] = eff
+  local function elide_tail(s, max_w)
+    if max_w < 1 then return "" end
+    if width.width(s) <= max_w then return s end
+    local ell = is_utf and "…" or "..."
+    local ew = width.width(ell)
+    if max_w <= ew then return width.cut(ell, max_w) end
+    -- Prefer dropping leading path segments so the trailing directory names stay intact.
+    local pos = 1
+    while true do
+      local slash = s:find("/", pos, true)
+      if not slash then break end
+      local candidate = ell .. s:sub(slash)
+      if width.width(candidate) <= max_w then return candidate end
+      pos = slash + 1
+    end
+    -- Fall back to trimming leading UTF-8 codepoints.
+    local i = 1
+    while i <= #s do
+      local candidate = ell .. s:sub(i)
+      if width.width(candidate) <= max_w then return candidate end
+      i = i + 1
+      while i <= #s do
+        local b = s:byte(i)
+        if b < 0x80 or b >= 0xC0 then break end
+        i = i + 1
       end
     end
+    return ell
+  end
+
+  local function format_status(cols)
+    cols = math.max(1, cols or 80)
+    local provider = opts.provider and opts.provider()
+    local session = opts.session and opts.session()
+    local segs = {}
+
+    if provider and provider.ref then
+      local ref = util.printable(provider.ref)
+      segs.model = { text = ref, styled = th.paint("accent", ref) }
+      local eff = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
+      if eff and eff ~= "" then
+        segs.effort = { text = eff, styled = th.paint("dim", eff) }
+      end
+    end
+
     local cwd = shorten_cwd((session and session.cwd) or core.cwd())
-    if cwd ~= "" then parts[#parts + 1] = util.printable(cwd) end
+    if cwd ~= "" then
+      local p_cwd = util.printable(cwd)
+      segs.cwd = { text = p_cwd, styled = th.paint("dim", p_cwd) }
+    end
+
     if git_info and git_info.branch then
-      parts[#parts + 1] = util.printable(git_info.branch) .. (git_info.dirty and "*" or "")
+      local g = util.printable(git_info.branch) .. (git_info.dirty and "*" or "")
+      segs.git = { text = g, styled = th.paint("key", g) }
     end
 
     local used_tok = last_context or (session and session.usage and session.usage.input)
     local win = provider and context.cached(provider)
+    local ctx_text
     if used_tok and win then
-      parts[#parts + 1] = util.fmt_tokens(used_tok) .. "/" .. util.fmt_tokens(win)
+      ctx_text = util.fmt_tokens(used_tok) .. "/" .. util.fmt_tokens(win)
     elseif used_tok then
-      parts[#parts + 1] = util.fmt_tokens(used_tok)
+      ctx_text = util.fmt_tokens(used_tok)
     elseif win then
-      parts[#parts + 1] = util.fmt_tokens(win)
+      ctx_text = util.fmt_tokens(win)
+    end
+    if ctx_text then
+      local ctx_style = "dim"
+      if used_tok and win and win > 0 then
+        local ratio = used_tok / win
+        if ratio >= 0.95 then
+          ctx_style = "err"
+        elseif ratio >= 0.80 then
+          ctx_style = "warn"
+        end
+      end
+      segs.context = { text = ctx_text, styled = th.paint(ctx_style, ctx_text) }
     end
 
     local totals = last_totals or (session and session.totals)
     if totals and not totals.cost_untold and totals.requests and totals.requests > 0 then
-      parts[#parts + 1] = util.fmt_cost(totals.cost)
+      local c_str = util.fmt_cost(totals.cost)
+      segs.cost = { text = c_str, styled = th.paint("dim", c_str) }
     end
 
-    if #parts == 0 then return "" end
-    local sep = is_utf and " · " or " | "
-    return th.paint("dim", width.elide(table.concat(parts, sep), math.max(1, cols or 80)))
+    local order = { "model", "effort", "cwd", "git", "context", "cost" }
+    local drop_order = { "cost", "git", "cwd", "effort", "context", "model" }
+    local sep_raw = is_utf and " · " or " | "
+    local sep_styled = th.paint("dim", sep_raw)
+    local sep_w = width.width(sep_raw)
+
+    local function measure_without_cwd()
+      local w = 0
+      local n = 0
+      for _, k in ipairs(order) do
+        if k ~= "cwd" and segs[k] then
+          w = w + width.width(segs[k].text)
+          n = n + 1
+        end
+      end
+      return w, n
+    end
+
+    local function total_width()
+      local w = 0
+      local n = 0
+      for _, k in ipairs(order) do
+        if segs[k] then
+          w = w + width.width(segs[k].text)
+          n = n + 1
+        end
+      end
+      if n > 1 then w = w + (n - 1) * sep_w end
+      return w, n
+    end
+
+    local function try_elide_cwd()
+      if not segs.cwd then return false end
+      local other_w, other_n = measure_without_cwd()
+      local sep_total = other_n * sep_w
+      local avail = cols - other_w - sep_total
+      if avail < 4 then return false end
+      local elided = elide_tail(segs.cwd.text, avail)
+      segs.cwd = { text = elided, styled = th.paint("dim", elided) }
+      return total_width() <= cols
+    end
+
+    if total_width() > cols then
+      if not try_elide_cwd() then
+        for _, drop_key in ipairs(drop_order) do
+          if segs[drop_key] then
+            segs[drop_key] = nil
+            local tw, n = total_width()
+            if tw <= cols or n <= 1 then break end
+            if segs.cwd and try_elide_cwd() then break end
+          end
+        end
+      end
+    end
+
+    local out = {}
+    for _, k in ipairs(order) do
+      if segs[k] then
+        out[#out + 1] = segs[k].styled
+      end
+    end
+    if #out == 0 then return "" end
+    return width.elide(table.concat(out, sep_styled), cols)
   end
 
   local function commit_lines(lines, skip)
@@ -136,7 +252,21 @@ function M.ui(opts)
     end
     if #chunk > 0 then
       screen:commit(chunk)
+      last_blank = chunk[#chunk] == ""
     end
+  end
+
+  local function commit_blank()
+    if not last_blank then
+      screen:commit({ "" })
+      last_blank = true
+    end
+  end
+
+  local function begin_turn()
+    if turn_started then return end
+    turn_started = true
+    commit_blank()
   end
 
   local function flush_text_to_scrollback()
@@ -240,6 +370,8 @@ function M.ui(opts)
       if t.args ~= "" then
         line = line .. " " .. th.paint("dim", t.args)
       end
+      local elapsed_s = math.max(0, (now() - t.started) / 1000)
+      line = line .. " " .. th.paint("dim", ("%.1fs"):format(elapsed_s))
       out[#out + 1] = width.elide(line, c)
     end
 
@@ -287,7 +419,7 @@ function M.ui(opts)
   end
 
   local function refresh_git(force)
-    if closed then return end
+    if closed or opts.git ~= nil then return end
     local session = opts.session and opts.session()
     local cwd = (session and session.cwd) or core.cwd()
     if not cwd or cwd == "" then return end
@@ -332,6 +464,7 @@ function M.ui(opts)
       lines[i] = th.paint("dim", lines[i])
     end
     screen:commit(lines)
+    last_blank = #lines > 0 and lines[#lines] == ""
   end
 
   function ui.notify(s)
@@ -343,6 +476,7 @@ function M.ui(opts)
       lines[i] = th.paint("warn", lines[i])
     end
     screen:commit(lines)
+    last_blank = #lines > 0 and lines[#lines] == ""
     screen:touch()
   end
 
@@ -364,6 +498,7 @@ function M.ui(opts)
 
   function ui.text(s)
     if closed or not s or s == "" then return end
+    begin_turn()
     if reason_buf ~= "" then
       reason_buf = ""
       reason_expanded = false
@@ -377,6 +512,7 @@ function M.ui(opts)
 
   function ui.tool(name, args, id)
     if closed then return end
+    begin_turn()
     reason_buf = ""
     reason_expanded = false
     flush_text_to_scrollback()
@@ -384,7 +520,7 @@ function M.ui(opts)
       id = id or name,
       name = name,
       args = (name == "delegate") and "" or util.oneline(args, 60),
-      started = core.hrtime(),
+      started = now(),
     }
     start_spinner()
     screen:touch()
@@ -407,6 +543,7 @@ function M.ui(opts)
     local ms = dur_ms and (" " .. math.floor(dur_ms + 0.5) .. "ms") or ""
     local line = icon .. " " .. util.printable(name) .. th.paint("dim", ms)
     screen:commit({ width.elide(line, math.max(1, get_cols() - 1)) })
+    last_blank = false
     if name == "edit_file" or name == "write_file" or name == "run_command" then
       refresh_git(true)
     end
@@ -418,6 +555,7 @@ function M.ui(opts)
     flush_text_to_scrollback()
     local line = th.paint("err", "! " .. util.printable(name) .. ": " .. util.oneline(msg, 200))
     screen:commit(width.wrap(line, math.max(1, get_cols() - 1)))
+    last_blank = false
     screen:touch()
   end
 
@@ -427,6 +565,7 @@ function M.ui(opts)
     flush_text_to_scrollback()
     local msg = ("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)
     screen:commit(width.wrap(th.paint("warn", msg), math.max(1, get_cols() - 1)))
+    last_blank = false
     screen:touch()
   end
 
@@ -443,21 +582,23 @@ function M.ui(opts)
     if not closed then screen:touch() end
   end
 
-  -- Formats question lines with diff coloring and caps them to fit rows - 3.
+  -- Classifies each logical line once so wrapped diff continuations keep its color.
   local function build_question_lines(question, max_lines, cols)
     local raw_lines = {}
     local p = util.printable(question or "")
     for seg in (p .. "\n"):gmatch("(.-)\n") do
+      local style = nil
+      if seg:sub(1, 3) == "+++" or seg:sub(1, 3) == "---" then
+        style = "dim"
+      elseif seg:sub(1, 1) == "+" then
+        style = "ok"
+      elseif seg:sub(1, 1) == "-" then
+        style = "err"
+      elseif seg:sub(1, 2) == "@@" then
+        style = "accent"
+      end
       for _, wl in ipairs(width.wrap(seg, math.max(1, cols - 2))) do
-        local styled = wl
-        if wl:sub(1, 1) == "+" and wl:sub(1, 3) ~= "+++" then
-          styled = th.paint("ok", wl)
-        elseif wl:sub(1, 1) == "-" and wl:sub(1, 3) ~= "---" then
-          styled = th.paint("err", wl)
-        elseif wl:sub(1, 2) == "@@" then
-          styled = th.paint("accent", wl)
-        end
-        raw_lines[#raw_lines + 1] = "  " .. styled
+        raw_lines[#raw_lines + 1] = "  " .. (style and th.paint(style, wl) or wl)
       end
     end
     if #raw_lines > max_lines then
@@ -470,6 +611,23 @@ function M.ui(opts)
       return capped
     end
     return raw_lines
+  end
+
+  local function panel_header(kind, cols)
+    local title
+    if type(kind) == "table" and #kind > 0 then
+      title = "Choose"
+    elseif kind == "edit" then
+      title = "Approve edit"
+    elseif kind == "cmd" then
+      title = "Approve command"
+    elseif kind == "read" then
+      title = "Allow read"
+    else
+      title = "Approve"
+    end
+    local dash = is_utf and "─" or "-"
+    return width.elide(th.paint("dim", dash .. " ") .. th.paint("heading", title) .. th.paint("dim", " " .. dash), cols)
   end
 
   local last_approve = future.new()
@@ -518,8 +676,8 @@ function M.ui(opts)
         local c = math.max(1, get_cols() - 1)
         local r = math.max(6, get_rows())
         local max_panel = math.max(3, r - 3)
-        local q_budget = math.max(0, max_panel - #kind - 1)
-        local panel = {}
+        local q_budget = math.max(0, max_panel - #kind - 2)
+        local panel = { panel_header(kind, c) }
         if q_budget > 0 then
           for _, l in ipairs(build_question_lines(question, q_budget, c)) do
             panel[#panel + 1] = l
@@ -584,7 +742,10 @@ function M.ui(opts)
         local c = math.max(1, get_cols() - 1)
         local r = math.max(6, get_rows())
         local max_panel = math.max(3, r - 3)
-        local panel = build_question_lines(question, math.max(1, max_panel - 1), c)
+        local panel = { panel_header(kind, c) }
+        for _, l in ipairs(build_question_lines(question, math.max(1, max_panel - 2), c)) do
+          panel[#panel + 1] = l
+        end
         panel[#panel + 1] = width.elide(prompt_raw, c)
         while #panel > max_panel do
           table.remove(panel, 1)
@@ -628,12 +789,18 @@ function M.ui(opts)
     reason_buf = ""
     reason_expanded = false
     flush_text_to_scrollback()
+    if turn_started then
+      commit_blank()
+    end
+    turn_started = false
     total_committed_lines = 0
     screen:live(paint_turn())
   end
 
   function ui.read_line()
-    return editor:line("> ")
+    local line = editor:line(is_utf and "❯ " or "> ")
+    last_blank = false
+    return line
   end
 
   function ui.clear_draft()
@@ -650,6 +817,8 @@ function M.ui(opts)
 
   ui._paint = paint_turn
   ui._status = format_status
+  ui._question = build_question_lines
+  ui._panel_header = panel_header
   return ui
 end
 

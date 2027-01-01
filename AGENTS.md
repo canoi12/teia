@@ -63,7 +63,7 @@ the real CLI and say so in your report.
 | `src/main.c` | Startup, event loop, signals, timers, where the runtime tree is, loader of `teia.*` |
 | `src/process.c` | Child processes: groups, timeouts, output limits |
 | `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
-| `src/tty.c` | POSIX and Win32 terminal size, raw mode, SIGWINCH, and terminal restore |
+| `src/tty.c` | POSIX and Win32 terminal size, raw mode, `tty_info`, SIGWINCH, and terminal restore |
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
 | `src/serve.c`, `src/tls.c` | Request/response server: loopback, and over TLS on a private address; certificates. A handler answers with a string, or returns `{ head, path, offset, length }` and `serve.c` streams that file body with HTTP Range under `TEIA_MAX_STREAM`, `TEIA_STREAM_CHUNK`, `TEIA_STREAM_IDLE_MS`, `TEIA_STREAM_MAX_MS` and `TEIA_MAX_STREAMS` |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |
@@ -114,7 +114,7 @@ the real CLI and say so in your report.
 | `runtime/teia/acp.lua`, `worker.lua`, `subagent_watch.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents; the shared watchdog that keeps a silent parent alive while its subagents' transcripts grow |
 | `runtime/teia/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`, `symbols.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search, symbol index of the project and compact repo map |
 | `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, headless `teia ask` and turn plumbing |
-| `runtime/teia/term/` | Terminal front-end (`init.lua`, `chat.lua`, `plain.lua`, `input.lua`): interactive `teia chat` REPL |
+| `runtime/teia/term/` | Terminal front-end (`init.lua`, `chat.lua`, `plain.lua`, `input.lua`, `hl.lua`): interactive `teia chat` REPL |
 | `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |
 | `runtime/teia/instructions.lua` | What goes in every request unasked: the `AGENTS.md` of the project, within a limit, and the role the chosen tools give a conversation |
 | `runtime/teia/prices.lua`, `catalog.lua` | Cost estimated from the prices that providers publish; what was last told about the models, kept in files |

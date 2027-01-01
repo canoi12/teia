@@ -15,6 +15,7 @@ import threading
 import time
 
 TEIA = os.path.abspath(sys.argv[1])
+PROMPT = r"(?:❯|>) "
 T = tempfile.TemporaryDirectory()
 P = os.path.realpath(T.name) + "/proj"
 C = os.path.realpath(T.name) + "/cfg"
@@ -104,7 +105,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(sse_delta({"content": "\n\n".join(f"line {i}" for i in range(1, 501))}))
                 self.wfile.flush()
             elif user == "md":
-                self.wfile.write(sse_delta({"content": "# T\n\n- a\n- b\n\n```lua\nprint(1)\n```\n"}))
+                self.wfile.write(sse_delta({"content": "# T\n\n- a\n- b\n\n| colA | colB |\n| --- | ---: |\n| v1 | 42 |\n\n```lua\nprint(1)\n```\n"}))
                 self.wfile.flush()
             elif user == "usage_test":
                 self.wfile.write(sse_delta({"content": "counted"}))
@@ -226,25 +227,25 @@ class PtyChat:
 
 # 1. Streaming: live updates and single committed scrollback copy.
 t = PtyChat()
-t.read_until(r"> ")
+t.read_until(PROMPT)
 t.all = ""
 t.buf = ""
 t.send("stream\r")
 t.read_until(r"beta_two")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 # Count occurrences of the full final string in the turn output before the next prompt.
 check(t.all.count("alpha_one beta_two") == 1, f"expected 1 final copy, got {t.all.count('alpha_one beta_two')} in {t.all!r}")
 
 # 2. Editor prompt and backspace editing.
 t.send("abc\x7fd\r")
 t.read_until(r"echo: abd")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 check(requests[-1]["messages"][-1]["content"] == "abd", requests[-1]["messages"][-1])
 
 # 3. Alt-Enter / Shift-Enter inserts a newline instead of submitting.
 t.send("line1\x1b\rline2\r")
 t.read_until(r"echo: line1")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 check(requests[-1]["messages"][-1]["content"] == "line1\nline2", requests[-1]["messages"][-1])
 
 # 5. Resize: cursor-up sequences never exceed terminal rows.
@@ -252,7 +253,7 @@ set_winsize(t.fd, 12, 30)
 t.all = ""
 t.send("long\r")
 t.read_until(r"word ")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 ups = [int(n) for n in re.findall(r"\x1b\[(\d+)A", t.all)]
 check(all(n <= 12 for n in ups), f"cursor-up exceeded rows=12: {ups}")
 
@@ -265,7 +266,7 @@ t.read_until(r"RESIZE_START")
 set_winsize(t.fd, 16, 35)
 stall.set()
 t.read_until(r"RESIZE_END")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 check(t.all.count("RESIZE_START") == 1, f"expected 1 RESIZE_START, got {t.all.count('RESIZE_START')} in {t.all!r}")
 check(t.all.count("RESIZE_END") == 1, f"expected 1 RESIZE_END, got {t.all.count('RESIZE_END')} in {t.all!r}")
 
@@ -274,7 +275,7 @@ t.all = ""
 t.buf = ""
 t.send("many_lines\r")
 t.read_until(r"line 500")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 
 # 6. Ctrl-C during a slow turn keeps the session alive; exiting restores ICANON and ECHO.
 stall.clear()
@@ -282,7 +283,7 @@ t.send("slow\r")
 t.read_until(r"started ")
 t.send("\x03")
 t.read_until(r"\(interrupted\)")
-t.read_until(r"> ")
+t.read_until(PROMPT)
 t.send("/quit\r")
 # Wait a moment for tty_raw(0, false) before checking termios, then wait for exit.
 t.drain(0.2)
@@ -293,15 +294,16 @@ check(t.close() == 0, "clean exit after /quit")
 
 # 7. Markdown rendering in TUI (headings, list markers, code fence, single copy).
 m = PtyChat(extra_env={"NO_COLOR": "1"})
-m.read_until(r"> ")
+m.read_until(PROMPT)
 m.all = ""
 m.buf = ""
 m.send("md\r")
 m.read_until(r"print\(1\)")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 check("# T" not in m.all, f"raw heading marker leaked in {m.all!r}")
 check(re.search(r"(?m)^T\r*$", m.all), f"heading text missing in {m.all!r}")
 check("• a" in m.all and "• b" in m.all, f"list markers missing in {m.all!r}")
+check("colA" in m.all and "v1" in m.all and "42" in m.all and "├─" in m.all, f"table missing in {m.all!r}")
 check(m.all.count("print(1)") == 1, f"expected 1 copy of print(1), got {m.all.count('print(1)')} in {m.all!r}")
 
 # 8. /help, unknown /command, /tool turn, Tab completion, and Ctrl-R reasoning.
@@ -310,7 +312,7 @@ m.all = ""
 m.buf = ""
 m.send("/help\r")
 m.read_until(r"Skills & tools:")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 check("/clear" in m.all and "Ctrl-R" in m.all and "Ctrl-L" in m.all, m.all)
 check("read_file" in m.all or "/pdf" in m.all, m.all)
 
@@ -318,13 +320,13 @@ check("read_file" in m.all or "/pdf" in m.all, m.all)
 before_reqs = len(requests)
 m.send("/nope\r")
 m.read_until(r"unknown command /nope")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 check(len(requests) == before_reqs, f"unknown command triggered turn: {len(requests)} vs {before_reqs}")
 
 # (c) /read_file triggers a model turn.
 m.send("/read_file foo.lua\r")
 m.read_until(r"echo: /read_file foo\.lua")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 check(len(requests) == before_reqs + 1, "expected /read_file to trigger a turn")
 
 # (d) Tab completes /he -> /help and Enter runs it.
@@ -334,7 +336,17 @@ m.send("/he\t")
 m.read_until(r"/help ")
 m.send("\r")
 m.read_until(r"Skills & tools:")
-m.read_until(r"> ")
+m.read_until(PROMPT)
+
+# (d2) Multi-line draft: Alt+Enter adds lines, Up moves within draft, Enter sends whole text.
+m.all = ""
+m.buf = ""
+m.send("line1\x1b\rline2\x1b[A!")
+m.read_until(r"line1!")
+m.send("\r")
+m.read_until(r"echo: ")
+m.read_until(PROMPT)
+check(requests[-1]["messages"][-1]["content"] == "line1!\nline2", requests[-1]["messages"][-1])
 
 # (e) Reasoning starts collapsed, Ctrl-R expands it during the turn, and nothing stays in scrollback.
 stall.clear()
@@ -346,11 +358,11 @@ m.send("\x12")
 m.read_until(r"secret_thought_xyz")
 stall.set()
 m.read_until(r"final_answer")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 check(m.all.count("secret_thought_xyz") == 1, f"expected 1 reasoning display, got {m.all.count('secret_thought_xyz')} in {m.all!r}")
 m.send("after_think\r")
 m.read_until(r"echo: after_think")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 check(m.all.count("secret_thought_xyz") == 1, f"reasoning leaked into later output: {m.all.count('secret_thought_xyz')}")
 
 # (f) Status line shows formatted context usage (1.2k) after a turn with usage.
@@ -358,7 +370,7 @@ m.all = ""
 m.buf = ""
 m.send("usage_test\r")
 m.read_until(r"counted")
-m.read_until(r"> ")
+m.read_until(PROMPT)
 m.drain(0.1)
 check("1.2k" in m.all, f"expected 1.2k in status line, got {m.all!r}")
 
@@ -367,7 +379,7 @@ check(m.close() == 0, "clean exit after md")
 
 # 9. TUI approval panel: deny (n), approve (y), and type-ahead does not approve.
 a = PtyChat(extra_env={"NO_COLOR": "1"})
-a.read_until(r"> ")
+a.read_until(PROMPT)
 
 # (a) Deny write_file with 'n': file is not written, tool role is sent back.
 a.send("write_test\r")
@@ -375,7 +387,7 @@ a.read_until(r"\[y\]es.*\[n\]o")
 time.sleep(0.2)
 a.send("n")
 a.read_until(r"tool_done:")
-a.read_until(r"> ")
+a.read_until(PROMPT)
 check(not os.path.exists(os.path.join(P, "approved.txt")), "approved.txt created despite 'n'")
 check(requests[-1]["messages"][-1]["role"] == "tool", requests[-1]["messages"][-1])
 
@@ -385,7 +397,7 @@ a.read_until(r"\[y\]es.*\[n\]o")
 time.sleep(0.2)
 a.send("y")
 a.read_until(r"tool_done:")
-a.read_until(r"> ")
+a.read_until(PROMPT)
 with open(os.path.join(P, "approved.txt")) as f:
     check(f.read() == "hello_approved\n", "approved.txt content mismatch")
 check(requests[-1]["messages"][-1]["role"] == "tool", requests[-1]["messages"][-1])
@@ -401,7 +413,7 @@ a.drain(0.2)
 check(not os.path.exists(os.path.join(P, "stall.txt")), "type-ahead 'a' approved write_file")
 a.send("n")
 a.read_until(r"tool_done:")
-a.read_until(r"> ")
+a.read_until(PROMPT)
 check(not os.path.exists(os.path.join(P, "stall.txt")), "stall.txt created despite 'n'")
 a.send("\x15/quit\r")
 check(a.close() == 0, "clean exit after approval tests")
@@ -415,6 +427,24 @@ p.read_until(r"\n> ")
 p.send("\x04")
 check(p.close() == 0, "plain exit")
 check("\x1b[" not in p.all, f"unexpected escape in plain mode: {p.all!r}")
+
+# 10. Persistent prompt history across sessions (Up recalls previous session's line).
+hist_db = os.path.join(T.name, "hist.db")
+h1 = PtyChat(extra_env={"TEIA_DB": hist_db, "NO_COLOR": "1"})
+h1.read_until(PROMPT)
+h1.send("persist_one\r")
+h1.read_until(r"echo: persist_one")
+h1.read_until(PROMPT)
+h1.send("\x04")
+check(h1.close() == 0, "clean exit after h1")
+
+h2 = PtyChat(extra_env={"TEIA_DB": hist_db, "NO_COLOR": "1"})
+h2.read_until(PROMPT)
+h2.send("\x1b[A\r")
+h2.read_until(r"echo: persist_one")
+h2.read_until(PROMPT)
+h2.send("/quit\r")
+check(h2.close() == 0, "clean exit after h2")
 
 srv.shutdown()
 T.cleanup()

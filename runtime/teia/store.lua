@@ -6,7 +6,7 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 28
+local VERSION = 29
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
   kind TEXT NOT NULL, status TEXT NOT NULL, effects INTEGER, -- 1: it started something that must not start twice by itself
   value TEXT, error TEXT, question TEXT, chat_id INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, UNIQUE (run_id, name));
 CREATE TABLE IF NOT EXISTS workflow_state (block_id INTEGER PRIMARY KEY, memory TEXT, slot INTEGER); -- slot: the last time of its schedule
+CREATE TABLE IF NOT EXISTS input_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, at INTEGER NOT NULL);
 ]]
 
 local function upgrade(h)
@@ -747,6 +749,32 @@ function M.clear_chat(id)
     db:query("DELETE FROM images WHERE chat_id = ?", id)
     db:query("UPDATE chats SET ext_session_id = NULL, tokens_in = NULL, tokens_out = NULL, tokens_cached = NULL WHERE id = ?", id)
   end)
+end
+
+-- Terminal prompt history is kept in SQLite so concurrent `teia chat` sessions share it without races,
+-- and pruned to a bounded tail so the table never grows without limit.
+local INPUT_HISTORY_MAX = 500
+
+function M.add_input_history(text, max_keep)
+  if type(text) ~= "string" or not text:match("%S") then return end
+  max_keep = max_keep or INPUT_HISTORY_MAX
+  transaction(function()
+    local last = db:query("SELECT text FROM input_history ORDER BY id DESC LIMIT 1")[1]
+    if last and last.text == text then return end
+    db:query("INSERT INTO input_history (text, at) VALUES (?, ?)", text, core.now())
+    db:query("DELETE FROM input_history WHERE id NOT IN (SELECT id FROM input_history ORDER BY id DESC LIMIT ?)", max_keep)
+  end)
+end
+
+function M.input_history(limit)
+  limit = limit or INPUT_HISTORY_MAX
+  local rows = conn():query(
+    "SELECT text FROM (SELECT id, text FROM input_history ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+    limit
+  )
+  local out = {}
+  for i = 1, #rows do out[i] = rows[i].text end
+  return out
 end
 
 return M

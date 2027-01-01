@@ -49,6 +49,58 @@ local function line_end(s, pos)
   return nl or (#s + 1)
 end
 
+-- Word bytes: ASCII alphanumerics, '_', and any UTF-8 multibyte byte (>= 0x80).
+local function is_word_byte(b)
+  if not b then return false end
+  return (b >= 0x30 and b <= 0x39)
+      or (b >= 0x41 and b <= 0x5A)
+      or (b >= 0x61 and b <= 0x7A)
+      or b == 0x5F
+      or b >= 0x80
+end
+
+local function word_left(s, pos)
+  local p = pos
+  while p > 1 and not is_word_byte(s:byte(p - 1)) do
+    p = p - 1
+  end
+  while p > 1 and is_word_byte(s:byte(p - 1)) do
+    p = p - 1
+  end
+  return p
+end
+
+local function word_right(s, pos)
+  local len = #s
+  local p = pos
+  while p <= len and not is_word_byte(s:byte(p)) do
+    p = p + 1
+  end
+  while p <= len and is_word_byte(s:byte(p)) do
+    p = p + 1
+  end
+  return p
+end
+
+-- Finds the UTF-8 boundary in [ls, le] closest to target_col display cells.
+local function col_to_pos(s, ls, le, target_col)
+  local p = ls
+  local col = 0
+  while p < le do
+    local np = utf8_next(s, p)
+    local cw = width.width(s:sub(p, np - 1))
+    if col + cw > target_col then
+      if (target_col - col) < (col + cw - target_col) then
+        return p
+      end
+      return np
+    end
+    col = col + cw
+    p = np
+  end
+  return le
+end
+
 -- Wraps prompt + buf into display lines and computes the 1-indexed (row, col)
 -- of byte offset pos inside those display lines.
 local function layout_draft(prompt, buf, pos, cols)
@@ -115,6 +167,7 @@ function M.new(opts)
     return r or 24
   end
   local history = opts.history or {}
+  local on_submit = opts.on_submit
   local get_status = opts.status
   local th = opts.theme or theme.new(core.isatty(1) and not os.getenv("NO_COLOR"))
   local completions_fn = opts.completions
@@ -229,7 +282,10 @@ function M.new(opts)
     local pos = 1
     local hist_idx = nil
     local saved_draft = ""
+    local goal_col = nil
     local comp_items = nil
+    local comp_idx = nil
+    local comp_prefix = nil
     local done = future.new()
 
     local function common_prefix(items)
@@ -245,7 +301,7 @@ function M.new(opts)
       return p
     end
 
-    local function format_completions(items, cols, rows)
+    local function format_completions(items, cols, rows, selected)
       local max_lines = math.max(1, (rows or 24) - 4)
       local more = #items > max_lines
       local show = more and math.max(1, max_lines - 1) or #items
@@ -259,7 +315,8 @@ function M.new(opts)
         local name = items[i].name or ""
         local desc = util.oneline(items[i].description or "", math.max(10, cols - name_w - 4))
         local pad = string.rep(" ", math.max(2, name_w - width.width(name) + 2))
-        local line = th.paint("accent", name) .. pad .. th.paint("dim", desc)
+        local style = (selected == i) and "bold" or "accent"
+        local line = th.paint(style, name) .. pad .. th.paint("dim", desc)
         out[#out + 1] = width.elide(line, math.max(1, cols - 1))
       end
       if more then
@@ -273,7 +330,7 @@ function M.new(opts)
       local c = get_cols()
       local lines, cursor = layout_draft(prompt, buf, pos, math.max(1, c - 1))
       if comp_items and #comp_items > 0 then
-        for _, cl in ipairs(format_completions(comp_items, c, get_rows())) do
+        for _, cl in ipairs(format_completions(comp_items, c, get_rows(), comp_idx)) do
           lines[#lines + 1] = cl
         end
       end
@@ -289,7 +346,15 @@ function M.new(opts)
     local function handle_event(ev)
       if done.done then return end
       local k = ev.key
-      if k ~= "tab" then comp_items = nil end
+      local had_comp = comp_items ~= nil
+      if k ~= "tab" and k ~= "shift-tab" then
+        comp_items = nil
+        comp_idx = nil
+        comp_prefix = nil
+      end
+      if k ~= "up" and k ~= "down" then
+        goal_col = nil
+      end
       if k == "text" then
         buf = buf:sub(1, pos - 1) .. ev.text .. buf:sub(pos)
         pos = pos + #ev.text
@@ -306,6 +371,13 @@ function M.new(opts)
           pos = p
           hist_idx = nil
         end
+      elseif k == "alt-backspace" then
+        local p = word_left(buf, pos)
+        if p < pos then
+          buf = buf:sub(1, p - 1) .. buf:sub(pos)
+          pos = p
+          hist_idx = nil
+        end
       elseif k == "delete" then
         if pos <= #buf then
           local n = utf8_next(buf, pos)
@@ -316,6 +388,10 @@ function M.new(opts)
         pos = utf8_prev(buf, pos)
       elseif k == "right" then
         pos = utf8_next(buf, pos)
+      elseif k == "ctrl-left" or k == "alt-left" or k == "alt-b" then
+        pos = word_left(buf, pos)
+      elseif k == "ctrl-right" or k == "alt-right" or k == "alt-f" then
+        pos = word_right(buf, pos)
       elseif k == "home" or k == "ctrl-a" then
         pos = line_start(buf, pos)
       elseif k == "end" or k == "ctrl-e" then
@@ -340,27 +416,46 @@ function M.new(opts)
       elseif k == "ctrl-l" then
         screen:clear()
       elseif k == "tab" then
-        if completions_fn and buf:match("^/[^%s]*$") then
+        if comp_items and #comp_items > 1 then
+          comp_idx = (comp_idx and (comp_idx % #comp_items) + 1) or 1
+          buf = comp_items[comp_idx].name or ""
+          pos = #buf + 1
+          hist_idx = nil
+        elseif completions_fn and buf:match("^/[^%s]*$") then
           local matches = completions_fn(buf) or {}
           if #matches == 1 then
             buf = matches[1].name .. " "
             pos = #buf + 1
             hist_idx = nil
             comp_items = nil
+            comp_idx = nil
+            comp_prefix = nil
           elseif #matches > 1 then
             local lcp = common_prefix(matches)
+            comp_prefix = buf
             if #lcp > #buf then
               buf = lcp
               pos = #buf + 1
               hist_idx = nil
+              comp_prefix = lcp
             end
             comp_items = matches
+            comp_idx = nil
           else
             comp_items = nil
+            comp_idx = nil
+            comp_prefix = nil
           end
         else
           buf = buf:sub(1, pos - 1) .. "  " .. buf:sub(pos)
           pos = pos + 2
+          hist_idx = nil
+        end
+      elseif k == "shift-tab" then
+        if comp_items and #comp_items > 1 then
+          comp_idx = comp_idx and ((comp_idx - 2) % #comp_items + 1) or #comp_items
+          buf = comp_items[comp_idx].name or ""
+          pos = #buf + 1
           hist_idx = nil
         end
       elseif k == "shift-enter" or k == "alt-enter" then
@@ -374,6 +469,7 @@ function M.new(opts)
         else
           if buf:match("%S") and history[#history] ~= buf then
             history[#history + 1] = buf
+            if on_submit then pcall(on_submit, buf) end
           end
           local committed = layout_draft(prompt, buf, pos, math.max(1, get_cols() - 1))
           screen:commit(committed)
@@ -381,7 +477,14 @@ function M.new(opts)
           return
         end
       elseif k == "up" then
-        if #history > 0 then
+        local ls = line_start(buf, pos)
+        if ls > 1 then
+          goal_col = goal_col or width.width(buf:sub(ls, pos - 1))
+          local prev_le = ls - 1
+          local prev_ls = line_start(buf, prev_le)
+          pos = col_to_pos(buf, prev_ls, prev_le, goal_col)
+        elseif #history > 0 then
+          goal_col = nil
           if not hist_idx then
             saved_draft = buf
             hist_idx = #history
@@ -392,7 +495,15 @@ function M.new(opts)
           pos = #buf + 1
         end
       elseif k == "down" then
-        if hist_idx then
+        local le = line_end(buf, pos)
+        if le <= #buf then
+          local ls = line_start(buf, pos)
+          goal_col = goal_col or width.width(buf:sub(ls, pos - 1))
+          local next_ls = le + 1
+          local next_le = line_end(buf, next_ls)
+          pos = col_to_pos(buf, next_ls, next_le, goal_col)
+        elseif hist_idx then
+          goal_col = nil
           if hist_idx < #history then
             hist_idx = hist_idx + 1
             buf = history[hist_idx]
@@ -404,9 +515,11 @@ function M.new(opts)
         end
       -- On POSIX, Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
       elseif k == "esc" then
-        buf = ""
-        pos = 1
-        hist_idx = nil
+        if not had_comp then
+          buf = ""
+          pos = 1
+          hist_idx = nil
+        end
       elseif k == "ctrl-d" then
         if buf == "" then
           screen:commit({})
@@ -420,7 +533,7 @@ function M.new(opts)
     line_waiter = {
       on_event = handle_event,
       clear_draft = function()
-        buf, pos, hist_idx, comp_items = "", 1, nil, nil
+        buf, pos, hist_idx, goal_col, comp_items, comp_idx, comp_prefix = "", 1, nil, nil, nil, nil, nil
         render()
       end,
       on_eof = function()
