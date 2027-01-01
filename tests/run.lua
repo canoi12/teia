@@ -16851,6 +16851,141 @@ test("term: screen commits to the scrollback and repaints only the live region",
   eq(#output(), before_leave + #left)
 end)
 
+test("term: md renders paragraphs, headings and inline", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+
+  local th_color = theme.new(true)
+  local m = md.new({ cols = function() return 24 end, theme = th_color, utf = true })
+  m:feed("# Main\n\n### Sub\n\nHello **bold** *it* _also_ snake_case `code` [link](https://x.y) and *unclosed.\n")
+  local lines = m:render()
+
+  -- Headings strip # and apply heading / bold accent styles.
+  assert(lines[1]:find("\27[1;37m", 1, true), lines[1])
+  assert(lines[1]:find("Main", 1, true), lines[1])
+  assert(not lines[1]:find("#", 1, true), lines[1])
+  assert(lines[3]:find("\27[1m", 1, true) and lines[3]:find("\27[36m", 1, true), lines[3])
+  assert(lines[3]:find("Sub", 1, true), lines[3])
+
+  local joined = table.concat(lines, "\n")
+  assert(joined:find("\27[1mbold\27[0m", 1, true), joined)
+  assert(joined:find("\27[2mit\27[0m", 1, true), joined)
+  assert(joined:find("\27[2malso\27[0m", 1, true), joined)
+  assert(joined:find("snake_case", 1, true), joined)
+  assert(joined:find("\27[35mcode\27[0m", 1, true), joined)
+  assert(joined:find("\27[4;36mlink\27[0m", 1, true), joined)
+  assert(joined:find("\27[2m", 1, true) and joined:find("(https://x.y)\27[0m", 1, true), joined)
+  assert(joined:find("*unclosed.", 1, true), joined)
+
+  -- Without color: no ANSI escapes and no markdown markers.
+  local th_plain = theme.new(false)
+  local mp = md.new({ cols = function() return 20 end, theme = th_plain, utf = false })
+  mp:feed("# Head\n\nA **bold** `c` [t](u) paragraph that wraps cleanly.\n")
+  local plines = mp:render()
+  local pjoined = table.concat(plines, "\n")
+  assert(not pjoined:find("\27[", 1, true), pjoined)
+  assert(not pjoined:find("#", 1, true), pjoined)
+  assert(not pjoined:find("**", 1, true), pjoined)
+  assert(not pjoined:find("`", 1, true), pjoined)
+  assert(pjoined:find("Head", 1, true), pjoined)
+  assert(pjoined:find("A bold c t (u)", 1, true), pjoined)
+  assert(#plines >= 4, "expected wrapped lines")
+end)
+
+test("term: md lists, quotes and code fences", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+  local th = theme.new(false)
+  local cols = 18
+
+  local m = md.new({ cols = function() return cols end, theme = th, utf = true })
+  m:feed("- first item wraps here\n  - nested\n1. ordered\n- [ ] todo\n- [x] done\n\n> quoted text\n\n---\n\n```lua\nlocal very_long_identifier = 123\n")
+  local res = m:lines()
+  assert(res.open_index == #res.blocks, "unclosed code fence must stay open")
+  eq(res.blocks[res.open_index].kind, "code")
+
+  local lines = m:render()
+  local joined = table.concat(lines, "\n")
+  assert(joined:find("• first item wraps", 1, true), joined)
+  assert(joined:find("\n  here", 1, true), joined)
+  assert(joined:find("  - nested", 1, true), joined)
+  assert(joined:find("1. ordered", 1, true), joined)
+  assert(joined:find("• [ ] todo", 1, true), joined)
+  assert(joined:find("• [x] done", 1, true), joined)
+  assert(joined:find("│ quoted text", 1, true), joined)
+  assert(joined:find(string.rep("─", cols), 1, true), joined)
+  assert(joined:find("  lua\n", 1, true), joined)
+  -- Code line of 32 chars cut at cols-2=16 into 3 chunks (16 + 16), not word-wrapped.
+  assert(joined:find("  local very_long_\n  identifier = 123", 1, true), joined)
+
+  -- Resize re-renders closed blocks to the new width.
+  cols = 10
+  local rlines = m:render()
+  assert(table.concat(rlines, "\n"):find(string.rep("─", 10), 1, true))
+end)
+
+test("term: md is incremental", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+  local m = md.new({ cols = 80, theme = theme.new(false), utf = true })
+
+  m:feed("par1\n\n")
+  local r1 = m:lines()
+  eq(#r1.blocks, 1)
+  eq(r1.blocks[1].closed, true)
+  eq(r1.open_index, nil)
+
+  m:feed("## tit")
+  local r2 = m:lines()
+  eq(#r2.blocks, 2)
+  eq(r2.blocks[2].closed, false)
+  eq(r2.open_index, 2)
+
+  m:feed("ulo\n")
+  local r3 = m:lines()
+  eq(#r3.blocks, 2)
+  eq(r3.blocks[2].closed, true)
+  eq(r3.open_index, nil)
+  local final = m:render()
+  eq(#final, 3)
+  eq(final[1], "par1")
+  eq(final[2], "")
+  eq(final[3], "titulo")
+
+  -- Streaming cost stays low across 500 deltas.
+  local m2 = md.new({ cols = 80, theme = theme.new(true), utf = true })
+  local t0 = core.hrtime()
+  local delta = string.rep("word ", 20)
+  for i = 1, 500 do
+    m2:feed(delta .. (i % 10 == 0 and "\n\n" or ""))
+    m2:render()
+  end
+  local elapsed_ms = (core.hrtime() - t0) / 1e6
+  assert(elapsed_ms < 2000, ("incremental render too slow: %.1f ms"):format(elapsed_ms))
+end)
+
+test("term: md caps a huge answer", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+  local m = md.new({ cols = 80, theme = theme.new(false), utf = true })
+
+  local big = {}
+  for i = 1, 500 do
+    big[i] = "line " .. i
+  end
+  m:feed(table.concat(big, "\n\n") .. "\n")
+  local lines = m:render()
+  eq(#lines, 401)
+  assert(lines[401]:find("more lines", 1, true), lines[401])
+
+  -- Also cap a 40 KB single-line open block without newlines.
+  m:reset()
+  m:feed(string.rep("abcdefghi ", 4100))
+  local lines2 = m:render()
+  assert(#lines2 <= 401, "expected cap on 40 KB open block, got " .. #lines2)
+  assert(lines2[#lines2]:find("more lines", 1, true), lines2[#lines2])
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end

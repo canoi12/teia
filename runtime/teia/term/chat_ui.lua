@@ -3,6 +3,7 @@ local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local md = require("teia.term.md")
 local theme = require("teia.term.theme")
 local util = require("teia.util")
 local width = require("teia.term.width")
@@ -42,9 +43,18 @@ function M.ui(opts)
 
   local is_color = core.isatty(1) and not os.getenv("NO_COLOR")
   local th = theme.new(is_color)
-  local frames = (not os.getenv("NO_COLOR") and utf_locale()) and SPINNER_UTF or SPINNER_ASCII
+  local is_utf = not os.getenv("NO_COLOR") and utf_locale()
+  local frames = is_utf and SPINNER_UTF or SPINNER_ASCII
 
-  local text_buf = ""
+  local MAX_TURN_LINES = 400
+  local md_view = md.new({
+    cols = function() return math.max(1, get_cols()) end,
+    theme = th,
+    utf = is_utf,
+    max_lines = MAX_TURN_LINES,
+  })
+  local has_text = false
+  local md_capped = false
   local committed_text_lines = 0
   local running = {}
   local spinner_idx = 1
@@ -95,17 +105,22 @@ function M.ui(opts)
   end
 
   local function flush_text_to_scrollback()
-    if text_buf == "" then return end
-    local c = get_cols()
-    local wrapped = width.wrap(util.printable(text_buf), math.max(1, c))
-    local tail = {}
-    for i = committed_text_lines + 1, #wrapped do
-      tail[#tail + 1] = wrapped[i]
+    if not has_text then return end
+    if not md_capped then
+      local lines = md_view:render()
+      if committed_text_lines < #lines then
+        local tail = {}
+        for i = committed_text_lines + 1, #lines do
+          tail[#tail + 1] = lines[i]
+        end
+        if #tail > 0 then
+          screen:commit(tail)
+        end
+      end
     end
-    if #tail > 0 then
-      screen:commit(tail)
-    end
-    text_buf = ""
+    md_view:reset()
+    has_text = false
+    md_capped = false
     committed_text_lines = 0
   end
 
@@ -114,21 +129,50 @@ function M.ui(opts)
     local r = math.max(4, get_rows())
     local out = {}
 
-    if text_buf ~= "" then
-      local wrapped = width.wrap(util.printable(text_buf), c)
-      local max_text = math.max(1, r - 3)
-      local remaining = #wrapped - committed_text_lines
-      if remaining > max_text then
-        local to_commit = remaining - max_text
-        local chunk = {}
-        for i = committed_text_lines + 1, committed_text_lines + to_commit do
-          chunk[#chunk + 1] = wrapped[i]
-        end
-        committed_text_lines = committed_text_lines + to_commit
-        screen:commit(chunk)
+    if has_text and not md_capped then
+      local lines, closed_count = md_view:render()
+      if committed_text_lines > #lines then
+        committed_text_lines = #lines
       end
-      for i = committed_text_lines + 1, #wrapped do
-        out[#out + 1] = wrapped[i]
+
+      -- Cap committed markdown at MAX_TURN_LINES per turn; commit the notice once
+      -- and ignore further display updates for the rest of the turn.
+      if #lines > MAX_TURN_LINES then
+        local chunk = {}
+        for i = committed_text_lines + 1, #lines do
+          chunk[#chunk + 1] = lines[i]
+        end
+        if #chunk > 0 then
+          screen:commit(chunk)
+        end
+        committed_text_lines = #lines
+        md_capped = true
+        md_view:reset()
+      else
+        if closed_count > committed_text_lines then
+          local chunk = {}
+          for i = committed_text_lines + 1, closed_count do
+            chunk[#chunk + 1] = lines[i]
+          end
+          committed_text_lines = closed_count
+          screen:commit(chunk)
+        end
+
+        local max_text = math.max(1, r - 3)
+        local remaining = #lines - committed_text_lines
+        if remaining > max_text then
+          local to_commit = remaining - max_text
+          local chunk = {}
+          for i = committed_text_lines + 1, committed_text_lines + to_commit do
+            chunk[#chunk + 1] = lines[i]
+          end
+          committed_text_lines = committed_text_lines + to_commit
+          screen:commit(chunk)
+        end
+
+        for i = committed_text_lines + 1, #lines do
+          out[#out + 1] = lines[i]
+        end
       end
     end
 
@@ -210,7 +254,10 @@ function M.ui(opts)
 
   function ui.text(s)
     if closed or not s or s == "" then return end
-    text_buf = text_buf .. s
+    has_text = true
+    if not md_capped then
+      md_view:feed(util.printable(s))
+    end
     screen:touch()
   end
 

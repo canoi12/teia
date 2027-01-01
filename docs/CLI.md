@@ -26,6 +26,7 @@ teia ask "..."                           # a single question; --edit approves ed
 By default, `teia chat` runs an interactive terminal UI when standard input and output are TTYs:
 it streams responses above a status line (model, effort, directory, context usage, and session cost
 when reported), shows active tools with a spinner and elapsed time, and keeps a session input history.
+Assistant responses are rendered as terminal markdown (headings, lists, blockquotes, fenced code blocks with language labels, bold, inline code, and links; tables and syntax highlighting are not yet supported).
 
 - `Enter` sends the message; `Shift+Enter`, `Alt+Enter`, or `\` at the end of the line followed by `Enter` inserts a newline.
 - `Up` / `Down` navigate session input history (preserving the current draft).

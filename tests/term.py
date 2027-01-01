@@ -58,6 +58,9 @@ class H(http.server.BaseHTTPRequestHandler):
             elif user == "long":
                 self.wfile.write(sse_delta({"content": "word " * 30}))
                 self.wfile.flush()
+            elif user == "md":
+                self.wfile.write(sse_delta({"content": "# T\n\n- a\n- b\n\n```lua\nprint(1)\n```\n"}))
+                self.wfile.flush()
             else:
                 self.wfile.write(sse_delta({"content": "echo: " + user}))
                 self.wfile.flush()
@@ -216,6 +219,21 @@ attrs = t.tcgetattr()
 check(bool(attrs[3] & termios.ICANON), "ICANON not restored")
 check(bool(attrs[3] & termios.ECHO), "ECHO not restored")
 check(t.close() == 0, "clean exit after /quit")
+
+# 7. Markdown rendering in TUI (headings, list markers, code fence, single copy).
+m = PtyChat(extra_env={"NO_COLOR": "1"})
+m.read_until(r"> ")
+m.all = ""
+m.buf = ""
+m.send("md\r")
+m.read_until(r"print\(1\)")
+m.read_until(r"> ")
+check("# T" not in m.all, f"raw heading marker leaked in {m.all!r}")
+check(re.search(r"(?m)^T\r*$", m.all), f"heading text missing in {m.all!r}")
+check("- a" in m.all and "- b" in m.all, f"list markers missing in {m.all!r}")
+check(m.all.count("print(1)") == 1, f"expected 1 copy of print(1), got {m.all.count('print(1)')} in {m.all!r}")
+m.send("/quit\r")
+check(m.close() == 0, "clean exit after md")
 
 # 4. TEIA_TERM=plain emits no ANSI CSI escapes.
 p = PtyChat(extra_env={"TEIA_TERM": "plain", "NO_COLOR": "1"})
