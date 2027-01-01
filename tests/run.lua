@@ -16658,6 +16658,199 @@ end
 end)
 end
 
+test("term: width counts cells of UTF-8 text", function()
+  local width = require("teia.term.width")
+
+  eq(width.width(""), 0)
+  eq(width.width("abc"), 3)
+  eq(width.width("café"), 4)
+  eq(width.width("e\204\129"), 1) -- 'e' + combining acute accent U+0301
+  eq(width.width("日本"), 4)
+  eq(width.width("😀"), 2)
+  eq(width.width("\255\254"), 2) -- invalid UTF-8 bytes count 1 cell each
+
+  eq(width.expand_tabs("a\tb\tc", 8), "a       b       c")
+  eq(width.expand_tabs("日本\tx", 8), "日本    x")
+
+  local c1, cut1 = width.cut("café!", 4)
+  eq(c1, "café")
+  eq(cut1, true)
+  local c2, cut2 = width.cut("日本", 3)
+  eq(c2, "日")
+  eq(cut2, true)
+  local c3, cut3 = width.cut("abc", 5)
+  eq(c3, "abc")
+  eq(cut3, false)
+
+  eq(width.elide("abcdef", 4), "abc…")
+  eq(width.elide("abc", 4), "abc")
+  eq(width.elide("abc", 0), "")
+
+  local w1 = width.wrap("hello world", 10)
+  eq(#w1, 2)
+  eq(w1[1], "hello")
+  eq(w1[2], "world")
+
+  local w2 = width.wrap("supercalifragilistic", 10)
+  eq(#w2, 2)
+  eq(w2[1], "supercalif")
+  eq(w2[2], "ragilistic")
+
+  local w3 = width.wrap("café com pão", 8)
+  eq(#w3, 2)
+  eq(w3[1], "café com")
+  eq(w3[2], "pão")
+
+  local w4 = width.wrap("ab", 0)
+  eq(#w4, 2)
+  eq(w4[1], "a")
+  eq(w4[2], "b")
+
+  local w5 = width.wrap("", 10)
+  eq(#w5, 1)
+  eq(w5[1], "")
+end)
+
+test("term: theme paints names and drops color when disabled", function()
+  local theme = require("teia.term.theme")
+  local prev = theme.enabled()
+
+  theme.enabled(true)
+  local painted = theme.paint("dim", "x")
+  assert(painted:find("\27[", 1, true), painted)
+  assert(painted:find("x", 1, true), painted)
+  assert(painted:sub(-#theme.reset) == theme.reset)
+
+  local combined = theme.paint("bold accent", "hi")
+  assert(combined:find("\27[1m", 1, true), combined)
+  assert(combined:find("\27[36m", 1, true), combined)
+  assert(combined:find("hi", 1, true), combined)
+
+  theme.enabled(false)
+  eq(theme.paint("dim", "x"), "x")
+  eq(theme.paint("bold accent", "hi"), "hi")
+  throws("unknown theme style", theme.paint, "nonexistent", "x")
+
+  theme.enabled(prev)
+end)
+
+test("term: keys decodes sequences and splits across feeds", function()
+  local keys = require("teia.term.keys")
+  local t = 0
+  local dec = keys.new({ esc_ms = 30, now = function() return t end })
+
+  local function feed_all(chunks)
+    local out = {}
+    for _, chunk in ipairs(chunks) do
+      for _, ev in ipairs(dec.feed(chunk)) do out[#out + 1] = ev end
+    end
+    return out
+  end
+
+  local evs = feed_all({ "\27", "[A", "\27[B", "\27OC", "\27OD", "\27[H", "\27[F", "\27[3~", "\127", "\t", "\r", "\1", "\3", "\27[13;2u", "\27a", "x" })
+  local expected = {
+    "up", "down", "right", "left", "home", "end", "delete",
+    "backspace", "tab", "enter", "ctrl-a", "ctrl-c", "shift-enter", "alt-a", "text",
+  }
+  eq(#evs, #expected)
+  for i, k in ipairs(expected) do eq(evs[i].key, k) end
+  eq(evs[#evs].text, "x")
+
+  -- Split bracketed paste across feeds, keeping raw content untouched.
+  local p1 = dec.feed("\27[200~hello\n\27[31m")
+  eq(#p1, 0)
+  local p2 = dec.feed("world\27[201~!")
+  eq(#p2, 2)
+  eq(p2[1].key, "paste")
+  eq(p2[1].text, "hello\n\27[31mworld")
+  eq(p2[2].key, "text")
+  eq(p2[2].text, "!")
+
+  -- Lone Esc only resolves after esc_ms via flush().
+  t = 100
+  eq(#dec.feed("\27"), 0)
+  t = 110
+  eq(#dec.flush(), 0)
+  t = 130
+  local fl = dec.flush()
+  eq(#fl, 1)
+  eq(fl[1].key, "esc")
+end)
+
+test("term: screen commits to the scrollback and repaints only the live region", function()
+  local screen = require("teia.term.screen")
+  local buf = {}
+  local timers = {}
+  local paint_lines = { "p1" }
+  local s = screen.new({
+    out = function(chunk) buf[#buf + 1] = chunk end,
+    cols = function() return 80 end,
+    rows = function() return 10 end,
+    paint = function() return paint_lines end,
+    timer = function(ms, fn) timers[#timers + 1] = { ms = ms, fn = fn } end,
+  })
+  local function output() return table.concat(buf) end
+
+  s:enter()
+  assert(output():find("\27[?25l", 1, true))
+  assert(output():find("\27[?2004h", 1, true))
+
+  s:live({ "a", "b" })
+  local after_first = #output()
+  assert(output():find("\27[?2026h", 1, true))
+  assert(output():find("a\r\nb\r\n", 1, true))
+  assert(output():find("\27[?2026l", 1, true))
+
+  -- Identical live lines must not write anything.
+  s:live({ "a", "b" })
+  eq(#output(), after_first)
+
+  -- Changing live region moves up 2 lines and erases to end.
+  s:live({ "a", "c" })
+  local delta = output():sub(after_first + 1)
+  assert(delta:find("\27[2A", 1, true), delta)
+  assert(delta:find("\27[J", 1, true), delta)
+  assert(delta:find("a\r\nc\r\n", 1, true), delta)
+
+  -- Commit clears live region and writes permanent scrollback without sync wrapper.
+  local before_commit = #output()
+  s:commit({ "x" })
+  local committed = output():sub(before_commit + 1)
+  assert(committed:find("\27[2A\27[J", 1, true), committed)
+  assert(committed:find("x\r\n", 1, true), committed)
+  assert(not committed:find("\27[?2026h", 1, true))
+
+  -- Live region with 50 lines on rows=10 slices from top and never moves up > 9 lines.
+  local many = {}
+  for i = 1, 50 do many[i] = "line" .. i end
+  s:live(many)
+  local before_second_many = #output()
+  many[50] = "line50-updated"
+  s:live(many)
+  local second_many = output():sub(before_second_many + 1)
+  assert(second_many:find("\27[9A", 1, true), second_many)
+  assert(not second_many:find("\27[10A", 1, true), second_many)
+  assert(not second_many:find("line1\r\n", 1, true), second_many)
+  assert(second_many:find("line50-updated\r\n", 1, true), second_many)
+
+  -- Coalescing: 5 touch() calls schedule only 1 timer and repaint once.
+  for _ = 1, 5 do s:touch() end
+  eq(#timers, 1)
+  eq(timers[1].ms, 33)
+  local before_timer = #output()
+  timers[1].fn()
+  local after_timer = output():sub(before_timer + 1)
+  assert(after_timer:find("p1\r\n", 1, true), after_timer)
+
+  local before_leave = #output()
+  s:leave()
+  local left = output():sub(before_leave + 1)
+  assert(left:find("\27[?2004l", 1, true), left)
+  assert(left:find("\27[?25h", 1, true), left)
+  s:leave()
+  eq(#output(), before_leave + #left)
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end
