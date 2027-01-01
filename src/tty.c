@@ -40,7 +40,8 @@ void teia_tty_restore(void) {
   if (!raw_active) return;
   raw_active = 0;
   tcsetattr(raw_fd, TCSANOW, &orig_termios);
-  write_restore_seqs(raw_fd);
+  /* Write restore sequences to stdout because raw_fd (stdin) may be O_RDONLY. */
+  write_restore_seqs(STDOUT_FILENO);
 }
 
 static int parse_dim(const char *name, int fallback) {

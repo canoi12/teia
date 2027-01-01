@@ -44,10 +44,10 @@ function M.ui(opts)
 
   local is_color = core.isatty(1) and not os.getenv("NO_COLOR")
   local th = theme.new(is_color)
-  local is_utf = not os.getenv("NO_COLOR") and utf_locale()
+  local is_utf = utf_locale()
   local frames = is_utf and SPINNER_UTF or SPINNER_ASCII
 
-  local MAX_TURN_LINES = 400
+  local MAX_TURN_LINES = 2000
   local MAX_REASON_BYTES = 32 * 1024
   local md_view = md.new({
     cols = function() return math.max(1, get_cols()) end,
@@ -57,7 +57,8 @@ function M.ui(opts)
   })
   local has_text = false
   local md_capped = false
-  local committed_text_lines = 0
+  local committed_open_lines = 0
+  local total_committed_lines = 0
   local reason_buf = ""
   local reason_expanded = false
   local git_info = nil
@@ -80,16 +81,16 @@ function M.ui(opts)
     local session = opts.session and opts.session()
     local parts = {}
     if provider and provider.ref then
-      parts[#parts + 1] = provider.ref
+      parts[#parts + 1] = util.printable(provider.ref)
       local eff = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
       if eff and eff ~= "" then
         parts[#parts + 1] = eff
       end
     end
     local cwd = shorten_cwd((session and session.cwd) or core.cwd())
-    if cwd ~= "" then parts[#parts + 1] = cwd end
+    if cwd ~= "" then parts[#parts + 1] = util.printable(cwd) end
     if git_info and git_info.branch then
-      parts[#parts + 1] = git_info.branch .. (git_info.dirty and "*" or "")
+      parts[#parts + 1] = util.printable(git_info.branch) .. (git_info.dirty and "*" or "")
     end
 
     local used_tok = last_context or (session and session.usage and session.usage.input)
@@ -112,24 +113,44 @@ function M.ui(opts)
     return th.paint("dim", width.elide(table.concat(parts, sep), math.max(1, cols or 80)))
   end
 
+  local function commit_lines(lines, skip)
+    skip = skip or 0
+    if #lines <= skip or md_capped then return end
+    local chunk = {}
+    for i = skip + 1, #lines do
+      if total_committed_lines >= MAX_TURN_LINES then
+        chunk[#chunk + 1] = th.paint("dim", "… output truncated")
+        md_capped = true
+        md_view:reset()
+        break
+      end
+      chunk[#chunk + 1] = lines[i]
+      total_committed_lines = total_committed_lines + 1
+    end
+    if #chunk > 0 then
+      screen:commit(chunk)
+    end
+  end
+
   local function flush_text_to_scrollback()
     if not has_text then return end
     if not md_capped then
-      local lines = md_view:render()
-      if committed_text_lines < #lines then
-        local tail = {}
-        for i = committed_text_lines + 1, #lines do
-          tail[#tail + 1] = lines[i]
-        end
-        if #tail > 0 then
-          screen:commit(tail)
-        end
+      local closed_lines = md_view:take_closed()
+      if #closed_lines > 0 then
+        local skip = math.min(committed_open_lines, #closed_lines)
+        commit_lines(closed_lines, skip)
+        committed_open_lines = 0
+      end
+      if not md_capped then
+        local open_lines = md_view:render()
+        local skip = math.min(committed_open_lines, #open_lines)
+        commit_lines(open_lines, skip)
       end
     end
     md_view:reset()
     has_text = false
     md_capped = false
-    committed_text_lines = 0
+    committed_open_lines = 0
   end
 
   local function paint_turn()
@@ -138,48 +159,37 @@ function M.ui(opts)
     local out = {}
 
     if has_text and not md_capped then
-      local lines, closed_count = md_view:render()
-      if committed_text_lines > #lines then
-        committed_text_lines = #lines
+      -- Drain closed blocks once into scrollback; only the open block stays in
+      -- md_view and re-wraps on resize.
+      local closed_lines = md_view:take_closed()
+      if #closed_lines > 0 then
+        local skip = math.min(committed_open_lines, #closed_lines)
+        commit_lines(closed_lines, skip)
+        committed_open_lines = 0
       end
 
-      -- Cap committed markdown at MAX_TURN_LINES per turn; commit the notice once
-      -- and ignore further display updates for the rest of the turn.
-      if #lines > MAX_TURN_LINES then
-        local chunk = {}
-        for i = committed_text_lines + 1, #lines do
-          chunk[#chunk + 1] = lines[i]
-        end
-        if #chunk > 0 then
-          screen:commit(chunk)
-        end
-        committed_text_lines = #lines
-        md_capped = true
-        md_view:reset()
-      else
-        if closed_count > committed_text_lines then
-          local chunk = {}
-          for i = committed_text_lines + 1, closed_count do
-            chunk[#chunk + 1] = lines[i]
-          end
-          committed_text_lines = closed_count
-          screen:commit(chunk)
+      if not md_capped then
+        local open_lines = md_view:render()
+        if committed_open_lines > #open_lines then
+          committed_open_lines = #open_lines
         end
 
         local max_text = math.max(1, r - 3)
-        local remaining = #lines - committed_text_lines
+        local remaining = #open_lines - committed_open_lines
         if remaining > max_text then
           local to_commit = remaining - max_text
           local chunk = {}
-          for i = committed_text_lines + 1, committed_text_lines + to_commit do
-            chunk[#chunk + 1] = lines[i]
+          for i = committed_open_lines + 1, committed_open_lines + to_commit do
+            chunk[#chunk + 1] = open_lines[i]
           end
-          committed_text_lines = committed_text_lines + to_commit
-          screen:commit(chunk)
+          commit_lines(chunk, 0)
+          committed_open_lines = committed_open_lines + to_commit
         end
 
-        for i = committed_text_lines + 1, #lines do
-          out[#out + 1] = lines[i]
+        if not md_capped then
+          for i = committed_open_lines + 1, #open_lines do
+            out[#out + 1] = open_lines[i]
+          end
         end
       end
     end
@@ -203,11 +213,12 @@ function M.ui(opts)
         local max_r = math.max(1, r - 4)
         if #wrapped > max_r then
           local show = math.max(1, max_r - 1)
-          for i = 1, show do
+          local skipped = #wrapped - show
+          local ell = is_utf and "… " or "... "
+          out[#out + 1] = th.paint("dim", ell .. skipped .. " earlier lines")
+          for i = skipped + 1, #wrapped do
             out[#out + 1] = th.paint("dim", wrapped[i])
           end
-          local ell = is_utf and "… " or "... "
-          out[#out + 1] = th.paint("dim", ell .. (#wrapped - show) .. " lines")
         else
           for i = 1, #wrapped do
             out[#out + 1] = th.paint("dim", wrapped[i])
@@ -282,9 +293,11 @@ function M.ui(opts)
 
   if editor and editor.on_turn_key then
     editor:on_turn_key(function(ev)
-      if ev.key == "ctrl-r" and reason_buf ~= "" then
-        reason_expanded = not reason_expanded
-        if not approval_panel then screen:live(paint_turn()) end
+      if ev.key == "ctrl-r" then
+        if reason_buf ~= "" then
+          reason_expanded = not reason_expanded
+          if not approval_panel then screen:live(paint_turn()) end
+        end
         return true
       elseif ev.key == "ctrl-l" then
         screen:clear()
@@ -330,13 +343,24 @@ function M.ui(opts)
     if closed or not s or s == "" then return end
     reason_buf = reason_buf .. s
     if #reason_buf > MAX_REASON_BYTES then
-      reason_buf = reason_buf:sub(-MAX_REASON_BYTES)
+      local tail = reason_buf:sub(-MAX_REASON_BYTES)
+      local i = 1
+      while i <= #tail do
+        local b = tail:byte(i)
+        if b < 0x80 or b >= 0xC0 then break end
+        i = i + 1
+      end
+      reason_buf = i > 1 and tail:sub(i) or tail
     end
     screen:touch()
   end
 
   function ui.text(s)
     if closed or not s or s == "" then return end
+    if reason_buf ~= "" then
+      reason_buf = ""
+      reason_expanded = false
+    end
     has_text = true
     if not md_capped then
       md_view:feed(util.printable(s))
@@ -346,6 +370,8 @@ function M.ui(opts)
 
   function ui.tool(name, args, id)
     if closed then return end
+    reason_buf = ""
+    reason_expanded = false
     flush_text_to_scrollback()
     running[#running + 1] = {
       id = id or name,
@@ -359,9 +385,9 @@ function M.ui(opts)
 
   function ui.tool_end(id, name, ok, dur_ms)
     if closed then return end
-    local key = id or name
+    -- Match by call id when present; falling back to name would remove the wrong parallel call.
     for i = #running, 1, -1 do
-      if running[i].id == key or running[i].name == name then
+      if (id ~= nil and running[i].id == id) or (id == nil and running[i].name == name) then
         table.remove(running, i)
         break
       end
@@ -399,7 +425,14 @@ function M.ui(opts)
 
   function ui.used(totals, ctx)
     last_totals = totals
-    last_context = ctx
+    last_context = type(ctx) == "table" and ctx.input or ctx
+    if not closed then screen:touch() end
+  end
+
+  -- Clears cached turn usage so /clear and /compact do not show stale counts.
+  function ui.reset_usage()
+    last_totals = nil
+    last_context = nil
     if not closed then screen:touch() end
   end
 
@@ -462,35 +495,53 @@ function M.ui(opts)
     end
 
     flush_text_to_scrollback()
-    local c = math.max(20, get_cols())
-    local r = math.max(6, get_rows())
-    local max_panel = math.max(3, r - 3)
     local result = false
 
+    -- Panel layout is rebuilt via on_resize (immediate SIGWINCH repaint while
+    -- keyseq waits) and on each loop iteration (per-key recalculation).
     if type(kind) == "table" and #kind > 0 then
       local sel = 1
-      local valid = { up = true, down = true, enter = true, esc = true, ["ctrl-c"] = true }
+      -- Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
+      local valid = { up = true, down = true, enter = true, esc = true }
       for idx = 1, math.min(9, #kind) do
         valid[tostring(idx)] = true
       end
-      local q_budget = math.max(1, max_panel - #kind - 1)
-      local q_lines = build_question_lines(question, q_budget, c)
 
-      while true do
+      local function rebuild_panel()
+        local c = math.max(20, get_cols())
+        local r = math.max(6, get_rows())
+        local max_panel = math.max(3, r - 3)
+        local q_budget = math.max(0, max_panel - #kind - 1)
         local panel = {}
-        for _, l in ipairs(q_lines) do panel[#panel + 1] = l end
+        if q_budget > 0 then
+          for _, l in ipairs(build_question_lines(question, q_budget, c)) do
+            panel[#panel + 1] = l
+          end
+        end
         for idx, opt in ipairs(kind) do
           local mark = (idx == sel) and th.paint("accent", "> ") or "  "
           local lbl = ("%d. %s"):format(idx, util.printable(opt.label or opt.id or ""))
           if idx == sel then lbl = th.paint("bold", lbl) end
           panel[#panel + 1] = width.elide(mark .. lbl, c)
         end
-        panel[#panel + 1] = th.paint("key", "? [1-9 / ↑↓ + Enter / Esc]")
+        panel[#panel + 1] = width.elide(th.paint("key", "? [1-9 / ↑↓ + Enter / Esc]"), c)
+        while #panel > max_panel do
+          table.remove(panel, 1)
+        end
         approval_panel = panel
+      end
+
+      local function on_resize()
+        rebuild_panel()
+        screen:live(paint_turn())
+      end
+
+      while true do
+        rebuild_panel()
         screen:live(paint_turn())
 
-        local k = editor:keyseq(valid, turn)
-        if not k or k == "esc" or k == "ctrl-c" then
+        local k = editor:keyseq(valid, turn, on_resize)
+        if not k or k == "esc" then
           result = false
           break
         elseif k == "up" then
@@ -509,23 +560,40 @@ function M.ui(opts)
         end
       end
     else
-      local q_lines = build_question_lines(question, math.max(1, max_panel - 1), c)
-      local prompt_line, valid
+      -- Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
+      local prompt_raw, valid
       if info and info.limit then
-        prompt_line = th.paint("key", "? [y]es / [n]o / [u]nlimited")
-        valid = { y = true, n = true, u = true, esc = true, ["ctrl-c"] = true }
+        prompt_raw = th.paint("key", "? [y]es / [n]o / [u]nlimited")
+        valid = { y = true, n = true, u = true, esc = true }
       elseif kind == "edit" or kind == "cmd" then
-        prompt_line = th.paint("key", "? [y]es / [n]o / [a]lways")
-        valid = { y = true, n = true, a = true, esc = true, ["ctrl-c"] = true }
+        prompt_raw = th.paint("key", "? [y]es / [n]o / [a]lways")
+        valid = { y = true, n = true, a = true, esc = true }
       else
-        prompt_line = th.paint("key", "? [y]es / [n]o")
-        valid = { y = true, n = true, esc = true, ["ctrl-c"] = true }
+        prompt_raw = th.paint("key", "? [y]es / [n]o")
+        valid = { y = true, n = true, esc = true }
       end
-      q_lines[#q_lines + 1] = prompt_line
-      approval_panel = q_lines
+
+      local function rebuild_panel()
+        local c = math.max(20, get_cols())
+        local r = math.max(6, get_rows())
+        local max_panel = math.max(3, r - 3)
+        local panel = build_question_lines(question, math.max(1, max_panel - 1), c)
+        panel[#panel + 1] = width.elide(prompt_raw, c)
+        while #panel > max_panel do
+          table.remove(panel, 1)
+        end
+        approval_panel = panel
+      end
+
+      local function on_resize()
+        rebuild_panel()
+        screen:live(paint_turn())
+      end
+
+      rebuild_panel()
       screen:live(paint_turn())
 
-      local k = editor:keyseq(valid, turn)
+      local k = editor:keyseq(valid, turn, on_resize)
       if k == "u" and info and info.limit then
         result = "unlimited"
       elseif k == "a" and (kind == "edit" or kind == "cmd") then
@@ -553,7 +621,8 @@ function M.ui(opts)
     reason_buf = ""
     reason_expanded = false
     flush_text_to_scrollback()
-    screen:commit({})
+    total_committed_lines = 0
+    screen:live(paint_turn())
   end
 
   function ui.read_line()

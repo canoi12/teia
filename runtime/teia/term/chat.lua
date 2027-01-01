@@ -166,9 +166,11 @@ function M.main(args)
     elseif cmd == "clear" then
       session = agent.new({ provider = provider, cwd = cwd,
         tool_groups = code_mode and { "lua" } or nil })
+      if ui.reset_usage then ui.reset_usage() end
       ui.info("new conversation")
     elseif cmd == "compact" then
       chat.compact(session, ui, rest ~= "" and rest or nil)
+      if ui.reset_usage then ui.reset_usage() end
     elseif cmd == "usage" then
       local u, t = session.usage, session.totals
       local window = context.cached(provider)

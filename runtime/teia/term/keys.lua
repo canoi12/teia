@@ -35,6 +35,8 @@ local SS3_KEYS = {
 
 local PASTE_START = "\27[200~"
 local PASTE_END = "\27[201~"
+local PASTE_TAIL_LEN = #PASTE_END - 1
+local DEFAULT_PASTE_MAX = 256 * 1024
 
 local function utf8_len(b1)
   if b1 < 0x80 then return 1 end
@@ -49,19 +51,63 @@ local function is_cont(b)
 end
 
 -- Creates a stateful decoder.
--- opts.esc_ms (default 30): milliseconds before a lone Esc resolves to "esc".
+-- opts.esc_ms (default 100): milliseconds before a lone Esc resolves to "esc".
+--   100 ms tolerates SSH/mosh latency between \27 and [A without splitting arrows.
+-- opts.paste_max (default 256 KB): max bytes buffered in bracketed paste mode.
 -- opts.now (default core.hrtime): clock returning milliseconds.
 function M.new(opts)
   opts = opts or {}
-  local esc_ms = opts.esc_ms or 30
+  local esc_ms = opts.esc_ms or 100
+  local paste_max = opts.paste_max or DEFAULT_PASTE_MAX
   local now = opts.now or core.hrtime
 
   local buf = ""
   local in_paste = false
-  local paste_buf = ""
+  local paste_chunks = {}
+  local paste_len = 0
+  local paste_tail = ""
+  local paste_at = nil
   local esc_at = nil
 
   local obj = {}
+
+  local function finish_paste(text, events)
+    in_paste = false
+    paste_chunks = {}
+    paste_len = 0
+    paste_tail = ""
+    paste_at = nil
+    events[#events + 1] = { key = "paste", text = text }
+  end
+
+  local function append_paste(chunk, events)
+    if chunk == "" then return end
+    paste_at = now()
+    local tail_len = #paste_tail
+    local probe = paste_tail .. chunk
+    local s, e = probe:find(PASTE_END, 1, true)
+    if s then
+      local text
+      if s <= tail_len then
+        local full = table.concat(paste_chunks)
+        text = full:sub(1, #full - (tail_len - (s - 1)))
+      else
+        paste_chunks[#paste_chunks + 1] = chunk:sub(1, s - tail_len - 1)
+        text = table.concat(paste_chunks)
+      end
+      buf = probe:sub(e + 1) .. buf
+      finish_paste(text, events)
+      return
+    end
+    paste_chunks[#paste_chunks + 1] = chunk
+    paste_len = paste_len + #chunk
+    paste_tail = probe:sub(-PASTE_TAIL_LEN)
+    if paste_len >= paste_max then
+      local text = table.concat(paste_chunks)
+      if #text > paste_max then text = text:sub(1, paste_max) end
+      finish_paste(text, events)
+    end
+  end
 
   local function decode_esc(events)
     local len = #buf
@@ -80,7 +126,10 @@ function M.new(opts)
           esc_at = nil
           if seq == PASTE_START then
             in_paste = true
-            paste_buf = ""
+            paste_chunks = {}
+            paste_len = 0
+            paste_tail = ""
+            paste_at = now()
           else
             local key = CSI_KEYS[seq]
             if key then
@@ -99,9 +148,13 @@ function M.new(opts)
         end
         i = i + 1
       end
+      if not esc_at then esc_at = now() end
       return false
     elseif b2 == 0x4F then -- 'O' SS3
-      if len < 3 then return false end
+      if len < 3 then
+        if not esc_at then esc_at = now() end
+        return false
+      end
       local seq = buf:sub(1, 3)
       buf = buf:sub(4)
       esc_at = nil
@@ -137,17 +190,6 @@ function M.new(opts)
 
   local function decode_one(events)
     if in_paste then
-      local s, e = paste_buf:find(PASTE_END, 1, true)
-      if s then
-        local text = paste_buf:sub(1, s - 1)
-        buf = paste_buf:sub(e + 1) .. buf
-        paste_buf = ""
-        in_paste = false
-        events[#events + 1] = { key = "paste", text = text }
-        return true
-      end
-      -- Keep up to #PASTE_END - 1 bytes in paste_buf? No, keep all of paste_buf
-      -- until PASTE_END arrives; move incoming buf into paste_buf first.
       return false
     end
 
@@ -202,18 +244,19 @@ function M.new(opts)
 
   function obj.feed(a, b)
     local bytes = (a == obj) and b or a
+    local events = {}
     if type(bytes) == "string" and bytes ~= "" then
       if in_paste then
-        paste_buf = paste_buf .. bytes
+        append_paste(bytes, events)
       else
         buf = buf .. bytes
       end
     end
-    local events = {}
     while true do
       if in_paste and buf ~= "" then
-        paste_buf = paste_buf .. buf
+        local chunk = buf
         buf = ""
+        append_paste(chunk, events)
       end
       if not decode_one(events) then break end
     end
@@ -221,10 +264,16 @@ function M.new(opts)
   end
 
   function obj.flush()
-    if not in_paste and buf == "\27" and esc_at and (now() - esc_at >= esc_ms) then
+    if in_paste and paste_at and (now() - paste_at >= esc_ms) then
+      local events = {}
+      finish_paste(table.concat(paste_chunks), events)
+      return events
+    end
+    if not in_paste and buf ~= "" and esc_at and (now() - esc_at >= esc_ms) then
+      local ev = (buf == "\27") and { key = "esc" } or { key = "unknown", text = buf }
       buf = ""
       esc_at = nil
-      return { { key = "esc" } }
+      return { ev }
     end
     return {}
   end

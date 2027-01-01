@@ -27,7 +27,6 @@ local ZERO_WIDTH = {
 local WIDE = {
   0x1100, 0x115F, -- Hangul Jamo
   0x2329, 0x232A, -- Angle brackets
-  0x2600, 0x27BF, -- Misc Symbols, Dingbats (emoji)
   0x2E80, 0x303E, -- CJK Radicals, Kangxi, CJK Symbols
   0x3041, 0x33FF, -- Hiragana, Katakana, Bopomofo, Hangul Compat, CJK Compat
   0x3400, 0x4DBF, -- CJK Unified Ideographs Extension A
@@ -81,19 +80,52 @@ end
 
 local function char_width(cp)
   if not cp then return 1 end -- Invalid bytes count as 1 cell each.
+  if cp == 9 then return 1 end -- Count tab as 1 cell so unexpanded tabs never measure 0.
   if cp < 0x20 or (cp >= 0x7F and cp < 0xA0) then return 0 end
   if in_ranges(cp, ZERO_WIDTH) then return 0 end
   if in_ranges(cp, WIDE) then return 2 end
   return 1
 end
 
+local function match_csi(s, i)
+  if s:byte(i) ~= 0x1B or s:byte(i + 1) ~= 0x5B then return nil end
+  local j = i + 2
+  local len = #s
+  while j <= len do
+    local b = s:byte(j)
+    if b >= 0x30 and b <= 0x3F then
+      j = j + 1
+    elseif b >= 0x40 and b <= 0x7E then
+      return j + 1
+    else
+      return nil
+    end
+  end
+  return nil
+end
+
+local function update_sgr(active_sgr, seq)
+  if seq:byte(-1) ~= 0x6D then return active_sgr end
+  if seq == "\27[0m" or seq == "\27[m" then return nil end
+  return seq
+end
+
+function M.strip(s)
+  return (tostring(s or ""):gsub("\27%[[0-9:;<=>%?]*[@-~]", ""))
+end
+
 function M.width(s)
   s = tostring(s or "")
   local w, i, len = 0, 1, #s
   while i <= len do
-    local ni, cp = next_char(s, i)
-    w = w + char_width(cp)
-    i = ni
+    local csi_next = match_csi(s, i)
+    if csi_next then
+      i = csi_next
+    else
+      local ni, cp = next_char(s, i)
+      w = w + char_width(cp)
+      i = ni
+    end
   end
   return w
 end
@@ -103,19 +135,25 @@ function M.expand_tabs(s, tabstop)
   tabstop = (tabstop and tabstop >= 1) and math.floor(tabstop) or 8
   local out, col, i, len = {}, 0, 1, #s
   while i <= len do
-    local ni, cp = next_char(s, i)
-    if cp == 9 then
-      local spaces = tabstop - (col % tabstop)
-      out[#out + 1] = string.rep(" ", spaces)
-      col = col + spaces
-    elseif cp == 10 or cp == 13 then
-      out[#out + 1] = s:sub(i, ni - 1)
-      col = 0
+    local csi_next = match_csi(s, i)
+    if csi_next then
+      out[#out + 1] = s:sub(i, csi_next - 1)
+      i = csi_next
     else
-      out[#out + 1] = s:sub(i, ni - 1)
-      col = col + char_width(cp)
+      local ni, cp = next_char(s, i)
+      if cp == 9 then
+        local spaces = tabstop - (col % tabstop)
+        out[#out + 1] = string.rep(" ", spaces)
+        col = col + spaces
+      elseif cp == 10 or cp == 13 then
+        out[#out + 1] = s:sub(i, ni - 1)
+        col = 0
+      else
+        out[#out + 1] = s:sub(i, ni - 1)
+        col = col + char_width(cp)
+      end
+      i = ni
     end
-    i = ni
   end
   return table.concat(out)
 end
@@ -123,16 +161,25 @@ end
 function M.cut(s, cols)
   s = tostring(s or "")
   cols = math.floor(cols or 0)
-  if cols <= 0 then return "", #s > 0 end
+  if cols <= 0 then return "", M.width(s) > 0 end
   local w, i, len = 0, 1, #s
+  local active_sgr = nil
   while i <= len do
-    local ni, cp = next_char(s, i)
-    local cw = char_width(cp)
-    if w + cw > cols then
-      return s:sub(1, i - 1), true
+    local csi_next = match_csi(s, i)
+    if csi_next then
+      active_sgr = update_sgr(active_sgr, s:sub(i, csi_next - 1))
+      i = csi_next
+    else
+      local ni, cp = next_char(s, i)
+      local cw = char_width(cp)
+      if w + cw > cols then
+        local head = s:sub(1, i - 1)
+        if active_sgr then head = head .. "\27[0m" end
+        return head, true
+      end
+      w = w + cw
+      i = ni
     end
-    w = w + cw
-    i = ni
   end
   return s, false
 end
@@ -153,60 +200,93 @@ local function wrap_line(s, cols, out)
   end
   local len = #s
   local line_start = 1
+  local line_prefix = ""
   local line_w = 0
+  local cur_sgr = nil
   local last_space_i = nil
   local last_space_next = nil
+  local last_space_sgr = nil
+  local trailing_empty = false
   local i = 1
   while i <= len do
-    local ni, cp = next_char(s, i)
-    local cw = char_width(cp)
-    if cp == 0x20 then
-      if line_w + 1 > cols then
-        out[#out + 1] = s:sub(line_start, i - 1)
-        line_start = ni
-        line_w = 0
-        last_space_i = nil
-        last_space_next = nil
-        i = ni
-      else
-        last_space_i = i
-        last_space_next = ni
-        line_w = line_w + 1
-        i = ni
-      end
-    elseif line_w + cw > cols then
-      if last_space_i then
-        out[#out + 1] = s:sub(line_start, last_space_i - 1)
-        line_start = last_space_next
-        i = last_space_next
-        line_w = 0
-        last_space_i = nil
-        last_space_next = nil
-      elseif i > line_start then
-        out[#out + 1] = s:sub(line_start, i - 1)
-        line_start = i
-        line_w = 0
-      else
-        -- A wide character on cols == 1 still must make forward progress.
-        out[#out + 1] = s:sub(line_start, ni - 1)
-        line_start = ni
-        line_w = 0
-        i = ni
-      end
+    local csi_next = match_csi(s, i)
+    if csi_next then
+      cur_sgr = update_sgr(cur_sgr, s:sub(i, csi_next - 1))
+      i = csi_next
     else
-      line_w = line_w + cw
-      i = ni
+      local ni, cp = next_char(s, i)
+      local cw = char_width(cp)
+      if cp == 0x20 then
+        if line_w + 1 > cols then
+          local piece = line_prefix .. s:sub(line_start, i - 1)
+          if cur_sgr then piece = piece .. "\27[0m" end
+          out[#out + 1] = piece
+          line_prefix = cur_sgr or ""
+          line_start = ni
+          line_w = 0
+          last_space_i = nil
+          last_space_next = nil
+          last_space_sgr = nil
+          trailing_empty = (ni > len)
+          i = ni
+        else
+          last_space_i = i
+          last_space_next = ni
+          last_space_sgr = cur_sgr
+          line_w = line_w + 1
+          i = ni
+        end
+      elseif line_w + cw > cols then
+        if last_space_i then
+          local piece = line_prefix .. s:sub(line_start, last_space_i - 1)
+          if last_space_sgr then piece = piece .. "\27[0m" end
+          out[#out + 1] = piece
+          line_prefix = last_space_sgr or ""
+          line_start = last_space_next
+          i = last_space_next
+          cur_sgr = last_space_sgr
+          line_w = 0
+          last_space_i = nil
+          last_space_next = nil
+          last_space_sgr = nil
+          trailing_empty = (line_start > len)
+        elseif i > line_start then
+          local piece = line_prefix .. s:sub(line_start, i - 1)
+          if cur_sgr then piece = piece .. "\27[0m" end
+          out[#out + 1] = piece
+          line_prefix = cur_sgr or ""
+          line_start = i
+          line_w = 0
+          trailing_empty = false
+        else
+          -- A wide character on cols == 1 still must make forward progress.
+          local piece = line_prefix .. s:sub(line_start, ni - 1)
+          if cur_sgr then piece = piece .. "\27[0m" end
+          out[#out + 1] = piece
+          line_prefix = cur_sgr or ""
+          line_start = ni
+          line_w = 0
+          trailing_empty = false
+          i = ni
+        end
+      else
+        line_w = line_w + cw
+        i = ni
+      end
     end
   end
   if line_start <= len then
-    out[#out + 1] = s:sub(line_start)
-  elseif #out == 0 then
+    out[#out + 1] = line_prefix .. s:sub(line_start)
+  elseif trailing_empty or #out == 0 then
+    -- Keep a trailing-space boundary wrap as an extra empty line so the
+    -- editor cursor has a valid column on the new line.
     out[#out + 1] = ""
   end
 end
 
 function M.wrap(s, cols)
-  s = tostring(s or "")
+  -- Expand tabs first so wrapped lines match terminal tab stops.
+  s = M.expand_tabs(s, 8)
   cols = math.floor(cols or 1)
   if cols < 1 then cols = 1 end
   local out = {}

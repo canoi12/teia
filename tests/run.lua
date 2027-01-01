@@ -16667,6 +16667,10 @@ test("term: width counts cells of UTF-8 text", function()
   eq(width.width("e\204\129"), 1) -- 'e' + combining acute accent U+0301
   eq(width.width("日本"), 4)
   eq(width.width("😀"), 2)
+  eq(width.width("\240\159\152\128"), 2)
+  eq(width.width("✓"), 1)
+  eq(width.width("✗"), 1)
+  eq(width.width("a\tb"), 3)
   eq(width.width("\255\254"), 2) -- invalid UTF-8 bytes count 1 cell each
 
   eq(width.expand_tabs("a\tb\tc", 8), "a       b       c")
@@ -16709,6 +16713,31 @@ test("term: width counts cells of UTF-8 text", function()
   local w5 = width.wrap("", 10)
   eq(#w5, 1)
   eq(w5[1], "")
+
+  local wt = width.wrap("a\tb", 16)
+  eq(#wt, 1)
+  eq(wt[1], "a       b")
+
+  -- ANSI CSI sequences count 0 cells, never split mid-escape, and close/reopen SGR.
+  local painted = "\27[36mabcdef\27[0m"
+  eq(width.strip(painted), "abcdef")
+  eq(width.width(painted), 6)
+  local ac, acut = width.cut(painted, 4)
+  eq(ac, "\27[36mabcd\27[0m")
+  eq(acut, true)
+  eq(width.elide(painted, 4), "\27[36mabc\27[0m…")
+  eq(width.width(width.elide(painted, 4)), 4)
+
+  local aw = width.wrap("\27[36mhello world\27[0m", 5)
+  eq(#aw, 2)
+  eq(aw[1], "\27[36mhello\27[0m")
+  eq(aw[2], "\27[36mworld\27[0m")
+
+  -- Trailing space at wrap boundary yields an extra empty line for the cursor.
+  local ws = width.wrap("hello ", 5)
+  eq(#ws, 2)
+  eq(ws[1], "hello")
+  eq(ws[2], "")
 end)
 
 test("term: theme paints names and drops color when disabled", function()
@@ -16775,6 +16804,125 @@ test("term: keys decodes sequences and splits across feeds", function()
   local fl = dec.flush()
   eq(#fl, 1)
   eq(fl[1].key, "esc")
+end)
+
+test("term: keys default esc_ms (100ms), truncated CSI, and paste cap/flush", function()
+  local keys = require("teia.term.keys")
+  local t = 0
+  local dec = keys.new({ now = function() return t end })
+
+  -- Default esc_ms is 100 ms.
+  eq(#dec.feed("\27"), 0)
+  t = 50
+  eq(#dec.flush(), 0)
+  t = 150
+  local fl = dec.flush()
+  eq(#fl, 1)
+  eq(fl[1].key, "esc")
+
+  -- Truncated CSI recovers as unknown on flush and does not wedge the decoder.
+  t = 200
+  eq(#dec.feed("\27["), 0)
+  t = 250
+  eq(#dec.flush(), 0)
+  t = 310
+  fl = dec.flush()
+  eq(#fl, 1)
+  eq(fl[1].key, "unknown")
+  eq(fl[1].text, "\27[")
+  local after = dec.feed("a")
+  eq(#after, 1)
+  eq(after[1].key, "text")
+  eq(after[1].text, "a")
+
+  -- Bracketed paste with PASTE_END split across feeds.
+  t = 400
+  eq(#dec.feed("\27[200~hi\27[20"), 0)
+  local split_end = dec.feed("1~!")
+  eq(#split_end, 2)
+  eq(split_end[1].key, "paste")
+  eq(split_end[1].text, "hi")
+  eq(split_end[2].key, "text")
+  eq(split_end[2].text, "!")
+
+  -- Oversized paste hits the 256 KB cap, emits paste, and exits paste mode.
+  local big = dec.feed("\27[200~" .. string.rep("x", 260 * 1024))
+  eq(#big, 1)
+  eq(big[1].key, "paste")
+  eq(#big[1].text, 256 * 1024)
+  local post_big = dec.feed("z")
+  eq(#post_big, 1)
+  eq(post_big[1].key, "text")
+  eq(post_big[1].text, "z")
+
+  -- Unterminated paste recovers on flush after timeout.
+  t = 500
+  eq(#dec.feed("\27[200~unclosed"), 0)
+  t = 650
+  fl = dec.flush()
+  eq(#fl, 1)
+  eq(fl[1].key, "paste")
+  eq(fl[1].text, "unclosed")
+  local post_flush = dec.feed("k")
+  eq(#post_flush, 1)
+  eq(post_flush[1].key, "text")
+  eq(post_flush[1].text, "k")
+end)
+
+test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local t = 1000
+  local stdin_cb
+  local fake_screen = {
+    enter = function() end,
+    live = function() end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local ed = editor.new({
+    screen = fake_screen,
+    now = function() return t end,
+    timer = function() end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed:open())
+
+  -- Type-ahead before keyseq and keys within 150 ms do not answer approval.
+  stdin_cb("a")
+  local ans
+  local done = future.new()
+  future.go(function()
+    ans = ed:keyseq({ y = true, n = true, a = true })
+    done:resolve(true)
+  end)
+  -- Yield once so the spawned keyseq coroutine runs up to wait_done().
+  local tick = future.new()
+  require("teia.core").timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+  t = 1050
+  stdin_cb("a") -- within 150 ms guard -> forwarded to type-ahead
+  stdin_cb("\127") -- backspace -> forwarded to type-ahead (removes second 'a')
+  stdin_cb("\4") -- ctrl-d -> dropped, must not enter type-ahead
+  t = 1160
+  stdin_cb("y") -- after 150 ms guard -> answers keyseq
+  done:wait_done()
+  eq(ans, "y")
+
+  -- Enter in type-ahead preserves remaining events for the next line(), and
+  -- EOF flushes remaining type-ahead text before returning nil.
+  stdin_cb("oi\rmais")
+  eq(ed:line("> "), "aoi") -- 'a' + 'a' + backspace = 'a', then "oi"
+  stdin_cb(nil)
+  eq(ed:line("> "), "mais")
+  eq(ed:line("> "), nil)
+  ed:close()
 end)
 
 test("term: screen commits to the scrollback and repaints only the live region", function()
@@ -16958,10 +17106,43 @@ test("term: md is incremental", function()
   local delta = string.rep("word ", 20)
   for i = 1, 500 do
     m2:feed(delta .. (i % 10 == 0 and "\n\n" or ""))
+    m2:take_closed()
     m2:render()
   end
-  local elapsed_ms = (core.hrtime() - t0) / 1e6
+  local elapsed_ms = core.hrtime() - t0
   assert(elapsed_ms < 2000, ("incremental render too slow: %.1f ms"):format(elapsed_ms))
+end)
+
+test("term: md take_closed drains once and ignores later resize", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+  local cols = 20
+  local m = md.new({ cols = function() return cols end, theme = theme.new(false), utf = true })
+
+  m:feed("first block\n\nsecond")
+  local c1 = m:take_closed()
+  eq(#c1, 1)
+  eq(c1[1], "first block")
+  -- Drained blocks are not returned again.
+  eq(#m:take_closed(), 0)
+
+  -- Resizing after drain does not re-emit or re-wrap the drained block;
+  -- only the open block re-wraps at the new width.
+  cols = 6
+  eq(#m:take_closed(), 0)
+  local open1 = m:render()
+  eq(#open1, 2)
+  eq(open1[1], "")
+  eq(open1[2], "second")
+
+  m:feed(" paragraph\n\n")
+  local c2 = m:take_closed()
+  eq(#c2, 4)
+  eq(c2[1], "")
+  eq(c2[2], "second")
+  eq(c2[3], "paragr")
+  eq(c2[4], "aph")
+  eq(#m:take_closed(), 0)
 end)
 
 test("term: md caps a huge answer", function()
@@ -16975,13 +17156,21 @@ test("term: md caps a huge answer", function()
   end
   m:feed(table.concat(big, "\n\n") .. "\n")
   local lines = m:render()
-  eq(#lines, 401)
-  assert(lines[401]:find("more lines", 1, true), lines[401])
+  -- 500 paragraphs are under the 2000-line cap and render completely.
+  eq(#lines, 999)
+  eq(lines[999], "line 500")
+
+  -- Explicit max_lines caps oversized output with a notice.
+  local mc = md.new({ cols = 80, theme = theme.new(false), utf = true, max_lines = 400 })
+  mc:feed(table.concat(big, "\n\n") .. "\n")
+  local clines = mc:render()
+  eq(#clines, 401)
+  assert(clines[401]:find("more lines", 1, true), clines[401])
 
   -- Also cap a 40 KB single-line open block without newlines.
-  m:reset()
-  m:feed(string.rep("abcdefghi ", 4100))
-  local lines2 = m:render()
+  mc:reset()
+  mc:feed(string.rep("abcdefghi ", 4100))
+  local lines2 = mc:render()
   assert(#lines2 <= 401, "expected cap on 40 KB open block, got " .. #lines2)
   assert(lines2[#lines2]:find("more lines", 1, true), lines2[#lines2])
 end)
@@ -17001,6 +17190,19 @@ test("term: git.parse parses branch, detached HEAD and dirty status", function()
   eq(git.parse("", " M foo.lua"), nil)
   eq(git.parse("   \n", ""), nil)
   eq(git.parse(nil, nil), nil)
+end)
+
+test("term: git.probe caches results within TTL", function()
+  local git = require("teia.term.git")
+  local future = require("teia.future")
+  local done = future.new()
+  local dir = core.cwd()
+  git.probe(dir, function(res) done:resolve(res or false) end, true)
+  done:wait_done()
+
+  local sync_hit = false
+  git.probe(dir, function() sync_hit = true end)
+  assert(sync_hit, "expected cached git.probe to invoke callback synchronously")
 end)
 
 rm_tree(suite_cfg)

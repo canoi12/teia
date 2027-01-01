@@ -24,6 +24,8 @@ function M.ui(opts)
     fresh = s:sub(-1) == "\n"
   end
   function ui.finish() if not fresh then io.stdout:write("\n"); io.stdout:flush(); fresh = true end end
+  -- No-op in plain mode since there is no live status bar.
+  function ui.reset_usage() end
   function ui.tool(name, args) if name ~= "delegate" then info(("* %s %s"):format(name, util.oneline(args, 100))) end end
   function ui.tool_error(name, msg) info(("! %s: %s"):format(name, util.oneline(msg, 200))) end
   function ui.retry(err, s) info(("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)) end
@@ -31,20 +33,45 @@ function M.ui(opts)
   -- Tools run in parallel; questions are asked one at a time.
   local last = future.new()
   last:resolve(true)
-  function ui.approve(question, kind)
+  function ui.approve(question, kind, meta)
     if not opts.interactive then return (kind == "edit" and opts.approve_edits == true) or (kind == "cmd" and opts.approve_commands == true) end
     local turn, mine, before = opts.turn(), future.new(), last
     last = mine
     before:wait_done()
-    local answer
+    local result = false
     if not turn.cancelled then
+      if type(kind) == "table" and kind.form ~= nil then
+        info("(answer this in the page)")
+        mine:resolve(true)
+        return false
+      end
       info("")
-      io.stderr:write("? ", util.printable(question), " [y/N] ")
-      answer = input.read(turn)
+      if type(kind) == "table" and #kind > 0 then
+        io.stderr:write("? ", util.printable(question), "\n")
+        for idx, opt in ipairs(kind) do
+          io.stderr:write(("  %d. %s\n"):format(idx, util.printable(opt.label or opt.id or "")))
+        end
+        io.stderr:write(("? [1-%d / n] "):format(#kind))
+        local answer = input.read(turn)
+        local tok = (answer or ""):lower():match("^%s*(%S*)")
+        local n = tonumber(tok)
+        if n and n >= 1 and n <= #kind and n == math.floor(n) then
+          result = kind[n].id
+        end
+      else
+        local prompt = (meta and meta.limit) and " [y/N/u(nlimited)] " or " [y/N] "
+        io.stderr:write("? ", util.printable(question), prompt)
+        local answer = input.read(turn)
+        local tok = (answer or ""):lower():match("^%s*(%S*)")
+        if meta and meta.limit and (tok == "u" or tok == "unlimited") then
+          result = "unlimited"
+        elseif tok == "y" or tok == "yes" then
+          result = true
+        end
+      end
     end
     mine:resolve(true)
-    answer = (answer or ""):lower():match("^%s*(%S*)")
-    return answer == "y" or answer == "yes"
+    return result
   end
 
   function ui.read_line()

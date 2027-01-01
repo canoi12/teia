@@ -40,11 +40,41 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append(body)
+        last_msg = body["messages"][-1]
         user = [m["content"] for m in body["messages"] if m["role"] == "user"][-1]
         self.send_response(200)
         self.end_headers()
         try:
-            if user == "stream":
+            finish_reason = "stop"
+            if last_msg["role"] == "tool":
+                self.wfile.write(sse_delta({"content": "tool_done: " + last_msg["content"]}))
+                self.wfile.flush()
+            elif user == "write_test":
+                self.wfile.write(sse_delta({"tool_calls": [{
+                    "index": 0,
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({"path": "approved.txt", "content": "hello_approved\n"}),
+                    },
+                }]}))
+                self.wfile.flush()
+                finish_reason = "tool_calls"
+            elif user == "write_stall":
+                stall.wait(10)
+                self.wfile.write(sse_delta({"tool_calls": [{
+                    "index": 0,
+                    "id": "call_2",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({"path": "stall.txt", "content": "should_not_exist\n"}),
+                    },
+                }]}))
+                self.wfile.flush()
+                finish_reason = "tool_calls"
+            elif user == "stream":
                 # Delay between chunks so the 33ms live coalescer renders chunk 1 before commit.
                 self.wfile.write(sse_delta({"content": "alpha_one "}))
                 self.wfile.flush()
@@ -64,13 +94,28 @@ class H(http.server.BaseHTTPRequestHandler):
             elif user == "long":
                 self.wfile.write(sse_delta({"content": "word " * 30}))
                 self.wfile.flush()
+            elif user == "stream_resize":
+                self.wfile.write(sse_delta({"content": "RESIZE_START\n\n"}))
+                self.wfile.flush()
+                stall.wait(10)
+                self.wfile.write(sse_delta({"content": "middle paragraph with enough words to wrap\n\nRESIZE_END"}))
+                self.wfile.flush()
+            elif user == "many_lines":
+                self.wfile.write(sse_delta({"content": "\n\n".join(f"line {i}" for i in range(1, 501))}))
+                self.wfile.flush()
             elif user == "md":
                 self.wfile.write(sse_delta({"content": "# T\n\n- a\n- b\n\n```lua\nprint(1)\n```\n"}))
+                self.wfile.flush()
+            elif user == "usage_test":
+                self.wfile.write(sse_delta({"content": "counted"}))
                 self.wfile.flush()
             else:
                 self.wfile.write(sse_delta({"content": "echo: " + user}))
                 self.wfile.flush()
-            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]}).encode() + b"\r\n\r\n")
+            end_chunk = {"choices": [{"delta": {}, "finish_reason": finish_reason}]}
+            if user == "usage_test":
+                end_chunk["usage"] = {"prompt_tokens": 1200, "completion_tokens": 50, "prompt_cache_hit_tokens": 900}
+            self.wfile.write(b"data: " + json.dumps(end_chunk).encode() + b"\r\n\r\n")
             self.wfile.write(b"data: [DONE]\r\n\r\n")
             self.wfile.flush()
         except OSError:
@@ -211,6 +256,26 @@ t.read_until(r"> ")
 ups = [int(n) for n in re.findall(r"\x1b\[(\d+)A", t.all)]
 check(all(n <= 12 for n in ups), f"cursor-up exceeded rows=12: {ups}")
 
+# 5b. Resize during streaming: closed blocks are not duplicated.
+stall.clear()
+t.all = ""
+t.buf = ""
+t.send("stream_resize\r")
+t.read_until(r"RESIZE_START")
+set_winsize(t.fd, 16, 35)
+stall.set()
+t.read_until(r"RESIZE_END")
+t.read_until(r"> ")
+check(t.all.count("RESIZE_START") == 1, f"expected 1 RESIZE_START, got {t.all.count('RESIZE_START')} in {t.all!r}")
+check(t.all.count("RESIZE_END") == 1, f"expected 1 RESIZE_END, got {t.all.count('RESIZE_END')} in {t.all!r}")
+
+# 5c. Answers > 400 lines are not truncated.
+t.all = ""
+t.buf = ""
+t.send("many_lines\r")
+t.read_until(r"line 500")
+t.read_until(r"> ")
+
 # 6. Ctrl-C during a slow turn keeps the session alive; exiting restores ICANON and ECHO.
 stall.clear()
 t.send("slow\r")
@@ -236,7 +301,7 @@ m.read_until(r"print\(1\)")
 m.read_until(r"> ")
 check("# T" not in m.all, f"raw heading marker leaked in {m.all!r}")
 check(re.search(r"(?m)^T\r*$", m.all), f"heading text missing in {m.all!r}")
-check("- a" in m.all and "- b" in m.all, f"list markers missing in {m.all!r}")
+check("• a" in m.all and "• b" in m.all, f"list markers missing in {m.all!r}")
 check(m.all.count("print(1)") == 1, f"expected 1 copy of print(1), got {m.all.count('print(1)')} in {m.all!r}")
 
 # 8. /help, unknown /command, /tool turn, Tab completion, and Ctrl-R reasoning.
@@ -288,8 +353,58 @@ m.read_until(r"echo: after_think")
 m.read_until(r"> ")
 check(m.all.count("secret_thought_xyz") == 1, f"reasoning leaked into later output: {m.all.count('secret_thought_xyz')}")
 
+# (f) Status line shows formatted context usage (1.2k) after a turn with usage.
+m.all = ""
+m.buf = ""
+m.send("usage_test\r")
+m.read_until(r"counted")
+m.read_until(r"> ")
+m.drain(0.1)
+check("1.2k" in m.all, f"expected 1.2k in status line, got {m.all!r}")
+
 m.send("/quit\r")
 check(m.close() == 0, "clean exit after md")
+
+# 9. TUI approval panel: deny (n), approve (y), and type-ahead does not approve.
+a = PtyChat(extra_env={"NO_COLOR": "1"})
+a.read_until(r"> ")
+
+# (a) Deny write_file with 'n': file is not written, tool role is sent back.
+a.send("write_test\r")
+a.read_until(r"\[y\]es.*\[n\]o")
+time.sleep(0.2)
+a.send("n")
+a.read_until(r"tool_done:")
+a.read_until(r"> ")
+check(not os.path.exists(os.path.join(P, "approved.txt")), "approved.txt created despite 'n'")
+check(requests[-1]["messages"][-1]["role"] == "tool", requests[-1]["messages"][-1])
+
+# (b) Approve write_file with 'y': file is written on disk.
+a.send("write_test\r")
+a.read_until(r"\[y\]es.*\[n\]o")
+time.sleep(0.2)
+a.send("y")
+a.read_until(r"tool_done:")
+a.read_until(r"> ")
+with open(os.path.join(P, "approved.txt")) as f:
+    check(f.read() == "hello_approved\n", "approved.txt content mismatch")
+check(requests[-1]["messages"][-1]["role"] == "tool", requests[-1]["messages"][-1])
+
+# (c) Type-ahead 'a' before approval prompt opens does not answer it.
+stall.clear()
+a.send("write_stall\r")
+time.sleep(0.05)
+a.send("a")
+stall.set()
+a.read_until(r"\[y\]es.*\[n\]o")
+a.drain(0.2)
+check(not os.path.exists(os.path.join(P, "stall.txt")), "type-ahead 'a' approved write_file")
+a.send("n")
+a.read_until(r"tool_done:")
+a.read_until(r"> ")
+check(not os.path.exists(os.path.join(P, "stall.txt")), "stall.txt created despite 'n'")
+a.send("\x15/quit\r")
+check(a.close() == 0, "clean exit after approval tests")
 
 # 4. TEIA_TERM=plain emits no ANSI CSI escapes.
 p = PtyChat(extra_env={"TEIA_TERM": "plain", "NO_COLOR": "1"})

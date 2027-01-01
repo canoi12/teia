@@ -6,7 +6,7 @@ local width = require("teia.term.width")
 
 local M = {}
 
-local DEFAULT_MAX_LINES = 400
+local DEFAULT_MAX_LINES = 2000
 local DEFAULT_MAX_OPEN_LINES = 200
 local DEFAULT_MAX_OPEN_BYTES = 32768
 
@@ -383,6 +383,7 @@ function M.new(opts)
   local closed_blocks = {}
   local open_block = nil
   local partial = ""
+  local had_output = false
 
   local function close_open(cols)
     if not open_block then return end
@@ -578,6 +579,25 @@ function M.new(opts)
     closed_blocks = {}
     open_block = nil
     partial = ""
+    had_output = false
+  end
+
+  -- Returns and discards lines of closed blocks not yet delivered.
+  function m:take_closed()
+    if #closed_blocks == 0 then return {} end
+    local out = {}
+    for i = 1, #closed_blocks do
+      if had_output then
+        out[#out + 1] = ""
+      end
+      local b = closed_blocks[i]
+      for j = 1, #b.lines do
+        out[#out + 1] = b.lines[j]
+      end
+      had_output = true
+    end
+    closed_blocks = {}
+    return out
   end
 
   function m:lines()
@@ -614,12 +634,12 @@ function M.new(opts)
     local closed_count = 0
 
     for i = 1, #blocks do
+      if i > 1 or had_output then
+        out[#out + 1] = ""
+      end
       local b = blocks[i]
       for j = 1, #b.lines do
         out[#out + 1] = b.lines[j]
-      end
-      if i < #blocks then
-        out[#out + 1] = ""
       end
       if b.closed then
         closed_count = #out

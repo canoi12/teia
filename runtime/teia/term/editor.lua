@@ -118,6 +118,13 @@ function M.new(opts)
   local get_status = opts.status
   local th = opts.theme or theme.new(core.isatty(1) and not os.getenv("NO_COLOR"))
   local completions_fn = opts.completions
+  local now = opts.now or core.hrtime
+  local set_timer = opts.timer or core.timer
+  local set_stdin = opts.stdin or core.stdin
+  local set_raw = opts.raw or core.tty_raw
+  local set_resize = opts.on_resize or core.on_resize
+  local esc_ms = opts.esc_ms or 100
+  local approve_guard_ms = opts.approve_guard_ms or 150
   local turn_key_fn = nil
 
   local ed = {}
@@ -145,7 +152,7 @@ function M.new(opts)
   local function schedule_esc_flush()
     esc_gen = esc_gen + 1
     local gen = esc_gen
-    core.timer(35, function()
+    set_timer(esc_ms + 5, function()
       if closed or gen ~= esc_gen or not decoder then return end
       for _, ev in ipairs(decoder:flush()) do
         dispatch_event(ev)
@@ -160,20 +167,21 @@ function M.new(opts)
       line_waiter.on_event(ev)
     elseif turn_key_fn and turn_key_fn(ev) then
       -- Consumed by the active turn UI (e.g. Ctrl-R reasoning toggle).
-    else
+    elseif ev.key ~= "ctrl-d" then
+      -- Ignore Ctrl-D while idle/during a turn so it cannot close the prompt later.
       typeahead[#typeahead + 1] = ev
     end
   end
 
   function ed:open()
     if opened then return true end
-    if not core.tty_raw or not core.tty_raw(0, true) then
+    if not set_raw or not set_raw(0, true) then
       return false
     end
     opened = true
     screen:enter()
-    decoder = keys.new({ esc_ms = 30 })
-    core.stdin(function(bytes)
+    decoder = keys.new({ esc_ms = esc_ms, now = now })
+    set_stdin(function(bytes)
       if closed then return end
       if not bytes then
         eof = true
@@ -189,11 +197,13 @@ function M.new(opts)
         schedule_esc_flush()
       end
     end)
-    if core.on_resize then
-      core.on_resize(function()
+    if set_resize then
+      set_resize(function()
         if closed then return end
         if line_waiter then
           line_waiter.render()
+        elseif key_waiter and key_waiter.on_resize then
+          key_waiter.on_resize()
         else
           screen:touch()
         end
@@ -276,7 +286,7 @@ function M.new(opts)
         pos = pos + #ev.text
         hist_idx = nil
       elseif k == "paste" then
-        local clean = (ev.text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", "  ")
+        local clean = util.printable(ev.text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", "  ")
         buf = buf:sub(1, pos - 1) .. clean .. buf:sub(pos)
         pos = pos + #clean
         hist_idx = nil
@@ -383,7 +393,8 @@ function M.new(opts)
           end
           pos = #buf + 1
         end
-      elseif k == "esc" or k == "ctrl-c" then
+      -- Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
+      elseif k == "esc" then
         buf = ""
         pos = 1
         hist_idx = nil
@@ -412,43 +423,72 @@ function M.new(opts)
     if #typeahead > 0 then
       local queued = typeahead
       typeahead = {}
-      for _, ev in ipairs(queued) do
+      for i, ev in ipairs(queued) do
         handle_event(ev)
-        if done.done then break end
+        if done.done then
+          -- Preserve events after Enter for the next line() call.
+          for j = i + 1, #queued do
+            typeahead[#typeahead + 1] = queued[j]
+          end
+          break
+        end
       end
     end
 
     if not done.done then
-      render()
-      done:wait_done()
+      if eof then
+        -- Stdin already hit EOF before line() opened: flush any remaining
+        -- type-ahead text as the final line, then return nil on the next call.
+        if buf ~= "" then
+          screen:commit(layout_draft(prompt, buf, pos, get_cols()))
+          done:resolve(buf)
+        else
+          screen:commit({})
+          done:resolve(nil)
+        end
+      else
+        render()
+        done:wait_done()
+      end
     end
     line_waiter = nil
     return done.value
   end
 
-  function ed:keyseq(valid, turn)
+  function ed:keyseq(valid, turn, on_resize)
     if closed or eof then return nil end
     if turn and turn.cancelled then return nil end
     local done = future.new()
+    -- Ignore response keys for ~150 ms after the prompt opens so rapid
+    -- type-ahead (e.g. 'a') cannot accidentally approve a tool or session.
+    local opened_at = now()
 
     key_waiter = {
+      on_resize = on_resize,
       on_event = function(ev)
         if done.done then return end
         local k = ev.key
-        if k == "text" then
-          local ch = ev.text
-          if valid[ch] then
-            done:resolve(ch)
+        local guarded = (now() - opened_at) < approve_guard_ms
+        if not guarded then
+          if k == "text" then
+            local ch = ev.text
+            if valid[ch] then
+              done:resolve(ch)
+              return
+            elseif ch and valid[ch:lower()] then
+              done:resolve(ch:lower())
+              return
+            end
+          elseif valid[k] then
+            done:resolve(k)
             return
-          elseif ch and valid[ch:lower()] then
-            done:resolve(ch:lower())
-            return
-          else
-            -- Preserve typed text that is not a valid answer as type-ahead.
-            typeahead[#typeahead + 1] = ev
           end
-        elseif valid[k] then
-          done:resolve(k)
+        end
+        -- Forward all non-answer events (including backspace, paste, arrows,
+        -- enter, and guarded keys) to type-ahead in arrival order; ignore
+        -- ctrl-d so it never closes the chat after the turn ends.
+        if k ~= "ctrl-d" then
+          typeahead[#typeahead + 1] = ev
         end
       end,
       on_eof = function()
@@ -472,8 +512,8 @@ function M.new(opts)
     if line_waiter then line_waiter.on_eof() end
     if key_waiter then key_waiter.on_eof() end
     if screen then screen:close() end
-    if opened and core.tty_raw then
-      core.tty_raw(0, false)
+    if opened and set_raw then
+      set_raw(0, false)
     end
   end
 

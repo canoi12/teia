@@ -22,7 +22,7 @@ function M.probe(cwd, cb, force)
     if cb then cb(nil) end
     return
   end
-  local now = core.hrtime() / 1e9
+  local now = core.hrtime() / 1e3
   local entry = cache[cwd]
   if not force and entry and (now - entry.at) < TTL_S then
     if cb then cb(entry.val) end
@@ -43,7 +43,7 @@ function M.probe(cwd, cb, force)
         { env = env, timeout = 1.5, max_output = 256 * 1024 })
       res = M.parse(r1.stdout, (r2 and r2.ok) and r2.stdout or "")
     end
-    cache[cwd] = { val = res, at = core.hrtime() / 1e9 }
+    cache[cwd] = { val = res, at = core.hrtime() / 1e3 }
     local cbs = inflight[cwd]
     inflight[cwd] = nil
     for _, fn in ipairs(cbs) do fn(res) end
