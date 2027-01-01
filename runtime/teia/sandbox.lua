@@ -193,7 +193,7 @@ elseif job.args then
 else
   chunk, err = load_text(job.code, "=script")
 end
-if not chunk then return finish({ error = clean(err) }) end
+if not chunk then return finish({ error = clean(err), syntax = true }) end
 
 future.go(chunk, job.args):on_done(function(f)
   local v = f.value

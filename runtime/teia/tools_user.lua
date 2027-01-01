@@ -189,7 +189,8 @@ Example: name "count_matches", parameters {"text":{"type":"string","description"
     local r = runlua.run({ code = code, test = test, timeout = TEST_TIMEOUT },
       setmetatable({ approve = function() return false end }, { __index = ctx }))
     if not r.ok then
-      error("the test failed; nothing was saved\n" .. (r.output ~= "" and r.output .. "\n" or "") .. r.error, 0)
+      local hint = r.syntax and "\nHint: read @skills/lua/SKILL.md for Lua 5.1 / LuaJIT syntax and sandbox specifics." or ""
+      error("the test failed; nothing was saved\n" .. (r.output ~= "" and r.output .. "\n" or "") .. r.error .. hint, 0)
     end
     if not ctx.approve(("%s this tool? Its test passed.\n\n%s\n"):format(replaces and "Replace" or "Install", show(spec, code)), "tool") then
       error("the user did not authorize the tool; nothing was saved", 0)

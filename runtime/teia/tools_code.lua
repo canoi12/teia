@@ -143,8 +143,9 @@ end
 local function parse_warning(path, old, new)
   local lower = path:lower():gsub("\\", "/")
   local name = lower:match("[^/]*$")
+  local is_lua = name:match("%.lua$") ~= nil
   local parse
-  if name:match("%.lua$") then
+  if is_lua then
     -- A new file may use syntax newer than LuaJIT's. "t": never load bytecode.
     if not old then return "" end
     parse = function(s) return load(s, "@" .. path, "t") end
@@ -161,8 +162,9 @@ local function parse_warning(path, old, new)
   end
   local ok, err = parse(new)
   if ok or old and not parse(old) then return "" end
-  return ("\nwarning: %s %s: %s"):format(path, old and "no longer parses" or "does not parse",
-    util.cut(util.utf8(util.oneline(tostring(err or "invalid JSON"), 200)), 200))
+  local hint = is_lua and " (read @skills/lua/SKILL.md for Lua 5.1 / LuaJIT specifics)" or ""
+  return ("\nwarning: %s %s: %s%s"):format(path, old and "no longer parses" or "does not parse",
+    util.cut(util.utf8(util.oneline(tostring(err or "invalid JSON"), 200)), 200), hint)
 end
 
 -- The interface of teia runs with everything the page can do, approvals included. Changing it is

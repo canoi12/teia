@@ -5,12 +5,14 @@ local delegation = require("teia.delegation")
 local files = require("teia.files")
 local future = require("teia.future")
 local models = require("teia.models")
+local skills = require("teia.skills")
 local util = require("teia.util")
 local worker = require("teia.worker")
 
 local M = {}
 local MAX_SPAWNS, MAX_REQUESTS, MAX_PRINTS, MAX_PRINT, MAX_TEXT = 32, 20000, 500, 24000, 1024 * 1024
 local TIMEOUT = 3600
+local LUA_HINT = "Hint: read @skills/lua/SKILL.md for Lua 5.1 / LuaJIT syntax and sandbox specifics."
 
 local function str(v, name, optional)
   if type(v) == "string" or (optional and (v == nil or v == core.null)) then return v ~= core.null and v or nil end
@@ -48,7 +50,11 @@ function M.run(job, ctx)
   end
 
   local methods = {}
-  function methods.read(a) return util.utf8(files.read(files.resolve(str(a.path, "path"), ctx))) end
+  function methods.read(a)
+    local path = str(a.path, "path")
+    if path == "@skills" or path:sub(1, 8) == "@skills/" then return skills.read(path) end
+    return util.utf8(files.read(files.resolve(path, ctx)))
+  end
   function methods.list(a) return core.json_array(files.list(files.resolve(str(a.path, "path", true), ctx))) end
   function methods.find(a)
     return core.json_array((files.find(str(a.name, "name"), files.resolve(str(a.path, "path", true), ctx), ctx, 5000)))
@@ -133,7 +139,7 @@ function M.run(job, ctx)
       out_size = out_size + #s + 1
       return
     elseif msg.m == "done" then
-      if type(msg.error) == "string" then return finish({ error = msg.error }) end
+      if type(msg.error) == "string" then return finish({ error = msg.error, syntax = msg.syntax == true }) end
       return finish({ ok = true, value = type(msg.value) == "string" and msg.value or nil })
     end
     requests = requests + 1
@@ -200,6 +206,7 @@ function M.text(r, max)
   end
   if not r.ok then
     parts[#parts + 1] = r.error
+    if r.syntax then parts[#parts + 1] = LUA_HINT end
     error(table.concat(parts, "\n"), 0)
   end
   return #parts > 0 and table.concat(parts, "\n") or "(the script finished without printing anything)"

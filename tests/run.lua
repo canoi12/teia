@@ -368,6 +368,17 @@ test("run_lua: output, return value and errors", function()
   eq(r.ok, true); eq(r.output, "a\tnil\t1\nb"); eq(r.value, "end")
   eq(value("return {1,2}"):gsub("%s", ""), "[1,2]"); eq(value("local x = 1"), nil)
   r = lua('print("before"); error("boom")'); eq(r.ok, nil); eq(r.output, "before"); assert(r.error:find("script:1: boom"))
+  eq(r.syntax, false)
+  local ok_rt, err_rt = pcall(runlua.text, r)
+  eq(ok_rt, false); eq(err_rt:find("@skills/lua/SKILL.md", 1, true), nil)
+
+  local rsyn = lua("local x = 1 // 2")
+  eq(rsyn.ok, nil); eq(rsyn.syntax, true)
+  local ok_syn, err_syn = pcall(runlua.text, rsyn)
+  eq(ok_syn, false); assert(err_syn:find("@skills/lua/SKILL.md", 1, true), err_syn)
+  require("teia.tools_lua")
+  assert(require("teia.tools").get("run_lua").advice:find("@skills/lua/SKILL.md", 1, true))
+
   assert(lua("this is not lua").error:find("script:1:"))
   assert(lua("coroutine.yield()").error:find("never happen"))
   eq(value('return "\255"'), "\239\191\189")
@@ -402,6 +413,8 @@ test("run_lua: same permissions as the tools", function()
   local function yes() asked = asked + 1; return true end
   assert(lua('return teia.read("/etc/hostname")').error:find("did not authorize"))
   assert(value('return teia.read("/etc/hostname")', { approve = yes })); eq(asked, 1)
+  assert(value('return teia.read("@skills/lua/SKILL.md")'):find("name: lua", 1, true))
+  assert(lua('return teia.read("@skills/../config.lua")').error:find("invalid skill path", 1, true))
   assert(lua('teia.spawn("sh", { prompt = "true", mode = "edit" })').error:find("did not authorize"))
   assert(lua('teia.spawn("sh", { prompt = "true", cwd = "/" })').error:find("did not authorize"))
   assert(lua('teia.spawn("sh", { prompt = "true", mode = "all" })').error:find("mode"))
@@ -4979,15 +4992,17 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
 
     -- 1. Built-in defaults when skills dir does not exist yet
     local list0 = skills.list()
-    eq(#list0, 6)
-    eq(list0[1].path, "orchestration/SKILL.md"); eq(list0[1].name, "orchestration"); eq(list0[1].builtin, true); eq(list0[1].realpath, nil)
-    eq(list0[2].path, "pdf/SKILL.md"); eq(list0[2].name, "pdf"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
-    eq(list0[3].path, "planning/SKILL.md"); eq(list0[3].name, "planning"); eq(list0[3].builtin, true); eq(list0[3].realpath, nil)
-    eq(list0[4].path, "sketches/SKILL.md"); eq(list0[4].name, "sketches"); eq(list0[4].builtin, true); eq(list0[4].realpath, nil)
-    eq(list0[5].path, "teia-self/SKILL.md"); eq(list0[5].name, "teia-self"); eq(list0[5].builtin, true); eq(list0[5].realpath, nil)
-    eq(list0[6].path, "widgets/SKILL.md"); eq(list0[6].name, "widgets"); eq(list0[6].builtin, true); eq(list0[6].realpath, nil)
+    eq(#list0, 7)
+    eq(list0[1].path, "lua/SKILL.md"); eq(list0[1].name, "lua"); eq(list0[1].builtin, true); eq(list0[1].realpath, nil)
+    eq(list0[2].path, "orchestration/SKILL.md"); eq(list0[2].name, "orchestration"); eq(list0[2].builtin, true); eq(list0[2].realpath, nil)
+    eq(list0[3].path, "pdf/SKILL.md"); eq(list0[3].name, "pdf"); eq(list0[3].builtin, true); eq(list0[3].realpath, nil)
+    eq(list0[4].path, "planning/SKILL.md"); eq(list0[4].name, "planning"); eq(list0[4].builtin, true); eq(list0[4].realpath, nil)
+    eq(list0[5].path, "sketches/SKILL.md"); eq(list0[5].name, "sketches"); eq(list0[5].builtin, true); eq(list0[5].realpath, nil)
+    eq(list0[6].path, "teia-self/SKILL.md"); eq(list0[6].name, "teia-self"); eq(list0[6].builtin, true); eq(list0[6].realpath, nil)
+    eq(list0[7].path, "widgets/SKILL.md"); eq(list0[7].name, "widgets"); eq(list0[7].builtin, true); eq(list0[7].realpath, nil)
 
     local pb0 = skills.prompt_block()
+    assert(pb0:find("- @skills/lua/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/orchestration/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/pdf/SKILL.md:", 1, true), pb0)
     assert(pb0:find("- @skills/planning/SKILL.md:", 1, true), pb0)
@@ -4996,6 +5011,8 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     assert(pb0:find("- @skills/widgets/SKILL.md:", 1, true), pb0)
     eq(pb0:find("## 1. Goal & Scope", 1, true), nil)
 
+    local lua_txt = skills.read("@skills/lua/SKILL.md")
+    assert(lua_txt:find("name: lua", 1, true) and lua_txt:find("teia.json.array()", 1, true) and lua_txt:find("~=", 1, true))
     local plan_txt = skills.read("@skills/planning/SKILL.md")
     assert(plan_txt:find("name: planning", 1, true) and plan_txt:find("save_plan", 1, true) and plan_txt:find("## 1. Goal & Scope", 1, true))
     local pdf_txt = skills.read("@skills/pdf/SKILL.md")
@@ -5031,14 +5048,15 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     util.write_file(conf .. "/skills/.hidden.md", "# Secret\n")
 
     local list1 = skills.list()
-    eq(#list1, 7)
+    eq(#list1, 8)
     eq(list1[1].path, "custom.md"); eq(list1[1].name, "custom"); eq(list1[1].description, "Custom Workflow"); eq(list1[1].builtin, false)
-    eq(list1[2].path, "orchestration/SKILL.md"); eq(list1[2].description, "Custom team orchestration."); eq(list1[2].builtin, false)
-    eq(list1[3].path, "pdf/SKILL.md"); eq(list1[3].builtin, true)
-    eq(list1[4].path, "planning/SKILL.md"); eq(list1[4].builtin, true)
-    eq(list1[5].path, "sketches/SKILL.md"); eq(list1[5].builtin, true)
-    eq(list1[6].path, "teia-self/SKILL.md"); eq(list1[6].builtin, true)
-    eq(list1[7].path, "widgets/SKILL.md"); eq(list1[7].builtin, true)
+    eq(list1[2].path, "lua/SKILL.md"); eq(list1[2].builtin, true)
+    eq(list1[3].path, "orchestration/SKILL.md"); eq(list1[3].description, "Custom team orchestration."); eq(list1[3].builtin, false)
+    eq(list1[4].path, "pdf/SKILL.md"); eq(list1[4].builtin, true)
+    eq(list1[5].path, "planning/SKILL.md"); eq(list1[5].builtin, true)
+    eq(list1[6].path, "sketches/SKILL.md"); eq(list1[6].builtin, true)
+    eq(list1[7].path, "teia-self/SKILL.md"); eq(list1[7].builtin, true)
+    eq(list1[8].path, "widgets/SKILL.md"); eq(list1[8].builtin, true)
     assert(skills.read("@skills/orchestration/SKILL.md"):find("# Custom Orch", 1, true))
     assert(skills.read("@skills/custom.md"):find("Use tests.", 1, true))
 
@@ -5047,7 +5065,7 @@ test("skills: builtins, overrides, security, read_file, and acp_context", functi
     local bot = store.bot(bid)
     local acp = bots.acp_context(bot)
     assert(acp:find(list1[1].realpath, 1, true), acp)
-    assert(acp:find(list1[2].realpath, 1, true), acp)
+    assert(acp:find(list1[3].realpath, 1, true), acp)
     eq(acp:find(".hidden.md", 1, true), nil)
 
     -- 4. Security: traversal, absolute paths, NUL, and symlinks escaping skills/
@@ -5187,11 +5205,20 @@ test("skills: active groups filter the list and survive a user override", functi
     eq(only_search.widgets, nil); eq(only_search.sketches, nil); eq(only_search.search, true)
     local seen = by_path(skills.list({ active_groups = only_search }))
     assert(seen["pdf/SKILL.md"], "pdf belongs to search")
+    eq(seen["lua/SKILL.md"], nil, "lua is not in search-only conversation")
     eq(seen["widgets/SKILL.md"], nil, "widgets is not in this conversation")
     eq(seen["sketches/SKILL.md"], nil, "sketches is not in this conversation")
     local block = skills.prompt_block({ active_groups = only_search })
     assert(block:find("@skills/pdf/SKILL.md", 1, true), block)
+    eq(block:find("@skills/lua/SKILL.md", 1, true), nil, "lua skill is omitted without lua/workflows")
     eq(block:find("@skills/widgets/SKILL.md", 1, true), nil, "the model does not pay for a dropped group")
+
+    local auto_groups = tools.active_groups(tools.choose({ "search", "code", "user" }), false)
+    eq(by_path(skills.list({ active_groups = auto_groups }))["lua/SKILL.md"], nil, "auto-like search+code+user excludes lua")
+    local lua_groups = tools.active_groups(tools.choose({ "lua" }), false)
+    assert(by_path(skills.list({ active_groups = lua_groups }))["lua/SKILL.md"], "lua group includes lua skill")
+    local wf_groups = { workflows = true }
+    assert(by_path(skills.list({ active_groups = wf_groups }))["lua/SKILL.md"], "workflows group includes lua skill")
 
     -- An override keeps the built-in's groups: it does not leak into a conversation without them.
     assert(core.mkdir(conf .. "/skills/widgets"))
@@ -10711,6 +10738,16 @@ test("policy: save_tool, manage_agents, and save_block enforce policy gates", fu
       eq(call_ok, false); eq(asked, 1); eq(kinds[1], "tool")
       assert(res:find("did not authorize", 1, true), res)
       allow = true
+
+      -- syntax error in code or test points to @skills/lua/SKILL.md without asking
+      local syn_res, syn_ok = tools.call("save_tool", core.json_encode({
+        name = "pol_syn_tool",
+        description = "test syntax hint",
+        code = "local x = 1 // 2; return x",
+        test = "assert(tool({}) == 3)",
+      }), ask_ps)
+      eq(syn_ok, false); eq(asked, 1)
+      assert(syn_res:find("@skills/lua/SKILL.md", 1, true), syn_res)
     end
 
     -- 2. manage_agents: stays visible under deny; list works; save/remove refused; ask prompts once
@@ -13154,7 +13191,8 @@ test("tools: feedback says what to do", function()
     end
     call("write_file", { path = "b.lua", content = "local x = 1\n" })
     r = call("edit_file", { path = "b.lua", old_text = "= 1", new_text = "=" })
-    assert(r:find("^edited b.lua") and r:find("warning: b.lua no longer parses: ", 1, true), r)
+    assert(r:find("^edited b.lua") and r:find("warning: b.lua no longer parses: ", 1, true)
+      and r:find("@skills/lua/SKILL.md", 1, true), r)
 
     if not util.is_windows then
       eq(call("run_command", { command = "true" }), "exit 0\n(no output; the command succeeded)")
@@ -15212,7 +15250,7 @@ test("skills: plugin skills have a separate budget", function()
     made[#made + 1] = rel
   end
   local ok, err = xpcall(function()
-    for i = 1, 40 do add(("zz-budget-%02d/SKILL.md"):format(i)) end
+    for i = 1, 35 do add(("zz-budget-%02d/SKILL.md"):format(i)) end
     for i = 1, 20 do add(("plugins/budget-%02d/SKILL.md"):format(i)) end
     local plain, plugin, found = 0, 0, {}
     for _, s in ipairs(skills.list()) do
@@ -15224,8 +15262,8 @@ test("skills: plugin skills have a separate budget", function()
       end
     end
     -- Every non-plugin stays; the plugin list is capped on its own.
-    for i = 1, 40 do eq(found[("zz-budget-%02d/SKILL.md"):format(i)], true) end
-    assert(plain >= 46, plain)
+    for i = 1, 35 do eq(found[("zz-budget-%02d/SKILL.md"):format(i)], true) end
+    assert(plain >= 41, plain)
     eq(plugin, 8)
   end, debug.traceback)
   for _, rel in ipairs(made) do skills.register(rel, nil) end

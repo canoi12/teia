@@ -21,5 +21,6 @@ Example:
   for _, r in ipairs(teia.wait_all({ a, b })) do print(r.agent, r.ok and r.text or r.error) end]],
   parameters = { code = { type = "string", description = "Lua code" } },
   required = { "code" },
+  advice = "read @skills/lua/SKILL.md for Lua 5.1 / LuaJIT syntax and sandbox specifics, inspect the error line, or simplify the script",
   run = function(a, ctx) return runlua.text(runlua.run(a.code, ctx), ctx.max_output) end,
 })

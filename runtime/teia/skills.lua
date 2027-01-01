@@ -9,6 +9,37 @@ local MAX_FILE, MAX_SKILLS = 64 * 1024, 50
 local MAX_PLUGIN_SKILLS = 8
 
 local BUILTINS = {
+  ["lua/SKILL.md"] = [=[---
+name: lua
+description: Lua 5.1 / LuaJIT quick reference: syntax pitfalls, tables, patterns, and teia sandbox specifics.
+---
+
+# Lua 5.1 / LuaJIT Quick Reference
+
+## Syntax Pitfalls (vs Lua 5.3+ / JS / Python)
+- Fails in both Lua 5.1 and LuaJIT: `//` (neither comment nor integer division — use `--` / `--[[ ... ]]` and `math.floor(a / b)`), `++`/`--`, `+` for string concatenation (use `..`), and `#` for comments (`#` is the length operator).
+- Stick to portable Lua 5.1 even where a newer LuaJIT build accepts extensions: use `~=` (not `!=`), `x = x + 1` (not `+=`), `if ... then ... end` or `goto` (not `continue`), global `unpack(t, i, j)` (not `table.unpack`), and `loadstring`/`setfenv`/`getfenv` (not `load(s, ..., env)`).
+- No bitwise operators (`&`, `|`, `~`, `<<`, `>>`): use LuaJIT's `bit` library (`bit.band`, `bit.bor`, `bit.bxor`, `bit.bnot`, `bit.lshift`, `bit.rshift`, `bit.arshift`).
+- Varargs use `...` and `select("#", ...)` (not `arg`).
+
+## Scope, Truthiness & Tables
+- Variables are global unless declared `local`. Functions have a ~200 local / 60 upvalue limit: group related state in a table if needed.
+- Only `false` and `nil` are falsy; `0`, `""`, and `{}` are truthy.
+- Arrays are 1-indexed. `#t` is undefined on tables with `nil` holes; `ipairs` stops at the first `nil`; `pairs` iteration order is arbitrary.
+- Append to arrays with `t[#t + 1] = v`. Build strings in loops with `table.concat(parts, sep)` instead of repeated `..`.
+
+## Lua Patterns (NOT Regex)
+- Escape character is `%` (not `\`): `%d` digit, `%w` alnum, `%s` space, `%a` letter, `%p` punct, `%u`/`%l` upper/lower, `%.`, `%-`, `%%`. Magic characters: `^$()%.[]*+-?`.
+- Quantifiers: `*` (0+), `+` (1+), `-` (non-greedy 0+), `?` (0 or 1). No `a|b` alternation, no `(group)?`, no `{m,n}`.
+- Frontier pattern `%f[set]` works in LuaJIT (e.g., `%f[%w]foo%f[%W]` for word boundaries).
+- Use `string.find(s, needle, 1, true)` for plain literal searches.
+- In `string.gsub(s, pat, repl)`, escape `%` as `%%` in dynamic replacement strings, or pass `function() return repl end`.
+
+## Errors & Sandbox (`run_lua` / `save_tool` / workflows)
+- Use `local ok, res = pcall(fn, ...)` for error handling; `error("msg", 0)` omits the `file:line:` prefix.
+- The sandbox provides pure Lua libs (`string`, `table`, `math`, `bit`, `coroutine`, `os.time`/`date`/`clock`/`difftime`) and `teia.*` (`read`, `list`, `find`, `search`, `agents`, `models`, `spawn`, `go`, `sleep`, `wait_all`, `wait_any`, `json`). `load(s, name)` only accepts text and an optional chunk name (no `env` argument). There is no `io`, `os.execute`, `require`, `dofile`, or `package.loadlib`.
+- JSON: an empty `{}` encodes as JSON object `{}` — use `teia.json.array()` for JSON `[]`. JSON `null` decodes to `teia.json.null` (a truthy userdata; check `v == teia.json.null`).
+]=],
   ["orchestration/SKILL.md"] = [[---
 name: orchestration
 description: Choose between direct tools, parallel delegate calls, and run_lua; discover models/agents and reuse sessions cleanly.
@@ -124,6 +155,7 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 - Every model path goes through `files.resolve`; every delegation through `delegation.plan` and `delegation.authorize`.
 - Never leak `docs/` or `history/` filenames/contents into bot system prompts, and never expose API keys.
 - Verify UI JS: `for f in runtime/teia/ui/*.js; do node --input-type=module --check < "$f" || exit 1; done`
+- For Lua 5.1 / LuaJIT syntax, patterns, and sandbox specifics, read `@skills/lua/SKILL.md`.
 - Build & test: `cmake -S . -B build && cmake --build build --target teia -j && ctest --test-dir build --output-on-failure -j3` (also run `build-asan` with `-DTEIA_SANITIZE=ON` if any C file changed).
 ]],
 }
@@ -132,6 +164,7 @@ description: Extend or self-program Teia itself: add Lua modules, UI components,
 -- like a user skill. The service layers add theirs with opts.groups; keeping this apart leaves the
 -- BUILTINS literals above as plain text.
 local BUILTIN_GROUPS = {
+  ["lua/SKILL.md"] = { "lua", "workflows" },
   ["orchestration/SKILL.md"] = { "dispatch", "orchestration", "lua" },
   ["planning/SKILL.md"] = { "search", "plans" },
   ["pdf/SKILL.md"] = { "search" },

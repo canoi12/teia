@@ -120,7 +120,7 @@ A workflow is one Lua script connected to you. Save it with `save_workflow`; the
 - `teia.spawn(agent, { prompt = ... }):wait()`: a worker, only inside a step. The other `teia.*` functions of `run_lua` also work.
 - `print` goes to the output of the run, and what the script returns is its result.
 
-There is no `io`, `os.execute` or other access to the network.
+There is no `io`, `os.execute` or other access to the network. Read `@skills/lua/SKILL.md` for Lua 5.1 / LuaJIT syntax and sandbox specifics.
 
 ## Example
 ```lua
