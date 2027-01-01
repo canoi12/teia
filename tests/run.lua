@@ -455,6 +455,248 @@ test("run_lua: job.allow names the methods a script may call", function()
   r = go('return tostring(#teia.list(".") > 0)', { list = true })
   eq(r.ok, true); eq(r.value, "true")
 end)
+test("run_lua: search, outline, and symbols parity", function()
+  local dir = tmp_root .. "/teia-lua-search-" .. util.random_hex()
+  assert(core.mkdir(dir .. "/src"))
+  util.write_file(dir .. "/src/mod.lua", "local function alpha()\n  return 1\nend\nlocal function beta_fn()\n  return 2\nend\n")
+  local function run_dir(code, pol)
+    return runlua.run(code, {
+      cwd = dir, turn = Turn.new(), notify = function() end,
+      policy = pol, approve = function() return true end,
+    })
+  end
+
+  local r_re = run_dir('return teia.search("alpha|beta_fn", { regex = true })')
+  eq(r_re.ok, true)
+  local m_re = core.json_decode(r_re.value)
+  eq(#m_re, 2)
+
+  local r_qs = run_dir('return teia.search({ queries = { "alpha", "return 2" }, context = 1 })')
+  eq(r_qs.ok, true)
+  local m_qs = core.json_decode(r_qs.value)
+  assert(#m_qs >= 4, "expected matches + context lines")
+  local has_ctx = false
+  for _, it in ipairs(m_qs) do if it.context then has_ctx = true end end
+  assert(has_ctx, "expected context = true on context line")
+
+  local r_cnt = run_dir('return teia.search("function", { count = true })')
+  eq(r_cnt.ok, true)
+  local m_cnt = core.json_decode(r_cnt.value)
+  eq(#m_cnt, 1); eq(m_cnt[1].count, 2)
+
+  local r_out = run_dir('return teia.outline("src/mod.lua")')
+  eq(r_out.ok, true)
+  local out = core.json_decode(r_out.value)
+  eq(out.lines, 6)
+  assert(#out.items >= 2, "expected outline items")
+  assert(out.text:find("alpha", 1, true), out.text)
+
+  local r_sk = run_dir('return teia.outline("@skills/lua/SKILL.md")')
+  eq(r_sk.ok, nil); assert(r_sk.error:find("@skills/", 1, true), r_sk.error)
+
+  local r_sym = run_dir('return teia.symbols("alpha")')
+  eq(r_sym.ok, true)
+  local syms = core.json_decode(r_sym.value)
+  assert(#syms >= 1 and syms[1].name == "alpha", r_sym.value)
+
+  local r_map = run_dir('return teia.symbols({ map = true, path = "src" })')
+  eq(r_map.ok, true)
+  assert(r_map.value:find("alpha", 1, true), r_map.value)
+
+  local r_ask = run_dir('return teia.symbols("alpha")', { read_project = "ask" })
+  eq(r_ask.ok, nil); assert(r_ask.error:find("policy", 1, true), r_ask.error)
+  local r_deny = run_dir('return teia.symbols({ map = true })', { read_project = "deny" })
+  eq(r_deny.ok, nil); assert(r_deny.error:find("policy", 1, true), r_deny.error)
+
+  rm_tree(dir)
+end)
+test("run_lua: edit, write, edit_batch, and exec", function()
+  local dir = tmp_root .. "/teia-lua-code-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  util.write_file(dir .. "/a.txt", "one\ntwo\nthree\n")
+  util.write_file(dir .. "/b.txt", "hello world\n")
+
+  local asked, last_msg, last_kind = 0, nil, nil
+  local function run_dir(code, approve_val, pol)
+    asked, last_msg, last_kind = 0, nil, nil
+    return runlua.run(code, {
+      cwd = dir, turn = Turn.new(), notify = function() end, policy = pol,
+      approve = function(msg, kind)
+        asked = asked + 1; last_msg = msg; last_kind = kind
+        return approve_val == true
+      end,
+    })
+  end
+
+  -- Refusal leaves files untouched
+  local r1 = run_dir('return teia.edit("a.txt", "one", "ONE")', false)
+  eq(r1.ok, nil); eq(asked, 1); eq(util.read_file(dir .. "/a.txt", 1024), "one\ntwo\nthree\n")
+
+  -- Single edit + edits[] batch
+  local r2 = run_dir('return teia.edit("a.txt", "one", "ONE")', true)
+  eq(r2.ok, true); eq(asked, 1); assert(r2.value:find("edited a.txt", 1, true))
+  local r3 = run_dir('return teia.edit("a.txt", { { old_text = "two", new_text = "TWO" }, { old_text = "three", new_text = "THREE" } })', true)
+  eq(r3.ok, true); eq(util.read_file(dir .. "/a.txt", 1024), "ONE\nTWO\nTHREE\n")
+
+  -- Write refusal & approval
+  local r4 = run_dir('return teia.write("new.txt", "abc")', false)
+  eq(r4.ok, nil); eq(core.stat(dir .. "/new.txt"), nil)
+  local r5 = run_dir('return teia.write("new.txt", "abc")', true)
+  eq(r5.ok, true); eq(util.read_file(dir .. "/new.txt", 1024), "abc")
+
+  -- edit_batch: single combined approval, denial leaves ALL untouched, approval applies ALL
+  local batch_code = [[
+    return teia.edit_batch({
+      { path = "b.txt", old_text = "hello", new_text = "hi" },
+      { path = "sub/c.txt", content = "created\n" },
+    })
+  ]]
+  local r6 = run_dir(batch_code, false)
+  eq(r6.ok, nil); eq(asked, 1)
+  assert(last_msg:find("b.txt", 1, true) and last_msg:find("sub/c.txt", 1, true), last_msg)
+  eq(util.read_file(dir .. "/b.txt", 1024), "hello world\n")
+  eq(core.stat(dir .. "/sub/c.txt"), nil)
+
+  local r7 = run_dir(batch_code, true)
+  eq(r7.ok, true); eq(asked, 1)
+  local res7 = core.json_decode(r7.value)
+  eq(res7.count, 2); eq(#res7.results, 2)
+  eq(util.read_file(dir .. "/b.txt", 1024), "hi world\n")
+  eq(util.read_file(dir .. "/sub/c.txt", 1024), "created\n")
+
+  -- Validation failure on item 2 aborts before asking and leaves item 1 untouched
+  local r8 = run_dir([[
+    return teia.edit_batch({
+      { path = "b.txt", old_text = "hi", new_text = "bye" },
+      { path = "missing.txt", old_text = "x", new_text = "y" },
+    })
+  ]], true)
+  eq(r8.ok, nil); eq(asked, 0); eq(util.read_file(dir .. "/b.txt", 1024), "hi world\n")
+
+  -- Duplicate target path in one batch is rejected
+  local r9 = run_dir([[
+    return teia.edit_batch({
+      { path = "b.txt", old_text = "hi", new_text = "a" },
+      { path = "b.txt", old_text = "world", new_text = "b" },
+    })
+  ]], true)
+  eq(r9.ok, nil); eq(asked, 0); assert(r9.error:find("duplicate", 1, true), r9.error)
+
+  -- teia.exec structured output + approval + policy
+  local r10 = run_dir('return teia.exec("echo out; echo err >&2; exit 2")', false)
+  eq(r10.ok, nil); eq(asked, 1)
+  local r11 = run_dir('return teia.exec("echo out; echo err >&2; exit 2")', true)
+  eq(r11.ok, true)
+  local ex = core.json_decode(r11.value)
+  eq(ex.ok, false); eq(ex.code, 2)
+  assert(ex.stdout:find("out", 1, true) and ex.stderr:find("err", 1, true))
+  local r12 = run_dir('return teia.exec("echo ok")', true, { run_command = "deny" })
+  eq(r12.ok, nil); eq(asked, 0); assert(r12.error:find("run_command", 1, true), r12.error)
+
+  rm_tree(dir)
+end)
+test("run_lua: code ops security invariants", function()
+  local tools = require("teia.tools")
+  local dir = tmp_root .. "/teia-lua-sec-" .. util.random_hex()
+  local bot_home = tmp_root .. "/teia-lua-bot-" .. util.random_hex()
+  assert(core.mkdir(dir))
+  assert(core.mkdir(bot_home))
+  util.write_file(dir .. "/a.txt", "abc\n")
+  util.write_file(dir .. "/real.txt", "real\n")
+  os.execute(("ln -s %q %q"):format(dir .. "/real.txt", dir .. "/link.txt"))
+
+  local asked, last_kind = 0, nil
+  local function run_sec(code, o)
+    o = o or {}
+    asked, last_kind = 0, nil
+    return runlua.run({
+      code = code, test = o.test, workflow = o.workflow, allow = o.allow,
+    }, {
+      cwd = dir, turn = Turn.new(), notify = function() end,
+      policy = o.policy, home = o.home, roots = o.roots,
+      approve = function(_, kind) asked = asked + 1; last_kind = kind; return true end,
+    })
+  end
+
+  -- Policy deny
+  local p_deny = { write_project = "deny", run_command = "deny" }
+  assert(run_sec('teia.edit("a.txt", "abc", "xyz")', { policy = p_deny }).error:find("write_project", 1, true))
+  assert(run_sec('teia.write("b.txt", "x")', { policy = p_deny }).error:find("write_project", 1, true))
+  assert(run_sec('teia.edit_batch({{ path = "a.txt", old_text = "abc", new_text = "xyz" }})', { policy = p_deny }).error:find("write_project", 1, true))
+  assert(run_sec('teia.exec("true")', { policy = p_deny }).error:find("run_command", 1, true))
+
+  -- tools.register_check (guardrail hook) blocks edit, write, edit_batch, exec
+  local check_id = "test_runlua_guard"
+  tools.register_check(check_id, function(name, args)
+    if (name == "edit_file" or name == "write_file") and args.path == "blocked.txt" then
+      error("guardrail blocked path", 0)
+    end
+    if name == "run_command" and args.command:find("rm ", 1, true) then
+      error("guardrail blocked command", 0)
+    end
+  end)
+  util.write_file(dir .. "/blocked.txt", "1\n")
+  local ok_chk, err_chk = pcall(function()
+    assert(run_sec('teia.edit("blocked.txt", "1", "2")').error:find("guardrail blocked path", 1, true))
+    assert(run_sec('teia.write("blocked.txt", "2")').error:find("guardrail blocked path", 1, true))
+    assert(run_sec('teia.edit_batch({{ path = "a.txt", old_text = "abc", new_text = "xyz" }, { path = "blocked.txt", old_text = "1", new_text = "2" }})').error:find("guardrail blocked path", 1, true))
+    assert(run_sec('teia.exec("rm -rf /tmp/x")').error:find("guardrail blocked command", 1, true))
+  end)
+  tools.unregister_check(check_id)
+  if not ok_chk then error(err_chk) end
+
+  -- job.test cannot mutate or exec
+  for _, code in ipairs({
+    'teia.edit("a.txt", "abc", "xyz")',
+    'teia.write("b.txt", "x")',
+    'teia.edit_batch({{ path = "a.txt", old_text = "abc", new_text = "xyz" }})',
+    'teia.exec("true")',
+  }) do
+    local rt = run_sec('return 1', { test = code .. '; tool({})' })
+    eq(rt.ok, nil); assert(rt.error:find("tests cannot modify files or run commands", 1, true), rt.error)
+  end
+
+  -- job.workflow cannot mutate or exec directly
+  for _, code in ipairs({
+    'teia.edit("a.txt", "abc", "xyz")',
+    'teia.write("b.txt", "x")',
+    'teia.edit_batch({{ path = "a.txt", old_text = "abc", new_text = "xyz" }})',
+    'teia.exec("true")',
+  }) do
+    local rw = run_sec(code, { workflow = { methods = {} } })
+    eq(rw.ok, nil); assert(rw.error:find("workflows cannot modify files or run commands directly", 1, true), rw.error)
+  end
+
+  -- job.allow restricts edit, write, edit_batch, exec, outline, symbols
+  for _, code in ipairs({
+    'teia.edit("a.txt", "abc", "xyz")',
+    'teia.write("b.txt", "x")',
+    'teia.edit_batch({{ path = "a.txt", old_text = "abc", new_text = "xyz" }})',
+    'teia.exec("true")',
+    'teia.outline("a.txt")',
+    'teia.symbols("a")',
+  }) do
+    local ra = run_sec(code, { allow = { "read" } })
+    eq(ra.ok, nil); assert(ra.error:find("may not call", 1, true), ra.error)
+  end
+
+  -- @skills/..., @me/..., and symlinks refused
+  assert(run_sec('teia.write("@skills/x.md", "hi")').error:find("@skills/", 1, true))
+  assert(run_sec('teia.edit("@skills/lua/SKILL.md", "lua", "x")').error:find("@skills/", 1, true))
+  assert(run_sec('teia.write("@me/note.md", "hi")', {
+    home = bot_home, roots = function() return { { name = "proj", path = dir } } end,
+  }).error:find("write_own_file", 1, true))
+  assert(run_sec('teia.write("link.txt", "x")').error:find("symlink", 1, true))
+
+  -- <config>/runtime/ inside edit_batch forces kind == "interface" even when write_project == "allow"
+  assert(core.mkdir(suite_cfg .. "/runtime"))
+  util.write_file(suite_cfg .. "/runtime/ui_test.js", "export const x = 1;\n")
+  local ri = run_sec(('return teia.edit_batch({{ path = %q, old_text = "x = 1", new_text = "x = 2" }})'):format(suite_cfg .. "/runtime/ui_test.js"),
+    { policy = { write_project = "allow", read_outside = "allow" } })
+  eq(ri.ok, true); eq(asked, 1); eq(last_kind, "interface")
+
+  rm_tree(dir); rm_tree(bot_home)
+end)
 end
 
 -- Real formats captured from each CLI.

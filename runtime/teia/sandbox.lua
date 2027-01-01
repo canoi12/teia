@@ -73,8 +73,41 @@ local teia = {
   list = function(path) return call("list", { path = path }) end,
   find = function(name, path) return call("find", { name = name, path = path }) end,
   search = function(query, opts)
-    opts = opts or {}
-    return call("search", { query = query, path = opts.path, name = opts.name, ignore_case = opts.ignore_case })
+    if type(query) == "table" and opts == nil then
+      opts = query
+      query = opts.query
+    else
+      opts = opts or {}
+    end
+    return call("search", {
+      query = query, queries = opts.queries, path = opts.path, name = opts.name,
+      ignore_case = opts.ignore_case, regex = opts.regex, context = opts.context,
+      count = opts.count, limit = opts.limit,
+    })
+  end,
+  outline = function(path) return call("outline", { path = path }) end,
+  symbols = function(query, opts)
+    if type(query) == "table" and opts == nil then
+      opts = query
+      query = opts.query
+    else
+      opts = opts or {}
+    end
+    return call("symbols", {
+      query = query, limit = opts.limit, refresh = opts.refresh,
+      map = opts.map, path = opts.path, budget = opts.budget,
+    })
+  end,
+  edit = function(path, old_or_edits, new_text, opts)
+    if type(old_or_edits) == "table" then
+      return call("edit", { path = path, edits = old_or_edits })
+    end
+    return call("edit", { path = path, old_text = old_or_edits, new_text = new_text, replace_all = opts and opts.replace_all })
+  end,
+  write = function(path, content) return call("write", { path = path, content = content }) end,
+  edit_batch = function(ops) return call("edit_batch", { ops = ops }) end,
+  exec = function(command, opts)
+    return call("exec", { command = command, cwd = opts and opts.cwd, timeout = opts and opts.timeout })
   end,
   agents = function() return call("agents") end,
   models = function(opts)

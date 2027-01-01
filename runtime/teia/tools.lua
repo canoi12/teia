@@ -19,7 +19,7 @@ function M.unregister_check(id)
   return true
 end
 
-local function run_checks(name, args, ctx)
+function M.run_checks(name, args, ctx)
   for _, id in ipairs(check_order) do
     local fn = checks[id]
     if fn then fn(name, args, ctx) end
@@ -400,7 +400,7 @@ function M.call(name, raw, ctx)
     return "error: the arguments are not a valid JSON object; send one object with: " .. signature(t), false
   end
   for k, v in pairs(args) do if v == core.null then args[k] = nil end end
-  local ok, r = xpcall(function() check(t, args); run_checks(name, args, ctx); return t.run(args, ctx) end, function(e) return tostring(e) end)
+  local ok, r = xpcall(function() check(t, args); M.run_checks(name, args, ctx); return t.run(args, ctx) end, function(e) return tostring(e) end)
   if not ok then
     local refused = r:find("^the user did not authorize") and "\nDo not repeat it; ask the user what to do instead." or ""
     return "error: " .. r .. enum_hint(t, args) .. refused, false
