@@ -49,8 +49,9 @@ function M.omits_reasoning(provider, m, mode, in_current_turn)
 end
 
 -- Joins the stream's deltas into one message.
-local function collector(on_text)
+local function collector(on_text, on_reason)
   local c = { text = {}, reasoning = {}, details = {}, detail_at = {}, calls = {}, by_index = {} }
+  local reason_source -- the source that tells on_reason, fixed on the first piece so one answer is not doubled
 
   -- Streamed pieces of one entry are joined, so that the array is what a whole answer would hold.
   local function detail_delta(d)
@@ -127,12 +128,26 @@ local function collector(on_text)
     local r, field = str(d.reasoning_content), "reasoning_content"
     local other = str(d.reasoning)
     if other and (not r or r == "" and other ~= "") then r, field = other, "reasoning" end
+    local field_delta = r ~= nil and r ~= ""
     if r then
       if r ~= "" or not c.field then c.field = field end
       c.reasoning[#c.reasoning + 1] = r
+      if field_delta and on_reason then
+        if not reason_source then reason_source = "field" end
+        if reason_source == "field" then on_reason(r) end
+      end
     end
     for _, t in ipairs(tbl(d.reasoning_details)) do
-      if type(t) == "table" then detail_delta(t) end
+      if type(t) == "table" then
+        detail_delta(t)
+        -- A server that sends both would repeat the same reasoning; only the other one speaks.
+        local encrypted = t.encrypted == true or (str(t.type) or ""):find("encrypted", 1, true) ~= nil
+        local piece = not field_delta and not encrypted and (str(t.text) or str(t.summary)) or nil
+        if piece and piece ~= "" and on_reason then
+          if not reason_source then reason_source = "details" end
+          if reason_source == "details" then on_reason(piece) end
+        end
+      end
     end
     for _, t in ipairs(tbl(d.tool_calls)) do tool_delta(tbl(t)) end
     if str(choice.finish_reason) then c.finish = choice.finish_reason end
@@ -147,9 +162,10 @@ local function http_error(status, body)
 end
 
 -- One attempt. Returns collector, err or nil, { status, retry_after, started }.
-local function attempt(provider, body, turn, on_text)
+local function attempt(provider, body, turn, on_text, on_reason)
   local done, raw, pending, started = future.new(), {}, "", false
-  local c = collector(function(s) started = true; on_text(s) end)
+  -- Reasoning is not text already shown: it does not stop a new attempt.
+  local c = collector(function(s) started = true; on_text(s) end, on_reason)
 
   local function line(l)
     l = l:gsub("\r$", "")
@@ -374,8 +390,9 @@ local function refuses_cache_control(err, r)
   return (r.status == 400 or r.status == 422) and not r.started and err:lower():find("cache_control", 1, true) ~= nil
 end
 
--- opts = { turn, on_text, on_retry, on_effort_refused(level, err), on_temperature_refused(err), on_images_refused(err),
+-- opts = { turn, on_text, on_reason, on_retry, on_effort_refused(level, err), on_temperature_refused(err), on_images_refused(err),
 --   session }
+-- on_reason(s) gets the reasoning in deltas, and may be nil.
 -- session: an id of this conversation, sent in provider.session_header by the providers that want one.
 -- Returns message (API format), info { usage, finish }  or  nil, err, partial_text.
 function M.complete(provider, messages, tools, opts)
@@ -407,7 +424,7 @@ function M.complete(provider, messages, tools, opts)
     if not body then return nil, "message has no JSON representation: " .. e, "" end
 
     for try = 1, MAX_TRIES do
-      c, err, r = attempt(provider, body, opts.turn, opts.on_text)
+      c, err, r = attempt(provider, body, opts.turn, opts.on_text, opts.on_reason)
       if not err or try == MAX_TRIES or not retryable(r) then break end
       local wait = r.retry_after and r.retry_after > 0 and math.min(r.retry_after, 60)
         or M.retry_base * 2 ^ (try - 1) * (0.75 + math.random() / 2)

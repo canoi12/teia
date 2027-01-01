@@ -722,11 +722,12 @@ local function run_tools(self, calls, ctx, truncated)
       if truncated then return "error: the call was cut by the token limit; try again with smaller arguments" end
       if ctx.turn.cancelled then return "error: cancelled by the user" end
       local f = call["function"]
-      ctx.ui.tool(f.name, f.arguments)
+      ctx.ui.tool(f.name, f.arguments, call.id)
       local t0 = core.hrtime()
       local text, ok = tools.call(f.name, f.arguments, ctx)
       local dur_ms = math.max(0, math.floor(core.hrtime() - t0))
       if not ok then ctx.ui.tool_error(f.name, text) end
+      if ctx.ui.tool_end then ctx.ui.tool_end(call.id, f.name, ok == true, dur_ms) end
       return text, dur_ms, ok -- ok stays nil above: the tool did not run
     end)
   end
@@ -817,7 +818,10 @@ local function fingerprint(calls, args, results)
   return table.concat(out)
 end
 
--- ui = { text(s), tool(name, args), tool_error(name, msg), notify(s), retry(err, s), approve(question, kind, info) -> bool }
+-- ui = { text(s), tool(name, args, id), tool_end(id, name, ok, dur_ms), tool_error(name, msg), notify(s),
+--   retry(err, s), reason(s), approve(question, kind, info) -> bool }
+-- All of them are optional to whoever draws the turn. Whoever draws reason(s) drops what it kept
+-- when ui.retry arrives: the attempt is repeated.
 -- info.limit: the question is about the step limit, and "unlimited" lifts it for the rest of the turn.
 -- sent_at (optional): when the user sent the input, if it waited in a queue. image_ids (optional): see images.lua.
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
@@ -880,7 +884,7 @@ function Session:run(input, turn, ui, sent_at, image_ids)
   local specs_bytes = bytes(specs)
   while true do
     step = step + 1
-    local opts = { turn = turn, on_text = ui.text, on_retry = ui.retry, session = session_of(self),
+    local opts = { turn = turn, on_text = ui.text, on_reason = ui.reason, on_retry = ui.retry, session = session_of(self),
       on_effort_refused = function(level, why)
       ui.notify(("%s does not take the effort %s, going on without it: %s"):format(self.provider.ref, level, util.oneline(tostring(why), 200)))
     end, on_temperature_refused = function(why)

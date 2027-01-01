@@ -11482,6 +11482,89 @@ test("llm: the cached part is in the input, also when the server counts it apart
   if not ok then error(err, 0) end
 end)
 
+test("llm: on_reason receives the reasoning deltas", function()
+  local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
+  core.http = function(o)
+    local function ev(delta, finish)
+      o.on_data("data: " .. core.json_encode({ choices = { { delta = delta, finish_reason = finish } } }) .. "\n\n", 200)
+    end
+    ev({ reasoning_content = "th" })
+    ev({ reasoning_content = "ink" })
+    ev({ content = "ans" })
+    ev({}, "stop")
+    o.on_data("data: [DONE]\n\n", 200)
+    o.on_done(200)
+    return { cancel = function() end }
+  end
+  local ok, err = pcall(function()
+    local reason, text = {}, {}
+    local msg = llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = "q" } }, nil, { turn = Turn.new(),
+        on_text = function(s) text[#text + 1] = s end, on_reason = function(s) reason[#reason + 1] = s end })
+    eq(#reason, 2); eq(reason[1], "th"); eq(reason[2], "ink")
+    eq(table.concat(text), "ans")
+    eq(msg.reasoning_content, "think")
+  end)
+  core.http = orig
+  if not ok then error(err, 0) end
+end)
+
+test("llm: on_reason does not duplicate reasoning_content with reasoning_details", function()
+  local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
+  core.http = function(o)
+    local function ev(delta, finish)
+      o.on_data("data: " .. core.json_encode({ choices = { { delta = delta, finish_reason = finish } } }) .. "\n\n", 200)
+    end
+    -- Like the rr model: the same text in the field and in the details, then an encrypted entry.
+    ev({ reasoning = "hm", reasoning_details = { { index = 0, type = "reasoning.text", text = "hm", id = "r1" } } })
+    ev({ reasoning = "m", reasoning_content = "", reasoning_details = { { index = 0, type = "reasoning.text", text = "m", signature = "sig" } } })
+    ev({ reasoning_details = { { index = 1, type = "reasoning.encrypted", data = "secret" } } })
+    ev({}, "stop")
+    o.on_data("data: [DONE]\n\n", 200)
+    o.on_done(200)
+    return { cancel = function() end }
+  end
+  local ok, err = pcall(function()
+    local reason = {}
+    local msg = llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end,
+        on_reason = function(s) reason[#reason + 1] = s end })
+    eq(#reason, 2); eq(reason[1], "hm"); eq(reason[2], "m")
+    eq(msg.reasoning, "hmm")
+    eq(msg.reasoning_details[2].data, "secret")
+  end)
+  core.http = orig
+  if not ok then error(err, 0) end
+end)
+
+test("llm: reasoning does not stop a new attempt", function()
+  local llm, Turn, orig = require("teia.llm"), require("teia.turn"), core.http
+  local calls, base = 0, llm.retry_base
+  llm.retry_base = 0
+  core.http = function(o)
+    calls = calls + 1
+    if calls < 3 then
+      o.on_data('{"error":{"message":"busy"}}', 500)
+      o.on_done(500)
+    else
+      o.on_data('data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}\n\ndata: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', 200)
+      o.on_done(200)
+    end
+    return { cancel = function() end }
+  end
+  local ok, err = pcall(function()
+    local reason = {}
+    local msg = llm.complete({ name = "p", base_url = "https://api.example.com/v1", model = "m" },
+      { { role = "user", content = "q" } }, nil, { turn = Turn.new(), on_text = function() end,
+        on_reason = function(s) reason[#reason + 1] = s end })
+    eq(calls, 3)
+    eq(msg.content, "ok")
+    eq(table.concat(reason), "hm")
+  end)
+  core.http, llm.retry_base = orig, base
+  if not ok then error(err, 0) end
+end)
+
 test("llm: usage cost parsing keeps 0 and positive, sets cost_untold when missing or invalid", function()
   local llm, Turn, orig_http, orig_decode = require("teia.llm"), require("teia.turn"), core.http, core.json_decode
   local function ask_usage(usage_tbl, override_cost)
@@ -16094,6 +16177,63 @@ test("agent: user_tasks stay out of system prompt and deduplicate in user teia_e
     s:run("second", turn.new(), { text = function() end, notify = function() end, retry = function() end })
     local m2 = sent[#sent]
     assert(not m2[#m2].content:find("Tasks the user started here without you", 1, true), "unchanged user_tasks should not repeat")
+  end, debug.traceback)
+  llm.complete = orig_complete
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("agent: ui.tool_end follows ui.tool with the call id", function()
+  local llm, agent = require("teia.llm"), require("teia.agent")
+  require("teia.tools_fs")
+  local turn = require("teia.turn")
+  local orig_complete, calls = llm.complete, 0
+  llm.complete = function()
+    calls = calls + 1
+    if calls == 1 then
+      return { role = "assistant", content = core.null, tool_calls = { { id = "call_7", type = "function",
+        ["function"] = { name = "list_dir", arguments = '{"path":"."}' } } } }, {}
+    end
+    return { role = "assistant", content = "done" }, {}
+  end
+  local ok, err = xpcall(function()
+    local p = { name = "p", ref = "p/m", model = "m", base_url = "http://example.invalid/v1" }
+    local s = agent.new({ provider = p, cwd = core.cwd(), tool_groups = { "search" } })
+    local seen = {}
+    local ui = { text = function() end, notify = function() end, retry = function() end, tool_error = function() end,
+      approve = function() return true end,
+      tool = function(name, _, id) seen[#seen + 1] = { kind = "tool", name = name, id = id } end,
+      tool_end = function(id, name, ran, dur_ms)
+        seen[#seen + 1] = { kind = "tool_end", id = id, name = name, ok = ran, dur_ms = dur_ms }
+      end }
+    eq(s:run("list", turn.new(), ui), "done")
+    eq(#seen, 2)
+    eq(seen[1].kind, "tool"); eq(seen[1].name, "list_dir"); eq(seen[1].id, "call_7")
+    eq(seen[2].kind, "tool_end"); eq(seen[2].name, "list_dir"); eq(seen[2].id, "call_7")
+    eq(seen[2].ok, true)
+    assert(type(seen[2].dur_ms) == "number" and seen[2].dur_ms >= 0, seen[2].dur_ms)
+  end, debug.traceback)
+  llm.complete = orig_complete
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
+test("agent: ui.reason is called for the reasoning in deltas", function()
+  local llm, agent = require("teia.llm"), require("teia.agent")
+  local turn = require("teia.turn")
+  local orig_complete = llm.complete
+  llm.complete = function(_, _, _, o)
+    o.on_reason("think")
+    o.on_text("ans")
+    return { role = "assistant", content = "ans" }, {}
+  end
+  local ok, err = xpcall(function()
+    local p = { name = "p", ref = "p/m", model = "m", base_url = "http://example.invalid/v1" }
+    local s = agent.new({ provider = p, cwd = core.cwd() })
+    local reason, text = {}, {}
+    local ui = { text = function(x) text[#text + 1] = x end, notify = function() end, retry = function() end,
+      approve = function() return true end, reason = function(x) reason[#reason + 1] = x end }
+    eq(s:run("q", turn.new(), ui), "ans")
+    eq(#reason, 1); eq(reason[1], "think")
+    eq(table.concat(text), "ans")
   end, debug.traceback)
   llm.complete = orig_complete
   if not ok then error(type(err) == "table" and err.message or err, 0) end
