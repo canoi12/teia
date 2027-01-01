@@ -128,9 +128,14 @@ local function system_prompt(self, allowed, ctx, project)
     end
   end
   if has("run_lua") then
-    lines[#lines + 1] = "When orchestration needs logic (sequential steps, loops, retries, many files), write a script with run_lua."
-    if has("save_tool") then
-      lines[#lines + 1] = "If a script would be useful again in other conversations, offer to keep it as a tool with save_tool."
+    if has("delegate") or has("read_file") then
+      lines[#lines + 1] = "When orchestration needs logic (sequential steps, loops, retries, many files), write a script with run_lua."
+      if has("save_tool") then
+        lines[#lines + 1] = "If a script would be useful again in other conversations, offer to keep it as a tool with save_tool."
+      end
+    elseif policy.decide_for(ctx, "run_command", "ask") ~= "deny" then
+      local shell = util.is_windows and "Windows cmd.exe" or (util.is_macos and "macOS /bin/sh" or "Linux /bin/sh")
+      lines[#lines + 1] = "teia.exec runs shell commands in " .. shell .. " with user approval."
     end
   end
   if has("delegate") and has("read_file") then

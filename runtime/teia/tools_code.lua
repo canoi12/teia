@@ -370,7 +370,11 @@ function M.edit_batch(ops, ctx, opts)
       end
     elseif op.content == nil then
       kind = "edit"
-      list = normalize_edits(op)
+      local ok_n, list_or_err = pcall(normalize_edits, op)
+      if not ok_n then
+        error(("operation %d (%s): %s (use {path, old_text, new_text}, {path, edits}, or {path, content})"):format(i, op.path, list_or_err), 0)
+      end
+      list = list_or_err
     else
       error(("operation %d: pass either content (write) or old_text/new_text/edits (edit), not both"):format(i), 0)
     end
@@ -386,31 +390,44 @@ function M.edit_batch(ops, ctx, opts)
     end
 
     local pkey = util.path_key(full)
-    if seen[pkey] then
-      error(("duplicate target path %s in batch; use edits = {...} for multiple edits to one file"):format(op.path), 0)
-    end
-    seen[pkey] = true
-    keys[#keys + 1] = pkey
+    local prev = seen[pkey]
+    if prev then
+      if prev.kind == "edit" and kind == "edit" then
+        if #prev.list + #list > MAX_EDITS then
+          error(("too many edits for %s (max %d)"):format(op.path, MAX_EDITS), 0)
+        end
+        for _, e in ipairs(list) do
+          prev.list[#prev.list + 1] = e
+        end
+      else
+        error(("duplicate target path %s in batch: cannot combine write with another operation on the same file"):format(op.path), 0)
+      end
+    else
+      keys[#keys + 1] = pkey
 
-    local _, qk, mp = edit_question(full, decision)
-    if qk == "interface" then
-      batch_decision, batch_kind, batch_max_preview = "ask", "interface", mp or 20000
-    end
+      local _, qk, mp = edit_question(full, decision)
+      if qk == "interface" then
+        batch_decision, batch_kind, batch_max_preview = "ask", "interface", mp or 20000
+      end
 
-    items[i] = {
-      kind = kind, path = op.path, full = full, missing = missing,
-      list = list, content = op.content,
-    }
+      local item = {
+        kind = kind, path = op.path, full = full, missing = missing,
+        list = list, content = op.content,
+      }
+      seen[pkey] = item
+      items[#items + 1] = item
+    end
   end
 
   table.sort(keys)
 
   return with_file_locks(ctx, keys, function()
+    local n_files = #items
     local total_budget = batch_max_preview or 6000
-    local per_item = math.max(300, math.floor(total_budget / n_ops))
+    local per_item = math.max(300, math.floor(total_budget / n_files))
     local previews = {}
 
-    for i = 1, n_ops do
+    for i = 1, n_files do
       local it = items[i]
       if it.kind == "edit" then
         local st, err = core.stat(it.full)
@@ -453,13 +470,13 @@ function M.edit_batch(ops, ctx, opts)
 
     if batch_decision == "ask" then
       local combined = cap_text(table.concat(previews, "\n\n"), total_budget)
-      if not ctx.approve("Apply " .. n_ops .. " file changes?\n" .. combined, batch_kind) then
+      if not ctx.approve(("Apply %d file change%s?\n%s"):format(n_files, n_files == 1 and "" or "s", combined), batch_kind) then
         error("the user did not authorize the edit", 0)
       end
     end
     if ctx.turn.cancelled then error("cancelled", 0) end
 
-    for i = 1, n_ops do
+    for i = 1, n_files do
       local it = items[i]
       if it.kind == "edit" or it.exists then
         if util.read_file(it.full, MAX_FILE) ~= it.old_content then
@@ -471,7 +488,7 @@ function M.edit_batch(ops, ctx, opts)
     end
 
     local summaries = {}
-    for i = 1, n_ops do
+    for i = 1, n_files do
       local it = items[i]
       if it.kind == "edit" then
         util.write_file(it.full, it.new_content)
@@ -493,7 +510,7 @@ function M.edit_batch(ops, ctx, opts)
       end
     end
 
-    return { count = n_ops, results = core.json_array(summaries), summary = table.concat(summaries, "\n") }
+    return { count = n_files, results = core.json_array(summaries), summary = table.concat(summaries, "\n") }
   end)
 end
 

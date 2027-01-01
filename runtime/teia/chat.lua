@@ -134,10 +134,11 @@ local HELP = [[
 Ctrl-C interrupts the turn; outside a turn, it exits.]]
 
 function M.chat(args)
-  local resume, ref, level
+  local resume, ref, level, code_mode = false, nil, nil, false
   local i = 2
   while args[i] do
     if args[i] == "-c" or args[i] == "--continue" then resume = true
+    elseif args[i] == "--code-mode" then code_mode = true
     elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
     elseif args[i] == "--effort" then i = i + 1; level = checked_effort(args[i])
     else error("unknown option: " .. args[i], 0) end
@@ -159,7 +160,8 @@ function M.chat(args)
   provider.effort = level
   if resume and not chat then ui.info("no previous conversation in this directory; starting a new one") end
   tools_user.load_all(function(s) ui.info("! " .. s) end)
-  local session = agent.new({ provider = provider, cwd = cwd, resume = chat })
+  local session = agent.new({ provider = provider, cwd = cwd, resume = chat,
+    tool_groups = code_mode and { "lua" } or nil })
   interrupts()
   ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
     chat and (" - resuming (%d messages)"):format(#session.messages) or ""))
@@ -304,13 +306,14 @@ end
 
 -- Exits with 0 if there was an answer. With no terminal to ask on, edits require --edit or --commands.
 function M.ask(args)
-  local words, approve_edits, approve_commands, read_only, ref, use_stdin, json_mode, resume_id = {}, false, false, false, nil, false, false, nil
+  local words, approve_edits, approve_commands, read_only, code_mode, ref, use_stdin, json_mode, resume_id = {}, false, false, false, false, nil, false, false, nil
   local level, approvals, max_steps, ask, explicit_groups
   local i = 2
   while args[i] do
     if args[i] == "--edit" then approve_edits = true
     elseif args[i] == "--commands" then approve_edits = true; approve_commands = true
     elseif args[i] == "--read-only" then read_only = true
+    elseif args[i] == "--code-mode" then code_mode = true
     elseif args[i] == "--groups" then
       i = i + 1
       local raw = args[i] or error("--groups needs a comma-separated list of tool groups", 0)
@@ -344,7 +347,7 @@ function M.ask(args)
   if approvals then prompt, ask = start_approvals()
   else prompt = use_stdin and (io.stdin:read("*a") or "") or table.concat(words, " ") end
   if approvals or use_stdin then prompt = prompt:match("^%s*(.-)%s*$") end
-  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit | --commands | --read-only] [--groups <g1,g2,...>] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
+  if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit | --commands | --read-only] [--code-mode] [--groups <g1,g2,...>] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
   local ui = json_mode
     and make_json_ui({ approve_edits = approve_edits, approve_commands = approve_commands, ask = ask })
     or make_ui({ interactive = false, approve_edits = approve_edits, approve_commands = approve_commands, turn = function() return current end })
@@ -352,6 +355,7 @@ function M.ask(args)
   local provider = config.model(ref)
   provider.effort = level
   local tool_groups = explicit_groups
+    or (code_mode and { "lua" })
     or (read_only and { "search" })
     or (approve_edits and { "search", "code" })
     or nil
@@ -361,7 +365,7 @@ function M.ask(args)
     resume = resume_id,
     max_steps = max_steps,
     tool_groups = tool_groups,
-    persist_tool_groups = not read_only and (explicit_groups ~= nil or not approve_edits),
+    persist_tool_groups = not read_only and (explicit_groups ~= nil or code_mode or not approve_edits),
   })
   local turn_policy = read_only and policy.READ_ONLY or nil
   interrupts()

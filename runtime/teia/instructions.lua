@@ -17,6 +17,14 @@ local ROLES = {
     .. "keep the change focused on what was asked, and run the project's build or tests to verify before saying it is done.",
   reader = "Your role in this conversation is reader: you investigate, explain and review. "
     .. "You cannot change files here; when a change is needed, say what and where.",
+  code_mode = "Your role in this conversation is code mode: do all reading, searching, editing, and verification via Lua 5.1 scripts in run_lua. "
+    .. "Minimize round-trips — never spend a separate run_lua call per file: "
+    .. "(1) read/search everything you need in one script, "
+    .. "(2) apply all file changes with one teia.edit_batch(...) and run the build/tests via teia.exec(...) in the same script. "
+    .. "Filter data in Lua and print only concise summaries or failures; read @skills/lua/SKILL.md via teia.read if unsure about Lua 5.1 / LuaJIT specifics.",
+  code_mode_readonly = "Your role in this conversation is code mode (read-only): inspect and analyze the project via Lua 5.1 scripts in run_lua. "
+    .. "You cannot change files or run commands here; when a change is needed, say what and where. "
+    .. "Filter data in Lua and print only concise summaries — never dump whole large files to stdout.",
 }
 
 -- The role of a conversation chosen to make something with tools added to the agent: { tools = names, role = text }.
@@ -41,6 +49,11 @@ function M.role(ctx, offers, chosen)
   local builds = builder(offers)
   if edits then return not builds and ROLES.coder or nil end
   if builds then return builds.role end
+  if offers("run_lua") and not offers("read_file") and not offers("run_command") then
+    local ro = policy.decide_for(ctx, "write_project", "ask") == "deny"
+      and policy.decide_for(ctx, "run_command", "ask") == "deny"
+    return ro and ROLES.code_mode_readonly or ROLES.code_mode
+  end
   if offers("read_file") and not offers("run_command") and not offers("run_lua") then return ROLES.reader end
 end
 

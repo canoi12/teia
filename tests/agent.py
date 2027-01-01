@@ -833,5 +833,46 @@ def aranha_reported_cost():
     sn = run_cost("show", tidn.group(1)).stdout
     check("cost_usd" not in sn and "cost_estimated 0.00106" in sn, sn)
 
+@test
+def ask_code_mode():
+    rc, out, err = ask("--code-mode", "--commands", "--json", "hi code mode")
+    check(rc == 0, (rc, out, err))
+    b = requests[-1][1]
+    tool_names = [t["function"]["name"] for t in b["tools"]]
+    check(tool_names == ["run_lua"], tool_names)
+    sys_msg = b["messages"][0]["content"]
+    check("role in this conversation is code mode:" in sys_msg, sys_msg)
+    check("teia.exec runs shell commands in " in sys_msg, sys_msg)
+
+    rc, out, err = ask("--code-mode", "--read-only", "--json", "hi code mode ro")
+    check(rc == 0, (rc, out, err))
+    b = requests[-1][1]
+    tool_names = [t["function"]["name"] for t in b["tools"]]
+    check(tool_names == ["run_lua"], tool_names)
+    sys_msg = b["messages"][0]["content"]
+    check("role in this conversation is code mode (read-only):" in sys_msg, sys_msg)
+    check("teia.exec runs shell commands in " not in sys_msg, sys_msg)
+
+    if sys.platform == "linux":
+        code_rw = 'teia.write("cm_out.txt", "hello-cm"); local r = teia.exec("echo ran-cm"); return r.stdout'
+        rc, out, err = ask("--code-mode", "--commands", "--json", "tool run_lua " + json.dumps({"code": code_rw}))
+        check(rc == 0, (rc, out, err))
+        res = json.loads(out.splitlines()[-1])["text"]
+        check("ran-cm" in res, res)
+        with open(P + "/cm_out.txt") as f:
+            check(f.read() == "hello-cm", "cm_out.txt")
+
+        code_ro_w = 'return teia.write("cm_ro.txt", "nope")'
+        rc, out, err = ask("--code-mode", "--read-only", "--json", "tool run_lua " + json.dumps({"code": code_ro_w}))
+        check(rc == 0, (rc, out, err))
+        res = json.loads(out.splitlines()[-1])["text"]
+        check("policy denies" in res and not os.path.exists(P + "/cm_ro.txt"), res)
+
+        code_ro_x = 'return teia.exec("echo nope")'
+        rc, out, err = ask("--code-mode", "--read-only", "--json", "tool run_lua " + json.dumps({"code": code_ro_x}))
+        check(rc == 0, (rc, out, err))
+        res = json.loads(out.splitlines()[-1])["text"]
+        check("policy denies" in res, res)
+
 stall.set()
 print("agent ok")

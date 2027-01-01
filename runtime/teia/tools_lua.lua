@@ -9,7 +9,8 @@ The script cannot access files, the network or commands directly; it only has Lu
   teia.read(path) -> content; teia.list(dir) -> {{name=,type=}}; teia.find(part_of_path, dir) -> {paths}
   teia.search(text, {path=, name=, ignore_case=, regex=, queries=, context=, count=, limit=}) -> {{file=, line=, text=}}
   teia.outline(path) -> {lines=, items=, text=}; teia.symbols(query|{map=,path=}) -> {{path=, line=, kind=, name=, sig=}} | map
-  teia.edit(path, old_or_edits, new, {replace_all=}); teia.write(path, content); teia.edit_batch(ops); teia.exec(cmd, {cwd=,timeout=}) -> {ok=,code=,stdout=,stderr=,text=}
+  teia.edit(path, old, new, {replace_all=}) or teia.edit(path, {{old_text=, new_text=, replace_all=}}); teia.write(path, content)
+  teia.edit_batch({{path=, old_text=, new_text=} | {path=, edits={...}} | {path=, content=}}); teia.exec(cmd, {cwd=, timeout=}) -> {ok=, code=, stdout=, stderr=, text=}
   teia.agents() -> {{name=, description=}}
   teia.models({agent=, provider=, query=}) -> {model_ids} (or {providers=, agents=} with no filter)
   teia.spawn(agent, {prompt=, mode="read"|"edit", cwd=, model=, effort=, timeout=seconds}) -> w   (does not wait)

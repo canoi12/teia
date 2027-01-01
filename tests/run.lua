@@ -573,14 +573,36 @@ test("run_lua: edit, write, edit_batch, and exec", function()
   ]], true)
   eq(r8.ok, nil); eq(asked, 0); eq(util.read_file(dir .. "/b.txt", 1024), "hi world\n")
 
-  -- Duplicate target path in one batch is rejected
+  -- Multiple edit ops on the same target path merge cleanly in order
   local r9 = run_dir([[
     return teia.edit_batch({
       { path = "b.txt", old_text = "hi", new_text = "a" },
       { path = "b.txt", old_text = "world", new_text = "b" },
     })
   ]], true)
-  eq(r9.ok, nil); eq(asked, 0); assert(r9.error:find("duplicate", 1, true), r9.error)
+  eq(r9.ok, true); eq(asked, 1)
+  local res9 = core.json_decode(r9.value)
+  eq(res9.count, 1); eq(#res9.results, 1)
+  eq(util.read_file(dir .. "/b.txt", 1024), "a b\n")
+
+  -- Mixing write + edit (or two writes) on the same path in one batch is refused before asking
+  local r9_mix = run_dir([[
+    return teia.edit_batch({
+      { path = "b.txt", content = "overwrite\n" },
+      { path = "b.txt", old_text = "a", new_text = "x" },
+    })
+  ]], true)
+  eq(r9_mix.ok, nil); eq(asked, 0); assert(r9_mix.error:find("duplicate", 1, true), r9_mix.error)
+  eq(util.read_file(dir .. "/b.txt", 1024), "a b\n")
+
+  local r9_writes = run_dir([[
+    return teia.edit_batch({
+      { path = "b.txt", content = "first\n" },
+      { path = "b.txt", content = "second\n" },
+    })
+  ]], true)
+  eq(r9_writes.ok, nil); eq(asked, 0); assert(r9_writes.error:find("duplicate", 1, true), r9_writes.error)
+  eq(util.read_file(dir .. "/b.txt", 1024), "a b\n")
 
   -- teia.exec structured output + approval + policy
   local r10 = run_dir('return teia.exec("echo out; echo err >&2; exit 2")', false)
@@ -8303,6 +8325,63 @@ test("agent: tool_groups persistence, filtering, and adaptive system prompt", fu
     assert(sys_bot_full:find("@me/docs/", 1, true))
     assert(sys_bot_full:find("update_memory", 1, true))
     assert(sys_bot_full:find("save_widget", 1, true))
+  end, debug.traceback)
+
+  llm.complete = orig_complete
+  config.dir = orig_dir
+  local function rm(p)
+    for _, e in ipairs(core.scandir(p) or {}) do
+      if e.type == "dir" then rm(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
+    end
+    os.remove(p)
+  end
+  rm(tmp)
+  if not ok then error(err, 0) end
+end)
+
+test("instructions.role and agent: code mode with tool_groups = { 'lua' }", function()
+  local instructions = require("teia.instructions")
+  local policy = require("teia.policy")
+  local agent = require("teia.agent")
+  local config = require("teia.config")
+  local llm = require("teia.llm")
+  local Turn = require("teia.turn")
+
+  local function offers_lua(name) return name == "run_lua" end
+  local cm = instructions.role({}, offers_lua, true)
+  assert(cm and cm:find("role in this conversation is code mode:", 1, true), tostring(cm))
+  local ro = instructions.role({ policy = policy.READ_ONLY }, offers_lua, true)
+  assert(ro and ro:find("role in this conversation is code mode (read-only):", 1, true), tostring(ro))
+  eq(instructions.role({}, offers_lua, false), nil)
+
+  local orig_complete = llm.complete
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-agent-cm-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+
+  local captured = {}
+  local ok, err = xpcall(function()
+    llm.complete = function(_, messages, tool_specs)
+      captured[#captured + 1] = { messages = messages, specs = tool_specs }
+      return { role = "assistant", content = "ok" }, { finish = "stop" }
+    end
+    local ui = {
+      text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end, approve = function() return false end,
+    }
+    local provider = { name = "fake", ref = "fake/m1" }
+    local s = agent.new({ provider = provider, cwd = tmp, tool_groups = { "lua" } })
+    local ans, e = s:run("code mode work", Turn.new(), ui)
+    eq(e, nil); eq(ans, "ok")
+    eq(#captured[1].specs, 1)
+    eq(captured[1].specs[1]["function"].name, "run_lua")
+    local sys_cm = captured[1].messages[1].content
+    assert(sys_cm:find("role in this conversation is code mode:", 1, true), sys_cm)
+    assert(sys_cm:find("teia.exec runs shell commands in ", 1, true), sys_cm)
+    eq(sys_cm:find("Available agents:", 1, true), nil)
+    eq(sys_cm:find("@skills/orchestration/SKILL.md", 1, true), nil)
+    eq(sys_cm:find("When orchestration needs logic", 1, true), nil)
   end, debug.traceback)
 
   llm.complete = orig_complete
