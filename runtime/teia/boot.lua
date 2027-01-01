@@ -122,6 +122,7 @@ local function run_script(chunk, name, args)
     if not ok then io.stderr:write("teia: ", tostring(ret), "\n") end
     -- Whatever is still running when the script ends is stopped: nothing is orphaned.
     worker.cancel_queued()
+    if package.loaded["teia.service.mcp_servers"] then pcall(package.loaded["teia.service.mcp_servers"].shutdown) end
     store.end_run(ok and "finished" or "failed")
     core.stop(not ok and 1 or type(ret) == "number" and ret or 0)
   end)
@@ -135,6 +136,7 @@ return function(args)
   end
   if first == "chat" or first == "ask" then
     load_tools()
+    if core.stat(config.dir() .. "/mcp.json") then require("teia.service.mcp_servers") end
     local fn = require("teia.chat")[first]
     return run_script(function() return fn(args) end, first, args)
   end

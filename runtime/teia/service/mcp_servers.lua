@@ -4,6 +4,7 @@ local core = require("teia.core")
 local future = require("teia.future")
 local mcp_client = require("teia.mcp_client")
 local policy = require("teia.policy")
+local runlua = require("teia.runlua")
 local tools = require("teia.tools")
 local util = require("teia.util")
 
@@ -248,6 +249,37 @@ local function ensure_connected(id)
   return client_or_err
 end
 
+local function invoke_tool(id, remote_name, args, ctx, opts)
+  local decision = policy.decide_for(ctx, "run_command", "ask")
+  if decision == "deny" then
+    error("policy denies run_command: cannot run MCP tool " .. id .. "/" .. remote_name, 0)
+  end
+  if opts and opts.check then
+    tools.run_checks("mcp_" .. id .. "__" .. (remote_name:gsub("[^%w_]", "_")), args or {}, ctx)
+  end
+  local auto = (policy.for_ctx(ctx) == nil) and policy.auto_approves(ctx and ctx.approval_mode, "cmd")
+  if decision == "ask" and not auto then
+    if not ctx or not ctx.approve then
+      error("the user did not authorize MCP tool " .. id .. "/" .. remote_name, 0)
+    end
+    local encoded = core.json_encode(args or {}) or "{}"
+    local prompt = ("Allow MCP tool %s/%s?\n%s"):format(id, remote_name, util.cut(encoded, 1000))
+    if not ctx.approve(prompt, "cmd") then
+      error("the user did not authorize MCP tool " .. id .. "/" .. remote_name, 0)
+    end
+  end
+  if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+  local client = ensure_connected(id)
+  local off = ctx and ctx.turn and ctx.turn:on_cancel(function()
+    pcall(function() client:close() end)
+  end)
+  local ok, res = pcall(client.call_tool, client, remote_name, args or {})
+  if off then off() end
+  if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+  if not ok then error(res, 0) end
+  return res
+end
+
 local function register_tools(id, tool_list)
   unregister_tools(id)
   if type(tool_list) ~= "table" or #tool_list == 0 then return end
@@ -271,31 +303,7 @@ local function register_tools(id, tool_list)
           parameters = params,
           required = req,
           run = function(args, ctx)
-            local decision = policy.decide_for(ctx, "run_command", "ask")
-            if decision == "deny" then
-              error("policy denies run_command: cannot run MCP tool " .. id .. "/" .. remote_name, 0)
-            end
-            local auto = (policy.for_ctx(ctx) == nil) and policy.auto_approves(ctx and ctx.approval_mode, "cmd")
-            if decision == "ask" and not auto then
-              if not ctx or not ctx.approve then
-                error("the user did not authorize MCP tool " .. id .. "/" .. remote_name, 0)
-              end
-              local encoded = core.json_encode(args or {}) or "{}"
-              local prompt = ("Allow MCP tool %s/%s?\n%s"):format(id, remote_name, util.cut(encoded, 1000))
-              if not ctx.approve(prompt, "cmd") then
-                error("the user did not authorize MCP tool " .. id .. "/" .. remote_name, 0)
-              end
-            end
-            if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
-            local client = ensure_connected(id)
-            local off = ctx and ctx.turn and ctx.turn:on_cancel(function()
-              pcall(function() client:close() end)
-            end)
-            local ok, res = pcall(client.call_tool, client, remote_name, args)
-            if off then off() end
-            if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
-            if not ok then error(res, 0) end
-            return res
+            return invoke_tool(id, remote_name, args, ctx)
           end,
         })
         names[#names + 1] = full_name
@@ -460,5 +468,119 @@ function M.shutdown()
   end
   state = {}
 end
+
+local function check_code_mode_access(ctx, job)
+  if job and job.test then error("tests cannot access MCP servers", 0) end
+  if job and job.workflow then error("workflows cannot access MCP servers directly", 0) end
+  if policy.decide_for(ctx, "run_command", "ask") == "deny" then
+    error("policy denies run_command: cannot access MCP servers", 0)
+  end
+end
+
+local function validate_server_id(id)
+  if type(id) ~= "string" or id == "" or #id > MAX_ID or not id:match("^[a-z][a-z0-9_-]*$") then
+    error("invalid MCP server id", 0)
+  end
+  return id
+end
+
+runlua.register_method("mcp_list", function(a, ctx, job)
+  check_code_mode_access(ctx, job)
+  local server = a and a.server
+  if server == nil or server == core.null or server == "" then
+    local servers = read_config()
+    local ids = {}
+    for id, s in pairs(servers) do
+      if s.enabled ~= false then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    local out = {}
+    for _, id in ipairs(ids) do
+      local s = servers[id]
+      local st = state[id]
+      local tool_summaries = {}
+      for _, t in ipairs(st and st.tools or {}) do
+        tool_summaries[#tool_summaries + 1] = { name = t.name, description = t.description or "" }
+      end
+      out[#out + 1] = {
+        id = id,
+        transport = s.transport or "stdio",
+        status = (st and st.status) or "idle",
+        tools = core.json_array(tool_summaries),
+      }
+    end
+    return core.json_array(out)
+  end
+
+  local id = validate_server_id(server)
+  local servers = read_config()
+  local s = servers[id]
+  if not s or s.enabled == false then
+    error("MCP server " .. id .. " is not enabled", 0)
+  end
+  local st = state[id]
+  local tool_list
+  if st and st.client and st.client:is_alive() and st.tools and #st.tools > 0 then
+    tool_list = st.tools
+  else
+    if not (st and st.client and st.client:is_alive()) then
+      local decision = policy.decide_for(ctx, "run_command", "ask")
+      local auto = (policy.for_ctx(ctx) == nil) and policy.auto_approves(ctx and ctx.approval_mode, "cmd")
+      if decision == "ask" and not auto then
+        if not ctx or not ctx.approve or not ctx.approve(("Connect to MCP server %s to list its tools?"):format(id), "cmd") then
+          error(("the user did not authorize connecting to MCP server %s"):format(id), 0)
+        end
+      end
+    end
+    local client = ensure_connected(id)
+    local off = ctx and ctx.turn and ctx.turn:on_cancel(function()
+      pcall(function() client:close() end)
+    end)
+    local ok, discovered = pcall(client.list_tools, client)
+    if off then off() end
+    if ctx and ctx.turn and ctx.turn.cancelled then error("cancelled", 0) end
+    if not ok then error(discovered, 0) end
+    state[id].tools = discovered
+    tool_list = discovered
+  end
+  local detailed = {}
+  for _, t in ipairs(tool_list or {}) do
+    detailed[#detailed + 1] = {
+      name = t.name,
+      description = util.cut(util.utf8(t.description or ""), 400),
+      inputSchema = t.inputSchema,
+    }
+  end
+  return {
+    id = id,
+    status = state[id].status,
+    tools = core.json_array(detailed),
+  }
+end)
+
+runlua.register_method("mcp_call", function(a, ctx, job)
+  check_code_mode_access(ctx, job)
+  local id = validate_server_id(a and a.server)
+  local tool = a and a.tool
+  if type(tool) ~= "string" or tool == "" or #tool > 200 then
+    error("invalid MCP tool name", 0)
+  end
+  local raw_args = a and a.args
+  local clean_args
+  if raw_args == nil or raw_args == core.null then
+    clean_args = {}
+  elseif type(raw_args) ~= "table" then
+    error("args must be a table", 0)
+  else
+    clean_args = runlua.strip_nulls(raw_args)
+  end
+  local servers = read_config()
+  local s = servers[id]
+  if not s or s.enabled == false then
+    error("MCP server " .. id .. " is not enabled", 0)
+  end
+  local res = invoke_tool(id, tool, clean_args, ctx, { check = true })
+  return util.cut(util.utf8(tostring(res or "")), 1024 * 1024)
+end)
 
 return M

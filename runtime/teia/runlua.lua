@@ -20,6 +20,33 @@ local MAX_OUTLINE_BYTES, MAX_CONTEXT = 512 * 1024, 8
 local TIMEOUT = 3600
 local LUA_HINT = "Hint: read @skills/lua/SKILL.md for Lua 5.1 / LuaJIT syntax and sandbox specifics."
 
+local extra_methods = {}
+local RESERVED = {
+  read = true, list = true, find = true, search = true, outline = true, symbols = true,
+  edit = true, write = true, edit_batch = true, exec = true, agents = true, models = true,
+  spawn = true, cancel = true, timer = true, print = true, done = true,
+}
+
+function M.register_method(name, fn)
+  assert(type(name) == "string" and name:match("^[%w_]+$") and not RESERVED[name], "invalid or reserved method name")
+  assert(type(fn) == "function", "method must be a function")
+  extra_methods[name] = fn
+end
+
+function M.unregister_method(name)
+  extra_methods[name] = nil
+end
+
+local function strip_nulls(t)
+  if type(t) ~= "table" then return t end
+  local out = {}
+  for k, v in pairs(t) do
+    if v ~= core.null then out[k] = type(v) == "table" and strip_nulls(v) or v end
+  end
+  return out
+end
+M.strip_nulls = strip_nulls
+
 local function str(v, name, optional)
   if type(v) == "string" or (optional and (v == nil or v == core.null)) then return v ~= core.null and v or nil end
   error(name .. " must be a string", 0)
@@ -53,15 +80,6 @@ function M.run(job, ctx)
     if out_size > MAX_PRINT then out[#out + 1] = "[output cut]" end
     r.output = table.concat(out, "\n")
     done:resolve(r)
-  end
-
-  local function strip_nulls(t)
-    if type(t) ~= "table" then return t end
-    local out = {}
-    for k, v in pairs(t) do
-      if v ~= core.null then out[k] = type(v) == "table" and strip_nulls(v) or v end
-    end
-    return out
   end
 
   local function check_code_op()
@@ -254,6 +272,11 @@ function M.run(job, ctx)
     return w ~= nil and w:cancel() or false
   end
 
+  for name, fn in pairs(extra_methods) do
+    if not methods[name] then
+      methods[name] = function(a) return fn(a, ctx, job) end
+    end
+  end
   for name, fn in pairs(job.workflow and job.workflow.methods or {}) do methods[name] = fn end
 
   -- The trusted side decides: a method that is not named never runs, whatever the child asked for.

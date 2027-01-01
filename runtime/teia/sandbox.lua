@@ -114,6 +114,8 @@ local teia = {
     opts = opts or {}
     return call("models", { agent = opts.agent, provider = opts.provider, query = opts.query, refresh = opts.refresh })
   end,
+  mcp_list = function(server) return call("mcp_list", { server = server }) end,
+  mcp_call = function(server, tool, args) return call("mcp_call", { server = server, tool = tool, args = args }) end,
   spawn = function(agent, opts)
     if type(opts) ~= "table" then error("usage: teia.spawn(agent, { prompt = ... })", 0) end
     local args = copy(opts)

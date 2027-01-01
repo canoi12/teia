@@ -37,7 +37,7 @@ description: Lua 5.1 / LuaJIT quick reference: syntax pitfalls, tables, patterns
 
 ## Errors & Sandbox (`run_lua` / `save_tool` / workflows)
 - Use `local ok, res = pcall(fn, ...)` for error handling; `error("msg", 0)` omits the `file:line:` prefix.
-- The sandbox provides pure Lua libs (`string`, `table`, `math`, `bit`, `coroutine`, `os.time`/`date`/`clock`/`difftime`) and `teia.*` (`read`, `list`, `find`, `search`, `outline`, `symbols`, `edit`, `write`, `edit_batch`, `exec`, `agents`, `models`, `spawn`, `go`, `sleep`, `wait_all`, `wait_any`, `json`). `load(s, name)` only accepts text and an optional chunk name (no `env` argument). There is no `io`, `os.execute`, `require`, `dofile`, or `package.loadlib`.
+- The sandbox provides pure Lua libs (`string`, `table`, `math`, `bit`, `coroutine`, `os.time`/`date`/`clock`/`difftime`) and `teia.*` (`read`, `list`, `find`, `search`, `outline`, `symbols`, `edit`, `write`, `edit_batch`, `exec`, `agents`, `models`, `mcp_list`, `mcp_call`, `spawn`, `go`, `sleep`, `wait_all`, `wait_any`, `json`). `load(s, name)` only accepts text and an optional chunk name (no `env` argument). There is no `io`, `os.execute`, `require`, `dofile`, or `package.loadlib`.
 - JSON: an empty `{}` encodes as JSON object `{}` — use `teia.json.array()` for JSON `[]`. JSON `null` decodes to `teia.json.null` (a truthy userdata; check `v == teia.json.null`).
 ]=],
   ["orchestration/SKILL.md"] = [[---

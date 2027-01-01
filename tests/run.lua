@@ -16227,6 +16227,258 @@ test("agent: Session:run parallel startup attaches git state and handles cancell
   if not ok then error(err, 0) end
 end)
 
+test("runlua.register_method / unregister_method: custom method, reserved names, and job.allow", function()
+  local was_loaded = package.loaded["teia.service.mcp_servers"] ~= nil
+  if was_loaded then pcall(package.loaded["teia.service.mcp_servers"].shutdown) end
+
+  local ok, err = xpcall(function()
+    for _, reserved in ipairs({ "read", "exec", "done", "timer", "print", "spawn", "cancel" }) do
+      eq(pcall(runlua.register_method, reserved, function() end), false)
+    end
+    eq(pcall(runlua.register_method, "bad-name", function() end), false)
+    eq(pcall(runlua.register_method, "custom_ok", "not_a_function"), false)
+
+    runlua.register_method("mcp_list", function(a)
+      return "custom:" .. tostring(a and a.server or "")
+    end)
+
+    local r = runlua.run('return teia.mcp_list("alpha")', {
+      cwd = core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return true end,
+    })
+    eq(r.ok, true)
+    eq(r.value, "custom:alpha")
+
+    local denied = runlua.run({ code = 'return teia.mcp_list("alpha")', allow = { "read" } }, {
+      cwd = core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return true end,
+    })
+    assert(not denied.ok)
+    assert(denied.error:find("may not call mcp_list", 1, true), denied.error)
+
+    runlua.unregister_method("mcp_list")
+    local removed = runlua.run('return teia.mcp_list("alpha")', {
+      cwd = core.cwd(), turn = Turn.new(), notify = function() end, approve = function() return true end,
+    })
+    assert(not removed.ok)
+    assert(removed.error:find("unknown request", 1, true), removed.error)
+  end, debug.traceback)
+
+  if was_loaded then
+    package.loaded["teia.service.mcp_servers"] = nil
+    require("teia.service.mcp_servers")
+  end
+  if not ok then error(err, 0) end
+end)
+
+test("run_lua MCP Code Mode: teia.mcp_list, teia.mcp_call, approvals, and security gates", function()
+  local config = require("teia.config")
+  local tools = require("teia.tools")
+  local policy = require("teia.policy")
+  local mcp_servers = require("teia.service.mcp_servers")
+
+  local orig_dir = config.dir
+  local tmp = tmp_root .. "/teia-test-mcp-codemode-" .. util.random_hex()
+  assert(core.mkdir(tmp))
+  config.dir = function() return tmp end
+
+  local script_path = tmp .. "/fake_mcp.lua"
+  util.write_file(script_path, [[
+local core = require("teia.core")
+while true do
+  local line = io.read("*l")
+  if not line then break end
+  if line:match("%S") then
+    local msg = core.json_decode(line)
+    if type(msg) == "table" and msg.id ~= nil then
+      local res
+      if msg.method == "initialize" then
+        res = {
+          protocolVersion = "2024-11-05",
+          capabilities = {},
+          serverInfo = { name = "fake-mcp", version = "1.0" },
+        }
+      elseif msg.method == "tools/list" then
+        res = {
+          tools = {
+            {
+              name = "echo",
+              description = "Echo input text",
+              inputSchema = {
+                type = "object",
+                properties = { text = { type = "string", description = "Text to echo" } },
+                required = { "text" },
+              },
+            },
+          },
+        }
+      elseif msg.method == "tools/call" then
+        local text = msg.params and msg.params.arguments and msg.params.arguments.text or ""
+        res = { content = { { type = "text", text = "echo:" .. tostring(text) } } }
+      else
+        res = {}
+      end
+      io.write(assert(core.json_encode({ jsonrpc = "2.0", id = msg.id, result = res })) .. "\n")
+      io.flush()
+    end
+  end
+end
+]])
+
+  local function run_cm(code, opts)
+    opts = opts or {}
+    local job = type(code) == "table" and code or { code = code }
+    return runlua.run(job, {
+      cwd = core.cwd(),
+      turn = Turn.new(),
+      notify = function() end,
+      policy = opts.policy,
+      approve = opts.approve or function() return false end,
+    })
+  end
+
+  local ok, err = xpcall(function()
+    mcp_servers.save({
+      id = "cm_demo",
+      command = assert(core.exepath()),
+      args = { script_path },
+    })
+
+    -- 1. teia.mcp_list() returns idle server without spawning
+    local r_list = run_cm('return teia.mcp_list()')
+    eq(r_list.ok, true)
+    local list_val = core.json_decode(r_list.value)
+    eq(#list_val, 1)
+    eq(list_val[1].id, "cm_demo")
+    eq(list_val[1].status, "idle")
+    eq(#list_val[1].tools, 0)
+
+    -- 2. teia.mcp_list("cm_demo") on an idle server requires approval, connects on demand,
+    --    does NOT mutate tools.GROUPS, and does NOT ask again once connected
+    local list_asked, list_kind = 0, nil
+    local r_one_denied = run_cm('return teia.mcp_list("cm_demo")', {
+      approve = function(_, kind) list_asked = list_asked + 1; list_kind = kind; return false end,
+    })
+    assert(not r_one_denied.ok)
+    eq(list_asked, 1)
+    eq(list_kind, "cmd")
+    assert(r_one_denied.error:find("did not authorize connecting", 1, true), r_one_denied.error)
+
+    list_asked = 0
+    local r_one = run_cm('return teia.mcp_list("cm_demo")', {
+      approve = function(_, kind) list_asked = list_asked + 1; list_kind = kind; return true end,
+    })
+    eq(r_one.ok, true)
+    eq(list_asked, 1)
+    eq(list_kind, "cmd")
+    local one_val = core.json_decode(r_one.value)
+    eq(one_val.id, "cm_demo")
+    eq(one_val.status, "connected")
+    eq(#one_val.tools, 1)
+    eq(one_val.tools[1].name, "echo")
+    eq(one_val.tools[1].description, "Echo input text")
+    eq(one_val.tools[1].inputSchema.type, "object")
+    eq(tools.GROUPS["mcp_cm_demo"], nil)
+
+    local list_asked_again = 0
+    local r_one_again = run_cm('return teia.mcp_list("cm_demo")', {
+      approve = function() list_asked_again = list_asked_again + 1; return false end,
+    })
+    eq(r_one_again.ok, true)
+    eq(list_asked_again, 0)
+
+    -- 3. teia.mcp_call asks ctx.approve(..., "cmd")
+    local asked_kind
+    local r_denied = run_cm('return teia.mcp_call("cm_demo", "echo", { text = "hello" })', {
+      approve = function(_, kind) asked_kind = kind; return false end,
+    })
+    assert(not r_denied.ok)
+    eq(asked_kind, "cmd")
+    assert(r_denied.error:find("did not authorize", 1, true), r_denied.error)
+
+    local r_ok = run_cm('return teia.mcp_call("cm_demo", "echo", { text = "hello" })', {
+      approve = function() return true end,
+    })
+    eq(r_ok.ok, true)
+    eq(r_ok.value, "echo:hello")
+
+    -- 4. Security gates: policy.READ_ONLY denies both
+    local ro_list = run_cm('return teia.mcp_list()', { policy = policy.READ_ONLY })
+    assert(not ro_list.ok)
+    assert(ro_list.error:find("policy denies run_command", 1, true), ro_list.error)
+
+    local ro_call = run_cm('return teia.mcp_call("cm_demo", "echo", { text = "hi" })', {
+      policy = policy.READ_ONLY, approve = function() return true end,
+    })
+    assert(not ro_call.ok)
+    assert(ro_call.error:find("policy denies run_command", 1, true), ro_call.error)
+
+    -- 5. tools.register_check blocks teia.mcp_call
+    local check_id = "test_mcp_codemode_guard"
+    tools.register_check(check_id, function(name)
+      if name == "mcp_cm_demo__echo" then error("guardrail blocked mcp tool", 0) end
+    end)
+    local ok_chk, err_chk = pcall(function()
+      local r_chk = run_cm('return teia.mcp_call("cm_demo", "echo", { text = "hi" })', {
+        approve = function() return true end,
+      })
+      assert(not r_chk.ok)
+      assert(r_chk.error:find("guardrail blocked mcp tool", 1, true), r_chk.error)
+    end)
+    tools.unregister_check(check_id)
+    if not ok_chk then error(err_chk) end
+
+    -- 6. job.test denies both
+    local test_list = run_cm({ code = 'return true', test = 'teia.mcp_list() return tool()' })
+    assert(not test_list.ok)
+    assert(test_list.error:find("tests cannot access MCP servers", 1, true), test_list.error)
+
+    local test_call = run_cm({ code = 'return true', test = 'teia.mcp_call("cm_demo", "echo", { text = "x" }) return tool()' })
+    assert(not test_call.ok)
+    assert(test_call.error:find("tests cannot access MCP servers", 1, true), test_call.error)
+
+    -- 7. job.workflow denies both
+    local wf_list = run_cm({ code = 'return teia.mcp_list()', workflow = { methods = {} } })
+    assert(not wf_list.ok)
+    assert(wf_list.error:find("workflows cannot access MCP servers", 1, true), wf_list.error)
+
+    local wf_call = run_cm({ code = 'return teia.mcp_call("cm_demo", "echo", { text = "x" })', workflow = { methods = {} } }, {
+      approve = function() return true end,
+    })
+    assert(not wf_call.ok)
+    assert(wf_call.error:find("workflows cannot access MCP servers", 1, true), wf_call.error)
+
+    -- 8. job.allow = { "read" } denies both
+    local allow_list = run_cm({ code = 'return teia.mcp_list()', allow = { "read" } })
+    assert(not allow_list.ok)
+    assert(allow_list.error:find("may not call mcp_list", 1, true), allow_list.error)
+
+    local allow_call = run_cm({ code = 'return teia.mcp_call("cm_demo", "echo", { text = "x" })', allow = { "read" } })
+    assert(not allow_call.ok)
+    assert(allow_call.error:find("may not call mcp_call", 1, true), allow_call.error)
+
+    -- 9. Disabled server is omitted from mcp_list() and refused by mcp_list("cm_demo") and mcp_call
+    mcp_servers.toggle("cm_demo", false)
+    local dis_list = run_cm('return teia.mcp_list()')
+    eq(dis_list.ok, true)
+    eq(#core.json_decode(dis_list.value), 0)
+
+    local dis_one = run_cm('return teia.mcp_list("cm_demo")')
+    assert(not dis_one.ok)
+    assert(dis_one.error:find("is not enabled", 1, true), dis_one.error)
+
+    local dis_call = run_cm('return teia.mcp_call("cm_demo", "echo", { text = "x" })', {
+      approve = function() return true end,
+    })
+    assert(not dis_call.ok)
+    assert(dis_call.error:find("is not enabled", 1, true), dis_call.error)
+  end, debug.traceback)
+
+  pcall(mcp_servers.shutdown)
+  pcall(mcp_servers.remove, "cm_demo")
+  config.dir = orig_dir
+  rm_tree(tmp)
+  if not ok then error(type(err) == "table" and err.message or err, 0) end
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end
