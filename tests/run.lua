@@ -9,6 +9,8 @@ local function rm_tree(p)
   end
   core.rmdir(p)
 end
+-- os.tmpname() names a file in the root of the drive on Windows, which cannot be written to.
+local function scratch(tag) return tmp_root .. "/teia-test-" .. tag .. "-" .. util.random_hex() end
 -- Isolate the whole suite from the user's real config directory and database
 -- (a direct run without TEIA_DB once wrote fixtures into the user's real DB).
 local suite_cfg = tmp_root .. "/teia-suite-cfg-" .. util.random_hex()
@@ -2227,7 +2229,7 @@ end)
 
 test("providers: disabled in prefs hides them, and Settings still lists them", function()
   local config, prefs = require("teia.config"), require("teia.prefs")
-  local orig_dir, tmp = config.dir, os.tmpname() .. "-providers"
+  local orig_dir, tmp = config.dir, scratch("providers")
   config.dir = function() return tmp end
   local function find(list, name)
     for _, p in ipairs(list) do if p.name == name then return p end end
@@ -3466,6 +3468,7 @@ for line in sys.stdin:
                 time.sleep(0.01)
             say(sid, "done")
         elif text == "busy":
+            update(sid, {"sessionUpdate": "something_new"})
             for _ in range(7):
                 time.sleep(0.25)
                 update(sid, {"sessionUpdate": "something_new"})
@@ -3489,7 +3492,7 @@ for line in sys.stdin:
 ]]
   local acp = require("teia.acp")
   local worker = require("teia.worker")
-  local gate = os.tmpname()
+  local gate = scratch("acp-gate")
   os.remove(gate)
   local argv = { "python3", "-u", "-c", server_py, gate }
   worker.configure("updates-acp", {
@@ -3523,7 +3526,7 @@ for line in sys.stdin:
   end)
 
   test("acp: an unknown update counts as a sign of life", function()
-    -- 1.75 s in all, never more than 0.25 s without an update.
+    -- One update at once and then every 0.25 s for 1.75 s: the turn outlives the 1 s idle limit.
     local r = spawn("busy", { idle_timeout = 1 }):wait()
     eq(r.error, nil)
     eq(r.status, "succeeded")
@@ -6698,7 +6701,7 @@ end)
 
 -- A scratch project for the tests of what tool errors tell the model.
 local function with_project(files_in, fn)
-  local proj = os.tmpname() .. "-hints"
+  local proj = scratch("hints")
   assert(core.mkdir(proj))
   for name, body in pairs(files_in) do
     local dir = name:match("^(.*)/")
@@ -7202,6 +7205,7 @@ test("search_text: queries, context, count, and single-file secret handling", fu
 end)
 
 test("core.regex: extended regex, shorthands, limits, and binary safety", function()
+  if util.is_windows then return end -- POSIX regex is not built on Windows
   local re, err = core.regex("foo|bar")
   assert(re, err)
   eq(re:match("xxfooyy"), true)
@@ -7275,6 +7279,7 @@ test("find_files: glob patterns and substring fallback", function()
 end)
 
 test("search_text: regex mode, queries, context, count, and secret skip", function()
+  if util.is_windows then return end -- POSIX regex is not built on Windows
   with_project({}, function(proj, call)
     util.write_file(proj .. "/code.lua", "local alpha_1 = 10\nlocal beta_2 = 20\nlocal gamma = 30\nlocal ALPHA_3 = 40\n")
     util.write_file(proj .. "/.env", "SECRET_TOKEN=foo\n")
@@ -7362,7 +7367,7 @@ end)
 test("agent: the step limit follows the session and the preference", function()
   local prefs = require("teia.prefs")
   local config = require("teia.config")
-  local orig_dir, tmp = config.dir, os.tmpname() .. "-steps"
+  local orig_dir, tmp = config.dir, scratch("steps")
   config.dir = function() return tmp end
   local ok, err = xpcall(function()
     for _, bad in ipairs({ -1, 1001, 1.5, "40" }) do
@@ -12820,7 +12825,7 @@ end)
 test("workers: a permission of their own, apart from that of the conversation", function()
   local worker, delegation, policy, prefs = require("teia.worker"), require("teia.delegation"), require("teia.policy"), require("teia.prefs")
   local config, Turn = require("teia.config"), require("teia.turn")
-  local saved, orig_dir, tmp = {}, config.dir, os.tmpname() .. "-workers"
+  local saved, orig_dir, tmp = {}, config.dir, scratch("workers")
   for _, n in ipairs({ "claude", "pi", "codex", "aranha", "opencode" }) do
     saved[n] = worker.profile(n) or false
     worker.configure(n, config.agents()[n])
