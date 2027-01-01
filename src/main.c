@@ -52,6 +52,7 @@ void teia_stop(int code) {
     teia.exit_code = code;
     teia_kill_all(SIGTERM, "cancelled");
   }
+  teia_tty_restore();
   if (teia_live_procs() == 0) uv_stop(&teia.loop);
 }
 
@@ -260,6 +261,7 @@ static int open_core(lua_State *L) {
   teia_fs_init(L);
   teia_hash_init(L);
   teia_serve_init(L);
+  teia_tty_init(L);
   lua_pushinteger(L, teia.depth); lua_setfield(L, -2, "depth");
   lua_pushliteral(L, TEIA_VERSION); lua_setfield(L, -2, "version");
   teia_push_runtime(L);

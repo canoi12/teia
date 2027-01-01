@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Agent loop and chat against a fake OpenAI-format server. Usage: agent.py <teia>"""
-import http.server, json, math, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import fcntl, http.server, json, math, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, threading, time
 
 TEIA = os.path.abspath(sys.argv[1])
 T = tempfile.TemporaryDirectory()
@@ -873,6 +873,253 @@ def ask_code_mode():
         check(rc == 0, (rc, out, err))
         res = json.loads(out.splitlines()[-1])["text"]
         check("policy denies" in res, res)
+
+def run_tty_lua(code, *, cols=80, rows=24, extra_env=None):
+    script = T.name + "/tty_test.lua"
+    put(script, code)
+    cdir = T.name + "/tty_conf"
+    os.makedirs(cdir, exist_ok=True)
+    child_env = dict(os.environ, TEIA_DB=":memory:", TEIA_CONFIG_DIR=cdir, NO_COLOR="1")
+    if extra_env:
+        child_env.update(extra_env)
+    pid, fd = pty.fork()
+    if pid == 0:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.execve(TEIA, [TEIA, script], child_env)
+    return pid, fd
+
+def read_until(fd, pat, timeout=5):
+    buf = b""
+    end = time.time() + timeout
+    while not re.search(pat, buf):
+        left = end - time.time()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            check(False, f"expected {pat!r}, got {buf[-400:]!r}")
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+def drain_wait(pid, fd, timeout=5):
+    buf = b""
+    end = time.time() + timeout
+    status = None
+    while time.time() < end:
+        try:
+            if select.select([fd], [], [], 0.05)[0]:
+                chunk = os.read(fd, 65536)
+                if chunk:
+                    buf += chunk
+                    continue
+        except OSError:
+            pass
+        wpid, st = os.waitpid(pid, os.WNOHANG)
+        if wpid:
+            status = st
+            break
+    check(status is not None, "tty child did not exit")
+    while select.select([fd], [], [], 0.02)[0]:
+        try:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            buf += chunk
+        except OSError:
+            break
+    return status, buf
+
+@test
+def tty_raw_key_by_key():
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local future = require("teia.future")
+local done = future.new()
+assert(core.tty_raw(0, true))
+io.stdout:write("READY\\n"); io.stdout:flush()
+core.stdin(function(s)
+  if not s then done:resolve(0); return end
+  local hex = {}
+  for i = 1, #s do hex[i] = string.format("%02x", s:byte(i)) end
+  io.stdout:write("<" .. table.concat(hex, ",") .. ">\\n"); io.stdout:flush()
+  if s:find("q", 1, true) then
+    assert(core.tty_raw(0, false))
+    done:resolve(0)
+  end
+end)
+return future.wait(done)
+""")
+    try:
+        out = read_until(fd, rb"READY\r?\n")
+        for ch, hx in [(b"a", rb"<61>"), (b"b", rb"<62>"), (b"q", rb"<71>")]:
+            os.write(fd, ch)
+            out += read_until(fd, hx)
+        st, rest = drain_wait(pid, fd)
+        out += rest
+        check(os.waitstatus_to_exitcode(st) == 0, (st, out))
+        attrs = termios.tcgetattr(fd)
+        check((attrs[3] & termios.ICANON) != 0 and (attrs[3] & termios.ECHO) != 0, attrs[3])
+    finally:
+        os.close(fd)
+
+@test
+def tty_size_and_fallback():
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local c, r = core.tty_size(1)
+io.stdout:write(string.format("TTY %d %d\\n", c, r)); io.stdout:flush()
+core.stop(0)
+""", cols=113, rows=37)
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and b"TTY 113 37" in out, (st, out))
+    finally:
+        os.close(fd)
+
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local c, r = core.tty_size(-1)
+io.stdout:write(string.format("ENV %d %d\\n", c, r)); io.stdout:flush()
+core.stop(0)
+""", extra_env={"COLUMNS": "95", "LINES": "41"})
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and b"ENV 95 41" in out, (st, out))
+    finally:
+        os.close(fd)
+
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local c, r = core.tty_size(-1)
+io.stdout:write(string.format("DEF %d %d\\n", c, r)); io.stdout:flush()
+core.stop(0)
+""", extra_env={"COLUMNS": "abc", "LINES": "0"})
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and b"DEF 80 24" in out, (st, out))
+    finally:
+        os.close(fd)
+
+@test
+def tty_on_resize():
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local future = require("teia.future")
+local done = future.new()
+assert(core.on_resize(function()
+  local c, r = core.tty_size(1)
+  io.stdout:write(string.format("RESIZED %d %d\\n", c, r)); io.stdout:flush()
+  done:resolve(0)
+end))
+io.stdout:write("READY\\n"); io.stdout:flush()
+core.timer(4000, function() done:resolve(1) end)
+return future.wait(done)
+""")
+    try:
+        read_until(fd, rb"READY\r?\n")
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 44, 120, 0, 0))
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and b"RESIZED 120 44" in out, (st, out))
+    finally:
+        os.close(fd)
+
+    # Without on_resize, SIGWINCH must not kill the process.
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local future = require("teia.future")
+local done = future.new()
+io.stdout:write("READY\\n"); io.stdout:flush()
+core.timer(150, function()
+  io.stdout:write("ALIVE\\n"); io.stdout:flush()
+  done:resolve(0)
+end)
+return future.wait(done)
+""")
+    try:
+        read_until(fd, rb"READY\r?\n")
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 100, 0, 0))
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and b"ALIVE" in out, (st, out))
+    finally:
+        os.close(fd)
+
+@test
+def tty_raw_large_write():
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+core.stdin(function(s) if not s then core.stop(0) end end)
+assert(core.tty_raw(1, true))
+io.stdout:write(string.rep("X", 65536) .. "\\nEND_64K\\n")
+io.stdout:flush()
+core.stop(0)
+""")
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0, (st, len(out)))
+        check(out.count(b"X") == 65536 and b"END_64K" in out, (out.count(b"X"), out[-80:]))
+    finally:
+        os.close(fd)
+
+@test
+def tty_restore_on_exit():
+    restore_seqs = b"\x1b[?25h\x1b[?2004l\x1b[?2026l"
+
+    # (a) Normal exit via core.stop(0)
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+assert(core.tty_raw(0, true))
+core.stop(0)
+""")
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and restore_seqs in out, (st, out))
+        attrs = termios.tcgetattr(fd)
+        check((attrs[3] & termios.ICANON) != 0 and (attrs[3] & termios.ECHO) != 0, attrs[3])
+    finally:
+        os.close(fd)
+
+    # (b) SIGINT via Ctrl-C (\x03)
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local future = require("teia.future")
+local done = future.new()
+assert(core.tty_raw(0, true))
+io.stdout:write("READY\\n"); io.stdout:flush()
+core.timer(4000, function() done:resolve(1) end)
+return future.wait(done)
+""")
+    try:
+        read_until(fd, rb"READY\r?\n")
+        os.write(fd, b"\x03")
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) != 0 and restore_seqs in out, (st, out))
+        attrs = termios.tcgetattr(fd)
+        check((attrs[3] & termios.ICANON) != 0 and (attrs[3] & termios.ECHO) != 0, attrs[3])
+    finally:
+        os.close(fd)
+
+    # (c) SIGTERM
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local future = require("teia.future")
+local done = future.new()
+assert(core.tty_raw(0, true))
+io.stdout:write("READY\\n"); io.stdout:flush()
+core.timer(4000, function() done:resolve(1) end)
+return future.wait(done)
+""")
+    try:
+        read_until(fd, rb"READY\r?\n")
+        os.kill(pid, signal.SIGTERM)
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) != 0 and restore_seqs in out, (st, out))
+        attrs = termios.tcgetattr(fd)
+        check((attrs[3] & termios.ICANON) != 0 and (attrs[3] & termios.ECHO) != 0, attrs[3])
+    finally:
+        os.close(fd)
 
 stall.set()
 print("agent ok")

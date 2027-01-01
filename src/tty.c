@@ -1,0 +1,163 @@
+/* Terminal primitives: window size, raw mode with restore, and SIGWINCH. */
+#include "teia.h"
+
+#ifdef _WIN32
+
+void teia_tty_restore(void) {}
+void teia_tty_init(lua_State *L) { (void)L; }
+
+#else
+
+#include <errno.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
+
+static int raw_fd = -1;
+static struct termios orig_termios;
+static int raw_active = 0;
+static int atexit_registered = 0;
+
+static uv_signal_t resize_sig;
+static int resize_init = 0;
+static int resize_active = 0;
+static int resize_ref = LUA_NOREF;
+
+static void write_restore_seqs(int fd) {
+  static const char seqs[] = "\x1b[?25h\x1b[?2004l\x1b[?2026l";
+  size_t off = 0;
+  while (off < sizeof(seqs) - 1) {
+    ssize_t n = write(fd, seqs + off, sizeof(seqs) - 1 - off);
+    if (n > 0) off += (size_t)n;
+    else if (n < 0 && errno == EINTR) continue;
+    else break;
+  }
+}
+
+void teia_tty_restore(void) {
+  if (!raw_active) return;
+  raw_active = 0;
+  tcsetattr(raw_fd, TCSANOW, &orig_termios);
+  write_restore_seqs(raw_fd);
+}
+
+static int parse_dim(const char *name, int fallback) {
+  const char *s = getenv(name);
+  if (!s || !*s) return fallback;
+  char *end = NULL;
+  errno = 0;
+  long v = strtol(s, &end, 10);
+  if (errno || !end || *end != '\0' || v < 1 || v > 10000) return fallback;
+  return (int)v;
+}
+
+static int l_tty_size(lua_State *L) {
+  int fd = luaL_checkint(L, 1);
+  int cols = 0, rows = 0;
+  struct winsize ws;
+  if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
+    if (ws.ws_col > 0 && ws.ws_col <= 10000) cols = ws.ws_col;
+    if (ws.ws_row > 0 && ws.ws_row <= 10000) rows = ws.ws_row;
+  }
+  if (!cols) cols = parse_dim("COLUMNS", 80);
+  if (!rows) rows = parse_dim("LINES", 24);
+  lua_pushinteger(L, cols);
+  lua_pushinteger(L, rows);
+  return 2;
+}
+
+static int l_tty_raw(lua_State *L) {
+  int fd = luaL_checkint(L, 1);
+  int on = lua_toboolean(L, 2);
+  if (!on) {
+    teia_tty_restore();
+    lua_pushboolean(L, 1);
+    return 1;
+  }
+  if (!raw_active && tcgetattr(fd, &orig_termios) != 0) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  struct termios raw = orig_termios;
+  raw.c_iflag &= ~(tcflag_t)(ICRNL | IXON);
+  /* Keep ISIG enabled so Ctrl-C continues to raise SIGINT for core.on_interrupt. */
+  raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+  raw.c_cc[VSUSP] = 0;
+  raw.c_cc[VMIN] = 1;
+  raw.c_cc[VTIME] = 0;
+  if (tcsetattr(fd, TCSANOW, &raw) != 0) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  if (!raw_active) {
+    raw_fd = fd;
+    raw_active = 1;
+  }
+  if (!atexit_registered) {
+    atexit(teia_tty_restore);
+    atexit_registered = 1;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+static void on_resize_sig(uv_signal_t *h, int sig) {
+  (void)h;
+  (void)sig;
+  if (teia.stopping || resize_ref == LUA_NOREF) return;
+  lua_rawgeti(teia.L, LUA_REGISTRYINDEX, resize_ref);
+  teia_call(teia.L, 0);
+}
+
+static int l_on_resize(lua_State *L) {
+  if (lua_isnoneornil(L, 1)) {
+    luaL_unref(L, LUA_REGISTRYINDEX, resize_ref);
+    resize_ref = LUA_NOREF;
+    if (resize_active) {
+      uv_signal_stop(&resize_sig);
+      resize_active = 0;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+  }
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  lua_settop(L, 1);
+  int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  if (!resize_init) {
+    if (uv_signal_init(&teia.loop, &resize_sig) != 0) {
+      luaL_unref(L, LUA_REGISTRYINDEX, ref);
+      lua_pushboolean(L, 0);
+      return 1;
+    }
+    /* Do not keep the event loop alive solely for resize notifications. */
+    uv_unref((uv_handle_t *)&resize_sig);
+    resize_init = 1;
+  }
+  if (!resize_active) {
+    if (uv_signal_start(&resize_sig, on_resize_sig, SIGWINCH) != 0) {
+      luaL_unref(L, LUA_REGISTRYINDEX, ref);
+      lua_pushboolean(L, 0);
+      return 1;
+    }
+    resize_active = 1;
+  }
+  luaL_unref(L, LUA_REGISTRYINDEX, resize_ref);
+  resize_ref = ref;
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+static const luaL_Reg tty_funcs[] = {
+  {"tty_size", l_tty_size},
+  {"tty_raw", l_tty_raw},
+  {"on_resize", l_on_resize},
+  {NULL, NULL},
+};
+
+void teia_tty_init(lua_State *L) {
+  luaL_setfuncs(L, tty_funcs, 0);
+}
+
+#endif
