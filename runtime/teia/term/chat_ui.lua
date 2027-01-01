@@ -311,7 +311,8 @@ function M.ui(opts)
           committed_open_lines = #open_lines
         end
 
-        local max_text = math.max(1, r - 3)
+        -- Reserve room for the live footer (2 borders + up to 4 draft lines + hint + status).
+        local max_text = math.max(1, r - 8)
         local remaining = #open_lines - committed_open_lines
         if remaining > max_text then
           local to_commit = remaining - max_text
@@ -815,8 +816,17 @@ function M.ui(opts)
     editor:close()
   end
 
+  local function format_hint()
+    if #running > 0 or turn_started or reason_buf ~= "" then
+      return is_utf and "working… · Ctrl-C to interrupt" or "working... | Ctrl-C to interrupt"
+    end
+    return is_utf and "Enter send · Alt+Enter newline · Tab complete · /help"
+        or "Enter send | Alt+Enter newline | Tab complete | /help"
+  end
+
   ui._paint = paint_turn
   ui._status = format_status
+  ui._hint = format_hint
   ui._question = build_question_lines
   ui._panel_header = panel_header
   return ui

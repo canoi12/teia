@@ -67,6 +67,7 @@ function M.ui(opts)
       rows = get_rows,
       history = hist,
       on_submit = function(line) pcall(store.add_input_history, line) end,
+      hint = function() return ui_ref and ui_ref._hint and ui_ref._hint() or "" end,
       status = function(c) return ui_ref and ui_ref._status(c) or "" end,
     })
     if not ed:open() then

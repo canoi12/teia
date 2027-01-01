@@ -13,6 +13,15 @@ local width = require("teia.term.width")
 
 local M = {}
 
+local function utf_locale()
+  local v = os.getenv("LC_ALL") or os.getenv("LC_CTYPE") or os.getenv("LANG") or ""
+  return v:upper():find("UTF") ~= nil
+end
+
+local function utf_ok()
+  return utf_locale() or (util.is_windows and os.getenv("WT_SESSION") ~= nil)
+end
+
 local function utf8_prev(s, pos)
   if pos <= 1 then return 1 end
   local i = pos - 1
@@ -169,7 +178,10 @@ function M.new(opts)
   local history = opts.history or {}
   local on_submit = opts.on_submit
   local get_status = opts.status
+  local get_hint = opts.hint
   local th = opts.theme or theme.new(core.isatty(1) and not os.getenv("NO_COLOR"))
+  local is_utf = opts.utf
+  if is_utf == nil then is_utf = utf_ok() end
   local completions_fn = opts.completions
   local now = opts.now or core.hrtime
   local set_timer = opts.timer or core.timer
@@ -327,11 +339,70 @@ function M.new(opts)
 
     local function render()
       active_buf = buf
-      local c = get_cols()
-      local lines, cursor = layout_draft(prompt, buf, pos, math.max(1, c - 1))
+      local c = math.max(1, get_cols())
+      local r = math.max(1, get_rows())
+      local use_box = r >= 6 and c >= 6
+      local lines, cursor
+
+      if not use_box then
+        lines, cursor = layout_draft(prompt, buf, pos, math.max(1, c - 1))
+      else
+        local inner_w = math.max(1, c - 4)
+        local draft_lines, draft_cursor = layout_draft(prompt, buf, pos, inner_w)
+        local max_box = (r < 10) and 1 or math.min(8, math.max(2, r - 8))
+        local total = #draft_lines
+        local start_idx = math.max(1, total - max_box + 1)
+        local hidden = start_idx - 1
+
+        local tl, tr, bl, br, h, v
+        if is_utf then
+          tl, tr, bl, br, h, v = "╭", "╮", "╰", "╯", "─", "│"
+        else
+          tl, tr, bl, br, h, v = "+", "+", "+", "+", "-", "|"
+        end
+
+        local top_border
+        if hidden > 0 and r >= 10 then
+          local ell = is_utf and "…" or "..."
+          local label = (" %s %d %s "):format(ell, hidden, hidden == 1 and "line" or "lines")
+          local lw = width.width(label)
+          if 1 + lw <= c - 2 then
+            top_border = th.paint("dim", tl .. h .. label .. string.rep(h, c - 2 - 1 - lw) .. tr)
+          end
+        end
+        if not top_border then
+          top_border = th.paint("dim", tl .. string.rep(h, c - 2) .. tr)
+        end
+
+        lines = { top_border }
+        local left_pad = th.paint("dim", v .. " ")
+        local right_pad = th.paint("dim", " " .. v)
+        for i = start_idx, total do
+          local content = width.elide(draft_lines[i], inner_w)
+          local cw = width.width(content)
+          if cw < inner_w then
+            content = content .. string.rep(" ", inner_w - cw)
+          end
+          lines[#lines + 1] = left_pad .. content .. right_pad
+        end
+        lines[#lines + 1] = th.paint("dim", bl .. string.rep(h, c - 2) .. br)
+
+        local vis_row = math.max(1, math.min(total - start_idx + 1, draft_cursor.row - start_idx + 1))
+        cursor = {
+          row = vis_row + 1,
+          col = math.min(c - 1, draft_cursor.col + 2),
+        }
+      end
+
       if comp_items and #comp_items > 0 then
-        for _, cl in ipairs(format_completions(comp_items, c, get_rows(), comp_idx)) do
+        for _, cl in ipairs(format_completions(comp_items, c, r, comp_idx)) do
           lines[#lines + 1] = cl
+        end
+      end
+      if get_hint then
+        local hint = get_hint(c)
+        if hint and hint ~= "" then
+          lines[#lines + 1] = th.paint("dim", width.elide(hint, math.max(1, c - 1)))
         end
       end
       if get_status then

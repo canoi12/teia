@@ -17073,24 +17073,27 @@ test("term: editor moves in a multi-line draft before the history", function()
   core.timer(0, function() tick:resolve(true) end)
   tick:wait_done()
 
+  local width = require("teia.term.width")
+  local function strip_line(l) return width.strip(l or "") end
+
   -- Build "aaaa\nb\ncccc" and move up from col 4 through shorter line "b" to "aaaa".
   stdin_cb("aaaa\27\rb\27\rcccc")
   stdin_cb("\27[A") -- to "b" (clamped to col 1)
   stdin_cb("\27[A") -- to "aaaa" (goal_col 4 preserved)
   stdin_cb("!")     -- "aaaa!\nb\ncccc"
-  eq(last_live[1], "> aaaa!")
-  eq(last_live[2], "  b")
-  eq(last_live[3], "  cccc")
+  assert(strip_line(last_live[2]):find("> aaaa!", 1, true), last_live[2])
+  assert(strip_line(last_live[3]):find("  b", 1, true), last_live[3])
+  assert(strip_line(last_live[4]):find("  cccc", 1, true), last_live[4])
 
   -- On first line of draft, Up enters history ("old2", then "old1"), Down returns.
   stdin_cb("\27[A")
-  eq(last_live[1], "> old2")
+  assert(strip_line(last_live[2]):find("> old2", 1, true), last_live[2])
   stdin_cb("\27[A")
-  eq(last_live[1], "> old1")
+  assert(strip_line(last_live[2]):find("> old1", 1, true), last_live[2])
   stdin_cb("\27[B")
-  eq(last_live[1], "> old2")
+  assert(strip_line(last_live[2]):find("> old2", 1, true), last_live[2])
   stdin_cb("\27[B")
-  eq(last_live[1], "> aaaa!")
+  assert(strip_line(last_live[2]):find("> aaaa!", 1, true), last_live[2])
   stdin_cb("\r")
   done:wait_done()
   eq(line, "aaaa!\nb\ncccc")
@@ -17114,15 +17117,15 @@ test("term: editor moves in a multi-line draft before the history", function()
   core.timer(0, function() tick:resolve(true) end)
   tick:wait_done()
 
-  stdin_cb("\27[A") -- loads "x\ny" at end (row 2, col 4)
-  eq(last_live[1], "> x")
-  eq(last_live[2], "  y")
-  eq(last_cursor.row, 2)
+  stdin_cb("\27[A") -- loads "x\ny" at end (row 3 in box: top border + x + y)
+  assert(strip_line(last_live[2]):find("> x", 1, true), last_live[2])
+  assert(strip_line(last_live[3]):find("  y", 1, true), last_live[3])
+  eq(last_cursor.row, 3)
   stdin_cb("\27[A") -- moves to line "x" inside item (not "old2")
-  eq(last_live[1], "> x")
-  eq(last_cursor.row, 1)
+  assert(strip_line(last_live[2]):find("> x", 1, true), last_live[2])
+  eq(last_cursor.row, 2)
   stdin_cb("\27[A") -- now on first line -> loads "old2"
-  eq(last_live[1], "> old2")
+  assert(strip_line(last_live[2]):find("> old2", 1, true), last_live[2])
   stdin_cb("\r")
   done:wait_done()
   eq(line, "old2")
@@ -17237,34 +17240,169 @@ test("term: editor Tab cycles completions", function()
   core.timer(0, function() tick:resolve(true) end)
   tick:wait_done()
 
+  local width = require("teia.term.width")
   stdin_cb("/")
   stdin_cb("\t") -- Tab 1: keeps common prefix "/", opens list
-  eq(last_live[1], "> /")
-  assert(#last_live >= 3)
+  assert(width.strip(last_live[2]):find("> /", 1, true), last_live[2])
+  assert(#last_live >= 5)
   stdin_cb("\t") -- Tab 2: /model
-  eq(last_live[1], "> /model")
+  assert(width.strip(last_live[2]):find("> /model", 1, true), last_live[2])
   stdin_cb("\t") -- Tab 3: /compact
-  eq(last_live[1], "> /compact")
+  assert(width.strip(last_live[2]):find("> /compact", 1, true), last_live[2])
   stdin_cb("\27[Z") -- Shift-Tab: back to /model
-  eq(last_live[1], "> /model")
+  assert(width.strip(last_live[2]):find("> /model", 1, true), last_live[2])
 
   -- Esc closes the completion list while keeping the current draft.
   stdin_cb("\27")
   t = t + 200
   timers[#timers]()
-  eq(last_live[1], "> /model")
-  eq(#last_live, 1)
+  assert(width.strip(last_live[2]):find("> /model", 1, true), last_live[2])
+  eq(#last_live, 3)
 
   -- Typing after Tab closes the list.
   stdin_cb("\x15/") -- Ctrl-U then "/"
   stdin_cb("\t")
-  assert(#last_live >= 3)
+  assert(#last_live >= 5)
   stdin_cb("m")
-  eq(last_live[1], "> /m")
-  eq(#last_live, 1)
+  assert(width.strip(last_live[2]):find("> /m", 1, true), last_live[2])
+  eq(#last_live, 3)
   stdin_cb("\r")
   done:wait_done()
   eq(line, "/m")
+  ed:close()
+end)
+
+test("term: editor draws a box with borders and a hint", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local theme = require("teia.term.theme")
+  local width = require("teia.term.width")
+
+  local function run_case(utf_flag, rows_val)
+    local stdin_cb
+    local last_live, last_cursor
+    local fake_screen = {
+      enter = function() end,
+      live = function(_, lines, cursor)
+        last_live = lines
+        last_cursor = cursor
+      end,
+      commit = function() end,
+      touch = function() end,
+      clear = function() end,
+      close = function() end,
+    }
+    local ed = editor.new({
+      screen = fake_screen,
+      theme = theme.new(false),
+      utf = utf_flag,
+      now = function() return 1000 end,
+      timer = function() end,
+      stdin = function(cb) stdin_cb = cb end,
+      raw = function() return true end,
+      on_resize = function() end,
+      cols = function() return 40 end,
+      rows = function() return rows_val end,
+      hint = function() return "Enter send" end,
+      status = function() return "p/m" end,
+    })
+    assert(ed:open())
+    local done = future.new()
+    future.go(function() ed:line(utf_flag and "❯ " or "> "); done:resolve(true) end)
+    local tick = future.new()
+    core.timer(0, function() tick:resolve(true) end)
+    tick:wait_done()
+    stdin_cb("x")
+    local snap_live, snap_cursor = last_live, last_cursor
+    stdin_cb("\r")
+    done:wait_done()
+    ed:close()
+    return snap_live, snap_cursor
+  end
+
+  local u_live, u_cur = run_case(true, 24)
+  eq(u_live[1], "╭" .. string.rep("─", 38) .. "╮")
+  assert(u_live[2]:find("^│ ❯ x%s+│$"), u_live[2])
+  eq(width.width(u_live[2]), 40)
+  eq(u_live[3], "╰" .. string.rep("─", 38) .. "╯")
+  eq(u_live[4], "Enter send")
+  eq(u_live[5], "p/m")
+  eq(u_cur.row, 2)
+  eq(u_cur.col, 6)
+
+  local a_live, a_cur = run_case(false, 24)
+  eq(a_live[1], "+" .. string.rep("-", 38) .. "+")
+  assert(a_live[2]:find("^| > x%s+|$"), a_live[2])
+  eq(a_live[3], "+" .. string.rep("-", 38) .. "+")
+  eq(a_live[4], "Enter send")
+  eq(a_live[5], "p/m")
+  eq(a_cur.row, 2)
+  eq(a_cur.col, 6)
+
+  -- Small terminal (rows = 5) degrades to unboxed layout.
+  local s_live, s_cur = run_case(false, 5)
+  eq(s_live[1], "> x")
+  eq(s_live[2], "Enter send")
+  eq(s_live[3], "p/m")
+  eq(s_cur.row, 1)
+  eq(s_cur.col, 4)
+end)
+
+test("term: editor box clips a long draft to the tail", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local theme = require("teia.term.theme")
+  local width = require("teia.term.width")
+
+  local stdin_cb
+  local last_live, last_cursor
+  local fake_screen = {
+    enter = function() end,
+    live = function(_, lines, cursor)
+      last_live = lines
+      last_cursor = cursor
+    end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local ed = editor.new({
+    screen = fake_screen,
+    theme = theme.new(false),
+    utf = true,
+    now = function() return 1000 end,
+    timer = function() end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 40 end,
+    rows = function() return 24 end,
+  })
+  assert(ed:open())
+  local done = future.new()
+  future.go(function() ed:line("❯ "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  local parts = {}
+  for i = 1, 12 do parts[i] = "l" .. i end
+  stdin_cb(table.concat(parts, "\27\r"))
+
+  -- 12 lines with MAX_BOX = 8 -> 4 hidden lines, top border shows "… 4 lines".
+  eq(#last_live, 10) -- top border + 8 content + bottom border
+  assert(last_live[1]:find("… 4 lines", 1, true), last_live[1])
+  assert(last_live[2]:find("l5", 1, true), last_live[2])
+  assert(last_live[9]:find("l12", 1, true), last_live[9])
+  eq(last_cursor.row, 9)
+
+  -- Moving cursor above the visible tail clamps it to the first visible line.
+  for _ = 1, 11 do stdin_cb("\27[A") end
+  eq(last_cursor.row, 2)
+
+  stdin_cb("\r")
+  done:wait_done()
   ed:close()
 end)
 
@@ -17715,8 +17853,11 @@ test("term: chat_ui status priority, context warn/err, spinner elapsed, diff wra
   used_tok = 950
   assert(ui._status(80):find("\27[31m950/1.0k\27[0m", 1, true), ui._status(80))
 
+  -- Hint line switches between idle and working modes.
+  assert(ui._hint():find("Enter send", 1, true), ui._hint())
   -- Spinner elapsed time in paint_turn.
   ui.tool("read_file", "foo.lua", "c1")
+  assert(ui._hint():find("working", 1, true), ui._hint())
   t_now = 2400
   local painted = ui:_paint()
   local sp_line = width.strip(painted[1])
@@ -17733,6 +17874,17 @@ test("term: chat_ui status priority, context warn/err, spinner elapsed, diff wra
   eq(committed[2], "hello")
   eq(committed[3], "")
   eq(#committed, 3)
+
+  -- Streaming text budget reserves footer lines (r - 8 = 16 for rows = 24).
+  committed = {}
+  ui.read_line()
+  local long_para = {}
+  for i = 1, 25 do long_para[i] = string.rep("w" .. i .. " ", 20) end
+  ui.text(table.concat(long_para, " "))
+  local streamed = ui:_paint()
+  assert(#streamed <= 17, "expected <= 16 text + 1 status lines, got " .. #streamed)
+  assert(#committed > 0, "expected overflow to commit to scrollback")
+  ui.finish()
 
   -- build_question_lines keeps diff color across wrapped chunks and respects max_lines.
   local ql = ui._question("+long_added_line_that_wraps_twice", 10, 20)
