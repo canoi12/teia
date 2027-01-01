@@ -63,7 +63,7 @@ the real CLI and say so in your report.
 | `src/main.c` | Startup, event loop, signals, timers, where the runtime tree is, loader of `teia.*` |
 | `src/process.c` | Child processes: groups, timeouts, output limits |
 | `src/http.c`, `json.c`, `db.c`, `fs.c` | Async HTTP, JSON, SQLite, files and stdin |
-| `src/tty.c` | POSIX and Win32 terminal size, raw mode, `tty_info`, SIGWINCH, and terminal restore |
+| `src/tty.c` | POSIX and Win32 terminal size, raw mode, `tty_info`, `tty_alt`, SIGWINCH, and terminal restore |
 | `src/sandbox.c` | `teia --sandbox`: seccomp jail for untrusted Lua |
 | `src/serve.c`, `src/tls.c` | Request/response server: loopback, and over TLS on a private address; certificates. A handler answers with a string, or returns `{ head, path, offset, length }` and `serve.c` streams that file body with HTTP Range under `TEIA_MAX_STREAM`, `TEIA_STREAM_CHUNK`, `TEIA_STREAM_IDLE_MS`, `TEIA_STREAM_MAX_MS` and `TEIA_MAX_STREAMS` |
 | `runtime/teia/web/ui.lua`, `ui/` | `teia ui`: routes and access checks; the page (Preact + htm, no build) |

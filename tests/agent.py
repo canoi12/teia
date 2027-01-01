@@ -1121,5 +1121,54 @@ return future.wait(done)
     finally:
         os.close(fd)
 
+@test
+def tty_alt_restore_on_exit():
+    restore_seqs = b"\x1b[?25h\x1b[?2004l\x1b[?2026l"
+    restore_alt = restore_seqs + b"\x1b[?1049l"
+
+    # (a) Normal exit with tty_alt enabled emits ?1049l after ?25h/?2004l/?2026l
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+assert(core.tty_raw(0, true))
+assert(core.tty_alt(true))
+core.stop(0)
+""")
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and restore_alt in out, (st, out))
+    finally:
+        os.close(fd)
+
+    # (b) Normal exit without tty_alt does not emit ?1049l
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+assert(core.tty_raw(0, true))
+core.stop(0)
+""")
+    try:
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) == 0 and restore_seqs in out and b"\x1b[?1049l" not in out, (st, out))
+    finally:
+        os.close(fd)
+
+    # (c) SIGTERM with tty_alt enabled emits ?1049l
+    pid, fd = run_tty_lua("""
+local core = require("teia.core")
+local future = require("teia.future")
+local done = future.new()
+assert(core.tty_raw(0, true))
+assert(core.tty_alt(true))
+io.stdout:write("READY\\n"); io.stdout:flush()
+core.timer(4000, function() done:resolve(1) end)
+return future.wait(done)
+""")
+    try:
+        read_until(fd, rb"READY\r?\n")
+        os.kill(pid, signal.SIGTERM)
+        st, out = drain_wait(pid, fd)
+        check(os.waitstatus_to_exitcode(st) != 0 and restore_alt in out, (st, out))
+    finally:
+        os.close(fd)
+
 stall.set()
 print("agent ok")

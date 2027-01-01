@@ -13,7 +13,7 @@
 
 static HANDLE raw_handle = INVALID_HANDLE_VALUE;
 static DWORD orig_in_mode;
-static int raw_active, atexit_registered;
+static int raw_active, alt_active, atexit_registered;
 static uv_signal_t resize_sig;
 static int resize_init, resize_active, resize_ref = LUA_NOREF;
 
@@ -27,12 +27,18 @@ static int parse_dim(const char *name, int fallback) {
 }
 
 void teia_tty_restore(void) {
-  if (!raw_active) return;
+  int was_raw = raw_active;
+  int was_alt = alt_active;
+  if (!was_raw && !was_alt) return;
   raw_active = 0;
-  SetConsoleMode(raw_handle, orig_in_mode);
+  alt_active = 0;
+  if (was_raw) SetConsoleMode(raw_handle, orig_in_mode);
   static const char seqs[] = "\x1b[?25h\x1b[?2004l\x1b[?2026l";
+  static const char seqs_alt[] = "\x1b[?25h\x1b[?2004l\x1b[?2026l\x1b[?1049l";
+  const char *p = was_alt ? seqs_alt : seqs;
+  DWORD len = (DWORD)(was_alt ? sizeof seqs_alt - 1 : sizeof seqs - 1);
   DWORD n = 0;
-  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), seqs, (DWORD)(sizeof seqs - 1), &n, NULL);
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), p, len, &n, NULL);
 }
 
 static HANDLE fd_handle(int fd) {
@@ -79,6 +85,21 @@ static int l_tty_raw(lua_State *L) {
   }
   teia_fs_stdin_raw(1);
   if (!atexit_registered) { atexit(teia_tty_restore); atexit_registered = 1; }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Enabled only by the fullscreen backend; emitting ?1049l in inline mode moves the cursor/DECRC in several terminals. */
+static int l_tty_alt(lua_State *L) {
+  if (lua_isnoneornil(L, 1)) {
+    lua_pushboolean(L, alt_active != 0);
+    return 1;
+  }
+  alt_active = lua_toboolean(L, 1) != 0;
+  if (alt_active && !atexit_registered) {
+    atexit(teia_tty_restore);
+    atexit_registered = 1;
+  }
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -145,7 +166,7 @@ static int l_tty_info(lua_State *L) {
   return 1;
 }
 
-static const luaL_Reg tty_funcs[] = {{"tty_size", l_tty_size}, {"tty_raw", l_tty_raw}, {"tty_info", l_tty_info}, {"on_resize", l_on_resize}, {NULL, NULL}};
+static const luaL_Reg tty_funcs[] = {{"tty_size", l_tty_size}, {"tty_raw", l_tty_raw}, {"tty_alt", l_tty_alt}, {"tty_info", l_tty_info}, {"on_resize", l_on_resize}, {NULL, NULL}};
 void teia_tty_init(lua_State *L) { luaL_setfuncs(L, tty_funcs, 0); }
 
 #else
@@ -160,6 +181,7 @@ void teia_tty_init(lua_State *L) { luaL_setfuncs(L, tty_funcs, 0); }
 static int raw_fd = -1;
 static struct termios orig_termios;
 static int raw_active = 0;
+static int alt_active = 0;
 static int atexit_registered = 0;
 
 static uv_signal_t resize_sig;
@@ -167,11 +189,14 @@ static int resize_init = 0;
 static int resize_active = 0;
 static int resize_ref = LUA_NOREF;
 
-static void write_restore_seqs(int fd) {
+static void write_restore_seqs(int fd, int alt) {
   static const char seqs[] = "\x1b[?25h\x1b[?2004l\x1b[?2026l";
+  static const char seqs_alt[] = "\x1b[?25h\x1b[?2004l\x1b[?2026l\x1b[?1049l";
+  const char *p = alt ? seqs_alt : seqs;
+  size_t len = alt ? sizeof(seqs_alt) - 1 : sizeof(seqs) - 1;
   size_t off = 0;
-  while (off < sizeof(seqs) - 1) {
-    ssize_t n = write(fd, seqs + off, sizeof(seqs) - 1 - off);
+  while (off < len) {
+    ssize_t n = write(fd, p + off, len - off);
     if (n > 0) off += (size_t)n;
     else if (n < 0 && errno == EINTR) continue;
     else break;
@@ -179,11 +204,14 @@ static void write_restore_seqs(int fd) {
 }
 
 void teia_tty_restore(void) {
-  if (!raw_active) return;
+  int was_raw = raw_active;
+  int was_alt = alt_active;
+  if (!was_raw && !was_alt) return;
   raw_active = 0;
-  tcsetattr(raw_fd, TCSANOW, &orig_termios);
+  alt_active = 0;
+  if (was_raw) tcsetattr(raw_fd, TCSANOW, &orig_termios);
   /* Write restore sequences to stdout because raw_fd (stdin) may be O_RDONLY. */
-  write_restore_seqs(STDOUT_FILENO);
+  write_restore_seqs(STDOUT_FILENO, was_alt);
 }
 
 static int parse_dim(const char *name, int fallback) {
@@ -239,6 +267,21 @@ static int l_tty_raw(lua_State *L) {
     raw_active = 1;
   }
   if (!atexit_registered) {
+    atexit(teia_tty_restore);
+    atexit_registered = 1;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* Enabled only by the fullscreen backend; emitting ?1049l in inline mode moves the cursor/DECRC in several terminals. */
+static int l_tty_alt(lua_State *L) {
+  if (lua_isnoneornil(L, 1)) {
+    lua_pushboolean(L, alt_active != 0);
+    return 1;
+  }
+  alt_active = lua_toboolean(L, 1) != 0;
+  if (alt_active && !atexit_registered) {
     atexit(teia_tty_restore);
     atexit_registered = 1;
   }
@@ -308,6 +351,7 @@ static int l_tty_info(lua_State *L) {
 static const luaL_Reg tty_funcs[] = {
   {"tty_size", l_tty_size},
   {"tty_raw", l_tty_raw},
+  {"tty_alt", l_tty_alt},
   {"tty_info", l_tty_info},
   {"on_resize", l_on_resize},
   {NULL, NULL},

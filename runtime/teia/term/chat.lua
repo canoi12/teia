@@ -159,8 +159,9 @@ function M.main(args)
   ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
     prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
   if tty then ui.info("/help lists the commands") end
-  while true do
-    local line = ui.read_line()
+  local ok, err = xpcall(function()
+    while true do
+      local line = ui.read_line()
     if not line then break end
     local cmd, rest = line:match("^/(%S*)%s*(.-)%s*$")
     if not cmd then
@@ -237,7 +238,9 @@ function M.main(args)
       end
     end
   end
+  end, function(e) return e end)
   ui.close()
+  if not ok then error(err, 0) end
 end
 
 return M

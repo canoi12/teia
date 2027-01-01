@@ -16959,6 +16959,15 @@ test("core: tty_info reports terminal capabilities", function()
   end
 end)
 
+test("core: tty_alt remembers the alternate screen", function()
+  assert(type(core.tty_alt) == "function")
+  eq(core.tty_alt(), false)
+  eq(core.tty_alt(true), true)
+  eq(core.tty_alt(), true)
+  eq(core.tty_alt(false), true)
+  eq(core.tty_alt(), false)
+end)
+
 test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   local editor = require("teia.term.editor")
   local future = require("teia.future")
