@@ -30,9 +30,9 @@ Assistant responses are rendered as terminal markdown (headings, lists, blockquo
 When the model emits reasoning, it is shown collapsed (`thinking ... · Ctrl+R`) and is not kept in the scrollback after the turn ends.
 
 - `Enter` sends the message; `Shift+Enter`, `Alt+Enter`, or `\` at the end of the line followed by `Enter` inserts a newline.
-- `Tab` on a draft starting with `/` completes internal commands, skills, and tools (or lists matches).
-- `Up` / `Down` navigate session input history (preserving the current draft).
-- `Ctrl-A` / `Ctrl-E` jump to the start / end of the line; `Ctrl-U` / `Ctrl-K` / `Ctrl-W` delete to start, to end, or the previous word; `Ctrl-L` clears the screen; `Ctrl-R` expands or collapses reasoning during a turn; `Esc` clears the draft.
+- `Tab` / `Shift-Tab` on a draft starting with `/` complete internal commands, skills, and tools, or cycle through open matches (`Esc` closes the list without clearing the draft).
+- `Up` / `Down` move across lines inside a multi-line draft and navigate session input history at the first / last line (preserving the current draft).
+- `Ctrl-A` / `Ctrl-E` jump to the start / end of the line; `Ctrl-Left` / `Ctrl-Right` (`Alt-Left` / `Alt-Right`, `Alt-B` / `Alt-F`) move by word; `Alt-Backspace` deletes the previous word; `Ctrl-U` / `Ctrl-K` / `Ctrl-W` delete to start, to end, or the previous whitespace word; `Ctrl-L` clears the screen; `Ctrl-R` expands or collapses reasoning during a turn; `Esc` clears the draft.
 - `y` / `n` / `a` / `u` / `Esc` answer approval prompts (`a` remembers `edit` and `cmd` approvals for the session; `u` lifts the step limit when asked; numbered choices accept `1`–`9` or arrows + `Enter`).
 - `Ctrl-C` first interrupts the current turn or clears a non-empty draft; a second press exits. With an empty draft and no turn, it exits; `Ctrl-D` on an empty prompt exits.
 - `--plain` or `TEIA_TERM=plain` (or `TERM=dumb`, or non-TTY input/output) falls back to plain line mode; `NO_COLOR=1` disables color without leaving the TUI.

@@ -336,6 +336,16 @@ m.send("\r")
 m.read_until(r"Skills & tools:")
 m.read_until(r"> ")
 
+# (d2) Multi-line draft: Alt+Enter adds lines, Up moves within draft, Enter sends whole text.
+m.all = ""
+m.buf = ""
+m.send("line1\x1b\rline2\x1b[A!")
+m.read_until(r"line1!")
+m.send("\r")
+m.read_until(r"echo: ")
+m.read_until(r"> ")
+check(requests[-1]["messages"][-1]["content"] == "line1!\nline2", requests[-1]["messages"][-1])
+
 # (e) Reasoning starts collapsed, Ctrl-R expands it during the turn, and nothing stays in scrollback.
 stall.clear()
 m.all = ""

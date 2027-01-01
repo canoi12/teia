@@ -16965,6 +16965,241 @@ test("term: editor type-ahead, approval guard, ctrl-d, and eof", function()
   ed:close()
 end)
 
+test("term: editor moves in a multi-line draft before the history", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local t = 1000
+  local stdin_cb
+  local timers = {}
+  local last_live = {}
+  local last_cursor
+  local fake_screen = {
+    enter = function() end,
+    live = function(_, lines, cursor)
+      last_live = lines
+      last_cursor = cursor
+    end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local history = { "old1", "old2" }
+  local ed = editor.new({
+    screen = fake_screen,
+    history = history,
+    now = function() return t end,
+    timer = function(_, fn) timers[#timers + 1] = fn end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed:open())
+
+  local done = future.new()
+  local line
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  -- Build "aaaa\nb\ncccc" and move up from col 4 through shorter line "b" to "aaaa".
+  stdin_cb("aaaa\27\rb\27\rcccc")
+  stdin_cb("\27[A") -- to "b" (clamped to col 1)
+  stdin_cb("\27[A") -- to "aaaa" (goal_col 4 preserved)
+  stdin_cb("!")     -- "aaaa!\nb\ncccc"
+  eq(last_live[1], "> aaaa!")
+  eq(last_live[2], "  b")
+  eq(last_live[3], "  cccc")
+
+  -- On first line of draft, Up enters history ("old2", then "old1"), Down returns.
+  stdin_cb("\27[A")
+  eq(last_live[1], "> old2")
+  stdin_cb("\27[A")
+  eq(last_live[1], "> old1")
+  stdin_cb("\27[B")
+  eq(last_live[1], "> old2")
+  stdin_cb("\27[B")
+  eq(last_live[1], "> aaaa!")
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "aaaa!\nb\ncccc")
+
+  -- Multi-line history item: Up moves inside the item before jumping to older history.
+  local ed2 = editor.new({
+    screen = fake_screen,
+    history = { "old2", "x\ny" },
+    now = function() return t end,
+    timer = function(_, fn) timers[#timers + 1] = fn end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed2:open())
+  done = future.new()
+  future.go(function() line = ed2:line("> "); done:resolve(true) end)
+  tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  stdin_cb("\27[A") -- loads "x\ny" at end (row 2, col 4)
+  eq(last_live[1], "> x")
+  eq(last_live[2], "  y")
+  eq(last_cursor.row, 2)
+  stdin_cb("\27[A") -- moves to line "x" inside item (not "old2")
+  eq(last_live[1], "> x")
+  eq(last_cursor.row, 1)
+  stdin_cb("\27[A") -- now on first line -> loads "old2"
+  eq(last_live[1], "> old2")
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "old2")
+  ed2:close()
+  ed:close()
+end)
+
+test("term: editor word motion and alt-backspace (utf8)", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local stdin_cb
+  local fake_screen = {
+    enter = function() end,
+    live = function() end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local ed = editor.new({
+    screen = fake_screen,
+    now = function() return 1000 end,
+    timer = function() end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+  })
+  assert(ed:open())
+
+  local done = future.new()
+  local line
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  stdin_cb("oi café ação")
+  stdin_cb("\27[1;5D") -- ctrl-left -> before "ação"
+  stdin_cb("[")
+  stdin_cb("\27b")     -- alt-b -> before "café"
+  stdin_cb("{")
+  stdin_cb("\27f")     -- alt-f -> after "café"
+  stdin_cb("}")
+  stdin_cb("\27[1;5C") -- ctrl-right -> end of "ação"
+  stdin_cb("\27\127")  -- alt-backspace -> deletes "ação" cleanly
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "oi {café} [")
+
+  -- alt-backspace stops at punctuation, whereas ctrl-w deletes by whitespace.
+  done = future.new()
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+  stdin_cb("foo bar-baz")
+  stdin_cb("\27\127") -- deletes "baz"
+  stdin_cb("qux")
+  stdin_cb("\23")      -- ctrl-w deletes "bar-qux"
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "foo ")
+  ed:close()
+end)
+
+test("term: editor Tab cycles completions", function()
+  local editor = require("teia.term.editor")
+  local future = require("teia.future")
+  local t = 1000
+  local stdin_cb
+  local timers = {}
+  local last_live = {}
+  local last_cursor
+  local fake_screen = {
+    enter = function() end,
+    live = function(_, lines, cursor)
+      last_live = lines
+      last_cursor = cursor
+    end,
+    commit = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local ed = editor.new({
+    screen = fake_screen,
+    now = function() return t end,
+    timer = function(_, fn) timers[#timers + 1] = fn end,
+    stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end,
+    on_resize = function() end,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+    completions = function(prefix)
+      if prefix == "/" then
+        return {
+          { name = "/model", description = "switch model" },
+          { name = "/compact", description = "compact history" },
+        }
+      end
+      return {}
+    end,
+  })
+  assert(ed:open())
+
+  local done = future.new()
+  local line
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new()
+  core.timer(0, function() tick:resolve(true) end)
+  tick:wait_done()
+
+  stdin_cb("/")
+  stdin_cb("\t") -- Tab 1: keeps common prefix "/", opens list
+  eq(last_live[1], "> /")
+  assert(#last_live >= 3)
+  stdin_cb("\t") -- Tab 2: /model
+  eq(last_live[1], "> /model")
+  stdin_cb("\t") -- Tab 3: /compact
+  eq(last_live[1], "> /compact")
+  stdin_cb("\27[Z") -- Shift-Tab: back to /model
+  eq(last_live[1], "> /model")
+
+  -- Esc closes the completion list while keeping the current draft.
+  stdin_cb("\27")
+  t = t + 200
+  timers[#timers]()
+  eq(last_live[1], "> /model")
+  eq(#last_live, 1)
+
+  -- Typing after Tab closes the list.
+  stdin_cb("\x15/") -- Ctrl-U then "/"
+  stdin_cb("\t")
+  assert(#last_live >= 3)
+  stdin_cb("m")
+  eq(last_live[1], "> /m")
+  eq(#last_live, 1)
+  stdin_cb("\r")
+  done:wait_done()
+  eq(line, "/m")
+  ed:close()
+end)
+
 test("term: screen commits to the scrollback and repaints only the live region", function()
   local screen = require("teia.term.screen")
   local buf = {}

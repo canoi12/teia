@@ -25,7 +25,10 @@ local HELP_ROWS = {
   { "/usage", "show token and cache usage" },
   { "/help", "show this help" },
   { "/quit", "exit (or Ctrl-D)" },
-  { "Tab", "complete /commands, skills, and tools" },
+  { "Up / Down", "move within a multi-line draft, or browse history at edges" },
+  { "Ctrl-Left / Right", "move by word (also Alt-Left / Right, Alt-B / F)" },
+  { "Alt-Backspace", "delete the previous word" },
+  { "Tab / Shift-Tab", "complete or cycle /commands, skills, and tools" },
   { "Ctrl-R", "expand or collapse reasoning" },
   { "Ctrl-L", "clear the screen" },
 }
