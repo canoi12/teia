@@ -55,6 +55,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(sse_delta({"content": "started "}))
                 self.wfile.flush()
                 stall.wait(10)
+            elif user == "think":
+                self.wfile.write(sse_delta({"reasoning_content": "secret_thought_xyz"}))
+                self.wfile.flush()
+                stall.wait(10)
+                self.wfile.write(sse_delta({"content": "final_answer"}))
+                self.wfile.flush()
             elif user == "long":
                 self.wfile.write(sse_delta({"content": "word " * 30}))
                 self.wfile.flush()
@@ -232,6 +238,56 @@ check("# T" not in m.all, f"raw heading marker leaked in {m.all!r}")
 check(re.search(r"(?m)^T\r*$", m.all), f"heading text missing in {m.all!r}")
 check("- a" in m.all and "- b" in m.all, f"list markers missing in {m.all!r}")
 check(m.all.count("print(1)") == 1, f"expected 1 copy of print(1), got {m.all.count('print(1)')} in {m.all!r}")
+
+# 8. /help, unknown /command, /tool turn, Tab completion, and Ctrl-R reasoning.
+# (a) /help lists internal commands, keys, and skills/tools.
+m.all = ""
+m.buf = ""
+m.send("/help\r")
+m.read_until(r"Skills & tools:")
+m.read_until(r"> ")
+check("/clear" in m.all and "Ctrl-R" in m.all and "Ctrl-L" in m.all, m.all)
+check("read_file" in m.all or "/pdf" in m.all, m.all)
+
+# (b) Unknown /nope does not trigger a model turn.
+before_reqs = len(requests)
+m.send("/nope\r")
+m.read_until(r"unknown command /nope")
+m.read_until(r"> ")
+check(len(requests) == before_reqs, f"unknown command triggered turn: {len(requests)} vs {before_reqs}")
+
+# (c) /read_file triggers a model turn.
+m.send("/read_file foo.lua\r")
+m.read_until(r"echo: /read_file foo\.lua")
+m.read_until(r"> ")
+check(len(requests) == before_reqs + 1, "expected /read_file to trigger a turn")
+
+# (d) Tab completes /he -> /help and Enter runs it.
+m.all = ""
+m.buf = ""
+m.send("/he\t")
+m.read_until(r"/help ")
+m.send("\r")
+m.read_until(r"Skills & tools:")
+m.read_until(r"> ")
+
+# (e) Reasoning starts collapsed, Ctrl-R expands it during the turn, and nothing stays in scrollback.
+stall.clear()
+m.all = ""
+m.buf = ""
+m.send("think\r")
+m.read_until(r"thinking")
+m.send("\x12")
+m.read_until(r"secret_thought_xyz")
+stall.set()
+m.read_until(r"final_answer")
+m.read_until(r"> ")
+check(m.all.count("secret_thought_xyz") == 1, f"expected 1 reasoning display, got {m.all.count('secret_thought_xyz')} in {m.all!r}")
+m.send("after_think\r")
+m.read_until(r"echo: after_think")
+m.read_until(r"> ")
+check(m.all.count("secret_thought_xyz") == 1, f"reasoning leaked into later output: {m.all.count('secret_thought_xyz')}")
+
 m.send("/quit\r")
 check(m.close() == 0, "clean exit after md")
 

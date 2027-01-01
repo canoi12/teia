@@ -16986,6 +16986,23 @@ test("term: md caps a huge answer", function()
   assert(lines2[#lines2]:find("more lines", 1, true), lines2[#lines2])
 end)
 
+test("term: git.parse parses branch, detached HEAD and dirty status", function()
+  local git = require("teia.term.git")
+
+  local r1 = git.parse("main\n", "")
+  assert(r1 and r1.branch == "main" and r1.dirty == false)
+
+  local r2 = git.parse("HEAD\n", "")
+  assert(r2 and r2.branch == "HEAD" and r2.dirty == false)
+
+  local r3 = git.parse("feat/x\r\n", " M foo.lua\n")
+  assert(r3 and r3.branch == "feat/x" and r3.dirty == true)
+
+  eq(git.parse("", " M foo.lua"), nil)
+  eq(git.parse("   \n", ""), nil)
+  eq(git.parse(nil, nil), nil)
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end

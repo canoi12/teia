@@ -1,24 +1,84 @@
 -- Interactive terminal REPL for `teia chat`.
 local agent = require("teia.agent")
 local chat = require("teia.chat")
+local commands = require("teia.commands")
 local config = require("teia.config")
 local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local store = require("teia.store")
 local term = require("teia.term.init")
+local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
+local util = require("teia.util")
+local width = require("teia.term.width")
 
 local M = {}
 
-local HELP = [[
-/clear                    start a new conversation
-/compact [focus]          summarize the conversation to free context
-/model [provider/model]   show or change the model
-/effort [level]           show or change the reasoning effort ("default" undoes it)
-/usage                    show token and cache usage
-/quit                     exit (or Ctrl-D)
-Ctrl-C interrupts the turn; outside a turn, it exits.]]
+local MAX_HELP_CMDS = 20
+
+local HELP_ROWS = {
+  { "/clear", "start a new conversation" },
+  { "/compact [focus]", "summarize the conversation to free context" },
+  { "/model [provider/model]", "show or change the model" },
+  { "/effort [level]", 'show or change the reasoning effort ("default" undoes it)' },
+  { "/usage", "show token and cache usage" },
+  { "/help", "show this help" },
+  { "/quit", "exit (or Ctrl-D)" },
+  { "Tab", "complete /commands, skills, and tools" },
+  { "Ctrl-R", "expand or collapse reasoning" },
+  { "Ctrl-L", "clear the screen" },
+}
+
+local INTERNAL_COMPLETIONS = {
+  { name = "/clear", description = "start a new conversation" },
+  { name = "/compact", description = "summarize the conversation to free context" },
+  { name = "/model", description = "show or change the model" },
+  { name = "/effort", description = "show or change the reasoning effort" },
+  { name = "/usage", description = "show token and cache usage" },
+  { name = "/help", description = "show this help" },
+  { name = "/quit", description = "exit (or Ctrl-D)" },
+  { name = "/exit", description = "exit (or Ctrl-D)" },
+}
+
+local function format_aligned(rows, col_w)
+  local out = {}
+  for _, row in ipairs(rows) do
+    local pad = string.rep(" ", math.max(2, col_w - width.width(row[1]) + 2))
+    out[#out + 1] = row[1] .. pad .. row[2]
+  end
+  return out
+end
+
+local function render_help(ctx)
+  local cmds = commands.list(ctx)
+  local show = math.min(#cmds, MAX_HELP_CMDS)
+  local col_w = 0
+  for _, row in ipairs(HELP_ROWS) do
+    local w = width.width(row[1])
+    if w > col_w then col_w = w end
+  end
+  local cmd_rows = {}
+  for i = 1, show do
+    local name = "/" .. cmds[i].name
+    local w = width.width(name)
+    if w > col_w then col_w = w end
+    cmd_rows[#cmd_rows + 1] = { name, util.oneline(cmds[i].description or "", 60) }
+  end
+  local lines = format_aligned(HELP_ROWS, col_w)
+  lines[#lines + 1] = "Ctrl-C interrupts the turn; outside a turn, it exits."
+  if #cmd_rows > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Skills & tools:"
+    for _, l in ipairs(format_aligned(cmd_rows, col_w)) do
+      lines[#lines + 1] = l
+    end
+    if #cmds > show then
+      lines[#lines + 1] = "…"
+    end
+  end
+  return table.concat(lines, "\n")
+end
 
 function M.main(args)
   local resume, ref, level, code_mode, plain_mode = false, nil, nil, false, false
@@ -56,6 +116,42 @@ function M.main(args)
   tools_user.load_all(function(s) ui.info("! " .. s) end)
   session = agent.new({ provider = provider, cwd = cwd, resume = prev,
     tool_groups = code_mode and { "lua" } or nil })
+  local function slash_ctx()
+    local groups = session and (session.used_groups or session.tool_groups)
+    local allowed = groups and tools.choose(groups) or nil
+    return { bot = session and session.bot or nil, allowed_tools = allowed, policy = nil }
+  end
+  local comp_cache_key, comp_cache_list
+  local function all_completions()
+    local groups = session and (session.used_groups or session.tool_groups)
+    local key = (provider and provider.ref or "") .. "|" .. (groups and table.concat(groups, ",") or "all")
+    if comp_cache_key == key and comp_cache_list then return comp_cache_list end
+    local out, seen = {}, {}
+    for _, item in ipairs(INTERNAL_COMPLETIONS) do
+      seen[item.name] = true
+      out[#out + 1] = item
+    end
+    for _, item in ipairs(commands.list(slash_ctx())) do
+      local name = "/" .. item.name
+      if not seen[name] then
+        seen[name] = true
+        out[#out + 1] = { name = name, description = item.description or "" }
+      end
+    end
+    comp_cache_key, comp_cache_list = key, out
+    return out
+  end
+  if ui.set_completions then
+    ui.set_completions(function(prefix)
+      local out = {}
+      for _, item in ipairs(all_completions()) do
+        if item.name:sub(1, #prefix) == prefix then
+          out[#out + 1] = item
+        end
+      end
+      return out
+    end)
+  end
   chat.interrupts()
   ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
     prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
@@ -119,7 +215,22 @@ function M.main(args)
       end
       local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
       ui.info("effort: " .. (now or "default of the model"))
-    else ui.info(HELP) end
+    elseif cmd == "help" then
+      ui.info(render_help(slash_ctx()))
+    else
+      local is_command = false
+      if cmd ~= "" then
+        for _, item in ipairs(commands.list(slash_ctx())) do
+          if item.name == cmd then is_command = true; break end
+        end
+      end
+      if is_command then
+        chat.run_turn(session, line, ui)
+      else
+        if cmd ~= "" then ui.info("unknown command /" .. cmd) end
+        ui.info(render_help(slash_ctx()))
+      end
+    end
   end
   ui.close()
 end

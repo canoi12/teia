@@ -3,6 +3,7 @@ local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
+local git = require("teia.term.git")
 local md = require("teia.term.md")
 local theme = require("teia.term.theme")
 local util = require("teia.util")
@@ -47,6 +48,7 @@ function M.ui(opts)
   local frames = is_utf and SPINNER_UTF or SPINNER_ASCII
 
   local MAX_TURN_LINES = 400
+  local MAX_REASON_BYTES = 32 * 1024
   local md_view = md.new({
     cols = function() return math.max(1, get_cols()) end,
     theme = th,
@@ -56,6 +58,9 @@ function M.ui(opts)
   local has_text = false
   local md_capped = false
   local committed_text_lines = 0
+  local reason_buf = ""
+  local reason_expanded = false
+  local git_info = nil
   local running = {}
   local spinner_idx = 1
   local spinner_active = false
@@ -83,6 +88,9 @@ function M.ui(opts)
     end
     local cwd = shorten_cwd((session and session.cwd) or core.cwd())
     if cwd ~= "" then parts[#parts + 1] = cwd end
+    if git_info and git_info.branch then
+      parts[#parts + 1] = git_info.branch .. (git_info.dirty and "*" or "")
+    end
 
     local used_tok = last_context or (session and session.usage and session.usage.input)
     local win = provider and context.cached(provider)
@@ -176,6 +184,38 @@ function M.ui(opts)
       end
     end
 
+    if reason_buf ~= "" then
+      if not reason_expanded then
+        local nlines = 1
+        for _ in reason_buf:gmatch("\n") do nlines = nlines + 1 end
+        local ell = is_utf and "… " or "... "
+        local sep = is_utf and " · " or " | "
+        local hint = ("%sthinking (%d %s)%sCtrl+R"):format(ell, nlines, nlines == 1 and "line" or "lines", sep)
+        out[#out + 1] = th.paint("dim", width.elide(hint, c))
+      else
+        local wrapped = {}
+        local p = util.printable(reason_buf)
+        for seg in (p .. "\n"):gmatch("(.-)\n") do
+          for _, wl in ipairs(width.wrap(seg, c)) do
+            wrapped[#wrapped + 1] = wl
+          end
+        end
+        local max_r = math.max(1, r - 4)
+        if #wrapped > max_r then
+          local show = math.max(1, max_r - 1)
+          for i = 1, show do
+            out[#out + 1] = th.paint("dim", wrapped[i])
+          end
+          local ell = is_utf and "… " or "... "
+          out[#out + 1] = th.paint("dim", ell .. (#wrapped - show) .. " lines")
+        else
+          for i = 1, #wrapped do
+            out[#out + 1] = th.paint("dim", wrapped[i])
+          end
+        end
+      end
+    end
+
     for _, t in ipairs(running) do
       local sp = th.paint("accent", frames[spinner_idx])
       local line = sp .. " " .. util.printable(t.name)
@@ -228,7 +268,41 @@ function M.ui(opts)
     end)
   end
 
+  local function refresh_git(force)
+    if closed then return end
+    local session = opts.session and opts.session()
+    local cwd = (session and session.cwd) or core.cwd()
+    if not cwd or cwd == "" then return end
+    git.probe(cwd, function(res)
+      if closed then return end
+      git_info = res
+      screen:touch()
+    end, force)
+  end
+
+  if editor and editor.on_turn_key then
+    editor:on_turn_key(function(ev)
+      if ev.key == "ctrl-r" and reason_buf ~= "" then
+        reason_expanded = not reason_expanded
+        if not approval_panel then screen:live(paint_turn()) end
+        return true
+      elseif ev.key == "ctrl-l" then
+        screen:clear()
+        if not approval_panel then screen:live(paint_turn()) end
+        return true
+      end
+    end)
+  end
+
+  refresh_git(false)
+
   local ui = {}
+
+  function ui.set_completions(fn)
+    if editor and editor.set_completions then
+      editor:set_completions(fn)
+    end
+  end
 
   function ui.info(s)
     if closed then return end
@@ -249,6 +323,15 @@ function M.ui(opts)
       lines[i] = th.paint("warn", lines[i])
     end
     screen:commit(lines)
+    screen:touch()
+  end
+
+  function ui.reason(s)
+    if closed or not s or s == "" then return end
+    reason_buf = reason_buf .. s
+    if #reason_buf > MAX_REASON_BYTES then
+      reason_buf = reason_buf:sub(-MAX_REASON_BYTES)
+    end
     screen:touch()
   end
 
@@ -291,6 +374,9 @@ function M.ui(opts)
     local ms = dur_ms and (" " .. math.floor(dur_ms + 0.5) .. "ms") or ""
     local line = icon .. " " .. util.printable(name) .. th.paint("dim", ms)
     screen:commit({ width.elide(line, math.max(1, get_cols())) })
+    if name == "edit_file" or name == "write_file" or name == "run_command" then
+      refresh_git(true)
+    end
     screen:touch()
   end
 
@@ -304,6 +390,7 @@ function M.ui(opts)
 
   function ui.retry(err, s)
     if closed then return end
+    reason_buf = ""
     flush_text_to_scrollback()
     local msg = ("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)
     screen:commit(width.wrap(th.paint("warn", msg), math.max(1, get_cols())))
@@ -463,6 +550,8 @@ function M.ui(opts)
     spinner_gen = spinner_gen + 1
     running = {}
     approval_panel = nil
+    reason_buf = ""
+    reason_expanded = false
     flush_text_to_scrollback()
     screen:commit({})
   end

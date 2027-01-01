@@ -7,6 +7,8 @@
 local core = require("teia.core")
 local future = require("teia.future")
 local keys = require("teia.term.keys")
+local theme = require("teia.term.theme")
+local util = require("teia.util")
 local width = require("teia.term.width")
 
 local M = {}
@@ -114,6 +116,9 @@ function M.new(opts)
   end
   local history = opts.history or {}
   local get_status = opts.status
+  local th = opts.theme or theme.new(core.isatty(1) and not os.getenv("NO_COLOR"))
+  local completions_fn = opts.completions
+  local turn_key_fn = nil
 
   local ed = {}
   local opened = false
@@ -128,6 +133,14 @@ function M.new(opts)
   local key_waiter = nil
 
   local dispatch_event
+
+  function ed:set_completions(fn)
+    completions_fn = fn
+  end
+
+  function ed:on_turn_key(fn)
+    turn_key_fn = fn
+  end
 
   local function schedule_esc_flush()
     esc_gen = esc_gen + 1
@@ -145,6 +158,8 @@ function M.new(opts)
       key_waiter.on_event(ev)
     elseif line_waiter then
       line_waiter.on_event(ev)
+    elseif turn_key_fn and turn_key_fn(ev) then
+      -- Consumed by the active turn UI (e.g. Ctrl-R reasoning toggle).
     else
       typeahead[#typeahead + 1] = ev
     end
@@ -196,11 +211,53 @@ function M.new(opts)
     local pos = 1
     local hist_idx = nil
     local saved_draft = ""
+    local comp_items = nil
     local done = future.new()
+
+    local function common_prefix(items)
+      local p = items[1].name or ""
+      for i = 2, #items do
+        local s = items[i].name or ""
+        local n = math.min(#p, #s)
+        local j = 1
+        while j <= n and p:byte(j) == s:byte(j) do j = j + 1 end
+        p = p:sub(1, j - 1)
+        if p == "" then break end
+      end
+      return p
+    end
+
+    local function format_completions(items, cols, rows)
+      local max_lines = math.max(1, (rows or 24) - 4)
+      local more = #items > max_lines
+      local show = more and math.max(1, max_lines - 1) or #items
+      local name_w = 0
+      for i = 1, show do
+        local nw = width.width(items[i].name or "")
+        if nw > name_w then name_w = nw end
+      end
+      local out = {}
+      for i = 1, show do
+        local name = items[i].name or ""
+        local desc = util.oneline(items[i].description or "", math.max(10, cols - name_w - 4))
+        local pad = string.rep(" ", math.max(2, name_w - width.width(name) + 2))
+        local line = th.paint("accent", name) .. pad .. th.paint("dim", desc)
+        out[#out + 1] = width.elide(line, cols)
+      end
+      if more then
+        out[#out + 1] = th.paint("dim", ("… %d more"):format(#items - show))
+      end
+      return out
+    end
 
     local function render()
       local c = get_cols()
       local lines, cursor = layout_draft(prompt, buf, pos, c)
+      if comp_items and #comp_items > 0 then
+        for _, cl in ipairs(format_completions(comp_items, c, get_rows())) do
+          lines[#lines + 1] = cl
+        end
+      end
       if get_status then
         local st = get_status(c)
         if st and st ~= "" then
@@ -213,6 +270,7 @@ function M.new(opts)
     local function handle_event(ev)
       if done.done then return end
       local k = ev.key
+      if k ~= "tab" then comp_items = nil end
       if k == "text" then
         buf = buf:sub(1, pos - 1) .. ev.text .. buf:sub(pos)
         pos = pos + #ev.text
@@ -263,9 +321,29 @@ function M.new(opts)
       elseif k == "ctrl-l" then
         screen:clear()
       elseif k == "tab" then
-        buf = buf:sub(1, pos - 1) .. "  " .. buf:sub(pos)
-        pos = pos + 2
-        hist_idx = nil
+        if completions_fn and buf:match("^/[^%s]*$") then
+          local matches = completions_fn(buf) or {}
+          if #matches == 1 then
+            buf = matches[1].name .. " "
+            pos = #buf + 1
+            hist_idx = nil
+            comp_items = nil
+          elseif #matches > 1 then
+            local lcp = common_prefix(matches)
+            if #lcp > #buf then
+              buf = lcp
+              pos = #buf + 1
+              hist_idx = nil
+            end
+            comp_items = matches
+          else
+            comp_items = nil
+          end
+        else
+          buf = buf:sub(1, pos - 1) .. "  " .. buf:sub(pos)
+          pos = pos + 2
+          hist_idx = nil
+        end
       elseif k == "shift-enter" or k == "alt-enter" then
         buf = buf:sub(1, pos - 1) .. "\n" .. buf:sub(pos)
         pos = pos + 1

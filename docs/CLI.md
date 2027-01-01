@@ -24,13 +24,15 @@ teia ask "..."                           # a single question; --edit approves ed
 ### Terminal UI & Controls
 
 By default, `teia chat` runs an interactive terminal UI when standard input and output are TTYs:
-it streams responses above a status line (model, effort, directory, context usage, and session cost
+it streams responses above a status line (model, effort, directory, git branch when in a repository, context usage, and session cost
 when reported), shows active tools with a spinner and elapsed time, and keeps a session input history.
 Assistant responses are rendered as terminal markdown (headings, lists, blockquotes, fenced code blocks with language labels, bold, inline code, and links; tables and syntax highlighting are not yet supported).
+When the model emits reasoning, it is shown collapsed (`thinking ... · Ctrl+R`) and is not kept in the scrollback after the turn ends.
 
 - `Enter` sends the message; `Shift+Enter`, `Alt+Enter`, or `\` at the end of the line followed by `Enter` inserts a newline.
+- `Tab` on a draft starting with `/` completes internal commands, skills, and tools (or lists matches).
 - `Up` / `Down` navigate session input history (preserving the current draft).
-- `Ctrl-A` / `Ctrl-E` jump to the start / end of the line; `Ctrl-U` / `Ctrl-K` / `Ctrl-W` delete to start, to end, or the previous word; `Ctrl-L` clears the screen; `Esc` clears the draft.
+- `Ctrl-A` / `Ctrl-E` jump to the start / end of the line; `Ctrl-U` / `Ctrl-K` / `Ctrl-W` delete to start, to end, or the previous word; `Ctrl-L` clears the screen; `Ctrl-R` expands or collapses reasoning during a turn; `Esc` clears the draft.
 - `y` / `n` / `a` / `u` / `Esc` answer approval prompts (`a` remembers `edit` and `cmd` approvals for the session; `u` lifts the step limit when asked; numbered choices accept `1`–`9` or arrows + `Enter`).
 - `Ctrl-C` interrupts the current turn and its active workers (outside a turn, it exits); `Ctrl-D` on an empty prompt exits.
 - `--plain` or `TEIA_TERM=plain` (or `TERM=dumb`, or non-TTY input/output) falls back to plain line mode; `NO_COLOR=1` disables color without leaving the TUI.
@@ -46,7 +48,8 @@ Assistant responses are rendered as terminal markdown (headings, lists, blockquo
 - `/clear` — starts a fresh conversation.
 - `/effort [level]` — shows or changes the reasoning effort (`default` undoes the change).
 - `/quit` or `/exit` — leaves the chat (so does `Ctrl-D`).
-- `/help` — lists the commands.
+- `/help` — lists the commands, available skills, and tools.
+- `/<skill> ...` / `/<tool> ...` — runs a turn with that skill's instructions or asks the model to use that tool.
 - `Ctrl-C` — interrupts the current turn and its active workers.
 
 ## Built-in Tools & Approvals
