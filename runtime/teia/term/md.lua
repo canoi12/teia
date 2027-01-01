@@ -291,29 +291,32 @@ local function render_block(block, cols, th, utf)
     if block.lang and block.lang ~= "" and not block.cont then
       out[#out + 1] = "  " .. th.paint("dim", block.lang)
     end
-    -- Cut long code lines at cols - 2 and continue the remainder on the next line
-    -- so code is never word-wrapped or silently truncated.
+    -- Cut long code lines at cols - 2 (cols on continuations) so code is never
+    -- word-wrapped, and omit indentation on empty/continuation lines for copying.
     local max_w = math.max(1, cols - 2)
     for _, raw in ipairs(block.raw_lines) do
       local expanded = width.expand_tabs(raw, 4)
       if expanded == "" then
-        out[#out + 1] = "  "
+        out[#out + 1] = ""
       else
         local rem = expanded
+        local first = true
         while rem ~= "" do
-          local head, was_cut = width.cut(rem, max_w)
+          local limit = first and max_w or cols
+          local head, was_cut = width.cut(rem, limit)
           if head == "" then
             local _, cp_end = rem:find("^[\0-\127\194-\244][\128-\191]*")
             head = rem:sub(1, cp_end or 1)
             was_cut = #head < #rem
           end
-          out[#out + 1] = "  " .. th.paint("code", head)
+          out[#out + 1] = (first and "  " or "") .. th.paint("code", head)
           rem = was_cut and rem:sub(#head + 1) or ""
+          first = false
         end
       end
     end
     if #out == 0 then
-      out[1] = "  "
+      out[1] = ""
     end
     return out
   elseif kind == "quote" then

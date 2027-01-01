@@ -17345,8 +17345,8 @@ test("term: md lists, quotes and code fences", function()
   assert(joined:find("│ quoted text", 1, true), joined)
   assert(joined:find(string.rep("─", cols), 1, true), joined)
   assert(joined:find("  lua\n", 1, true), joined)
-  -- Code line of 32 chars cut at cols-2=16 into 3 chunks (16 + 16), not word-wrapped.
-  assert(joined:find("  local very_long_\n  identifier = 123", 1, true), joined)
+  -- Code line of 32 chars cut at cols-2=16 into 2 chunks (16 + 16), without indent on continuation.
+  assert(joined:find("  local very_long_\nidentifier = 123", 1, true), joined)
 
   -- Resize re-renders closed blocks to the new width.
   cols = 10
@@ -17485,6 +17485,109 @@ test("term: git.probe caches results within TTL", function()
   local sync_hit = false
   git.probe(dir, function() sync_hit = true end)
   assert(sync_hit, "expected cached git.probe to invoke callback synchronously")
+end)
+
+test("term: chat_ui status priority, context warn/err, spinner elapsed, diff wrap, and turn blanks", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local context = require("teia.context")
+  local width = require("teia.term.width")
+
+  local committed = {}
+  local fake_screen = {
+    commit = function(_, lines)
+      for _, l in ipairs(lines) do committed[#committed + 1] = l end
+    end,
+    live = function() end,
+    touch = function() end,
+    clear = function() end,
+    close = function() end,
+  }
+  local fake_editor = {
+    line = function() return "hi" end,
+    on_turn_key = function() end,
+    close = function() end,
+  }
+
+  local t_now = 1000
+  local used_tok = 500
+  local prov = { ref = "p/m", context = 1000 }
+
+  local ui = chat_ui.ui({
+    screen = fake_screen,
+    editor = fake_editor,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+    now = function() return t_now end,
+    color = true,
+    utf = true,
+    git = { branch = "main", dirty = false },
+    provider = function() return prov end,
+    session = function()
+      return {
+        cwd = "/very/long/workspace/path/project",
+        usage = { input = used_tok },
+        totals = { requests = 1, cost = 0.0123, cost_untold = false },
+      }
+    end,
+  })
+
+  -- Status at cols = 40: model and context survive, cwd is tail-elided.
+  local st40 = width.strip(ui._status(40))
+  assert(width.width(st40) <= 40, st40)
+  assert(st40:find("p/m", 1, true), st40)
+  assert(st40:find("500/1.0k", 1, true), st40)
+  assert(st40:find("…", 1, true) and st40:find("oject", 1, true), st40)
+
+  -- Status at cols = 12: model and context remain standing when they fit (3 + 3 + 5 = 11 <= 12).
+  used_tok = 99
+  prov.context = 500
+  local st12 = width.strip(ui._status(12))
+  assert(width.width(st12) <= 12, st12)
+  assert(st12:find("p/m", 1, true), st12)
+  assert(st12:find("99/500", 1, true), st12)
+
+  -- Context coloring: warn >= 80% (\27[33m) and err >= 95% (\27[31m).
+  prov.context = 1000
+  used_tok = 800
+  assert(ui._status(80):find("\27[33m800/1.0k\27[0m", 1, true), ui._status(80))
+  used_tok = 950
+  assert(ui._status(80):find("\27[31m950/1.0k\27[0m", 1, true), ui._status(80))
+
+  -- Spinner elapsed time in paint_turn.
+  ui.tool("read_file", "foo.lua", "c1")
+  t_now = 2400
+  local painted = ui:_paint()
+  local sp_line = width.strip(painted[1])
+  assert(sp_line:find("read_file", 1, true) and sp_line:find("1.4s", 1, true), sp_line)
+  ui.tool_end("c1", "read_file", true, 1400)
+  ui.finish()
+
+  -- Turn blanks: read_line -> blank before first text/tool -> response -> blank on finish, no duplicates.
+  committed = {}
+  ui.read_line()
+  ui.text("hello\n")
+  ui.finish()
+  eq(committed[1], "")
+  eq(committed[2], "hello")
+  eq(committed[3], "")
+  eq(#committed, 3)
+
+  -- build_question_lines keeps diff color across wrapped chunks and respects max_lines.
+  local ql = ui._question("+long_added_line_that_wraps_twice", 10, 20)
+  assert(#ql >= 2, "expected wrapped diff line")
+  for _, line in ipairs(ql) do
+    assert(line:find("\27[32m", 1, true), line)
+  end
+  local capped = ui._question("a\nb\nc\nd\ne", 3, 40)
+  eq(#capped, 3)
+  assert(capped[3]:find("more lines", 1, true), capped[3])
+  assert(width.strip(ui._panel_header("edit", 40)):find("Approve edit", 1, true))
+  assert(width.strip(ui._panel_header("cmd", 40)):find("Approve command", 1, true))
+  assert(width.strip(ui._panel_header("read", 40)):find("Allow read", 1, true))
+  assert(width.strip(ui._panel_header(nil, 40)):find("Approve", 1, true))
+  assert(width.strip(ui._panel_header({ { id = "1", label = "One" } }, 40)):find("Choose", 1, true))
+
+  ui.close()
 end)
 
 rm_tree(suite_cfg)
