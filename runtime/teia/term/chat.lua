@@ -6,7 +6,6 @@ local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local store = require("teia.store")
-local input = require("teia.term.input")
 local term = require("teia.term.init")
 local tools_user = require("teia.tools_user")
 
@@ -35,11 +34,17 @@ function M.main(args)
   end
   local cwd = core.cwd()
   local tty = core.isatty(0)
-  local ui = term.ui({ interactive = tty, plain = plain_mode, turn = chat.current })
+  local session, provider
+  local ui = term.ui({
+    interactive = tty,
+    plain = plain_mode,
+    turn = chat.current,
+    session = function() return session end,
+    provider = function() return provider end,
+  })
   local prev, used
   if resume then prev, used = store.last_chat(cwd) end
   -- A resumed conversation stays on its model, if that still exists.
-  local provider
   local base = os.getenv("TEIA_BASE_URL") or os.getenv("MICO_BASE_URL")
   if used and not ref and (not base or base == "") then
     local ok, p = pcall(config.model, used)
@@ -49,15 +54,14 @@ function M.main(args)
   provider.effort = level
   if resume and not prev then ui.info("no previous conversation in this directory; starting a new one") end
   tools_user.load_all(function(s) ui.info("! " .. s) end)
-  local session = agent.new({ provider = provider, cwd = cwd, resume = prev,
+  session = agent.new({ provider = provider, cwd = cwd, resume = prev,
     tool_groups = code_mode and { "lua" } or nil })
   chat.interrupts()
   ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
     prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
   if tty then ui.info("/help lists the commands") end
   while true do
-    if tty then io.stdout:write("\n> "); io.stdout:flush() end
-    local line = input.read()
+    local line = ui.read_line()
     if not line then break end
     local cmd, rest = line:match("^/(%S*)%s*(.-)%s*$")
     if not cmd then
@@ -117,7 +121,7 @@ function M.main(args)
       ui.info("effort: " .. (now or "default of the model"))
     else ui.info(HELP) end
   end
-  if tty then io.stdout:write("\n") end
+  ui.close()
 end
 
 return M

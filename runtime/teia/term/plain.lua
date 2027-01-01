@@ -46,6 +46,16 @@ function M.ui(opts)
     answer = (answer or ""):lower():match("^%s*(%S*)")
     return answer == "y" or answer == "yes"
   end
+
+  function ui.read_line()
+    if opts.interactive then io.stdout:write("\n> "); io.stdout:flush() end
+    return input.read()
+  end
+
+  function ui.close()
+    if opts.interactive then io.stdout:write("\n"); io.stdout:flush() end
+  end
+
   return ui
 end
 

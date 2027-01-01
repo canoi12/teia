@@ -428,7 +428,7 @@ class Term:
     def __init__(self, *args):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.chdir(P); os.execve(TEIA, [TEIA, "chat", *args], dict(env, NO_COLOR="1"))
+            os.chdir(P); os.execve(TEIA, [TEIA, "chat", *args], dict(env, NO_COLOR="1", TEIA_TERM="plain"))
         self.buf = ""
     def until(self, pat, t=8):
         end = time.time() + t
