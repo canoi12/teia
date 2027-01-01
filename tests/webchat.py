@@ -5887,7 +5887,11 @@ try:
             if os.path.exists(PIDFILE) and open(PIDFILE).read().strip(): break
             time.sleep(0.05)
         pid = int(open(PIDFILE).read())
-        check(any("#" in l for l in req("/api/chats/%d" % id)[1]["log"]), "progress")
+        for _ in range(200):
+            log = req("/api/chats/%d" % id)[1].get("log") or []
+            if any("#" in l for l in log): break
+            time.sleep(0.05)
+        check(any("#" in l for l in log), ("progress", log))
         if os.name == "nt":
             ui.terminate()
             _, err = ui.communicate(timeout=10)
