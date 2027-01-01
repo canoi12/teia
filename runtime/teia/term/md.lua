@@ -1,6 +1,7 @@
 -- Incremental Markdown renderer for the terminal UI.
 -- Pure, no I/O: accepts streaming chunks and renders ANSI-styled lines wrapped to cols.
 
+local hl = require("teia.term.hl")
 local theme = require("teia.term.theme")
 local width = require("teia.term.width")
 
@@ -293,6 +294,7 @@ local function render_block(block, cols, th, utf)
     end
     -- Cut long code lines at cols - 2 (cols on continuations) so code is never
     -- word-wrapped, and omit indentation on empty/continuation lines for copying.
+    local use_hl = hl.lang(block.lang) and (not th.enabled or th.enabled())
     local max_w = math.max(1, cols - 2)
     for _, raw in ipairs(block.raw_lines) do
       local expanded = width.expand_tabs(raw, 4)
@@ -309,7 +311,8 @@ local function render_block(block, cols, th, utf)
             head = rem:sub(1, cp_end or 1)
             was_cut = #head < #rem
           end
-          out[#out + 1] = (first and "  " or "") .. th.paint("code", head)
+          local painted = use_hl and hl.line(block.lang, head, th) or th.paint("code", head)
+          out[#out + 1] = (first and "  " or "") .. painted
           rem = was_cut and rem:sub(#head + 1) or ""
           first = false
         end

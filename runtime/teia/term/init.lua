@@ -3,6 +3,7 @@ local chat_ui = require("teia.term.chat_ui")
 local editor = require("teia.term.editor")
 local plain = require("teia.term.plain")
 local screen = require("teia.term.screen")
+local store = require("teia.store")
 local util = require("teia.util")
 
 local M = {}
@@ -36,10 +37,15 @@ function M.ui(opts)
       paste = modern_console,
       paint = function() return ui_ref and ui_ref._paint() or {} end,
     })
+    -- Persistent prompt history lives in SQLite; fall back to an empty session history if unavailable.
+    local ok_hist, hist = pcall(store.input_history, 500)
+    if not ok_hist or type(hist) ~= "table" then hist = {} end
     local ed = editor.new({
       screen = scr,
       cols = get_cols,
       rows = get_rows,
+      history = hist,
+      on_submit = function(line) pcall(store.add_input_history, line) end,
       status = function(c) return ui_ref and ui_ref._status(c) or "" end,
     })
     if not ed:open() then

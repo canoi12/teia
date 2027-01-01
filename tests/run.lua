@@ -3691,6 +3691,32 @@ test("store: worktree chats stay under parent project", function()
   eq(#only_main, 1); eq(only_main[1].id, c1); eq(only_main[1].cwd, main)
 end)
 
+test("store: input history keeps the last lines and dedupes", function()
+  local store = require("teia.store")
+  local orig_path = store.path
+  store.path = function() return ":memory:" end
+  local ok, err = xpcall(function()
+    store.add_input_history("", 3)
+    store.add_input_history("   \n\t", 3)
+    store.add_input_history("first", 3)
+    store.add_input_history("first", 3) -- dedupes consecutive identical
+    store.add_input_history("second", 3)
+    store.add_input_history("first", 3) -- non-consecutive identical is kept
+    store.add_input_history("third", 3)  -- prunes oldest ("first")
+    local h = store.input_history(10)
+    eq(#h, 3)
+    eq(h[1], "second")
+    eq(h[2], "first")
+    eq(h[3], "third")
+    local tail = store.input_history(2)
+    eq(#tail, 2)
+    eq(tail[1], "first")
+    eq(tail[2], "third")
+  end, debug.traceback)
+  store.path = orig_path
+  if not ok then error(err, 0) end
+end)
+
 test("bots: roots, files.resolve, prompt and acp_context include linked worktrees", function()
   local bots = require("teia.bots")
   local config = require("teia.config")
@@ -17352,6 +17378,17 @@ test("term: md lists, quotes and code fences", function()
   cols = 10
   local rlines = m:render()
   assert(table.concat(rlines, "\n"):find(string.rep("─", 10), 1, true))
+
+  -- With color on, known languages are highlighted while visible text stays identical.
+  local width = require("teia.term.width")
+  local mc = md.new({ cols = 80, theme = theme.new(true), utf = true })
+  mc:feed("```lua\nlocal x = \"hi\" -- c\n```\n")
+  local clines = mc:render()
+  eq(#clines, 2)
+  assert(clines[2]:find("\27[1m", 1, true), clines[2])
+  assert(clines[2]:find("\27[32m", 1, true), clines[2])
+  assert(clines[2]:find("\27[2m", 1, true), clines[2])
+  eq(width.strip(clines[2]), "  local x = \"hi\" -- c")
 end)
 
 test("term: md is incremental", function()
@@ -17588,6 +17625,50 @@ test("term: chat_ui status priority, context warn/err, spinner elapsed, diff wra
   assert(width.strip(ui._panel_header({ { id = "1", label = "One" } }, 40)):find("Choose", 1, true))
 
   ui.close()
+end)
+
+test("term: hl highlights lua, sh and unknown languages", function()
+  local hl = require("teia.term.hl")
+  local theme = require("teia.term.theme")
+  local width = require("teia.term.width")
+
+  local th_color = theme.new(true)
+  local th_plain = theme.new(false)
+
+  assert(hl.lang("lua") and hl.lang("LUA") and hl.lang("bash") and hl.lang("py"))
+  assert(not hl.lang("brainfuck") and not hl.lang(""))
+
+  local lua_src = 'local n = 42 -- "hi" print(n) "ok"'
+  local lua_hi = hl.line("lua", lua_src, th_color)
+  assert(lua_hi:find("\27[1m\27[36mlocal\27[0m", 1, true), lua_hi)
+  assert(lua_hi:find("\27[36m42\27[0m", 1, true), lua_hi)
+  assert(lua_hi:find("\27[2m-- \"hi\" print(n) \"ok\"\27[0m", 1, true), lua_hi)
+  eq(width.strip(lua_hi), lua_src)
+
+  local lua_call = 'print("hi")'
+  local lua_call_hi = hl.line("Lua", lua_call, th_color)
+  assert(lua_call_hi:find("\27[1;36mprint\27[0m", 1, true), lua_call_hi)
+  assert(lua_call_hi:find("\27[32m\"hi\"\27[0m", 1, true), lua_call_hi)
+  eq(width.strip(lua_call_hi), lua_call)
+
+  -- Without color, output has no escapes and equals input.
+  eq(hl.line("lua", lua_src, th_plain), lua_src)
+
+  -- Shell: keywords, variables, strings, comments, unclosed string to EOL.
+  local sh_src = 'echo "$HOME" # note'
+  local sh_hi = hl.line("sh", sh_src, th_color)
+  assert(sh_hi:find("\27[1m\27[36mecho\27[0m", 1, true), sh_hi)
+  assert(sh_hi:find("\27[32m\"$HOME\"\27[0m", 1, true), sh_hi)
+  assert(sh_hi:find("\27[2m# note\27[0m", 1, true), sh_hi)
+  eq(width.strip(sh_hi), sh_src)
+
+  local unclosed = 'local s = "unterminated'
+  eq(width.strip(hl.line("lua", unclosed, th_color)), unclosed)
+
+  -- Unknown language is painted entirely with "code".
+  local unk = hl.line("unknown", "x = 1", th_color)
+  eq(unk, "\27[35mx = 1\27[0m")
+  eq(hl.line("unknown", "x = 1", th_plain), "x = 1")
 end)
 
 rm_tree(suite_cfg)

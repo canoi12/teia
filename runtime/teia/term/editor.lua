@@ -167,6 +167,7 @@ function M.new(opts)
     return r or 24
   end
   local history = opts.history or {}
+  local on_submit = opts.on_submit
   local get_status = opts.status
   local th = opts.theme or theme.new(core.isatty(1) and not os.getenv("NO_COLOR"))
   local completions_fn = opts.completions
@@ -468,6 +469,7 @@ function M.new(opts)
         else
           if buf:match("%S") and history[#history] ~= buf then
             history[#history + 1] = buf
+            if on_submit then pcall(on_submit, buf) end
           end
           local committed = layout_draft(prompt, buf, pos, math.max(1, get_cols() - 1))
           screen:commit(committed)

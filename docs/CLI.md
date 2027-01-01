@@ -25,9 +25,9 @@ teia ask "..."                           # a single question; --edit approves ed
 
 By default, `teia chat` runs an interactive terminal UI when standard input and output are TTYs:
 it streams responses above a status line (model, effort, directory, git branch when in a repository, context usage, and session cost
-when reported), shows active tools with a spinner and elapsed time, and keeps a session input history.
+when reported), shows active tools with a spinner and elapsed time, and keeps a prompt input history across sessions (`Up` / `Down`).
 The input prompt uses `❯` (falling back to `>` when UTF-8 is unavailable), and approval prompts show a header for the requested action.
-Assistant responses are rendered as terminal markdown (headings, lists, blockquotes, fenced code blocks with language labels, bold, inline code, and links; tables and syntax highlighting are not yet supported).
+Assistant responses are rendered as terminal markdown (headings, lists, blockquotes, fenced code blocks with language labels and syntax highlighting for `lua`, `c`, `sh`, `js`, `py`, and common aliases like `bash` and `console`, bold, inline code, and links; tables are not yet supported).
 When the model emits reasoning, it is shown collapsed (`thinking ... · Ctrl+R`) and is not kept in the scrollback after the turn ends.
 
 - `Enter` sends the message; `Shift+Enter`, `Alt+Enter`, or `\` at the end of the line followed by `Enter` inserts a newline.
