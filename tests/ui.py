@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`teia ui` seen from outside: what it serves, what it refuses and how it stops."""
-import http.client, json, os, select, shutil, signal, socket, subprocess, sys, tempfile, time
+import http.client, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 TEIA = os.path.abspath(sys.argv[1])
 tmp = tempfile.TemporaryDirectory()
@@ -32,10 +32,19 @@ linked = True
 try:
     os.symlink(os.path.join(tmp.name, "runtime", "teia", "outside.js"), os.path.join(mine, "leak.js"))
     os.symlink(os.path.join(tmp.name, "runtime", "teia", "ui-secret"), os.path.join(mine, "leaks"))
+    # MSYS2's python falls back to copying the target instead of linking: there is no link to test then.
+    linked = os.path.islink(os.path.join(mine, "leak.js")) and os.path.islink(os.path.join(mine, "leaks"))
 except OSError:
     linked = False # Windows without the privilege
 
 ui = subprocess.Popen([TEIA, "ui", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+# A reader thread: select() only takes sockets on Windows, and the pipe has to be drained anyway.
+ui_err = []
+def drain_err():
+    for chunk in iter(lambda: ui.stderr.read(4096), ""):
+        ui_err.append(chunk)
+err_reader = threading.Thread(target=drain_err, daemon=True)
+err_reader.start()
 url = ui.stdout.readline().split()[-1]
 port, token = int(url.split(":")[2].split("/")[0]), url.split("#")[1].split("&")[0]
 host = "127.0.0.1:%d" % port
@@ -96,7 +105,8 @@ try:
                  "/../outside.js", "/lib/../../outside.js", "/%2e%2e/outside.js", "/lib/..%2f..%2foutside.js", "/safe/../../outside.js", "//voice.js",
                  "/lib", "/lib/", "/lib/extra.js/", "/themes/teia/bots", "/voice.js?x", "/ui.lua", "/pi_approval.js", "/preact.js",
                  "/..\\outside.js", "/safe", *(["/leak.js", "/leaks/x.js"] if linked else [])):
-        check(get(path, auth=False)[0] == 404, "must not serve " + path)
+        status, _, body = get(path, auth=False)
+        check(status == 404, "must not serve %s: %d %r" % (path, status, body[:60]))
     check(get("/voice.js", method="POST", auth=False)[0] == 405, "post to a file")
 
     # The installed app: a service worker sees every page of this address, so it is never a file of the user.
@@ -472,12 +482,9 @@ try:
     leaving.close()
     time.sleep(0.5)
     check(get("/api/state")[0] == 200, "the server is alive after a client left")
-    noise = []
-    while select.select([ui.stderr], [], [], 0)[0]:
-        data = os.read(ui.stderr.fileno(), 65536)
-        if not data: break
-        noise.append(data)
-    check(not b"".join(noise), "nothing on stderr after a client left: " + repr(b"".join(noise)))
+    time.sleep(0.1)
+    noise = "".join(ui_err)
+    check(not noise, "nothing on stderr after a client left: " + repr(noise))
 
     # A proxy opens many connections at once: past the limit they wait.
     many = [socket.create_connection(("127.0.0.1", port), timeout=15) for _ in range(100)]
@@ -514,13 +521,14 @@ try:
     time.sleep(0.2)
     if os.name == "nt":
         ui.terminate()
-        _, err = ui.communicate(timeout=10)
-        check(not err, "stderr: " + err)
     else:
         ui.send_signal(signal.SIGINT)
-        _, err = ui.communicate(timeout=10)
+    ui.wait(timeout=10)
+    err_reader.join(timeout=2)
+    err = "".join(ui_err)
+    if os.name != "nt":
         check(ui.returncode == 130, "exit code %s on Ctrl-C: %s" % (ui.returncode, err))
-        check(not err, "stderr: " + err)
+    check(not err, "stderr: " + err)
     held.close()
     print("ui ok")
 finally:
