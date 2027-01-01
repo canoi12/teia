@@ -17494,6 +17494,89 @@ test("term: md caps a huge answer", function()
   assert(lines2[#lines2]:find("more lines", 1, true), lines2[#lines2])
 end)
 
+test("term: md renders tables", function()
+  local md = require("teia.term.md")
+  local theme = require("teia.term.theme")
+  local width = require("teia.term.width")
+
+  local function bar_positions(s)
+    local clean = width.strip(s)
+    local pos = {}
+    local col = 0
+    local i = 1
+    while i <= #clean do
+      local b = clean:byte(i)
+      local len = (b < 0x80) and 1 or (b < 0xE0) and 2 or (b < 0xF0) and 3 or 4
+      local ch = clean:sub(i, i + len - 1)
+      if ch == "│" or ch == "├" or ch == "┼" or ch == "┤" then
+        pos[#pos + 1] = col
+      end
+      col = col + width.width(ch)
+      i = i + len
+    end
+    return pos
+  end
+
+  local m = md.new({ cols = 80, theme = theme.new(true), utf = true })
+  m:feed("| Name | Align | Num |\n| :--- | :---: | ---: |\n| foo | x | 7 |\n| 中文 | center | 1234 |\n| a \\| b | y | 9 |\n\n")
+  local lines = m:render()
+  eq(#lines, 5)
+  assert(lines[1]:find("\27[1;37m", 1, true), lines[1])
+  assert(lines[1]:find("\27[2m│\27[0m", 1, true), lines[1])
+  assert(lines[2]:find("├", 1, true) and lines[2]:find("┼", 1, true) and lines[2]:find("┤", 1, true), lines[2])
+
+  local joined = width.strip(table.concat(lines, "\n"))
+  assert(joined:find("Name", 1, true), joined)
+  assert(joined:find("中文", 1, true), joined)
+  assert(joined:find("a | b", 1, true), joined)
+  assert(not joined:find(":---", 1, true), joined)
+  assert(not joined:find("---:", 1, true), joined)
+
+  -- All rows (including header, separator, and CJK row) share exact column bar positions.
+  local expected_bars = bar_positions(lines[1])
+  eq(#expected_bars, 4)
+  for i = 2, #lines do
+    local bp = bar_positions(lines[i])
+    eq(#bp, #expected_bars)
+    for j = 1, #expected_bars do
+      eq(bp[j], expected_bars[j])
+    end
+  end
+
+  -- Right-aligned numbers are padded on the left; centered header/cells have spaces on both sides.
+  local row1_clean = width.strip(lines[3])
+  assert(row1_clean:find("   7 │", 1, true), row1_clean)
+
+  -- Narrow terminal (cols = 40) elides wide cells with … and never exceeds cols.
+  local mn = md.new({ cols = 40, theme = theme.new(false), utf = true })
+  mn:feed("| Column One | Very Long Description Here | Value |\n| --- | --- | ---: |\n| alpha | this_is_a_very_long_cell_value_that_must_elide | 42 |\n\n")
+  local nlines = mn:render()
+  eq(#nlines, 3)
+  assert(table.concat(nlines, "\n"):find("…", 1, true), table.concat(nlines, "\n"))
+  for i = 1, #nlines do
+    assert(width.width(nlines[i]) <= 40, ("line %d exceeded 40 cols: %d"):format(i, width.width(nlines[i])))
+  end
+
+  -- Streaming: feed in two chunks with incomplete last row, then close.
+  local ms = md.new({ cols = 60, theme = theme.new(false), utf = false })
+  ms:feed("col1 | col2\n--- | ---\nval1 | ")
+  local r1 = ms:lines()
+  eq(r1.open_index, #r1.blocks)
+  eq(r1.blocks[r1.open_index].kind, "table")
+  local slines1 = ms:render()
+  assert(table.concat(slines1, "\n"):find("val1", 1, true))
+  assert(not table.concat(slines1, "\n"):find("\27[", 1, true))
+  assert(slines1[2]:find("+", 1, true), slines1[2])
+
+  ms:feed("val2\n\nafter\n")
+  local r2 = ms:lines()
+  eq(r2.blocks[1].kind, "table")
+  eq(r2.blocks[1].closed, true)
+  local slines2 = ms:render()
+  assert(table.concat(slines2, "\n"):find("val2", 1, true))
+  assert(table.concat(slines2, "\n"):find("after", 1, true))
+end)
+
 test("term: git.parse parses branch, detached HEAD and dirty status", function()
   local git = require("teia.term.git")
 

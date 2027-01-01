@@ -105,7 +105,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(sse_delta({"content": "\n\n".join(f"line {i}" for i in range(1, 501))}))
                 self.wfile.flush()
             elif user == "md":
-                self.wfile.write(sse_delta({"content": "# T\n\n- a\n- b\n\n```lua\nprint(1)\n```\n"}))
+                self.wfile.write(sse_delta({"content": "# T\n\n- a\n- b\n\n| colA | colB |\n| --- | ---: |\n| v1 | 42 |\n\n```lua\nprint(1)\n```\n"}))
                 self.wfile.flush()
             elif user == "usage_test":
                 self.wfile.write(sse_delta({"content": "counted"}))
@@ -303,6 +303,7 @@ m.read_until(PROMPT)
 check("# T" not in m.all, f"raw heading marker leaked in {m.all!r}")
 check(re.search(r"(?m)^T\r*$", m.all), f"heading text missing in {m.all!r}")
 check("• a" in m.all and "• b" in m.all, f"list markers missing in {m.all!r}")
+check("colA" in m.all and "v1" in m.all and "42" in m.all and "├─" in m.all, f"table missing in {m.all!r}")
 check(m.all.count("print(1)") == 1, f"expected 1 copy of print(1), got {m.all.count('print(1)')} in {m.all!r}")
 
 # 8. /help, unknown /command, /tool turn, Tab completion, and Ctrl-R reasoning.

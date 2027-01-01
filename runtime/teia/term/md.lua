@@ -275,9 +275,183 @@ local function match_list_item(line)
   return nil
 end
 
+-- Parses a GFM table delimiter row (e.g. "| :--- | :---: | ---: |").
+-- Returns an array of "left" | "center" | "right" or nil.
+local function parse_table_delim(line)
+  if not line:find("|", 1, true) or not line:find("-", 1, true) then
+    return nil
+  end
+  local s = line:match("^%s*(.-)%s*$")
+  if s:sub(1, 1) == "|" then s = s:sub(2) end
+  if s:sub(-1) == "|" then s = s:sub(1, -2) end
+  if s == "" then return nil end
+
+  local aligns = {}
+  local pos = 1
+  while true do
+    local bar = s:find("|", pos, true)
+    local cell = bar and s:sub(pos, bar - 1) or s:sub(pos)
+    local tok = cell:match("^%s*(.-)%s*$")
+    if not tok:match("^:?%-+:?$") then return nil end
+    local left = tok:sub(1, 1) == ":"
+    local right = tok:sub(-1) == ":"
+    if left and right then
+      aligns[#aligns + 1] = "center"
+    elseif right then
+      aligns[#aligns + 1] = "right"
+    else
+      aligns[#aligns + 1] = "left"
+    end
+    if not bar then break end
+    pos = bar + 1
+  end
+  if #aligns == 0 then return nil end
+  return aligns
+end
+
+-- Splits a table row into trimmed cell strings, respecting escaped pipes (\|).
+local function split_table_row(line)
+  local s = line:match("^%s*(.-)%s*$")
+  if s:sub(1, 1) == "|" then s = s:sub(2) end
+  if s:sub(-1) == "|" and s:sub(-2, -2) ~= "\\" then
+    s = s:sub(1, -2)
+  end
+  local cells = {}
+  local buf = {}
+  local i, len = 1, #s
+  while i <= len do
+    local ch = s:sub(i, i)
+    if ch == "\\" and s:sub(i + 1, i + 1) == "|" then
+      buf[#buf + 1] = "|"
+      i = i + 2
+    elseif ch == "|" then
+      cells[#cells + 1] = table.concat(buf):match("^%s*(.-)%s*$")
+      buf = {}
+      i = i + 1
+    else
+      buf[#buf + 1] = ch
+      i = i + 1
+    end
+  end
+  cells[#cells + 1] = table.concat(buf):match("^%s*(.-)%s*$")
+  return cells
+end
+
+local function render_table(block, cols, th, utf)
+  local aligns = block.aligns or {}
+  local hcells = split_table_row(block.header or "")
+  local rows = {}
+  local ncols = math.max(#aligns, #hcells)
+  for i = 1, #block.raw_lines do
+    local r = split_table_row(block.raw_lines[i])
+    rows[i] = r
+    if #r > ncols then ncols = #r end
+  end
+  if ncols == 0 then return { "" } end
+
+  local function paint_cell(text, style)
+    if text == "" then return "" end
+    return paint_runs(parse_inline(text), th, style)
+  end
+
+  local painted_h = {}
+  local col_w = {}
+  for c = 1, ncols do
+    local pc = paint_cell(hcells[c] or "", "heading")
+    painted_h[c] = pc
+    col_w[c] = math.max(1, width.width(pc))
+  end
+
+  local painted_rows = {}
+  for i = 1, #rows do
+    local pr = {}
+    local r = rows[i]
+    for c = 1, ncols do
+      local pc = paint_cell(r[c] or "", nil)
+      pr[c] = pc
+      local w = width.width(pc)
+      if w > col_w[c] then col_w[c] = w end
+    end
+    painted_rows[i] = pr
+  end
+
+  -- Shrink widest columns first so the whole table fits within cols.
+  local overhead = 3 * ncols + 1
+  local avail = cols - overhead
+  if avail < ncols then
+    for c = 1, ncols do col_w[c] = 1 end
+  else
+    local total = 0
+    for c = 1, ncols do total = total + col_w[c] end
+    while total > avail do
+      local best = 1
+      for c = 2, ncols do
+        if col_w[c] > col_w[best] then best = c end
+      end
+      if col_w[best] <= 1 then break end
+      col_w[best] = col_w[best] - 1
+      total = total - 1
+    end
+  end
+
+  local vbar = th.paint("dim", utf and "│" or "|")
+  local hch = utf and "─" or "-"
+  local sleft = utf and "├" or "|"
+  local smid = utf and "┼" or "+"
+  local sright = utf and "┤" or "|"
+
+  local function format_row(cells)
+    local parts = { vbar }
+    for c = 1, ncols do
+      local cell = cells[c] or ""
+      local target = col_w[c]
+      if width.width(cell) > target then
+        cell = width.elide(cell, target)
+      end
+      local cw = width.width(cell)
+      local pad = math.max(0, target - cw)
+      local align = aligns[c] or "left"
+      local aligned
+      if align == "right" then
+        aligned = string.rep(" ", pad) .. cell
+      elseif align == "center" then
+        local lpad = math.floor(pad / 2)
+        aligned = string.rep(" ", lpad) .. cell .. string.rep(" ", pad - lpad)
+      else
+        aligned = cell .. string.rep(" ", pad)
+      end
+      parts[#parts + 1] = " " .. aligned .. " "
+      parts[#parts + 1] = vbar
+    end
+    local line = table.concat(parts)
+    if width.width(line) > cols then
+      line = width.cut(line, cols)
+    end
+    return line
+  end
+
+  local sep_parts = { sleft }
+  for c = 1, ncols do
+    sep_parts[#sep_parts + 1] = string.rep(hch, col_w[c] + 2)
+    sep_parts[#sep_parts + 1] = (c < ncols) and smid or sright
+  end
+  local sep_line = th.paint("dim", table.concat(sep_parts))
+  if width.width(sep_line) > cols then
+    sep_line = width.cut(sep_line, cols)
+  end
+
+  local out = { format_row(painted_h), sep_line }
+  for i = 1, #painted_rows do
+    out[#out + 1] = format_row(painted_rows[i])
+  end
+  return out
+end
+
 local function render_block(block, cols, th, utf)
   local kind = block.kind
-  if kind == "heading" then
+  if kind == "table" then
+    return render_table(block, cols, th, utf)
+  elseif kind == "heading" then
     local style = (block.level <= 2) and "heading" or "bold accent"
     local wrapped = width.wrap(block.text, cols)
     for i = 1, #wrapped do
@@ -453,6 +627,38 @@ function M.new(opts)
       return
     end
 
+    if open_block and open_block.kind == "table" then
+      if line:find("|", 1, true) then
+        add_open_line(line, cols)
+        return
+      end
+      close_open(cols)
+    end
+
+    if open_block and open_block.kind == "paragraph" and #open_block.raw_lines >= 1 then
+      local prev = open_block.raw_lines[#open_block.raw_lines]
+      if prev:find("|", 1, true) then
+        local aligns = parse_table_delim(line)
+        if aligns then
+          if #open_block.raw_lines > 1 then
+            open_block.raw_lines[#open_block.raw_lines] = nil
+            open_block.bytes = open_block.bytes - (#prev + 1)
+            close_open(cols)
+          else
+            open_block = nil
+          end
+          open_block = {
+            kind = "table",
+            header = prev,
+            aligns = aligns,
+            raw_lines = {},
+            bytes = 0,
+          }
+          return
+        end
+      end
+    end
+
     local hlevel, htext = match_heading(line)
     if hlevel then
       close_open(cols)
@@ -530,6 +736,13 @@ function M.new(opts)
         for i = 1, #open_block.raw_lines do lines[i] = open_block.raw_lines[i] end
         lines[#lines + 1] = partial
         return { kind = "list", raw_lines = lines }
+      elseif open_block.kind == "table" then
+        if partial:find("|", 1, true) and not match_fence_open(partial) then
+          local lines = {}
+          for i = 1, #open_block.raw_lines do lines[i] = open_block.raw_lines[i] end
+          lines[#lines + 1] = partial
+          return { kind = "table", header = open_block.header, aligns = open_block.aligns, raw_lines = lines }
+        end
       elseif open_block.kind == "paragraph" then
         local lines = {}
         for i = 1, #open_block.raw_lines do lines[i] = open_block.raw_lines[i] end
