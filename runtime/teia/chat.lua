@@ -1,12 +1,10 @@
--- Terminal: `teia chat` (conversation) and `teia ask` (one question).
+-- Headless `teia ask` and shared turn plumbing.
 local agent = require("teia.agent")
 local config = require("teia.config")
-local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
 local policy = require("teia.policy")
-local store = require("teia.store")
 local Turn = require("teia.turn")
 local tools = require("teia.tools")
 local tools_user = require("teia.tools_user")
@@ -14,47 +12,50 @@ local util = require("teia.util")
 
 local M = {}
 
--- Line-based input. The waiter gets the next line; nil at the end.
-local lines, waiter, eof, started, partial = {}, nil, false, false, ""
-local function start_input()
-  if started then return end
-  started = true
-  core.stdin(function(s)
-    if not s then
-      if partial ~= "" then lines[#lines + 1] = partial; partial = "" end
-      eof = true
-    else
-      partial = partial .. s
-      while true do
-        local l, rest = partial:match("^([^\n]*)\n(.*)$")
-        if not l then break end
-        lines[#lines + 1], partial = (l:gsub("\r$", "")), rest
-      end
-    end
-    if waiter and (lines[1] or eof) then
-      local w = waiter
-      waiter = nil
-      w:resolve(table.remove(lines, 1))
-    end
-  end)
-end
-local function read_line(turn)
-  if not turn and lines[1] then return table.remove(lines, 1) end
-  if eof and not lines[1] then return nil end
-  -- With turn (approval), lines typed before the question do not count as an answer.
-  local held = lines
-  lines = {}
-  local f = future.new()
-  waiter = f
-  start_input()
-  local off = turn and turn:on_cancel(function() waiter = nil; f:resolve(nil) end)
-  f:wait_done()
-  if off then off() end
-  for i = #held, 1, -1 do table.insert(lines, 1, held[i]) end
-  return f.value
+local current -- turn in progress
+
+function M.current()
+  return current
 end
 
-local function make_ui(opts)
+function M.run_turn(session, input, ui, turn_policy)
+  current = Turn.new()
+  current.policy = turn_policy
+  local turn = current
+  local ok, text, err = pcall(session.run, session, input, turn, ui)
+  current = nil
+  ui.finish()
+  if not ok then error(text, 0) end
+  if err then ui.info(err == "cancelled" and "(interrupted)" or "error: " .. err) end
+  return text
+end
+
+function M.compact(session, ui, focus)
+  current = Turn.new()
+  local turn = current
+  local ok, _, err, before = pcall(session.compact, session, turn, ui, focus)
+  current = nil
+  ui.finish()
+  if not ok then error(_, 0) end
+  if err then ui.info(err == "cancelled" and "(interrupted)" or "error: " .. err)
+  else ui.info(("compacted %d messages into a summary"):format(before)) end
+end
+
+function M.interrupts()
+  core.on_interrupt(function()
+    if not current or current.cancelled then return false end -- no turn, or second Ctrl-C: exit
+    current:cancel()
+    return true
+  end)
+end
+
+function M.checked_effort(level)
+  if not level then error("--effort needs a level", 0) end
+  if not effort.valid(level) then error("invalid effort: " .. util.oneline(level, 40), 0) end
+  return level
+end
+
+local function headless_ui(opts)
   local color = core.isatty(2) and not os.getenv("NO_COLOR")
   local fresh = true -- is the cursor at the start of a line?
   local function info(s)
@@ -75,166 +76,10 @@ local function make_ui(opts)
   function ui.tool(name, args) if name ~= "delegate" then info(("* %s %s"):format(name, util.oneline(args, 100))) end end
   function ui.tool_error(name, msg) info(("! %s: %s"):format(name, util.oneline(msg, 200))) end
   function ui.retry(err, s) info(("! %s; retrying in %.0fs"):format(util.oneline(err, 200), s)) end
-
-  -- Tools run in parallel; questions are asked one at a time.
-  local last = future.new()
-  last:resolve(true)
   function ui.approve(question, kind)
-    if not opts.interactive then return (kind == "edit" and opts.approve_edits == true) or (kind == "cmd" and opts.approve_commands == true) end
-    local turn, mine, before = opts.turn(), future.new(), last
-    last = mine
-    before:wait_done()
-    local answer
-    if not turn.cancelled then
-      info("")
-      io.stderr:write("? ", util.printable(question), " [y/N] ")
-      answer = read_line(turn)
-    end
-    mine:resolve(true)
-    answer = (answer or ""):lower():match("^%s*(%S*)")
-    return answer == "y" or answer == "yes"
+    return (kind == "edit" and opts.approve_edits == true) or (kind == "cmd" and opts.approve_commands == true)
   end
   return ui
-end
-
-local current -- turn in progress
-local function run_turn(session, input, ui, turn_policy)
-  current = Turn.new()
-  current.policy = turn_policy
-  local turn = current
-  local ok, text, err = pcall(session.run, session, input, turn, ui)
-  current = nil
-  ui.finish()
-  if not ok then error(text, 0) end
-  if err then ui.info(err == "cancelled" and "(interrupted)" or "error: " .. err) end
-  return text
-end
-
-local function interrupts()
-  core.on_interrupt(function()
-    if not current or current.cancelled then return false end -- no turn, or second Ctrl-C: exit
-    current:cancel()
-    return true
-  end)
-end
-
-local function checked_effort(level)
-  if not level then error("--effort needs a level", 0) end
-  if not effort.valid(level) then error("invalid effort: " .. util.oneline(level, 40), 0) end
-  return level
-end
-
-local HELP = [[
-/clear                    start a new conversation
-/compact [focus]          summarize the conversation to free context
-/model [provider/model]   show or change the model
-/effort [level]           show or change the reasoning effort ("default" undoes it)
-/usage                    show token and cache usage
-/quit                     exit (or Ctrl-D)
-Ctrl-C interrupts the turn; outside a turn, it exits.]]
-
-function M.chat(args)
-  local resume, ref, level, code_mode = false, nil, nil, false
-  local i = 2
-  while args[i] do
-    if args[i] == "-c" or args[i] == "--continue" then resume = true
-    elseif args[i] == "--code-mode" then code_mode = true
-    elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
-    elseif args[i] == "--effort" then i = i + 1; level = checked_effort(args[i])
-    else error("unknown option: " .. args[i], 0) end
-    i = i + 1
-  end
-  local cwd = core.cwd()
-  local tty = core.isatty(0)
-  local ui = make_ui({ interactive = tty, turn = function() return current end })
-  local chat, used
-  if resume then chat, used = store.last_chat(cwd) end
-  -- A resumed conversation stays on its model, if that still exists.
-  local provider
-  local base = os.getenv("TEIA_BASE_URL") or os.getenv("MICO_BASE_URL")
-  if used and not ref and (not base or base == "") then
-    local ok, p = pcall(config.model, used)
-    if ok then provider = p else ui.info("! " .. tostring(p) .. "; using the default model") end
-  end
-  provider = provider or config.model(ref)
-  provider.effort = level
-  if resume and not chat then ui.info("no previous conversation in this directory; starting a new one") end
-  tools_user.load_all(function(s) ui.info("! " .. s) end)
-  local session = agent.new({ provider = provider, cwd = cwd, resume = chat,
-    tool_groups = code_mode and { "lua" } or nil })
-  interrupts()
-  ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
-    chat and (" - resuming (%d messages)"):format(#session.messages) or ""))
-  if tty then ui.info("/help lists the commands") end
-  while true do
-    if tty then io.stdout:write("\n> "); io.stdout:flush() end
-    local line = read_line()
-    if not line then break end
-    local cmd, rest = line:match("^/(%S*)%s*(.-)%s*$")
-    if not cmd then
-      if line:match("%S") then run_turn(session, line, ui) end
-    elseif cmd == "quit" or cmd == "exit" then break
-    elseif cmd == "clear" then
-      session = agent.new({ provider = provider, cwd = cwd })
-      ui.info("new conversation")
-    elseif cmd == "compact" then
-      current = Turn.new()
-      local turn = current
-      local ok, _, err, before = pcall(session.compact, session, turn, ui, rest ~= "" and rest or nil)
-      current = nil
-      ui.finish()
-      if not ok then error(_, 0) end
-      if err then ui.info(err == "cancelled" and "(interrupted)" or "error: " .. err)
-      else ui.info(("compacted %d messages into a summary"):format(before)) end
-    elseif cmd == "usage" then
-      local u, t = session.usage, session.totals
-      local window = context.cached(provider)
-      if window then ui.info(("context window: %d tokens"):format(window)) end
-      local groups = session.used_groups or session.tool_groups
-      if groups and groups[1] ~= "all" then ui.info("tools: " .. table.concat(groups, ", ")) end
-      if not u or not u.input then
-        ui.info("no usage data yet")
-      else
-        local parts = { ("context: %d input"):format(u.input) }
-        if u.output then parts[#parts + 1] = ("%d output"):format(u.output) end
-        if u.cache_hit then
-          local pct = u.input > 0 and math.floor(u.cache_hit * 100 / u.input + 0.5) or 0
-          parts[#parts + 1] = ("cache hit: %d (%d%%)"):format(u.cache_hit, pct)
-          local miss = u.cache_miss or math.max(0, u.input - u.cache_hit)
-          parts[#parts + 1] = ("cache miss: %d"):format(miss)
-        elseif u.cache_miss then
-          parts[#parts + 1] = ("cache miss: %d"):format(u.cache_miss)
-        end
-        if u.reasoning and u.reasoning > 0 then
-          parts[#parts + 1] = ("reasoning: %d"):format(u.reasoning)
-        end
-        ui.info(table.concat(parts, " | "))
-        if t and t.input > 0 then
-          local tp = { ("session total: %d input"):format(t.input), ("%d output"):format(t.output) }
-          if t.cache_hit > 0 then
-            local pct = math.floor(t.cache_hit * 100 / t.input + 0.5)
-            tp[#tp + 1] = ("cache hit: %d (%d%%)"):format(t.cache_hit, pct)
-          end
-          ui.info(table.concat(tp, " | "))
-        end
-      end
-    elseif cmd == "model" then
-      if rest ~= "" then
-        local ok, p = pcall(config.model, rest)
-        if ok then p.effort = provider.effort; provider = p; session:set_provider(p) else ui.info("error: " .. tostring(p)) end
-      end
-      ui.info("model: " .. provider.ref)
-    elseif cmd == "effort" then
-      if rest ~= "" then
-        if rest == "default" then provider.effort = nil
-        elseif effort.valid(rest) then provider.effort = rest
-        else ui.info("error: invalid effort") end
-      end
-      local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
-      ui.info("effort: " .. (now or "default of the model"))
-    else ui.info(HELP) end
-  end
-  if tty then io.stdout:write("\n") end
 end
 
 local function make_json_ui(opts)
@@ -336,7 +181,7 @@ function M.ask(args)
         error("invalid --session id: " .. tostring(raw), 0)
       end
     elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
-    elseif args[i] == "--effort" then i = i + 1; level = checked_effort(args[i])
+    elseif args[i] == "--effort" then i = i + 1; level = M.checked_effort(args[i])
     else words[#words + 1] = args[i] end
     i = i + 1
   end
@@ -350,7 +195,7 @@ function M.ask(args)
   if prompt == "" then error("usage: teia ask [-m provider/model] [--effort level] [--edit | --commands | --read-only] [--code-mode] [--groups <g1,g2,...>] [--stdin] [--session <id>] [--max-steps n] [--json [--approvals]] \"question\"", 0) end
   local ui = json_mode
     and make_json_ui({ approve_edits = approve_edits, approve_commands = approve_commands, ask = ask })
-    or make_ui({ interactive = false, approve_edits = approve_edits, approve_commands = approve_commands, turn = function() return current end })
+    or headless_ui({ approve_edits = approve_edits, approve_commands = approve_commands })
   if not read_only then tools_user.load_all(function(s) ui.info("! " .. s) end) end
   local provider = config.model(ref)
   provider.effort = level
@@ -368,7 +213,7 @@ function M.ask(args)
     persist_tool_groups = not read_only and (explicit_groups ~= nil or code_mode or not approve_edits),
   })
   local turn_policy = read_only and policy.READ_ONLY or nil
-  interrupts()
+  M.interrupts()
   if json_mode then
     ui.emit({ type = "init", session_id = tostring(session.chat_id), model = provider.ref,
       effort = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort) or "" })
@@ -390,7 +235,7 @@ function M.ask(args)
     })
     return ok and 0 or 1
   end
-  return run_turn(session, prompt, ui, turn_policy) and 0 or 1
+  return M.run_turn(session, prompt, ui, turn_policy) and 0 or 1
 end
 
 return M

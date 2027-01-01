@@ -9,7 +9,8 @@ runs alone and what the editor does is not tied to HTTP.
 runtime/teia/ui/       Page (Preact + htm, Living Organic Graph canvas, panels, editors)
 runtime/teia/web/      Web server (routes, access, files and themes of the page, daemon, phones)
 runtime/teia/service/  Service of the editor (workspaces, conversations, workers, canvas tools, voice)
-runtime/teia/          Agent (headless: CLI, scripts, MCP, workers, tools)
+runtime/teia/term/     Terminal front-end (`teia chat` REPL; sibling of `service/`/`web/`, uses only the agent)
+runtime/teia/          Agent (headless: CLI `teia ask`, scripts, MCP, workers, tools)
 ```
 
 ### 1. Agent (`runtime/teia/`)
@@ -30,12 +31,15 @@ without tools carry none, and local servers get only that of tool calls. A reque
 reasoning is repeated once, with a placeholder or without reasoning, and that is remembered per
 provider until teia exits. The page does not show it.
 
-**Dependency rule:** the agent never requires `teia.service.*` or `teia.web.*`, and the service never
-requires `teia.web.*`; `tests/layers.py` checks it. The exception is `boot.lua`, the command line, which
-loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `teia phone`. Running `teia chat`,
-`teia ask`, `teia script.lua` or `teia mcp` loads none of them.
+**Dependency rule:** the agent never requires `teia.term.*`, `teia.service.*`, or `teia.web.*`;
+`term/` requires only the agent (and never `service/` or `web/`); and `service/` never requires `teia.web.*`.
+`tests/layers.py` checks these rules. The exception is `boot.lua`, the command line, which loads `teia.term.chat`
+for `teia chat` and `service/`/`web/` only for `teia ui`, `teia daemon`, `teia open`, `teia reload`, and
+`teia phone`. Running `teia ask`, `teia script.lua`, or `teia mcp` loads none of them.
 
 **What the agent offers to who runs it**, without knowing who that is:
+- The turn ui: `text`, `tool`/`tool_end`, `notify`, `retry`, `reason`, `approve` and `used`, all optional for
+  whoever draws it. Two UIs implement it: the terminal (`term/`) and the page (`service/webchat.lua`).
 - `tools.register`, `tools.register_group`: tools and the group that turns them on. Groups added this way
   are not offered by `teia mcp`. A saved choice that names a group of the editor is kept in the terminal,
   where it allows nothing.
@@ -46,7 +50,17 @@ loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `te
   wait, and refuse with `error("reason", 0)`; the reason goes to who asked. None approves: policy and
   questions still apply. `service/model_filter.lua` sets them.
 
-### 2. Editor Service (`runtime/teia/service/`)
+### 2. Terminal Front-end (`runtime/teia/term/`)
+
+Interactive REPL for `teia chat`, while headless `teia ask` stays in the agent layer (`chat.lua`):
+- `init.lua` — selects the terminal mode (`"plain"` today; a future TUI will sit alongside it)
+- `chat.lua` — `teia chat` options, session setup, slash commands, and prompt loop
+- `plain.lua` — line-oriented text and approval UI
+- `input.lua` — process-wide async `core.stdin` line reader with approval line holding
+
+`term/` uses only the agent layer (`tests/layers.py` enforces this), making it a sibling of the web editor (`service/`, `web/`, `ui/`).
+
+### 3. Editor Service (`runtime/teia/service/`)
 
 - `webchat.lua`, `webchat_acp.lua`, `webchat_cli.lua`, `webchat_codex.lua`, `webchat_suggest.lua`,
   `webchat_subagents.lua` — conversations: turns, queue, approvals, workspaces and layout
@@ -68,7 +82,7 @@ loads them only for `teia ui`, `teia daemon`, `teia open`, `teia reload` and `te
 - `files_api.lua`, `images_api.lua`, `pdf_api.lua` — files for the explorer and widgets; images of the messages in pieces; short-lived URLs of the PDFs the page shows
 - `voice.lua`, `voice_live.lua`, `whisper_server.lua` — speech to text on this computer
 
-### 3. Web Server (`runtime/teia/web/`)
+### 4. Web Server (`runtime/teia/web/`)
 
 - `ui.lua` — loopback HTTP server, token and origin checks, routes
 - `ui_files.lua` — the files and themes of the page: the user's first, then the shipped ones
@@ -81,7 +95,7 @@ and `serve.c` streams that file body in `TEIA_STREAM_CHUNK` pieces with HTTP Ran
 by `TEIA_STREAM_IDLE_MS`, `TEIA_STREAM_MAX_MS`, `TEIA_MAX_STREAMS` and `TEIA_MAX_STREAM` (`core.max_stream`
 for Lua, which may tighten it, never raise it).
 
-### 4. Page (`runtime/teia/ui/`)
+### 5. Page (`runtime/teia/ui/`)
 
 Browser UI served from files outside the binary (no build step): `web/ui_files.lua` looks in the
 directory of the user first and then in the shipped one, file by file. `themes/teia/` holds the

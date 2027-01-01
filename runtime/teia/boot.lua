@@ -137,7 +137,7 @@ return function(args)
   if first == "chat" or first == "ask" then
     load_tools()
     if core.stat(config.dir() .. "/mcp.json") then require("teia.service.mcp_servers") end
-    local fn = require("teia.chat")[first]
+    local fn = first == "chat" and require("teia.term.chat").main or require("teia.chat").ask
     return run_script(function() return fn(args) end, first, args)
   end
   if first == "models" then -- may use the network or run an agent CLI

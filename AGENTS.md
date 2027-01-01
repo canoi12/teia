@@ -14,10 +14,10 @@ agents that change the code.
 - **No new dependencies without the user's approval**, and nothing from the system: libraries are
   vendored in `third_party/`. Do not edit code under `third_party/`.
 - Keep it small. Prefer deleting or reusing code to adding layers. Comments explain why, not what.
-- **Three parts that only know those below them**: `runtime/teia/web/` (web server) uses `runtime/teia/service/`
-  (what the editor keeps and does), which uses `runtime/teia/` (the agent, which runs alone). `runtime/teia/ui/` is the
-  page. Only `boot.lua` starts them all, and the agent does not name the tools the editor adds: they come with
-  their group, role and skill (`service/canvas_tools.lua`). `tests/layers.py` fails otherwise. See
+- **Parts that only know what they are allowed to**: `runtime/teia/web/` (web server) uses `runtime/teia/service/`
+  (what the editor keeps and does), which uses `runtime/teia/` (the headless agent, which runs alone). `runtime/teia/term/`
+  (terminal REPL for `teia chat`) also uses only `runtime/teia/`. `runtime/teia/ui/` is the page. Only `boot.lua` starts
+  them all, and the agent does not name the tools the editor adds (`service/canvas_tools.lua`) or `teia.term`. `tests/layers.py` fails otherwise. See
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Do not commit, push or change files outside the task unless the user asked for it.
 
@@ -112,7 +112,8 @@ the real CLI and say so in your report.
 | `runtime/teia/future.lua`, `async.lua` | Scheduler; `go`, `wait_all`, `wait_any` (shared with the sandbox) |
 | `runtime/teia/acp.lua`, `worker.lua`, `subagent_watch.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents; the shared watchdog that keeps a silent parent alive while its subagents' transcripts grow |
 | `runtime/teia/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`, `symbols.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search, symbol index of the project and compact repo map |
-| `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, terminal |
+| `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, headless `teia ask` and turn plumbing |
+| `runtime/teia/term/` | Terminal front-end (`init.lua`, `chat.lua`, `plain.lua`, `input.lua`): interactive `teia chat` REPL |
 | `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |
 | `runtime/teia/instructions.lua` | What goes in every request unasked: the `AGENTS.md` of the project, within a limit, and the role the chosen tools give a conversation |
 | `runtime/teia/prices.lua`, `catalog.lua` | Cost estimated from the prices that providers publish; what was last told about the models, kept in files |
