@@ -17799,10 +17799,24 @@ test("term: banner shows name, version and model", function()
   local text = table.concat(lines, "\n")
   assert(text:find("teia", 1, true) and text:find("1.2.3", 1, true) and text:find("fake/m1", 1, true), text)
   assert(text:find("#12", 1, true), text)
+  -- The web with the spider in the middle, then the narrow one-line symbol.
+  assert(lines[1] == "   ╲│╱" and lines[3] == "────●────", text)
   local narrow = ui._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 40)
   for _, line in ipairs(narrow) do assert(width.width(line) <= 40, line) end
   assert(not table.concat(narrow):find("\27[", 1, true))
+  assert(narrow[1]:find("──●──", 1, true), narrow[1])
   ui.close()
+
+  -- Plain terminals get ASCII only, wide and narrow.
+  local ascii = chat_ui.ui({ screen = screen, editor = { close = function() end }, cols = function() return 80 end, rows = function() return 24 end,
+    color = false, utf = false, provider = function() return { ref = "fake/m1" } end,
+    session = function() return { cwd = "/tmp/project" } end })
+  local alines = ascii._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 80)
+  local aart = table.concat({ alines[1], alines[2], alines[3], alines[4], alines[5] }, "\n")
+  assert(alines[1] == "   \\|/" and alines[3] == "----*----" and alines[5] == "   /|\\", aart)
+  assert(not aart:find("[\128-\255]"), aart)
+  assert(ascii._banner({ version = "1.2.3" }, 40)[1]:find("--*--", 1, true))
+  ascii.close()
 end)
 
 test("term: md renders paragraphs, headings and inline", function()

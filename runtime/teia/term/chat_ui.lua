@@ -53,7 +53,8 @@ function M.ui(opts)
 
   local is_color = opts.color ~= nil and opts.color or (core.isatty(1) and not os.getenv("NO_COLOR"))
   local th = theme.new(is_color)
-  local is_utf = opts.utf ~= nil and opts.utf or utf_ok()
+  local is_utf = opts.utf
+  if is_utf == nil then is_utf = utf_ok() end
   local frames = is_utf and SPINNER_UTF or SPINNER_ASCII
 
   local MAX_TURN_LINES = 2000
@@ -244,11 +245,11 @@ function M.ui(opts)
     local out = {}
     local art
     if cols < 50 then
-      art = { is_utf and " .-o-. " or " .-o-. " }
+      art = { is_utf and "──●──" or "--*--" }
     elseif is_utf then
-      art = { "  \\  /", " .-oo-.", "(  ||  )", " `-oo-'", "  /  \\" }
+      art = { "   ╲│╱", "───╲│╱───", "────●────", "───╱│╲───", "   ╱│╲" }
     else
-      art = { "  \\  /", " .-oo-.", "(  ||  )", " `-oo-'", "  /  \\" }
+      art = { "   \\|/", "---\\|/---", "----*----", "---/|\\---", "   /|\\" }
     end
     for _, line in ipairs(art) do out[#out + 1] = th.paint("accent", width.elide(line, cols)) end
     local name = th.paint("heading", "teia") .. " " .. th.paint("dim", util.printable(info.version or ""))
