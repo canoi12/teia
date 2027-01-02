@@ -270,6 +270,7 @@ function M.ui(opts)
   end
 
   local function flush_text_to_scrollback()
+    if screen.tail then screen:tail({}) end
     if not has_text then return end
     if not md_capped then
       local closed_lines = md_view:take_closed()
@@ -324,10 +325,14 @@ function M.ui(opts)
           committed_open_lines = committed_open_lines + to_commit
         end
 
-        if not md_capped then
+        if screen.tail then
+          local tail_lines = {}
           for i = committed_open_lines + 1, #open_lines do
-            out[#out + 1] = open_lines[i]
+            tail_lines[#tail_lines + 1] = open_lines[i]
           end
+          screen:tail(tail_lines)
+        elseif not md_capped then
+          for i = committed_open_lines + 1, #open_lines do out[#out + 1] = open_lines[i] end
         end
       end
     end

@@ -114,7 +114,7 @@ the real CLI and say so in your report.
 | `runtime/teia/acp.lua`, `worker.lua`, `subagent_watch.lua` | ACP JSON-RPC 2.0 client over stdio; queue and lifecycle of external agents; the shared watchdog that keeps a silent parent alive while its subagents' transcripts grow |
 | `runtime/teia/changes.lua`, `diff.lua`, `exec.lua`, `outline.lua`, `search.lua`, `symbols.lua` | Git worktrees and task diffs, unified diff, plain commands, code outlines, SQLite FTS5 BM25 search, symbol index of the project and compact repo map |
 | `runtime/teia/agent.lua`, `llm.lua`, `chat.lua` | Agent loop, provider client, headless `teia ask` and turn plumbing |
-| `runtime/teia/term/` | Terminal front-end (`init.lua`, `chat.lua`, `plain.lua`, `input.lua`, `hl.lua`): interactive `teia chat` REPL |
+| `runtime/teia/term/` | Terminal front-end (`init.lua`, `chat.lua`, `full.lua`, `plain.lua`, `input.lua`, `hl.lua`): interactive `teia chat` REPL |
 | `runtime/teia/context.lua` | The model's context window (from the provider or a local server): sizes tool results, pruning and automatic compaction |
 | `runtime/teia/instructions.lua` | What goes in every request unasked: the `AGENTS.md` of the project, within a limit, and the role the chosen tools give a conversation |
 | `runtime/teia/prices.lua`, `catalog.lua` | Cost estimated from the prices that providers publish; what was last told about the models, kept in files |

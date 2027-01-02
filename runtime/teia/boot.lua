@@ -8,7 +8,7 @@ local config = require("teia.config")
 local util = require("teia.util")
 
 local USAGE = [[
-usage: teia chat [-c] [-m provider/model] [--effort level] [--code-mode]
+usage: teia chat [-c] [-m provider/model] [--effort level] [--code-mode] [--fullscreen]
                                    conversation (-c resumes the last one here)
        teia ask [-m provider/model] [--effort level] [--edit | --commands | --read-only] [--code-mode] [--groups <g1,g2,...>] "..."
                                    one question; --edit approves edits, --commands also approves commands, --read-only forbids both, --code-mode uses run_lua only

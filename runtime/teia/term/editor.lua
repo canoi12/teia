@@ -228,6 +228,10 @@ function M.new(opts)
   end
 
   dispatch_event = function(ev)
+    if (ev.key == "page-up" or ev.key == "page-down") and screen.scroll_page then
+      screen:scroll_page(ev.key == "page-up" and -1 or 1)
+      return
+    end
     -- Raw Windows consoles deliver Ctrl-C as a key because processed input is disabled.
     if ev.key == "ctrl-c" then
       if interrupt then interrupt() end
@@ -538,6 +542,7 @@ function M.new(opts)
           buf = buf:sub(1, -2) .. "\n"
           pos = #buf + 1
         else
+          if screen.scroll_to_bottom then screen:scroll_to_bottom() end
           if buf:match("%S") and history[#history] ~= buf then
             history[#history + 1] = buf
             if on_submit then pcall(on_submit, buf) end
@@ -650,6 +655,8 @@ function M.new(opts)
     end
     line_waiter = nil
     active_buf = nil
+    -- The full-screen backend uses tail as the streaming block; clear it before the next turn.
+    screen:live({})
     return done.value
   end
 

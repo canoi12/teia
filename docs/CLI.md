@@ -38,6 +38,7 @@ When the model emits reasoning, it is shown collapsed (`thinking ... · Ctrl+R`)
 - `y` / `n` / `a` / `u` / `Esc` answer approval prompts (`a` remembers `edit` and `cmd` approvals for the session; `u` lifts the step limit when asked; numbered choices accept `1`–`9` or arrows + `Enter`).
 - `Ctrl-C` first interrupts the current turn or clears a non-empty draft; a second press exits. With an empty draft and no turn, it exits; `Ctrl-D` on an empty prompt exits.
 - `--plain` or `TEIA_TERM=plain` (or `TERM=dumb`, or non-TTY input/output) falls back to plain line mode; `NO_COLOR=1` disables color without leaving the TUI.
+- `--fullscreen`, `TEIA_TERM=fullscreen`, or `TEIA_FULLSCREEN=1` uses an alternate screen with its own viewport and `PageUp` / `PageDown` transcript scrolling. Native scrollback is unavailable while it is active; the session keeps up to 4000 transcript lines in memory, and inline mode remains the default. Legacy conhost stays inline.
 
 On Windows, the TUI requires a console with VT support (Windows Terminal or modern Windows 10/11 conhost). `teia` probes console VT output and input capabilities (for features like bracketed paste) and falls back to plain mode with a notice when VT output is unavailable. Pipes, Git Bash, and mintty use plain mode (ConPTY is not used because `teia` writes directly to its own console).
 

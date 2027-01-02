@@ -1,12 +1,18 @@
 local core = require("teia.core")
 local chat_ui = require("teia.term.chat_ui")
 local editor = require("teia.term.editor")
+local full = require("teia.term.full")
 local plain = require("teia.term.plain")
 local screen = require("teia.term.screen")
 local store = require("teia.store")
 local util = require("teia.util")
 
 local M = {}
+
+local function utf_ok()
+  local locale = (os.getenv("LC_ALL") or os.getenv("LC_CTYPE") or os.getenv("LANG") or ""):upper()
+  return locale:find("UTF", 1, true) ~= nil or (util.is_windows and os.getenv("WT_SESSION") ~= nil)
+end
 
 function M.mode(opts)
   opts = opts or {}
@@ -50,12 +56,18 @@ function M.ui(opts)
     -- Windows Terminal supports synchronized output (DEC 2026) and bracketed paste;
     -- legacy conhost may lack them depending on Windows version.
     local modern_console = not util.is_windows or (info and info.wt) or os.getenv("WT_SESSION") ~= nil
-    local scr = screen.new({
+    local full_requested = opts.fullscreen or os.getenv("TEIA_TERM") == "fullscreen"
+      or os.getenv("TEIA_FULLSCREEN") == "1" or os.getenv("TEIA_FULLSCREEN") == "true"
+    local use_full = full_requested and modern_console
+    local make_screen = use_full and full.new or screen.new
+    local scr = make_screen({
       cols = get_cols,
       rows = get_rows,
       sync = modern_console,
       -- Bracketed paste requires VT input (ESC[200~ / ESC[201~) from the console.
       paste = modern_console and (info == nil or info.vt_in ~= false),
+      dim = function(s) return s end,
+      utf = utf_ok(),
       paint = function() return ui_ref and ui_ref._paint() or {} end,
     })
     -- Persistent prompt history lives in SQLite; fall back to an empty session history if unavailable.
@@ -87,6 +99,9 @@ function M.ui(opts)
       approve_edits = opts.approve_edits,
       approve_commands = opts.approve_commands,
     })
+    if full_requested and not modern_console and opts.fullscreen then
+      ui_ref.info("! this console cannot draw a full-screen UI; staying inline")
+    end
     return ui_ref
   end
   error("unknown terminal mode: " .. tostring(mode), 0)

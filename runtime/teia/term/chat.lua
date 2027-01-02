@@ -31,6 +31,7 @@ local HELP_ROWS = {
   { "Tab / Shift-Tab", "complete or cycle /commands, skills, and tools" },
   { "Ctrl-R", "expand or collapse reasoning" },
   { "Ctrl-L", "clear the screen" },
+  { "PageUp / PageDown", "scroll the transcript (full-screen mode)" },
 }
 
 local INTERNAL_COMPLETIONS = {
@@ -84,12 +85,13 @@ local function render_help(ctx)
 end
 
 function M.main(args)
-  local resume, ref, level, code_mode, plain_mode = false, nil, nil, false, false
+  local resume, ref, level, code_mode, plain_mode, fullscreen = false, nil, nil, false, false, false
   local i = 2
   while args[i] do
     if args[i] == "-c" or args[i] == "--continue" then resume = true
     elseif args[i] == "--code-mode" then code_mode = true
     elseif args[i] == "--plain" then plain_mode = true
+    elseif args[i] == "--fullscreen" then fullscreen = true
     elseif args[i] == "-m" then i = i + 1; ref = args[i] or error("-m needs provider/model", 0)
     elseif args[i] == "--effort" then i = i + 1; level = chat.checked_effort(args[i])
     else error("unknown option: " .. args[i], 0) end
@@ -101,6 +103,7 @@ function M.main(args)
   local ui = term.ui({
     interactive = tty,
     plain = plain_mode,
+    fullscreen = fullscreen,
     turn = chat.current,
     session = function() return session end,
     provider = function() return provider end,

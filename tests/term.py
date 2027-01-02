@@ -157,14 +157,14 @@ def set_winsize(fd, rows, cols):
 
 
 class PtyChat:
-    def __init__(self, extra_env=None, rows=24, cols=80):
+    def __init__(self, extra_env=None, rows=24, cols=80, extra_args=None):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(P)
             e = dict(BASE_ENV)
             if extra_env:
                 e.update(extra_env)
-            os.execve(TEIA, [TEIA, "chat", "-m", "fake/m1"], e)
+            os.execve(TEIA, [TEIA, "chat", "-m", "fake/m1"] + (extra_args or []), e)
         set_winsize(self.fd, rows, cols)
         self.buf = ""
         self.all = ""
@@ -445,6 +445,51 @@ h2.read_until(r"echo: persist_one")
 h2.read_until(PROMPT)
 h2.send("/quit\r")
 check(h2.close() == 0, "clean exit after h2")
+
+# 11. Full-screen mode enters/leaves the alternate screen and keeps chat interactive.
+f = PtyChat(extra_env={"TEIA_TERM": "fullscreen", "NO_COLOR": "1"}, rows=12, cols=50)
+f.read_until(r"\x1b\[\?1049h")
+f.read_until(r"❯ | > ")
+f.send("echo_x\r")
+f.read_until(r"echo: echo_x")
+f.read_until(r"❯ | > ")
+
+# A long transcript can be scrolled independently of the live prompt.
+f.send("many_lines\r")
+f.read_until(r"line 500")
+f.read_until(r"❯ | > ")
+f.send("\x1b[5~")
+f.read_until(r"lines below.*PageDown")
+f.send("\x1b[6~")
+f.drain(0.1)
+
+# Resize and another turn must keep the full-screen UI alive within the new height.
+set_winsize(f.fd, 10, 36)
+f.send("resize_ok\r")
+f.read_until(r"echo: resize_ok")
+f.read_until(r"❯ | > ")
+ups = [int(n) for n in re.findall(r"\x1b\[(\d+)A", f.all)]
+check(all(n <= 10 for n in ups), f"full-screen cursor-up exceeded rows=10: {ups}")
+f.send("/quit\r")
+check(f.close() == 0, "clean full-screen exit")
+check("\x1b[?1049l" in f.all, "full-screen exit did not restore the main screen")
+
+# Both explicit flag spellings select the alternate screen.
+fa = PtyChat(extra_args=["--fullscreen"])
+fa.read_until(r"\x1b\[\?1049h")
+fa.send("/quit\r")
+check(fa.close() == 0 and "\x1b[?1049l" in fa.all, "--fullscreen did not enter and leave the alternate screen")
+fe = PtyChat(extra_env={"TEIA_FULLSCREEN": "1"})
+fe.read_until(r"\x1b\[\?1049h")
+fe.send("/quit\r")
+check(fe.close() == 0 and "\x1b[?1049l" in fe.all, "TEIA_FULLSCREEN=1 did not enter and leave the alternate screen")
+
+# --plain takes precedence over --fullscreen.
+fp = PtyChat(extra_env={"NO_COLOR": "1"}, extra_args=["--fullscreen", "--plain"])
+fp.read_until(r"\n> ")
+fp.send("/quit\n")
+check(fp.close() == 0, "clean --fullscreen --plain exit")
+check("\x1b[?1049h" not in fp.all, "--plain did not take precedence over --fullscreen")
 
 srv.shutdown()
 T.cleanup()
