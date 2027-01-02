@@ -31,7 +31,7 @@ the one the running binary was installed to, else `~/.local`.
 ## Providers
 
 Any service that speaks OpenAI's Chat Completions format and supports tools works as a provider.
-`ollama`, `lmstudio`, `openai`, `anthropic`, `openrouter`, `requesty`, `nanogpt`, `chutes`, `deepinfra`, `vercel`, `opencode_go`, `opencode_console`, `deepseek`, `groq`, `gemini`, `cline`, `synthetic`, and `litellm` are built in. The local
+`ollama`, `lmstudio`, `openai`, `anthropic`, `openrouter`, `requesty`, `nanogpt`, `chutes`, `deepinfra`, `vercel`, `opencode_go`, `opencode_console`, `deepseek`, `groq`, `gemini`, `cline`, `synthetic`, `litellm`, and `magnitude` are built in. The local
 `ollama` and `lmstudio` need no key; for a provider that does, just set its environment variable (`teia providers` shows
 the name of a missing one). Requesty, NanoGPT, Chutes, DeepInfra and Vercel AI Gateway publish their catalogs
 without a key, so their models, context windows, prices and reasoning levels are read before you add one.

@@ -2132,6 +2132,47 @@ test("providers: litellm defaults and base_url normalization", function()
   if not ok then error(err, 0) end
 end)
 
+test("providers: magnitude defaults and base_url normalization", function()
+  local config = require("teia.config")
+  local found
+  for _, p in ipairs(config.providers()) do
+    if p.name == "magnitude" then found = p; break end
+  end
+  assert(found, "magnitude must be in built-in providers")
+  eq(found.key_env, nil)
+  eq(found.description, "Magnitude")
+  assert(found.base_url:match("/v1$"), "expected /v1 suffix in " .. tostring(found.base_url))
+
+  local orig_getenv = os.getenv
+  local orig_loaded = package.loaded["teia.providers.magnitude"]
+  local fake_base
+  os.getenv = function(k)
+    if k == "TEIA_MAGNITUDE_API_BASE" then return fake_base end
+    return orig_getenv(k)
+  end
+  local function load_magnitude(val)
+    fake_base = val
+    package.loaded["teia.providers.magnitude"] = nil
+    return require("teia.providers.magnitude")
+  end
+  local ok, err = xpcall(function()
+    local def = load_magnitude(nil)
+    eq(def.base_url, "http://localhost:10100/inference/v1")
+    eq(def.api_key_env, nil)
+    eq(def.description, "Magnitude")
+    eq(load_magnitude("").base_url, "http://localhost:10100/inference/v1")
+    eq(load_magnitude("http://mag.test:10100/inference").base_url, "http://mag.test:10100/inference/v1")
+    eq(load_magnitude("http://mag.test/inference").base_url, "http://mag.test/inference/v1")
+    eq(load_magnitude("http://mag.test:10100/inference/").base_url, "http://mag.test:10100/inference/v1")
+    eq(load_magnitude("http://mag.test").base_url, "http://mag.test/v1")
+    eq(load_magnitude("http://mag.test:10100/inference/v1").base_url, "http://mag.test:10100/inference/v1")
+    eq(load_magnitude("http://mag.test:10100/inference/v1/").base_url, "http://mag.test:10100/inference/v1")
+  end, debug.traceback)
+  os.getenv = orig_getenv
+  package.loaded["teia.providers.magnitude"] = orig_loaded
+  if not ok then error(err, 0) end
+end)
+
 test("providers: synthetic is built in", function()
   local found
   for _, p in ipairs(require("teia.config").providers()) do
