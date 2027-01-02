@@ -1879,8 +1879,12 @@ function M.agent_models(name, refresh)
     end)
   end
   if state.pending then
-    return { agent = name, models = core.json_array(), providers = core.json_array(),
-      default = profile.defaults and profile.defaults.model, listable = true, loading = true }
+    local partial = models_mod.progress_of_agent(name)
+    local ids = partial and core.json_array(partial) or core.json_array()
+    local subs = partial and core.json_array(models_mod.subproviders(partial)) or core.json_array()
+    return { agent = name, models = ids, providers = subs,
+      default = profile.defaults and profile.defaults.model, efforts = effort.known(profile),
+      listable = true, loading = true }
   end
   agent_pending[name] = nil
   if state.err then refuse(400, tostring(state.err)) end

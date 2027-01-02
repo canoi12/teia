@@ -68,6 +68,13 @@ function M.of_agent(name, opts)
   return copy(ids), meta
 end
 
+function M.progress_of_agent(name)
+  local profile = worker.profile(name)
+  if not profile or type(profile.models_progress) ~= "function" then return nil end
+  local ids = profile.models_progress()
+  return type(ids) == "table" and copy(ids) or nil
+end
+
 function M.subproviders(ids)
   local counts, names = {}, {}
   for _, id in ipairs(ids) do

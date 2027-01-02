@@ -15,23 +15,40 @@ local function check_model(ref)
   error(('aranha cannot use model "%s": give it as "provider/model" (providers: %s)'):format(ref, table.concat(names, ", ")), 0)
 end
 
+local doing
+
 local function models(opts)
+  local future = require("teia.future")
   local config = require("teia.config")
   local models_mod = require("teia.models")
-  local out, seen = {}, {}
+  local list_opts = {
+    refresh = opts and opts.refresh,
+    turn = opts and opts.turn,
+    -- A dead server should cost seconds, not hold the model list.
+    idle_s = (opts and opts.idle_s) or 8,
+  }
+  local out, seen, futures = {}, {}, {}
+  doing = out
   for _, p in ipairs(config.providers()) do
     if p.ready then
-      local ids = models_mod.of_provider(p.name, opts)
-      if type(ids) == "table" then
-        for _, id in ipairs(ids) do
-          if not seen[id] then
-            seen[id] = true
-            out[#out + 1] = id
+      local f = future.go(models_mod.of_provider, p.name, list_opts)
+      f:on_done(function(done_f)
+        if not done_f.value[1] then return end
+        local ids = done_f.value[2]
+        if type(ids) == "table" then
+          for _, id in ipairs(ids) do
+            if not seen[id] then
+              seen[id] = true
+              out[#out + 1] = id
+            end
           end
         end
-      end
+      end)
+      futures[#futures + 1] = f
     end
   end
+  for _, f in ipairs(futures) do future.wait(f) end
+  doing = nil
   if #out == 0 then return nil, "no ready providers with listed models" end
   return out
 end
@@ -68,6 +85,7 @@ return {
   price_ref = function(model) return model end,
   description = "teia's own general-purpose agent (Aranha), always available: reads, edits and runs commands with any configured provider's model",
   models = models,
+  models_progress = function() return doing end,
   efforts = effort.of_providers,
   command = function(opts)
     -- A worker is teia again, with these same tools: a model could go on delegating without end.

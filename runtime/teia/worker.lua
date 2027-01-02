@@ -71,7 +71,7 @@ local function valid_grace(v)
 end
 
 -- Agent from the configuration: profile fields on one side, the rest are spawn defaults.
-local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, parse_models = true,
+local PROFILE = { bin = true, description = true, command = true, on_line = true, models = true, models_progress = true, parse_models = true,
   efforts = true, parse_efforts = true, effort_in_model = true, model_hint = true,
   commands = true, parse_commands = true, parse_skills = true, images_in_commands = true,
   usage = true, parse_usage = true, price_ref = true, resumed_total = true, acp = true, approvals = true, modes = true, no_read_only = true, separates_shell = true,

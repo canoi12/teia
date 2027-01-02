@@ -499,7 +499,7 @@ function M.models(provider, opts)
     for k, v in pairs(provider.headers or {}) do headers[#headers + 1] = k .. ": " .. v end
   end
   local req = core.http({
-    url = url, headers = headers, idle_s = 20,
+    url = url, headers = headers, idle_s = (opts and opts.idle_s) or 20,
     on_data = function(s) out[#out + 1] = s end,
     on_done = function(status, err) done:resolve({ status = status, err = err }) end,
   })

@@ -1637,6 +1637,48 @@ test("models: subproviders and filter", function()
   eq(#flat, 2); eq(flat[1], "opus"); eq(flat[2], "claude-opus-5"); eq(i3.provider_ignored, true)
 end)
 
+test("models: aranha fans out in parallel and publishes partial progress", function()
+  local config = require("teia.config")
+  local future = require("teia.future")
+  local models = require("teia.models")
+  local worker = require("teia.worker")
+  local aranha = require("teia.agents.aranha")
+  local prev_aranha = worker.profile("aranha")
+  worker.configure("aranha", config.agents().aranha)
+  models.clear_cache()
+
+  local orig_providers, orig_of_provider = config.providers, models.of_provider
+  local got_idle_s
+  config.providers = function()
+    return { { name = "fast", ready = true }, { name = "slow", ready = true } }
+  end
+  models.of_provider = function(name, opts)
+    got_idle_s = opts and opts.idle_s
+    if name == "fast" then return { "fast/m1", "fast/m2" } end
+    future.sleep(0.08)
+    return { "slow/m1" }
+  end
+
+  local ok, err = pcall(function()
+    local listing = future.go(models.of_agent, "aranha", { refresh = true })
+    future.sleep(0.02)
+    assert(not listing.done, "slow provider should still be pending")
+    local partial = models.progress_of_agent("aranha")
+    eq(#partial, 2); eq(partial[1], "fast/m1"); eq(partial[2], "fast/m2")
+    local res = future.wait(listing)
+    assert(res[1], res[2])
+    eq(#res[2], 3)
+    eq(models.progress_of_agent("aranha"), nil)
+    eq(got_idle_s, 8)
+    eq(aranha.models_progress(), nil)
+  end)
+
+  config.providers, models.of_provider = orig_providers, orig_of_provider
+  if prev_aranha then worker.configure("aranha", prev_aranha) end
+  models.clear_cache()
+  assert(ok, err)
+end)
+
 test("worker: reload preserves live tasks and rejects broken maps", function()
   local config = require("teia.config")
   local worker = require("teia.worker")
