@@ -17788,6 +17788,29 @@ test("term: history.render renders markdown and caps the total", function()
   assert(not table.concat(plain):find("\27[", 1, true))
 end)
 
+test("term: logo draws block letters and falls back", function()
+  local logo, width = require("teia.term.logo"), require("teia.term.width")
+  local block = logo.lines(80, true)
+  eq(#block, 6)
+  for _, line in ipairs(block) do
+    assert(width.width(line) <= 28, width.width(line) .. " |" .. line .. "|")
+    assert(line:sub(-1) ~= " ", "|" .. line .. "|")
+  end
+  assert(block[1]:find("^█"), block[1])
+  assert(block[1]:find("████████╗", 1, true), block[1])
+  eq(#logo.lines(28, true), 0)
+  eq(#logo.lines(20, true), 0)
+
+  local ascii = logo.lines(80, false)
+  eq(#ascii, 5)
+  for _, line in ipairs(ascii) do
+    assert(width.width(line) <= 21, width.width(line) .. " |" .. line .. "|")
+    assert(not line:find("[\128-\255]"), line)
+  end
+  eq(#logo.lines(21, false), 0)
+  eq(#logo.lines(10, false), 0)
+end)
+
 test("term: banner shows name, version and model", function()
   local chat_ui, width = require("teia.term.chat_ui"), require("teia.term.width")
   local screen = { commit = function() end, live = function() end, touch = function() end,
@@ -17799,23 +17822,28 @@ test("term: banner shows name, version and model", function()
   local text = table.concat(lines, "\n")
   assert(text:find("teia", 1, true) and text:find("1.2.3", 1, true) and text:find("fake/m1", 1, true), text)
   assert(text:find("#12", 1, true), text)
-  -- The web with the spider in the middle, then the narrow one-line symbol.
-  assert(lines[1] == "   ╲│╱" and lines[3] == "────●────", text)
-  local narrow = ui._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 40)
-  for _, line in ipairs(narrow) do assert(width.width(line) <= 40, line) end
-  assert(not table.concat(narrow):find("\27[", 1, true))
-  assert(narrow[1]:find("──●──", 1, true), narrow[1])
+  -- The wordmark in block letters, six rows of at most 28 cells.
+  assert(lines[1]:find("████████╗", 1, true), lines[1])
+  assert(width.width(lines[1]) <= 28 and lines[6]:find("╚═╝", 1, true), text)
+  -- At 40 columns the block still fits; narrower than the art there is none.
+  local medium = ui._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 40)
+  for _, line in ipairs(medium) do assert(width.width(line) <= 40, line) end
+  assert(not table.concat(medium):find("\27[", 1, true))
+  assert(medium[1]:find("████████╗", 1, true), medium[1])
+  local narrow = ui._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 20)
+  for _, line in ipairs(narrow) do assert(width.width(line) <= 20, line) end
+  assert(narrow[1]:find("teia", 1, true) and not narrow[1]:find("█", 1, true), narrow[1])
   ui.close()
 
-  -- Plain terminals get ASCII only, wide and narrow.
+  -- Plain terminals get the ASCII wordmark, wide and narrow.
   local ascii = chat_ui.ui({ screen = screen, editor = { close = function() end }, cols = function() return 80 end, rows = function() return 24 end,
     color = false, utf = false, provider = function() return { ref = "fake/m1" } end,
     session = function() return { cwd = "/tmp/project" } end })
   local alines = ascii._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 80)
   local aart = table.concat({ alines[1], alines[2], alines[3], alines[4], alines[5] }, "\n")
-  assert(alines[1] == "   \\|/" and alines[3] == "----*----" and alines[5] == "   /|\\", aart)
+  assert(alines[1]:find("##### ##### ###", 1, true) and alines[5]:find("##### ### #   #", 1, true), aart)
   assert(not aart:find("[\128-\255]"), aart)
-  assert(ascii._banner({ version = "1.2.3" }, 40)[1]:find("--*--", 1, true))
+  assert(not ascii._banner({ version = "1.2.3" }, 21)[1]:find("#", 1, true))
   ascii.close()
 end)
 

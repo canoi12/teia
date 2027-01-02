@@ -5,6 +5,7 @@ local effort = require("teia.effort")
 local future = require("teia.future")
 local git = require("teia.term.git")
 local history = require("teia.term.history")
+local logo = require("teia.term.logo")
 local md = require("teia.term.md")
 local theme = require("teia.term.theme")
 local util = require("teia.util")
@@ -243,15 +244,14 @@ function M.ui(opts)
     info = info or {}
     cols = math.max(1, cols or get_cols())
     local out = {}
-    local art
-    if cols < 50 then
-      art = { is_utf and "──●──" or "--*--" }
-    elseif is_utf then
-      art = { "   ╲│╱", "───╲│╱───", "────●────", "───╱│╲───", "   ╱│╲" }
-    else
-      art = { "   \\|/", "---\\|/---", "----*----", "---/|\\---", "   /|\\" }
+    local art = logo.lines(cols, is_utf)
+    -- The block letters fade to dim at the base; the smaller ASCII drawing stays
+    -- in one tone because fading it just breaks it up.
+    local fade_from = #art == 6 and 5 or (#art + 1)
+    for i, line in ipairs(art) do
+      local style = i < fade_from and "accent" or "dim"
+      out[#out + 1] = th.paint(style, width.elide(line, cols))
     end
-    for _, line in ipairs(art) do out[#out + 1] = th.paint("accent", width.elide(line, cols)) end
     local name = th.paint("heading", "teia") .. " " .. th.paint("dim", util.printable(info.version or ""))
     out[#out + 1] = width.elide(name, cols)
     local details = {}
