@@ -6,6 +6,7 @@ local config = require("teia.config")
 local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
+local events = require("teia.events")
 local sessions = require("teia.term.sessions")
 local store = require("teia.store")
 local term = require("teia.term.init")
@@ -187,6 +188,20 @@ function M.main(args)
   tools_user.load_all(function(s) ui.info("! " .. s) end)
   session = agent.new({ provider = provider, cwd = cwd, resume = prev,
     tool_groups = code_mode and { "lua" } or nil })
+  local unwatch
+  local function watch_session()
+    if unwatch then unwatch(); unwatch = nil end
+    if not ui.wake_event or not session or not session.chat_id then return end
+    unwatch = events.watch(session.chat_id, function(ev)
+      if ev.kind == "task" or ev.kind == "notice" then
+        ui.notify(ev.text)
+      end
+      if ev.kind == "task" then
+        ui.wake_event()
+      end
+    end)
+  end
+  watch_session()
   local function slash_ctx()
     local groups = session and (session.used_groups or session.tool_groups)
     local allowed = groups and tools.choose(groups) or nil
@@ -255,6 +270,7 @@ function M.main(args)
     end
     session = agent.new({ provider = provider, cwd = cwd, resume = id,
       tool_groups = code_mode and { "lua" } or nil })
+    watch_session()
     if ui.reset then ui.reset() end
     if ui.reset_usage then ui.reset_usage() end
     comp_cache_key = nil
@@ -262,17 +278,15 @@ function M.main(args)
     show_banner(nil)
     if ui.history then ui.history(session.messages) end
   end
-  local ok, err = xpcall(function()
-    while true do
-      local line = ui.read_line()
-    if not line then break end
+  local function handle_line(line)
     local cmd, rest = line:match("^/(%S*)%s*(.-)%s*$")
     if not cmd then
       if line:match("%S") then chat.run_turn(session, line, ui) end
-    elseif cmd == "quit" or cmd == "exit" then break
+    elseif cmd == "quit" or cmd == "exit" then return "quit"
     elseif cmd == "clear" then
       session = agent.new({ provider = provider, cwd = cwd,
         tool_groups = code_mode and { "lua" } or nil })
+      watch_session()
       if ui.reset then ui.reset() end
       if ui.reset_usage then ui.reset_usage() end
       comp_cache_key = nil
@@ -467,7 +481,18 @@ function M.main(args)
       end
     end
   end
+  local ok, err = xpcall(function()
+    while true do
+      local line, wake = ui.read_line()
+      if wake == "event" then
+        chat.run_turn(session, nil, ui)
+      else
+        if not line then break end
+        if handle_line(line) == "quit" then break end
+      end
+    end
   end, function(e) return e end)
+  if unwatch then unwatch(); unwatch = nil end
   ui.close()
   if not ok then error(err, 0) end
 end

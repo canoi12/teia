@@ -23,6 +23,7 @@ P = os.path.realpath(T.name) + "/proj"
 C = os.path.realpath(T.name) + "/cfg"
 os.makedirs(P)
 os.makedirs(C + "/providers")
+os.makedirs(C + "/agents")
 
 requests = []
 stall = threading.Event()
@@ -52,6 +53,21 @@ class H(http.server.BaseHTTPRequestHandler):
             if last_msg["role"] == "tool":
                 self.wfile.write(sse_delta({"content": "tool_done: " + last_msg["content"]}))
                 self.wfile.flush()
+            elif user == "start_bg":
+                self.wfile.write(sse_delta({"tool_calls": [{
+                    "index": 0,
+                    "id": "call_bg",
+                    "type": "function",
+                    "function": {
+                        "name": "delegate",
+                        "arguments": json.dumps({
+                            "tasks": [{"agent": "slowecho", "prompt": "sleep 0.6; echo bg_result"}],
+                            "background": True,
+                        }),
+                    },
+                }]}))
+                self.wfile.flush()
+                finish_reason = "tool_calls"
             elif user == "write_test":
                 self.wfile.write(sse_delta({"tool_calls": [{
                     "index": 0,
@@ -136,6 +152,8 @@ with open(C + "/config.lua", "w") as f:
     f.write('return { model = "fake/m1" }\n')
 with open(C + "/providers/fake.lua", "w") as f:
     f.write(f'return {{ base_url = "http://127.0.0.1:{srv.server_port}/v1" }}\n')
+with open(C + "/agents/slowecho.lua", "w") as f:
+    f.write('return { command = function(o) return { argv = { "sh", "-c", o.prompt } } end }\n')
 
 BASE_ENV = {
     "PATH": os.environ.get("PATH", ""),
@@ -644,6 +662,31 @@ fs_sess.drain(0.2)
 
 fs_sess.send("/quit\r")
 check(fs_sess.close() == 0, "clean full-screen /sessions exit")
+
+# Background worker: empty prompt wakes up automatically; non-empty draft waits for Enter.
+bg = PtyChat()
+bg.read_until(PROMPT)
+bg.send("start_bg\r")
+bg.read_until(r"started task #", timeout=10)
+bg.read_until(PROMPT, timeout=10)
+bg.read_until(r"echo: \[worker report\] 1 task\(s\) finished", timeout=10)
+bg.read_until(PROMPT, timeout=10)
+
+bg.buf = ""
+bg.send("start_bg\r")
+bg.read_until(r"started task #", timeout=10)
+bg.read_until(PROMPT, timeout=10)
+n_req = len(requests)
+bg.send("half")
+bg.drain(1.0)
+check(len(requests) == n_req, f"draft interrupted by background event: {len(requests)} != {n_req}")
+bg.send("\r")
+bg.read_until(r"echo: ", timeout=10)
+bg.read_until(PROMPT, timeout=10)
+last_user_msg = requests[-1]["messages"][-1]["content"]
+check("half" in last_user_msg and "bg_result" in last_user_msg, f"missing draft or worker result: {last_user_msg!r}")
+bg.send("/quit\r")
+check(bg.close() == 0, "background worker chat exit")
 
 srv.shutdown()
 T.cleanup()

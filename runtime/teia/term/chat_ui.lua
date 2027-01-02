@@ -1,6 +1,7 @@
 -- Terminal UI implementing the agent ui contract over screen and editor.
 local context = require("teia.context")
 local core = require("teia.core")
+local editor_mod = require("teia.term.editor")
 local effort = require("teia.effort")
 local future = require("teia.future")
 local git = require("teia.term.git")
@@ -94,6 +95,9 @@ function M.ui(opts)
   local approval_panel = nil
   local closed = false
   local active_modal = nil
+  local wake_pending = false
+  local pending_notices = {}
+  local MAX_PENDING_NOTICES = 64
 
   -- Only "edit" and "cmd" may be session-approved with 'a'; other kinds
   -- (read, write, delete, steps, tool, interface, canvas, worker, nil)
@@ -465,7 +469,7 @@ function M.ui(opts)
   end
 
   local function has_spinners()
-    return #running > 0 or #get_live_workers() > 0
+    return #running > 0 or turn_started
   end
 
   local function tick_spinner()
@@ -764,7 +768,7 @@ function M.ui(opts)
     last_blank = false
   end
 
-  function ui.notify(s)
+  local function emit_notify(s)
     if closed then return end
     flush_text_to_scrollback()
     local c = math.max(1, get_cols() - 1)
@@ -775,6 +779,36 @@ function M.ui(opts)
     screen:commit(lines)
     last_blank = #lines > 0 and lines[#lines] == ""
     screen:touch()
+  end
+
+  local function flush_notices()
+    if #pending_notices == 0 then return end
+    local q = pending_notices
+    pending_notices = {}
+    for _, s in ipairs(q) do
+      emit_notify(s)
+    end
+  end
+
+  function ui.notify(s)
+    if closed then return end
+    if editor and editor.prompt_active and editor:prompt_active() then
+      if #pending_notices >= MAX_PENDING_NOTICES then
+        table.remove(pending_notices, 1)
+      end
+      pending_notices[#pending_notices + 1] = s
+      return
+    end
+    emit_notify(s)
+  end
+
+  function ui.wake_event()
+    if closed then return end
+    if editor and editor.prompt_active and editor:prompt_active()
+        and editor.suspend_line and editor:suspend_line() then
+      return
+    end
+    wake_pending = true
   end
 
   function ui.reason(s)
@@ -1148,6 +1182,7 @@ function M.ui(opts)
     reason_buf = ""
     reason_expanded = false
     flush_text_to_scrollback()
+    flush_notices()
     if turn_started then
       commit_blank()
     end
@@ -1157,8 +1192,17 @@ function M.ui(opts)
   end
 
   function ui.read_line()
+    flush_notices()
+    if wake_pending then
+      wake_pending = false
+      return nil, "event"
+    end
     local line = editor:line(is_utf and "❯ " or "> ")
+    wake_pending = false
     last_blank = false
+    if line == (editor.EVENT or editor_mod.EVENT) then
+      return nil, "event"
+    end
     return line
   end
 
@@ -1176,8 +1220,15 @@ function M.ui(opts)
   end
 
   local function format_hint()
-    if #running > 0 or turn_started or reason_buf ~= "" or #get_live_workers() > 0 then
+    if #running > 0 or turn_started or reason_buf ~= "" then
       return is_utf and "working… · Ctrl-C to interrupt" or "working... | Ctrl-C to interrupt"
+    end
+    local live_w = get_live_workers()
+    if #live_w > 0 then
+      local n = #live_w
+      local label = n == 1 and "1 worker running" or (n .. " workers running")
+      return is_utf and (label .. " · Enter send · /workers")
+          or (label .. " | Enter send | /workers")
     end
     return is_utf and "Enter send · Alt+Enter newline · Tab complete · /help"
         or "Enter send | Alt+Enter newline | Tab complete | /help"

@@ -311,6 +311,10 @@ function Full:paint_now()
   self._last_cursor_state = cursor_state
 end
 
+function Full:set_repaint(fn)
+  self._repaint = fn
+end
+
 function Full:touch()
   if self._closed then return end
   self._dirty = true
@@ -322,7 +326,8 @@ function Full:touch()
     self._pending = false
     if not self._dirty then return end
     self._dirty = false
-    if self._paint then self:live(self._paint()) else self:paint_now() end
+    local paint = self._repaint or self._paint
+    if paint then self:live(paint()) else self:paint_now() end
   end)
 end
 

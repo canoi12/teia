@@ -18404,6 +18404,99 @@ test("term: chat_ui select returns the chosen item", function()
   ui.close()
 end)
 
+test("term: chat_ui wake_event, queued notify, and background worker hint", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local committed = {}
+  local screen = {
+    commit = function(_, lines)
+      for _, l in ipairs(lines) do committed[#committed + 1] = l end
+    end,
+    live = function() end,
+    touch = function() end,
+  }
+  local active = false
+  local suspended = false
+  local suspend_ret = true
+  local next_line = "ok"
+  local EVENT = {}
+  local editor = {
+    EVENT = EVENT,
+    prompt_active = function() return active end,
+    suspend_line = function()
+      if not active or not suspend_ret then return false end
+      suspended = true
+      return true
+    end,
+    line = function() return next_line end,
+    close = function() end,
+  }
+  local live_workers = {}
+  local ui = chat_ui.ui({
+    screen = screen,
+    editor = editor,
+    interactive = true,
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+    color = false,
+    utf = true,
+    workers_live = function() return live_workers end,
+  })
+
+  -- (i) wake_event when prompt_active is false sets wake_pending; read_line returns nil, "event".
+  active = false
+  ui.wake_event()
+  eq(suspended, false)
+  local l1, w1 = ui.read_line()
+  eq(l1, nil)
+  eq(w1, "event")
+  -- wake_pending was cleared, so next read_line calls editor:line.
+  next_line = "hello"
+  local l2, w2 = ui.read_line()
+  eq(l2, "hello")
+  eq(w2, nil)
+
+  -- (ii) prompt_active true with suspend_line true suspends without setting wake_pending;
+  -- editor:line returning EVENT yields nil, "event".
+  active = true
+  suspend_ret = true
+  suspended = false
+  ui.wake_event()
+  eq(suspended, true)
+  next_line = EVENT
+  local l3, w3 = ui.read_line()
+  eq(l3, nil)
+  eq(w3, "event")
+  -- Next read_line does not repeat "event" since wake_pending was not set.
+  next_line = "after"
+  local l4, w4 = ui.read_line()
+  eq(l4, "after")
+  eq(w4, nil)
+
+  -- (iii) notify queued while prompt_active is true and flushed at the next read_line.
+  committed = {}
+  active = true
+  ui.notify("queued_msg")
+  eq(#committed, 0)
+  active = false
+  next_line = "done"
+  local l5 = ui.read_line()
+  eq(l5, "done")
+  eq(#committed, 1)
+  eq(committed[1], "queued_msg")
+
+  -- (iv) format_hint: background worker only has no Ctrl-C; turn activity keeps Ctrl-C.
+  live_workers = { { id = 1, agent = "sh", status = "running" } }
+  local h_bg = ui._hint()
+  assert(h_bg:find("1 worker running", 1, true), h_bg)
+  assert(not h_bg:find("Ctrl-C", 1, true), h_bg)
+  ui.text("streaming")
+  local h_turn = ui._hint()
+  assert(h_turn:find("Ctrl-C", 1, true), h_turn)
+  ui.finish()
+  live_workers = {}
+  ui.close()
+end)
+
 test("term: chat_ui panel prints inline and uses a modal", function()
   local chat_ui = require("teia.term.chat_ui")
   local committed = {}

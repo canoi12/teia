@@ -160,6 +160,10 @@ function Screen:live(lines, cursor)
   self._out(table.concat(buf))
 end
 
+function Screen:set_repaint(fn)
+  self._repaint = fn
+end
+
 function Screen:touch()
   if self._closed then return end
   self._dirty = true
@@ -171,8 +175,9 @@ function Screen:touch()
     self._pending = false
     if not self._dirty then return end
     self._dirty = false
-    if self._paint then
-      local lines, cursor = self._paint()
+    local paint = self._repaint or self._paint
+    if paint then
+      local lines, cursor = paint()
       self:live(lines, cursor)
     end
   end)

@@ -12,6 +12,7 @@ local util = require("teia.util")
 local width = require("teia.term.width")
 
 local M = {}
+M.EVENT = {}
 
 local function utf_locale()
   local v = os.getenv("LC_ALL") or os.getenv("LC_CTYPE") or os.getenv("LANG") or ""
@@ -193,7 +194,7 @@ function M.new(opts)
   local approve_guard_ms = opts.approve_guard_ms or 150
   local turn_key_fn = nil
 
-  local ed = {}
+  local ed = { EVENT = M.EVENT }
   local opened = false
   local closed = false
   local eof = false
@@ -421,6 +422,7 @@ function M.new(opts)
         end
       end
       screen:live(lines, cursor)
+      return lines, cursor
     end
 
     local function handle_event(ev)
@@ -478,9 +480,12 @@ function M.new(opts)
         pos = line_end(buf, pos)
       elseif k == "ctrl-u" then
         local ls = line_start(buf, pos)
-        buf = buf:sub(1, ls - 1) .. buf:sub(pos)
-        pos = ls
-        hist_idx = nil
+        if pos > ls then
+          buf = buf:sub(1, ls - 1) .. buf:sub(pos)
+          pos = ls
+          hist_idx = nil
+          changed_buf = true
+        end
       elseif k == "ctrl-k" then
         local le = line_end(buf, pos)
         buf = buf:sub(1, pos - 1) .. buf:sub(le)
@@ -647,11 +652,16 @@ function M.new(opts)
       render()
     end
 
+    if screen.set_repaint then screen:set_repaint(render) end
+
     line_waiter = {
       on_event = handle_event,
       clear_draft = function()
         buf, pos, hist_idx, goal_col, comp_items, comp_idx, comp_prefix = "", 1, nil, nil, nil, nil, nil
         render()
+      end,
+      suspend = function()
+        if not done.done then done:resolve(M.EVENT) end
       end,
       on_eof = function()
         if not done.done then
@@ -694,6 +704,7 @@ function M.new(opts)
         done:wait_done()
       end
     end
+    if screen.set_repaint then screen:set_repaint(nil) end
     line_waiter = nil
     active_buf = nil
     -- The full-screen backend uses tail as the streaming block; clear it before the next turn.
@@ -701,6 +712,12 @@ function M.new(opts)
     return done.value
   end
 
+  function ed:prompt_active() return line_waiter ~= nil end
+  function ed:suspend_line()
+    if not line_waiter or self:has_draft() then return false end
+    line_waiter.suspend()
+    return true
+  end
   function ed:has_draft() return active_buf ~= nil and active_buf ~= "" end
   function ed:clear_draft()
     if not self:has_draft() then return false end
