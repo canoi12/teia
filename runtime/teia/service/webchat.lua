@@ -1820,11 +1820,13 @@ end
 
 -- Models of every provider that is ready. Fetched in the background and kept for a while; the page asks again.
 local MODELS_MS = 600000
-local models, pending, fetched
+local models, pending, fetched, gen = nil, nil, nil, 0
 function M.models(refresh)
   refresh_prices()
   if refresh and pending == 0 then models = nil end
   if not models or pending == 0 and core.hrtime() - fetched > MODELS_MS then
+    gen = gen + 1
+    local mine = gen
     models, pending, fetched = core.json_array(), 0, core.hrtime()
     for _, p in ipairs(config.providers()) do
       if p.ready then
@@ -1835,6 +1837,7 @@ function M.models(refresh)
           context.refresh(provider) -- also tells the efforts
           return ids
         end):on_done(function(f)
+          if mine ~= gen then return end
           pending = pending - 1
           for _, id in ipairs(f.value[1] and f.value[2] or {}) do models[#models + 1] = p.name .. "/" .. id end
           if pending == 0 then table.sort(models) end
@@ -1848,10 +1851,11 @@ function M.models(refresh)
 end
 
 local agent_pending = {}
--- The providers changed in Settings: the cached lists of models are stale. Only when nothing is being
--- fetched, since a request in flight still appends to the list it started with.
+-- The providers changed in Settings: drop the cached list and advance the generation so any
+-- in-flight fetch from an earlier round is ignored instead of resurrecting stale models.
 function M.forget_models()
-  if not pending or pending == 0 then models, fetched = nil, 0 end
+  gen = gen + 1
+  models, fetched, pending = nil, 0, 0
   agent_pending = {}
   models_mod.clear_cache()
 end
