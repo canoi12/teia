@@ -905,7 +905,7 @@ function M.spawn(agent, opts)
     subagent_entries = {}, subagent_by_id = {},
     questions = {}, waited = 0, cleanup = command and command.cleanup,
   }, Worker)
-  w.id = store.create_task({ agent = agent, model = o.model, effort = w.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user, acp = o.acp })
+  w.id = store.create_task({ agent = agent, model = o.model, effort = w.effort, mode = o.mode, cwd = o.cwd, prompt = o.prompt, chat = o.chat, by_user = o.by_user, acp = o.acp, delivered = o.delivered })
   M.live[w.id] = w
   queue[#queue + 1] = w
   pump()
@@ -1035,6 +1035,24 @@ function M.cancel_queued()
     end
   end
   queue = {}
+end
+
+-- Cancels every live worker on exit and records the cancelled state synchronously: the scheduler stops
+-- right after, so exit callbacks (the ones of ACP children too) never run and the row would be left
+-- 'running'. 'interrupted' is only what store.reap writes for a teia that crashed.
+function M.cancel_all(reason)
+  M.cancel_queued()
+  local why = reason or "teia exited"
+  local live = {}
+  for _, w in pairs(M.live) do live[#live + 1] = w end
+  for _, w in ipairs(live) do
+    if not w.result then
+      w:cancel(why)
+      if not w.result then
+        finish(w, { status = "cancelled", error = why })
+      end
+    end
+  end
 end
 
 return M

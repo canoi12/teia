@@ -2,6 +2,7 @@
 local config = require("teia.config")
 local core = require("teia.core")
 local delegation = require("teia.delegation")
+local events = require("teia.events")
 local models = require("teia.models")
 local policy = require("teia.policy")
 local store = require("teia.store")
@@ -9,7 +10,7 @@ local tools = require("teia.tools")
 local util = require("teia.util")
 local worker = require("teia.worker")
 
-local MAX_TASKS, MAX_TEXT, MAX_READ = 8, 8000, 24000
+local MAX_TASKS, MAX_READ = 8, 24000
 local STATUSES = {
   queued = true, running = true, succeeded = true, failed = true,
   timeout = true, idle_timeout = true, output_limit = true, cancelled = true, interrupted = true,
@@ -25,18 +26,6 @@ local function task_silence(id)
   local w = worker.live[id]
   local s = w and w:silence()
   if s and w.opts.quiet and s >= w.opts.quiet then return s end
-end
-
--- note: what to know about its effort.
-local function describe(r, max, note)
-  local head = ("task #%d (%s): %s in %.0fs"):format(r.id, r.agent, r.status, r.duration or 0)
-  if r.error then head = head .. "\nerror: " .. r.error end
-  if note then head = head .. "\nnote: " .. note end
-  if r.changes then head = head .. "\nchanges in the repository meanwhile: " .. r.changes end
-  if r.stderr and not r.ok then head = head .. "\nstderr: " .. util.cut(r.stderr, 1500) end
-  local text, was_cut = util.cut(r.text or "", max)
-  if was_cut then text = text .. ("\n[cut; use read_task with id=%d and offset=%d]"):format(r.id, #text) end
-  return head .. (text ~= "" and "\n\n" .. text or "")
 end
 
 local function copy(t)
@@ -61,14 +50,17 @@ local function with_kinds(params, ctx)
     description = "Kind of this task: decide it yourself, do not ask. Judge by what this worker itself will do and deliver, not by the whole request; "
       .. "tasks of the same call often differ. The user then picks the agent and the model among those of the kind; yours are only suggestions.\n" .. table.concat(lines, "\n") }
   tasks.items.required = { "prompt", "kind" }
-  return { tasks = tasks }
+  local out = copy(params)
+  out.tasks = tasks
+  return out
 end
 
 tools.register({
   name = "delegate", access = "orchestrate", adapt = with_kinds,
-  description = "Runs tasks on coding agents (not model providers), in parallel, and waits for all to finish. "
+  description = "Runs tasks on coding agents (not model providers) in parallel; with background, results arrive later. "
     .. "Each agent starts knowing nothing about this conversation: the prompt must be complete.",
   parameters = {
+    background = { type = "boolean", description = "Run in background; results arrive later. Default: true when listening; pass false to wait." },
     tasks = {
       type = "array", description = "1 to " .. MAX_TASKS .. " tasks that do not depend on each other",
       items = {
@@ -92,6 +84,7 @@ tools.register({
     -- Validate and approve everything before starting any of them.
     local plans = {}
     for i, t in ipairs(delegation.requests(a.tasks, ctx)) do
+      if a.background ~= nil then t.background = a.background end
       local ok, o = pcall(delegation.plan, t, ctx)
       if not ok then error(("task %d: %s"):format(i, tostring(o)), 0) end
       plans[i] = o
@@ -101,17 +94,22 @@ tools.register({
         error(("the user did not authorize task %d (%s); none were started"):format(i, o.mode), 0)
       end
     end
-    local workers, out = {}, {}
+    local workers = {}
     for i, o in ipairs(plans) do workers[i] = delegation.start(o, ctx) end
-    -- Answers that do not fit together get equal shares, so none of them is cut off whole.
-    local results, total, max = {}, 0, ctx.max_output or MAX_READ
-    for i, w in ipairs(workers) do
-      results[i] = w:wait()
-      total = total + math.min(#(results[i].text or ""), MAX_TEXT)
+    if plans[1].background == true then
+      local out = {}
+      for i, w in ipairs(workers) do
+        local o = plans[i]
+        out[i] = ("started task #%d (%s, %s); the result will arrive later in this conversation"):format(w.id, o.agent, o.mode)
+      end
+      return table.concat(out, "\n")
     end
-    local share = total <= max and MAX_TEXT or math.min(MAX_TEXT, math.max(300, math.floor(max / #workers) - 300))
-    for i, r in ipairs(results) do out[i] = describe(r, share, plans[i].effort_note) end
-    return table.concat(out, "\n\n---\n\n")
+    -- Answers that do not fit together get equal shares, so none of them is cut off whole.
+    local list, max = {}, ctx.max_output or MAX_READ
+    for i, w in ipairs(workers) do
+      list[i] = { r = w:wait(), note = plans[i].effort_note }
+    end
+    return events.format(list, max)
   end,
 })
 

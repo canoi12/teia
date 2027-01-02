@@ -4,6 +4,7 @@ local changes = require("teia.changes")
 local commands = require("teia.commands")
 local context = require("teia.context")
 local core = require("teia.core")
+local events = require("teia.events")
 local future = require("teia.future")
 local images = require("teia.images")
 local instructions = require("teia.instructions")
@@ -324,13 +325,16 @@ function M.new(opts)
 end
 
 -- What the user wrote, and after it what a command in it brought (commands.lua), which only the model sees.
-local function with_extra(m) return m.teia_extra and m.content .. "\n\n" .. m.teia_extra or m.content end
+local function with_extra(m)
+  if not m.teia_extra then return m.content end
+  return m.content ~= "" and (m.content .. "\n\n" .. m.teia_extra) or m.teia_extra
+end
 
 -- Strip internal teia (and legacy mico) keys; reasoning only goes back to the provider that produced it.
 -- bare: a request that takes none. What llm would leave out goes here too, so sizes count what is sent.
 local function outgoing(m, provider, bare, in_current_turn)
   local drop = m.role == "assistant" and llm.has_reasoning(m) and (bare or llm.omits_reasoning(provider, m, nil, in_current_turn))
-  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms or m.teia_extra or m.teia_images) then
+  if not (drop or m.teia_provider or m.mico_provider or m.teia_compacted or m.mico_compacted or m.teia_compacted_ack or m.mico_compacted_ack or m.teia_duration_ms or m.teia_extra or m.teia_images or m.teia_event) then
     return m
   end
   local out = {}
@@ -341,6 +345,7 @@ local function outgoing(m, provider, bare, in_current_turn)
   out.teia_compacted_ack = nil
   out.teia_auto = nil
   out.teia_duration_ms = nil
+  out.teia_event = nil
   out.content, out.teia_extra = with_extra(m), nil
   if m.teia_images then
     if bare then out.content = ("%s\n\n[with %d image(s)]"):format(out.content, #m.teia_images) else out.images = m.teia_images end
@@ -581,7 +586,7 @@ local function auto_compact(self, window, turn, ui)
   local request
   for i = #self.messages, 1, -1 do
     local m = self.messages[i]
-    if m.role == "user" and not is_summary(m) and type(m.content) == "string" then
+    if m.role == "user" and not is_summary(m) and not m.teia_event and type(m.content) == "string" then
       local text, was_cut = util.cut(with_extra(m), math.floor(window * 0.1) * 3)
       request = text .. (was_cut and " [cut]" or "")
       break
@@ -824,11 +829,20 @@ end
 -- when ui.retry arrives: the attempt is repeated.
 -- info.limit: the question is about the step limit, and "unlimited" lifts it for the rest of the turn.
 -- sent_at (optional): when the user sent the input, if it waited in a queue. image_ids (optional): see images.lua.
+-- turn.event: marks a turn that only delivers finished background workers; chat.run_turn(session, nil, ...) starts one.
 -- Returns final text, nil  or  nil, err. On cancellation: nil, "cancelled".
 function Session:run(input, turn, ui, sent_at, image_ids)
+  local undelivered = store.undelivered_tasks(self.chat_id)
+  local is_event = turn.event == true
+  if is_event and #undelivered == 0 then
+    -- Event turn with no undelivered background tasks left: do not call the model or append anything.
+    return nil, nil
+  end
   local before = #self.messages
   self.added = {}
-  local question = { role = "user", content = util.utf8(input), teia_images = image_ids }
+  local question = is_event
+    and { role = "user", content = ("[worker report] %d task(s) finished"):format(#undelivered), teia_event = true }
+    or { role = "user", content = util.utf8(input or ""), teia_images = image_ids }
   append(self, question, sent_at)
   local question_row = self.last_row
   local fresh = true
@@ -842,7 +856,7 @@ function Session:run(input, turn, ui, sent_at, image_ids)
   local allowed = choose_tools(self, ctx, turn)
   ctx.allowed_tools = allowed
   ctx.max_output = context.budget(self.window)
-  question.teia_extra = commands.extra(question.content, ctx)
+  if not is_event then question.teia_extra = commands.extra(question.content, ctx) end
   if git_future then
     git_future:wait_done()
     local state = git_future.value[1] and git_future.value[2] or nil
@@ -864,6 +878,13 @@ function Session:run(input, turn, ui, sent_at, image_ids)
       local block = "Tasks the user started here without you (read_task has the answers):\n" .. tasks_state
       question.teia_extra = question.teia_extra and (question.teia_extra .. "\n\n" .. block) or block
     end
+  end
+  if #undelivered > 0 then
+    local header = is_event
+      and "Background worker report (NOT from the user — tell the user what happened):"
+      or "Tasks started earlier in this conversation that finished meanwhile (NOT from the user — a worker report):"
+    local report = header .. "\n\n" .. events.format(events.from_rows(undelivered), ctx.max_output)
+    question.teia_extra = question.teia_extra and (question.teia_extra .. "\n\n" .. report) or report
   end
   if question.teia_extra then store.update_message(question_row, assert(core.json_encode(question))) end
   -- A model that is not loaded will often have a small window: the least there is.
@@ -915,7 +936,14 @@ function Session:run(input, turn, ui, sent_at, image_ids)
       end
       return nil, info
     end
-    fresh = false
+    if fresh then
+      fresh = false
+      if #undelivered > 0 then
+        local ids = {}
+        for i, t in ipairs(undelivered) do ids[i] = t.id end
+        store.mark_tasks_delivered(ids)
+      end
+    end
     count_call(self, info.usage, ui, info.usage and info.usage.input and { input = info.usage.input, output = info.usage.output,
       cache_hit = info.usage.cache_hit, size = self.window or nil })
     if info.usage then

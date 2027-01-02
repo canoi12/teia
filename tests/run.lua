@@ -18623,6 +18623,343 @@ test("term: chat_ui shows live workers in the status line", function()
   ui.close()
 end)
 
+test("background: delegate without listener runs inline and rejects explicit background=true", function()
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local store = require("teia.store")
+  require("teia.tools_agents")
+  local chat = store.create_chat(core.cwd(), "fake/m1")
+  local ctx = { cwd = core.cwd(), chat = chat, turn = Turn.new(), notify = function() end, approve = function() return true end }
+
+  local res, ok = tools.call("delegate", core.json_encode({ tasks = { { agent = "sh", prompt = "echo inline-ok" } } }), ctx)
+  eq(ok, true)
+  assert(res:find("inline-ok", 1, true), res)
+  local rows = store.query("SELECT delivered, status FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1", chat)
+  eq(#rows, 1)
+  eq(rows[1].status, "succeeded")
+  eq(rows[1].delivered, nil)
+
+  local err_res, err_ok = tools.call("delegate", core.json_encode({ background = true, tasks = { { agent = "sh", prompt = "echo nope" } } }), ctx)
+  eq(err_ok, false)
+  assert(err_res:find("background", 1, true), err_res)
+end)
+
+test("background: with_kinds preserves top-level background parameter on delegate", function()
+  local delegation = require("teia.delegation")
+  local tools = require("teia.tools")
+  require("teia.tools_agents")
+  local id = "test-bg-kinds-" .. util.random_hex(4)
+  delegation.register_chooser(id, {
+    kinds = function() return { { name = "explore", when = "read only" } } end,
+    choose = function(tasks) return tasks end,
+  })
+  local ok, err = pcall(function()
+    local specs = tools.specs({ cwd = core.cwd(), allowed_tools = { names = { delegate = true } } })
+    local del
+    for _, s in ipairs(specs) do
+      if s["function"] and s["function"].name == "delegate" then del = s["function"]; break end
+    end
+    assert(del, "delegate spec missing")
+    local props = del.parameters.properties
+    assert(props.background and props.background.type == "boolean", "background property missing")
+    assert(props.tasks.items.properties.kind, "kind property missing")
+  end)
+  delegation.unregister_chooser(id)
+  if not ok then error(err, 0) end
+end)
+
+test("background: watch + background=true returns immediately, survives turn:cancel, and delivers task event", function()
+  local events = require("teia.events")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local store = require("teia.store")
+  local worker = require("teia.worker")
+  require("teia.tools_agents")
+
+  local chat = store.create_chat(core.cwd(), "fake/m1")
+  local got = {}
+  local off = events.watch(chat, function(ev) got[#got + 1] = ev end)
+  local ok, err = xpcall(function()
+    local t1 = Turn.new()
+    local ctx1 = { cwd = core.cwd(), chat = chat, turn = t1, notify = function() end, approve = function() return true end }
+    local out, call_ok = tools.call("delegate", core.json_encode({
+      background = true,
+      tasks = { { agent = "sh", prompt = "sleep 0.15 && echo bg-done" } },
+    }), ctx1)
+    eq(call_ok, true)
+    assert(out:find("started task #", 1, true), out)
+    local id = tonumber(out:match("started task #(%d+)"))
+    assert(id, out)
+
+    -- Cancelling the originating turn must NOT cancel the background worker.
+    t1:cancel()
+    local w = worker.live[id]
+    assert(w, "worker should still be live")
+    local r = w:wait()
+    eq(r.status, "succeeded")
+    eq(r.text, "bg-done")
+
+    local row = store.query("SELECT delivered, status FROM tasks WHERE id = ?", id)[1]
+    eq(row.status, "succeeded")
+    eq(row.delivered, 0)
+
+    local task_ev
+    for _, ev in ipairs(got) do
+      if ev.kind == "task" and ev.id == id then task_ev = ev end
+    end
+    assert(task_ev, "expected task event")
+    eq(task_ev.status, "succeeded")
+    eq(task_ev.agent, "sh")
+    assert(task_ev.text:find("#" .. id, 1, true), task_ev.text)
+
+    -- With background=false, turn:cancel() still kills the worker.
+    local t2 = Turn.new()
+    local ctx2 = { cwd = core.cwd(), chat = chat, turn = t2, notify = function() end, approve = function() return true end }
+    local o2 = require("teia.delegation").plan({ agent = "sh", prompt = "sleep 5", background = false }, ctx2)
+    local w2 = require("teia.delegation").start(o2, ctx2)
+    require("teia.future").sleep(0.05)
+    t2:cancel()
+    local r2 = w2:wait()
+    assert(r2.status == "cancelled" or r2.status == "interrupted" or not r2.ok, r2.status)
+  end, debug.traceback)
+  off()
+  if not ok then error(err, 0) end
+end)
+
+test("background: on_ask and quiet notices reach watcher with kind='notice' and start no turn", function()
+  local events = require("teia.events")
+  local delegation = require("teia.delegation")
+  local Turn = require("teia.turn")
+  local store = require("teia.store")
+
+  local chat = store.create_chat(core.cwd(), "fake/m1")
+  local got = {}
+  local off = events.watch(chat, function(ev) got[#got + 1] = ev end)
+  local ok, err = xpcall(function()
+    local turn = Turn.new()
+    local ctx = { cwd = core.cwd(), chat = chat, turn = turn, notify = function() end, approve = function() return true end }
+    local o = delegation.plan({ agent = "sh", prompt = "sleep 0.35 && echo quiet-ok", background = true }, ctx)
+    o.quiet = 0.05
+    local w = delegation.start(o, ctx)
+    o.on_ask(w, "need input")
+    w:wait()
+    local notices = 0
+    for _, ev in ipairs(got) do
+      if ev.kind == "notice" then notices = notices + 1 end
+    end
+    assert(notices >= 2, "expected on_ask and quiet notices, got " .. notices)
+    eq(#store.query("SELECT id FROM messages WHERE chat_id = ?", chat), 0)
+  end, debug.traceback)
+  off()
+  if not ok then error(err, 0) end
+end)
+
+test("background: Session:run injects undelivered tasks into user turn and marks delivered=1 once", function()
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local events = require("teia.events")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local store = require("teia.store")
+  require("teia.tools_agents")
+
+  local session = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+  local off = events.watch(session.chat_id, function() end)
+  local orig = llm.complete
+  local captured = {}
+  local ok, err = xpcall(function()
+    local ctx = { cwd = core.cwd(), chat = session.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
+    local out, call_ok = tools.call("delegate", core.json_encode({ background = true, tasks = { { agent = "sh", prompt = "echo worker-payload" } } }), ctx)
+    eq(call_ok, true)
+    local id = tonumber(out:match("started task #(%d+)"))
+    require("teia.worker").live[id]:wait()
+
+    llm.complete = function(_, messages)
+      captured[#captured + 1] = messages
+      return { role = "assistant", content = "acknowledged" }, { finish = "stop" }
+    end
+    local ui = { text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end, approve = function() return true end }
+    local ans = session:run("user hello", Turn.new(), ui)
+    eq(ans, "acknowledged")
+    eq(#captured, 1)
+    local last = captured[1][#captured[1]]
+    eq(last.role, "user")
+    assert(last.content:find("user hello", 1, true), last.content)
+    assert(last.content:find("worker-payload", 1, true), last.content)
+    eq(store.query("SELECT delivered FROM tasks WHERE id = ?", id)[1].delivered, 1)
+
+    local ans2 = session:run("second question", Turn.new(), ui)
+    eq(ans2, "acknowledged")
+    local last2 = captured[2][#captured[2]]
+    assert(last2.content:find("second question", 1, true), last2.content)
+    assert(not last2.content:find("worker-payload", 1, true), last2.content)
+  end, debug.traceback)
+  llm.complete = orig
+  off()
+  if not ok then error(err, 0) end
+end)
+
+test("background: event turn delivers undelivered tasks, strips internal fields, no-ops when empty, and empty text is not one", function()
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local events = require("teia.events")
+  local tools = require("teia.tools")
+  local chat_lua = require("teia.chat")
+  local Turn = require("teia.turn")
+  local store = require("teia.store")
+  require("teia.tools_agents")
+
+  local session = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+  local off = events.watch(session.chat_id, function() end)
+  local orig = llm.complete
+  local captured = {}
+  local ok, err = xpcall(function()
+    llm.complete = function(_, messages)
+      captured[#captured + 1] = messages
+      return { role = "assistant", content = "reported" }, { finish = "stop" }
+    end
+    local ui = { text = function() end, tool = function() end, tool_error = function() end, finish = function() end,
+      notify = function() end, retry = function() end, approve = function() return true end }
+
+    -- Nothing undelivered: an event turn returns nil without calling the model or appending messages.
+    local ev_turn = Turn.new()
+    ev_turn.event = true
+    local empty_ans, empty_err = session:run(nil, ev_turn, ui)
+    eq(empty_ans, nil); eq(empty_err, nil)
+    eq(#captured, 0)
+    eq(#session.messages, 0)
+
+    local ctx = { cwd = core.cwd(), chat = session.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
+    local out, call_ok = tools.call("delegate", core.json_encode({ background = true, tasks = { { agent = "sh", prompt = "echo event-payload" } } }), ctx)
+    eq(call_ok, true)
+    local id = tonumber(out:match("started task #(%d+)"))
+    require("teia.worker").live[id]:wait()
+
+    -- chat.run_turn with no input is what marks the turn as an event turn.
+    local ans = chat_lua.run_turn(session, nil, ui)
+    eq(ans, "reported")
+    eq(#captured, 1)
+    local sent_user = captured[1][#captured[1]]
+    eq(sent_user.role, "user")
+    eq(sent_user.teia_event, nil)
+    eq(sent_user.teia_extra, nil)
+    assert(sent_user.content:sub(1, 2) ~= "\n\n", sent_user.content)
+    assert(sent_user.content:find("event-payload", 1, true), sent_user.content)
+
+    -- Stored row keeps teia_event = true.
+    local stored = core.json_decode(store.query("SELECT json FROM messages WHERE chat_id = ? ORDER BY id LIMIT 1", session.chat_id)[1].json)
+    eq(stored.teia_event, true)
+
+    -- Real empty text with no event flag is an ordinary turn: it reaches the model.
+    local plain = Turn.new()
+    eq(session:run("", plain, ui), "reported")
+    eq(plain.event, nil)
+    eq(#captured, 2)
+  end, debug.traceback)
+  llm.complete = orig
+  off()
+  if not ok then error(err, 0) end
+end)
+
+test("background: rollback on provider error keeps delivered=0 until first model answer arrives", function()
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local events = require("teia.events")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  local store = require("teia.store")
+  require("teia.tools_agents")
+
+  local session = agent.new({ provider = { name = "fake", ref = "fake/m1" }, cwd = core.cwd() })
+  local off = events.watch(session.chat_id, function() end)
+  local orig = llm.complete
+  local calls = 0
+  local seen = {}
+  local ok, err = xpcall(function()
+    local ctx = { cwd = core.cwd(), chat = session.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
+    local out, call_ok = tools.call("delegate", core.json_encode({ background = true, tasks = { { agent = "sh", prompt = "echo retry-payload" } } }), ctx)
+    eq(call_ok, true)
+    local id = tonumber(out:match("started task #(%d+)"))
+    require("teia.worker").live[id]:wait()
+
+    llm.complete = function(_, messages)
+      calls = calls + 1
+      seen[calls] = messages[#messages].content
+      if calls == 1 then return nil, "HTTP 500" end
+      return { role = "assistant", content = "recovered" }, { finish = "stop" }
+    end
+    local ui = { text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end, approve = function() return true end }
+
+    local a1, e1 = session:run("try 1", Turn.new(), ui)
+    eq(a1, nil); eq(e1, "HTTP 500")
+    eq(store.query("SELECT delivered FROM tasks WHERE id = ?", id)[1].delivered, 0)
+
+    local a2, e2 = session:run("try 2", Turn.new(), ui)
+    eq(a2, "recovered"); eq(e2, nil)
+    assert(seen[2]:find("retry-payload", 1, true), seen[2])
+    eq(store.query("SELECT delivered FROM tasks WHERE id = ?", id)[1].delivered, 1)
+  end, debug.traceback)
+  llm.complete = orig
+  off()
+  if not ok then error(err, 0) end
+end)
+
+test("background: multiple finished tasks exceeding max_output are given equal cut shares", function()
+  local agent = require("teia.agent")
+  local llm = require("teia.llm")
+  local events = require("teia.events")
+  local tools = require("teia.tools")
+  local Turn = require("teia.turn")
+  require("teia.tools_agents")
+
+  local session = agent.new({ provider = { name = "fake", ref = "fake/m1", context = 4000 }, cwd = core.cwd() })
+  local off = events.watch(session.chat_id, function() end)
+  local orig = llm.complete
+  local captured
+  local ok, err = xpcall(function()
+    local ctx = { cwd = core.cwd(), chat = session.chat_id, turn = Turn.new(), notify = function() end, approve = function() return true end }
+    local out, call_ok = tools.call("delegate", core.json_encode({
+      background = true,
+      tasks = {
+        { agent = "sh", prompt = "python3 -c 'print(\"A\" * 6000)'" },
+        { agent = "sh", prompt = "python3 -c 'print(\"B\" * 6000)'" },
+      },
+    }), ctx)
+    eq(call_ok, true)
+    for id_str in out:gmatch("started task #(%d+)") do
+      require("teia.worker").live[tonumber(id_str)]:wait()
+    end
+    llm.complete = function(_, messages)
+      captured = messages[#messages].content
+      return { role = "assistant", content = "ok" }, { finish = "stop" }
+    end
+    local ui = { text = function() end, tool = function() end, tool_error = function() end,
+      notify = function() end, retry = function() end, approve = function() return true end }
+    session:run("check both", Turn.new(), ui)
+    assert(captured:find("AAAA", 1, true) and captured:find("BBBB", 1, true), captured)
+    local _, cuts = captured:gsub("%[cut; use read_task with id=", "")
+    eq(cuts, 2)
+  end, debug.traceback)
+  llm.complete = orig
+  off()
+  if not ok then error(err, 0) end
+end)
+
+test("background: worker.cancel_all marks live running worker cancelled in store", function()
+  local worker = require("teia.worker")
+  local store = require("teia.store")
+  local future = require("teia.future")
+  local w = worker.spawn("sh", { prompt = "sleep 5", cwd = core.cwd() })
+  future.sleep(0.05)
+  eq(store.query("SELECT status FROM tasks WHERE id = ?", w.id)[1].status, "running")
+  worker.cancel_all("teia exited")
+  local row = store.query("SELECT status, error FROM tasks WHERE id = ?", w.id)[1]
+  eq(row.status, "cancelled")
+  eq(row.error, "teia exited")
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end

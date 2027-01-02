@@ -6,7 +6,8 @@ local M = {}
 local db, run_id
 
 -- Only creates what is missing, so it also upgrades an old database; new columns go in upgrade().
-local VERSION = 29
+-- tasks.delivered: NULL = sync task (or legacy row), 0 = background task not yet given to model, 1 = given (or discarded).
+local VERSION = 30
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, script TEXT, cwd TEXT,
@@ -25,7 +26,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   acp INTEGER, -- 1 started over ACP, 0 CLI, NULL not specified or legacy
   requests INTEGER, -- answers of the model; NULL when the agent does not tell
   waited_ms INTEGER, -- part of its time spent waiting for the user
-  closed INTEGER); -- off the canvas: 1 closed, 0 brought back by the user, NULL up to closing.lua
+  -- off the canvas: 1 closed, 0 brought back by the user, NULL up to closing.lua
+  closed INTEGER,
+  delivered INTEGER);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   at INTEGER NOT NULL, stream TEXT NOT NULL, line TEXT NOT NULL);
@@ -237,6 +240,13 @@ local function upgrade(h)
       end
       if not has_acp then h:exec("ALTER TABLE tasks ADD COLUMN acp INTEGER") end
     end
+    if version > 0 and version < 30 then
+      local has_delivered = false
+      for _, col in ipairs(h:query("PRAGMA table_info(tasks)")) do
+        if col.name == "delivered" then has_delivered = true; break end
+      end
+      if not has_delivered then h:exec("ALTER TABLE tasks ADD COLUMN delivered INTEGER") end
+    end
     -- The page asks for these on every poll; without it each one would read all answers and diffs.
     h:exec("CREATE INDEX IF NOT EXISTS tasks_closed ON tasks(closed, chat_id, cwd, status, ended_at)")
     h:exec("PRAGMA user_version = " .. VERSION)
@@ -340,8 +350,8 @@ end
 
 function M.create_task(t)
   local acp = t.acp == true and 1 or (t.acp == false and 0 or nil)
-  conn():query([[INSERT INTO tasks (run_id, agent, model, effort, mode, cwd, prompt, chat_id, by_user, acp, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.effort, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, acp, core.now())
+  conn():query([[INSERT INTO tasks (run_id, agent, model, effort, mode, cwd, prompt, chat_id, by_user, acp, delivered, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)]], run_id, t.agent, t.model, t.effort, t.mode, t.cwd, t.prompt, t.chat, t.by_user and 1 or nil, acp, t.delivered, core.now())
   return db:last_id()
 end
 
@@ -740,6 +750,15 @@ function M.delete_tasks(ids)
 end
 
 function M.delete_task(id) M.delete_tasks({ id }) end
+
+function M.undelivered_tasks(chat)
+  return conn():query("SELECT * FROM tasks WHERE chat_id = ? AND delivered = 0 AND status NOT IN ('queued', 'running') ORDER BY id", chat)
+end
+
+function M.mark_tasks_delivered(ids)
+  if not ids or #ids == 0 then return end
+  conn():query("UPDATE tasks SET delivered = 1 WHERE id IN (SELECT value FROM json_each(?))", core.json_encode(ids))
+end
 
 function M.delete_chat(id)
   transaction(function()

@@ -121,7 +121,7 @@ local function run_script(chunk, name, args)
     local ok, ret = f.value[1], f.value[2]
     if not ok then io.stderr:write("teia: ", tostring(ret), "\n") end
     -- Whatever is still running when the script ends is stopped: nothing is orphaned.
-    worker.cancel_queued()
+    worker.cancel_all("teia exited")
     if package.loaded["teia.service.mcp_servers"] then pcall(package.loaded["teia.service.mcp_servers"].shutdown) end
     store.end_run(ok and "finished" or "failed")
     core.stop(not ok and 1 or type(ret) == "number" and ret or 0)

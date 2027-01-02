@@ -2,6 +2,7 @@
 local config = require("teia.config")
 local core = require("teia.core")
 local effort = require("teia.effort")
+local events = require("teia.events")
 local files = require("teia.files")
 local future = require("teia.future")
 local policy = require("teia.policy")
@@ -57,7 +58,7 @@ local function unenforced_capabilities(prof, pol, mode, is_acp, asks)
 end
 
 local FIELDS = { agent = "string", prompt = "string", mode = "string", cwd = "string", model = "string", effort = "string",
-  continue_task = "number", timeout = "number", idle_timeout = "number", acp = "boolean" }
+  continue_task = "number", timeout = "number", idle_timeout = "number", acp = "boolean", background = "boolean" }
 
 -- An earlier task, by id. A bot only knows its own.
 function M.task(id, ctx)
@@ -78,6 +79,10 @@ function M.plan(t, ctx)
       if want == "number" and v <= 0 then error(k .. " must be positive", 0) end
       o[k] = v
     end
+  end
+  if o.background == nil then o.background = (ctx.chat and events.listening(ctx.chat)) == true or nil end
+  if o.background == true and not (ctx.chat and events.listening(ctx.chat)) then
+    error("background tasks need a front end listening for results; call delegate without background", 0)
   end
   o.mode = o.mode or ctx and policy.orchestrates(policy.for_ctx(ctx)) and "edit" or "read"
   local kept -- a session goes on with its effort
@@ -285,16 +290,22 @@ function M.authorize(o, ctx)
   return ctx.approve(q, own and "worker" or non_sep and "cmd" or "edit")
 end
 
--- Starts it, reports on screen and cancels it along with the turn.
+-- Starts it, reports on screen and cancels it along with the turn (unless background).
 function M.start(o, ctx)
   if ctx.turn.cancelled then error("cancelled", 0) end
+  local bg = o.background == true
   o.chat = ctx.chat -- not one of FIELDS: a model cannot choose it
+  o.delivered = bg and 0 or nil
   local pol = o.policy or policy.for_ctx(ctx)
   if pol ~= nil and o.policy == nil then
     o.policy = effective_policy(pol, o.mode)
   end
+  local function notify(text)
+    if bg and ctx.chat and events.notify(ctx.chat, { kind = "notice", text = text }) then return end
+    ctx.notify(text)
+  end
   o.on_ask = function(w, text)
-    ctx.notify(("? #%d %s needs your answer: %s"):format(w.id, w.agent, util.oneline(text, 120)))
+    notify(("? #%d %s needs your answer: %s"):format(w.id, w.agent, util.oneline(text, 120)))
   end
   local w = worker.spawn(o.agent, o)
   local cant = unenforced_capabilities(w.profile, o.policy, o.mode, o.acp, w.command and w.command.approvals)
@@ -302,7 +313,7 @@ function M.start(o, ctx)
     store.event(w.id, "stderr", ("teia: policy warning: %s (%s) cannot enforce %s"):format(
       o.agent, o.acp and "acp" or o.mode, table.concat(cant, ", ")))
   end
-  local off = ctx.turn:on_cancel(function() w:cancel() end)
+  local off = not bg and ctx.turn:on_cancel(function() w:cancel() end) or nil
   if o.effort_note then ctx.notify(("! #%d %s"):format(w.id, o.effort_note)) end
   ctx.notify(("-> #%d %s (%s): %s"):format(w.id, who(o), o.mode, util.oneline(o.prompt, 90)))
   local limit = w.opts.quiet
@@ -312,7 +323,7 @@ function M.start(o, ctx)
       while not w.future:wait_done(math.max(0.2, limit / 4)) do
         local s = w:silence() or 0
         if s >= limit and not told then
-          ctx.notify(("! #%d %s: no output for %.0fs, it may be stuck%s"):format(w.id, o.agent, s,
+          notify(("! #%d %s: no output for %.0fs, it may be stuck%s"):format(w.id, o.agent, s,
             w.opts.idle_timeout and ("; stops by itself after %.0fs without output"):format(w.opts.idle_timeout) or ""))
         end
         told = s >= limit
@@ -320,10 +331,14 @@ function M.start(o, ctx)
     end)
   end
   w.future:on_done(function()
-    off()
+    if off then off() end
     local r = w.result
-    ctx.notify(("<- #%d %s: %s in %.0fs%s%s"):format(r.id, r.agent, r.status, r.duration,
-      (r.cost_usd or r.cost_estimated) and ", " .. util.fmt_cost(r.cost_usd, r.cost_estimated) or "", r.error and " - " .. util.oneline(r.error, 120) or ""))
+    local line = ("<- #%d %s: %s in %.0fs%s%s"):format(r.id, r.agent, r.status, r.duration,
+      (r.cost_usd or r.cost_estimated) and ", " .. util.fmt_cost(r.cost_usd, r.cost_estimated) or "", r.error and " - " .. util.oneline(r.error, 120) or "")
+    if bg and ctx.chat and events.notify(ctx.chat, { kind = "task", id = r.id, status = r.status, agent = r.agent, text = line }) then
+      return
+    end
+    ctx.notify(line)
   end)
   return w
 end

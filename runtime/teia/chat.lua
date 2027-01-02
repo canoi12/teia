@@ -21,8 +21,10 @@ end
 function M.run_turn(session, input, ui, turn_policy)
   current = Turn.new()
   current.policy = turn_policy
+  -- No input means a turn that only delivers finished background workers.
+  if input == nil then current.event = true end
   local turn = current
-  local ok, text, err = pcall(session.run, session, input, turn, ui)
+  local ok, text, err = pcall(session.run, session, input or "", turn, ui)
   current = nil
   ui.finish()
   if not ok then error(text, 0) end
