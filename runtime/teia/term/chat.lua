@@ -6,6 +6,7 @@ local config = require("teia.config")
 local context = require("teia.context")
 local core = require("teia.core")
 local effort = require("teia.effort")
+local sessions = require("teia.term.sessions")
 local store = require("teia.store")
 local term = require("teia.term.init")
 local tools = require("teia.tools")
@@ -23,6 +24,7 @@ local HELP_ROWS = {
   { "/model [provider/model]", "show or change the model" },
   { "/effort [level]", 'show or change the reasoning effort ("default" undoes it)' },
   { "/usage", "show token and cache usage" },
+  { "/sessions [all|<id>]", "list and open earlier conversations" },
   { "/help", "show this help" },
   { "/quit", "exit (or Ctrl-D)" },
   { "Up / Down", "move within a multi-line draft, or browse history at edges" },
@@ -40,6 +42,7 @@ local INTERNAL_COMPLETIONS = {
   { name = "/model", description = "show or change the model" },
   { name = "/effort", description = "show or change the reasoning effort" },
   { name = "/usage", description = "show token and cache usage" },
+  { name = "/sessions", description = "list and open earlier conversations" },
   { name = "/help", description = "show this help" },
   { name = "/quit", description = "exit (or Ctrl-D)" },
   { name = "/exit", description = "exit (or Ctrl-D)" },
@@ -84,11 +87,27 @@ local function render_help(ctx)
   return table.concat(lines, "\n")
 end
 
+local function load_session(id)
+  local saved = store.chat(id)
+  if not saved then return nil, ("no conversation #%d"):format(id) end
+  if saved.bot then return nil, ("#%d is a conversation of a bot"):format(id) end
+  if saved.engine and saved.engine ~= "" then
+    return nil, ("#%d is a direct conversation of another agent"):format(id)
+  end
+  if not core.stat(saved.cwd) then
+    return nil, ("the directory of #%d does not exist: %s"):format(id, saved.cwd)
+  end
+  return saved
+end
+
 function M.main(args)
-  local resume, ref, level, code_mode, plain_mode, fullscreen = false, nil, nil, false, false, false
+  local resume, session_arg, ref, level, code_mode, plain_mode, fullscreen = false, nil, nil, nil, false, false, false
   local i = 2
   while args[i] do
     if args[i] == "-c" or args[i] == "--continue" then resume = true
+    elseif args[i] == "--session" or args[i] == "-s" then
+      i = i + 1
+      session_arg = sessions.validate(args[i]) or error("--session needs a conversation id", 0)
     elseif args[i] == "--code-mode" then code_mode = true
     elseif args[i] == "--plain" then plain_mode = true
     elseif args[i] == "--fullscreen" then fullscreen = true
@@ -98,6 +117,15 @@ function M.main(args)
     i = i + 1
   end
   local cwd = core.cwd()
+  local prev, used
+  -- --session wins over -c; validate before opening raw terminal mode.
+  if session_arg then
+    local saved, err = load_session(session_arg)
+    if not saved then error(err, 0) end
+    prev, used, cwd = saved.id, saved.model, saved.cwd
+  elseif resume then
+    prev, used = store.last_chat(cwd)
+  end
   local tty = core.isatty(0)
   local session, provider
   local ui = term.ui({
@@ -108,8 +136,6 @@ function M.main(args)
     session = function() return session end,
     provider = function() return provider end,
   })
-  local prev, used
-  if resume then prev, used = store.last_chat(cwd) end
   -- A resumed conversation stays on its model, if that still exists.
   local base = os.getenv("TEIA_BASE_URL") or os.getenv("MICO_BASE_URL")
   if used and not ref and (not base or base == "") then
@@ -118,7 +144,7 @@ function M.main(args)
   end
   provider = provider or config.model(ref)
   provider.effort = level
-  if resume and not prev then ui.info("no previous conversation in this directory; starting a new one") end
+  if resume and not session_arg and not prev then ui.info("no previous conversation in this directory; starting a new one") end
   tools_user.load_all(function(s) ui.info("! " .. s) end)
   session = agent.new({ provider = provider, cwd = cwd, resume = prev,
     tool_groups = code_mode and { "lua" } or nil })
@@ -175,6 +201,28 @@ function M.main(args)
   end
   show_banner(prev and #session.messages or nil)
   if prev and #session.messages > 0 and ui.history then ui.history(session.messages) end
+  local function switch_session(id)
+    local saved, err = load_session(id)
+    if not saved then ui.info(err); return end
+    cwd = saved.cwd
+    if saved.model and saved.model ~= "" and (not base or base == "") then
+      local ok_m, p = pcall(config.model, saved.model)
+      if ok_m then
+        p.effort = provider.effort
+        provider = p
+      else
+        ui.info("! " .. tostring(p) .. "; keeping " .. provider.ref)
+      end
+    end
+    session = agent.new({ provider = provider, cwd = cwd, resume = id,
+      tool_groups = code_mode and { "lua" } or nil })
+    if ui.reset then ui.reset() end
+    if ui.reset_usage then ui.reset_usage() end
+    comp_cache_key = nil
+    if ui.refresh_git then ui.refresh_git() end
+    show_banner(nil)
+    if ui.history then ui.history(session.messages) end
+  end
   local ok, err = xpcall(function()
     while true do
       local line = ui.read_line()
@@ -239,6 +287,46 @@ function M.main(args)
       end
       local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
       ui.info("effort: " .. (now or "default of the model"))
+    elseif cmd == "sessions" then
+      if rest == "" or rest == "all" then
+        local filter_cwd = (rest == "all") and nil or cwd
+        local rows = sessions.rows(filter_cwd, 50)
+        if #rows == 0 then
+          ui.info(filter_cwd and "no conversations here" or "no conversations yet")
+        else
+          local chosen, ok_modal
+          if ui.select then
+            chosen, ok_modal = ui.select("Conversations", rows, function(items, sel, th, is_utf)
+              local out = {}
+              for idx, row in ipairs(items) do
+                local line = sessions.line(row, is_utf)
+                if idx == sel then
+                  local mark = is_utf and "❯ " or "> "
+                  out[#out + 1] = th.paint("key", mark .. line)
+                else
+                  out[#out + 1] = "  " .. line
+                end
+              end
+              return out
+            end)
+          end
+          if not ok_modal then
+            for _, row in ipairs(rows) do
+              ui.info(sessions.line(row))
+            end
+            ui.info("use /sessions <id> to open one")
+          elseif chosen then
+            switch_session(chosen.id)
+          end
+        end
+      else
+        local id = sessions.validate(rest)
+        if not id then
+          ui.info("error: /sessions takes all or a conversation id")
+        else
+          switch_session(id)
+        end
+      end
     elseif cmd == "help" then
       if ui.help then ui.help(render_help(slash_ctx())) else ui.info(render_help(slash_ctx())) end
     else

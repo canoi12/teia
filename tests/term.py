@@ -7,7 +7,9 @@ import os
 import pty
 import re
 import select
+import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import termios
@@ -563,6 +565,51 @@ fp.read_until(r"\n> ")
 fp.send("/quit\n")
 check(fp.close() == 0, "clean --fullscreen --plain exit")
 check("\x1b[?1049h" not in fp.all, "--plain did not take precedence over --fullscreen")
+
+# --session <id> and /sessions in inline and full-screen modes.
+with sqlite3.connect(resume_db) as con:
+    resume_id = con.execute("SELECT id FROM chats ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+by_id = PtyChat(extra_env=resume_env, extra_args=["--session", str(resume_id)])
+by_id.read_until(r"remember_me")
+by_id.read_until(PROMPT)
+check("teia" in by_id.all and "remember_me" in by_id.all, f"--session history missing: {by_id.all!r}")
+by_id.send("/sessions\r")
+by_id.read_until(r"use /sessions <id> to open one")
+by_id.read_until(PROMPT)
+check(f"#{resume_id}" in by_id.all and "remember_me" in by_id.all, f"/sessions list missing: {by_id.all!r}")
+by_id.all = ""
+by_id.send(f"/sessions {resume_id}\r")
+by_id.read_until(r"remember_me")
+by_id.read_until(PROMPT)
+check("remember_me" in by_id.all, f"/sessions <id> did not show history: {by_id.all!r}")
+by_id.send("/quit\r")
+check(by_id.close() == 0, "--session /sessions exit")
+
+bad_sess = subprocess.run(
+    [TEIA, "chat", "--session", "99999", "-m", "fake/m1"],
+    cwd=P,
+    env={**BASE_ENV, **resume_env},
+    capture_output=True,
+    text=True,
+)
+check(bad_sess.returncode != 0 and "no conversation #99999" in (bad_sess.stderr + bad_sess.stdout),
+      f"expected error for missing --session: rc={bad_sess.returncode} out={bad_sess.stderr!r}")
+
+fs_sess = PtyChat(extra_env={**resume_env, "TEIA_TERM": "fullscreen", "NO_COLOR": "1"}, rows=14, cols=70)
+fs_sess.read_until(r"❯ | > ")
+fs_sess.send("/sessions\r")
+fs_sess.read_until(r"Conversations")
+fs_sess.send("\x1b")
+fs_sess.drain(0.2)
+fs_sess.buf = ""
+fs_sess.all = ""
+fs_sess.send(f"/sessions {resume_id}\r")
+fs_sess.read_until(r"remember_me")
+fs_sess.read_until(r"❯ | > ")
+check("remember_me" in fs_sess.all, f"full-screen /sessions <id> missing history: {fs_sess.all!r}")
+fs_sess.send("/quit\r")
+check(fs_sess.close() == 0, "clean full-screen /sessions exit")
 
 srv.shutdown()
 T.cleanup()

@@ -3697,6 +3697,40 @@ test("store: worktree chats stay under parent project", function()
   eq(#only_main, 1); eq(only_main[1].id, c1); eq(only_main[1].cwd, main)
 end)
 
+test("store: recent_chats lists terminal and page chats without bots or external agents", function()
+  local store = require("teia.store")
+  local util = require("teia.util")
+  local cwd_a = "/tmp/teia-rc-a-" .. util.random_hex()
+  local cwd_b = "/tmp/teia-rc-b-" .. util.random_hex()
+  local ws = store.workspaces()[1].id
+  local c_ws = store.create_chat(cwd_a, "fake/m1", ws, nil, nil)
+  local c_null = store.create_chat(cwd_b, "fake/m2", nil, nil, nil)
+  local c_bot = store.create_chat(cwd_a, "fake/m1", ws, 999, nil)
+  local c_ext = store.create_chat(cwd_a, "fake/m1", ws, nil, "claude")
+  local c_empty = store.create_chat(cwd_a, "fake/m1", ws, nil, nil)
+  local t0 = core.now() + 100000
+  store.add_message(c_ws, core.json_encode({ role = "user", content = "in ws" }), t0)
+  store.add_message(c_ws, core.json_encode({ role = "assistant", content = "ok" }), t0 + 10)
+  store.add_message(c_null, core.json_encode({ role = "user", content = "in term" }), t0 + 20)
+
+  local all = store.recent_chats(nil, 50)
+  local pos = {}
+  for idx, row in ipairs(all) do pos[row.id] = { idx = idx, row = row } end
+  assert(pos[c_ws], "workspace chat should appear")
+  assert(pos[c_null], "null-workspace chat should appear")
+  assert(pos[c_null].idx < pos[c_ws].idx, "newer updated_at should come first")
+  eq(pos[c_ws].row.messages, 2)
+  eq(pos[c_null].row.messages, 1)
+  assert(not pos[c_bot], "bot chat should not appear")
+  assert(not pos[c_ext], "external-engine chat should not appear")
+  assert(not pos[c_empty], "empty chat should not appear")
+
+  local only_a = store.recent_chats(cwd_a, 50)
+  eq(#only_a, 1)
+  eq(only_a[1].id, c_ws)
+  eq(only_a[1].messages, 2)
+end)
+
 test("store: input history keeps the last lines and dedupes", function()
   local store = require("teia.store")
   local orig_path = store.path
@@ -18303,6 +18337,71 @@ test("term: chat_ui approve uses a modal when the screen has one", function()
   eq(inline_answer, false)
   assert(inline_saw_panel)
   inline.close()
+end)
+
+test("term: sessions format titles and dates", function()
+  local sessions = require("teia.term.sessions")
+  local width = require("teia.term.width")
+
+  eq(sessions.title(core.json_encode({ role = "user", content = "hello\nworld" })), "hello world")
+  eq(sessions.title(core.json_encode({ role = "user", content = "", teia_images = { "img1" } })), "[image]")
+  eq(sessions.title("not json {"), "(empty)")
+  eq(sessions.title(nil), "(empty)")
+
+  local w = sessions.when(1700000000000)
+  assert(w:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d$"), w)
+
+  local l1 = sessions.line({ id = 12, when = "2026-02-14 18:02", title = "fix parser",
+    model = "fake/m1", messages = 1, here = true }, true)
+  local l2 = sessions.line({ id = 100, when = "2026-02-14 18:02", title = "longer title here",
+    model = "openrouter/vendor/very-long-model", messages = 4, here = false }, true)
+  assert(l1:sub(1, 2) == "* ", l1)
+  assert(l2:sub(1, 2) == "  ", l2)
+  assert(l1:find("1 msg", 1, true) and not l1:find("1 msgs", 1, true), l1)
+  assert(l2:find("4 msgs", 1, true), l2)
+  assert(l1:find('"fix parser"', 1, true), l1)
+  -- Columns align by display width before the variable-length model tail.
+  local m1_pos = width.width(l1:match("^(.-)fake/m1"))
+  local m2_pos = width.width(l2:match("^(.-)openrouter/"))
+  eq(m1_pos, m2_pos)
+
+  eq(sessions.validate("12"), 12)
+  eq(sessions.validate("abc"), nil)
+  eq(sessions.validate("0"), nil)
+  eq(sessions.validate("-3"), nil)
+end)
+
+test("term: chat_ui select returns the chosen item", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local keys = { "down", "enter" }
+  local modal_calls = {}
+  local screen = {
+    commit = function() end, live = function() end, touch = function() end,
+    modal = function(_, lines, opts) modal_calls[#modal_calls + 1] = { lines = lines, opts = opts } end,
+    modal_scroll = function() end, modal_scrolled = function() return 0 end,
+  }
+  local editor = {
+    on_turn_key = function() end,
+    modal_key = function() return table.remove(keys, 1) end,
+    close = function() end,
+  }
+  local ui = chat_ui.ui({ screen = screen, editor = editor, interactive = true,
+    cols = function() return 80 end, rows = function() return 24 end, color = false, utf = true })
+  local items = { { id = 1, label = "one" }, { id = 2, label = "two" } }
+  local chosen, ok_modal = ui.select("Pick", items, function(list, sel)
+    local out = {}
+    for i, it in ipairs(list) do out[i] = (i == sel and "> " or "  ") .. it.label end
+    return out
+  end)
+  eq(ok_modal, true)
+  eq(chosen.id, 2)
+  assert(modal_calls[1].opts.title == "Pick")
+
+  keys = { "esc" }
+  local cancelled, ok_modal2 = ui.select("Pick", items)
+  eq(ok_modal2, true)
+  eq(cancelled, nil)
+  ui.close()
 end)
 
 test("term: hl highlights lua, sh and unknown languages", function()

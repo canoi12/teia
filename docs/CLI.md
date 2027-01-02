@@ -4,6 +4,7 @@
 
 ```sh
 teia chat                                # conversation; -c resumes the last one in this directory
+teia chat --session 12                   # open conversation #12 (wins over -c; refuses bots/other agents)
 teia chat -m openrouter/vendor/model     # choose provider and model
 teia ask "..."                           # a single question; --edit approves edits (not shell-capable delegations), --read-only forbids edits and commands
 ```
@@ -52,6 +53,7 @@ On Windows, the TUI requires a console with VT support (Windows Terminal or mode
   (see `context` in [CONFIGURATION.md](CONFIGURATION.md)), teia also compacts on its own near the limit, and keeps the
   stored history.
 - `/usage` — inspects token and cache-hit counts.
+- `/sessions [all|<id>]` — lists conversations (ID, date, title, model, message count) and opens one (`all` lists across all directories; `--fullscreen` opens a selectable modal, inline uses `/sessions <id>`).
 - `/clear` — starts a fresh conversation.
 - `/effort [level]` — shows or changes the reasoning effort (`default` undoes the change).
 - `/quit` or `/exit` — leaves the chat (so does `Ctrl-D`).

@@ -563,6 +563,43 @@ function M.ui(opts)
     end
   end
 
+  function ui.select(title, items, render)
+    if type(screen.modal) ~= "function" or not editor or not editor.modal_key then
+      return nil, false
+    end
+    if type(items) ~= "table" or #items == 0 then
+      return nil, true
+    end
+    local sel = 1
+    local valid = { up = true, down = true, ["page-up"] = true, ["page-down"] = true,
+      enter = true, esc = true, q = true }
+    local function build()
+      if render then return render(items, sel, th, is_utf) end
+      local out = {}
+      for i, item in ipairs(items) do
+        local prefix = i == sel and (is_utf and "❯ " or "> ") or "  "
+        local line = prefix .. tostring(item)
+        out[#out + 1] = i == sel and th.paint("key", line) or line
+      end
+      return out
+    end
+    local chosen = run_modal(build, title, valid, function(key)
+      if key == "up" then
+        sel = sel > 1 and (sel - 1) or #items
+      elseif key == "down" then
+        sel = sel < #items and (sel + 1) or 1
+      elseif key == "enter" then
+        return true, items[sel]
+      end
+      return false
+    end, nil, false)
+    return chosen, true
+  end
+
+  function ui.refresh_git()
+    refresh_git(true)
+  end
+
   function ui.close_modal()
     if not active_modal or not active_modal.close then return false end
     return active_modal.close()

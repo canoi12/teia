@@ -649,6 +649,25 @@ function M.bot_chats(bot, limit)
   return listing("bot_id = ? AND ?", { bot, 1 }, limit)
 end
 
+-- Separate from listing(): terminal chats have workspace_id = NULL (which listing's
+-- ifnull(workspace_id, ?) = ? misses when workspace is nil) and we only want teia's own
+-- non-empty agent conversations (no bots, no external agents).
+function M.recent_chats(cwd, limit)
+  if type(limit) ~= "number" or limit < 1 then limit = 50 end
+  local where = "c.bot_id IS NULL AND (c.engine IS NULL OR c.engine = '') AND EXISTS (SELECT 1 FROM messages WHERE chat_id = c.id)"
+  local args = {}
+  if cwd then
+    where = where .. " AND c.cwd = ?"
+    args[1] = cwd
+  end
+  local sql = ([[SELECT id, cwd, model,
+      (SELECT json FROM messages WHERE chat_id = c.id ORDER BY id LIMIT 1) AS first,
+      (SELECT count(*) FROM messages WHERE chat_id = c.id) AS messages,
+      coalesce((SELECT max(at) FROM messages WHERE chat_id = c.id), created_at) AS updated_at
+    FROM chats c WHERE %s ORDER BY updated_at DESC, id DESC LIMIT %.0f]]):format(where, limit)
+  return conn():query(sql, unpack(args))
+end
+
 -- Changes whenever a message is added or removed.
 function M.chat_rev(id)
   local r = conn():query("SELECT count(*) AS n, max(id) AS last FROM messages WHERE chat_id = ?", id)[1]
