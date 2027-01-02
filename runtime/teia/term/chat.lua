@@ -25,6 +25,7 @@ local HELP_ROWS = {
   { "/effort [level]", 'show or change the reasoning effort ("default" undoes it)' },
   { "/usage", "show token and cache usage" },
   { "/sessions [all|<id>]", "list and open earlier conversations" },
+  { "/workers", "show the workers of this conversation" },
   { "/help", "show this help" },
   { "/quit", "exit (or Ctrl-D)" },
   { "Up / Down", "move within a multi-line draft, or browse history at edges" },
@@ -43,6 +44,7 @@ local INTERNAL_COMPLETIONS = {
   { name = "/effort", description = "show or change the reasoning effort" },
   { name = "/usage", description = "show token and cache usage" },
   { name = "/sessions", description = "list and open earlier conversations" },
+  { name = "/workers", description = "show the workers of this conversation" },
   { name = "/help", description = "show this help" },
   { name = "/quit", description = "exit (or Ctrl-D)" },
   { name = "/exit", description = "exit (or Ctrl-D)" },
@@ -325,6 +327,20 @@ function M.main(args)
           ui.info("error: /sessions takes all or a conversation id")
         else
           switch_session(id)
+        end
+      end
+    elseif cmd == "workers" then
+      if ui.workers then
+        ui.workers()
+      else
+        local workers = require("teia.term.workers")
+        local rows = workers.recent(20, { chat_id = session.chat_id, cwd = cwd })
+        if #rows == 0 then
+          ui.info("no workers")
+        else
+          for _, row in ipairs(rows) do
+            ui.info(workers.line(row, false))
+          end
         end
       end
     elseif cmd == "help" then

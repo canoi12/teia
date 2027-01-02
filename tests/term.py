@@ -608,6 +608,11 @@ fs_sess.send(f"/sessions {resume_id}\r")
 fs_sess.read_until(r"remember_me")
 fs_sess.read_until(r"❯ | > ")
 check("remember_me" in fs_sess.all, f"full-screen /sessions <id> missing history: {fs_sess.all!r}")
+fs_sess.all = ""
+fs_sess.send("/workers\r")
+fs_sess.read_until(r"no workers")
+fs_sess.read_until(r"❯ | > ")
+check("no workers" in fs_sess.all, f"full-screen /workers missing 'no workers': {fs_sess.all!r}")
 fs_sess.send("/quit\r")
 check(fs_sess.close() == 0, "clean full-screen /sessions exit")
 

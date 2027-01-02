@@ -26,7 +26,7 @@ teia ask "..."                           # a single question; --edit approves ed
 
 By default, `teia chat` runs an interactive terminal UI when standard input and output are TTYs:
 it streams responses above a status line (model, effort, directory, git branch when in a repository, context usage, and session cost
-when reported), shows active tools with a spinner and elapsed time, and keeps a prompt input history across sessions (`Up` / `Down`).
+when reported), shows active tools with a spinner and elapsed time (and active workers in the status bar and below running tools), and keeps a prompt input history across sessions (`Up` / `Down`).
 The input prompt uses `❯` (falling back to `>` when UTF-8 is unavailable), and approval prompts show a header for the requested action.
 The composer is framed in a bordered box above a mode/hint line and the status bar, while finished turns commit to native terminal scrollback.
 Assistant responses are rendered as terminal markdown (headings, lists, blockquotes, aligned tables, fenced code blocks with language labels and syntax highlighting for `lua`, `c`, `sh`, `js`, `py`, and common aliases like `bash` and `console`, bold, inline code, and links).
@@ -54,6 +54,7 @@ On Windows, the TUI requires a console with VT support (Windows Terminal or mode
   stored history.
 - `/usage` — inspects token and cache-hit counts.
 - `/sessions [all|<id>]` — lists conversations (ID, date, title, model, message count) and opens one (`all` lists across all directories; `--fullscreen` opens a selectable modal, inline uses `/sessions <id>`).
+- `/workers` — lists delegated workers for the current conversation (opens in a modal in `--fullscreen`).
 - `/clear` — starts a fresh conversation.
 - `/effort [level]` — shows or changes the reasoning effort (`default` undoes the change).
 - `/quit` or `/exit` — leaves the chat (so does `Ctrl-D`).

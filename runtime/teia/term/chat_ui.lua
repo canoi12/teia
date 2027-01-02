@@ -10,6 +10,7 @@ local md = require("teia.term.md")
 local theme = require("teia.term.theme")
 local util = require("teia.util")
 local width = require("teia.term.width")
+local workers = require("teia.term.workers")
 
 local M = {}
 
@@ -51,6 +52,14 @@ function M.ui(opts)
     return r or 24
   end
   local now = opts.now or core.hrtime
+  local function get_live_workers()
+    if opts.workers_live then return opts.workers_live() or {} end
+    return workers.live_list(now())
+  end
+  local function get_recent_workers(limit, filter)
+    if opts.workers_recent then return opts.workers_recent(limit, filter) or {} end
+    return workers.recent(limit, filter)
+  end
 
   local is_color = opts.color ~= nil and opts.color or (core.isatty(1) and not os.getenv("NO_COLOR"))
   local th = theme.new(is_color)
@@ -79,6 +88,7 @@ function M.ui(opts)
   local spinner_idx = 1
   local spinner_active = false
   local spinner_gen = 0
+  local start_spinner
   local last_totals = nil
   local last_context = nil
   local approval_panel = nil
@@ -169,14 +179,20 @@ function M.ui(opts)
       segs.context = { text = ctx_text, styled = th.paint(ctx_style, ctx_text) }
     end
 
+    local live_workers = get_live_workers()
+    if #live_workers > 0 then
+      local w_str = (#live_workers == 1) and "1 worker" or (tostring(#live_workers) .. " workers")
+      segs.workers = { text = w_str, styled = th.paint("warn", w_str) }
+    end
+
     local totals = last_totals or (session and session.totals)
     if totals and not totals.cost_untold and totals.requests and totals.requests > 0 then
       local c_str = util.fmt_cost(totals.cost)
       segs.cost = { text = c_str, styled = th.paint("dim", c_str) }
     end
 
-    local order = { "model", "effort", "cwd", "git", "context", "cost" }
-    local drop_order = { "cost", "git", "cwd", "effort", "context", "model" }
+    local order = { "model", "effort", "cwd", "git", "workers", "context", "cost" }
+    local drop_order = { "cost", "git", "cwd", "effort", "workers", "context", "model" }
     local sep_raw = is_utf and " · " or " | "
     local sep_styled = th.paint("dim", sep_raw)
     local sep_w = width.width(sep_raw)
@@ -410,6 +426,30 @@ function M.ui(opts)
       out[#out + 1] = width.elide(line, c)
     end
 
+    local live_workers = get_live_workers()
+    if #live_workers > 0 then
+      start_spinner()
+      local shown_w = math.min(#live_workers, 4)
+      for i = 1, shown_w do
+        local w = live_workers[i]
+        local agent = util.printable(w.agent or "?")
+        if w.model and w.model ~= "" then
+          agent = agent .. "[" .. util.printable(w.model) .. "]"
+        end
+        local dur = w.elapsed_s and ("%.1fs"):format(w.elapsed_s) or util.printable(w.status or "queued")
+        local line = ("  %s #%s %s %s"):format(frames[spinner_idx], tostring(w.id or "?"), agent, dur)
+        if w.mode and w.mode ~= "" then line = line .. " " .. util.printable(w.mode) end
+        if w.last and w.last ~= "" then
+          line = line .. (is_utf and " — " or " - ") .. util.printable(w.last)
+        end
+        out[#out + 1] = th.paint("dim", width.elide(line, c))
+      end
+      if #live_workers > 4 then
+        local ell = is_utf and "… " or "... "
+        out[#out + 1] = th.paint("dim", width.elide("  " .. ell .. (#live_workers - 4) .. " more", c))
+      end
+    end
+
     if approval_panel then
       for _, line in ipairs(approval_panel) do
         out[#out + 1] = line
@@ -423,8 +463,12 @@ function M.ui(opts)
     return out
   end
 
+  local function has_spinners()
+    return #running > 0 or #get_live_workers() > 0
+  end
+
   local function tick_spinner()
-    if closed or #running == 0 then
+    if closed or not has_spinners() then
       spinner_active = false
       return
     end
@@ -432,7 +476,7 @@ function M.ui(opts)
     screen:touch()
     local gen = spinner_gen
     core.timer(120, function()
-      if closed or gen ~= spinner_gen or #running == 0 then
+      if closed or gen ~= spinner_gen or not has_spinners() then
         spinner_active = false
         return
       end
@@ -440,12 +484,12 @@ function M.ui(opts)
     end)
   end
 
-  local function start_spinner()
-    if spinner_active or closed or #running == 0 then return end
+  start_spinner = function()
+    if spinner_active or closed or not has_spinners() then return end
     spinner_active = true
     local gen = spinner_gen
     core.timer(120, function()
-      if closed or gen ~= spinner_gen or #running == 0 then
+      if closed or gen ~= spinner_gen or not has_spinners() then
         spinner_active = false
         return
       end
@@ -560,6 +604,67 @@ function M.ui(opts)
         esc = true, q = true, enter = true }, nil, nil, false)
     else
       ui.info(rendered)
+    end
+  end
+
+  local function build_workers_lines()
+    local live = get_live_workers()
+    local session = opts.session and opts.session()
+    local chat_id = session and session.chat_id or nil
+    local cwd = (session and session.cwd) or core.cwd()
+    local recent = get_recent_workers(20, { chat_id = chat_id, cwd = cwd })
+    if #live == 0 and #recent == 0 then return {} end
+    local out, live_ids = {}, {}
+    for _, w in ipairs(live) do
+      live_ids[w.id] = true
+      local agent = util.printable(w.agent or "?")
+      if w.model and w.model ~= "" then
+        agent = agent .. "[" .. util.printable(w.model) .. "]"
+      end
+      local dur = w.elapsed_s and ("%.1fs"):format(w.elapsed_s) or util.printable(w.status or "queued")
+      local line = ("* #%s  %s  %s  %s"):format(
+        tostring(w.id or "?"),
+        util.printable(w.status or "running"),
+        dur,
+        agent
+      )
+      if w.mode and w.mode ~= "" then line = line .. "  " .. util.printable(w.mode) end
+      if w.last and w.last ~= "" then
+        line = line .. (is_utf and " — " or " - ") .. util.printable(w.last)
+      end
+      out[#out + 1] = line
+    end
+    for _, row in ipairs(recent) do
+      if not live_ids[row.id] then
+        out[#out + 1] = workers.line(row, is_utf)
+      end
+    end
+    return out
+  end
+
+  function ui.workers()
+    local lines = build_workers_lines()
+    if #lines == 0 then
+      ui.info("no workers")
+      return
+    end
+    if type(screen.modal) == "function" and editor and editor.modal_key then
+      local function modal_lines()
+        local out = {}
+        local cols = math.max(1, get_cols() - 8)
+        for _, line in ipairs(lines) do
+          for _, wrapped in ipairs(width.wrap(line, cols)) do
+            out[#out + 1] = wrapped
+          end
+        end
+        return out
+      end
+      run_modal(modal_lines, "Workers", { ["page-up"] = true, ["page-down"] = true,
+        esc = true, q = true, enter = true }, nil, nil, false)
+    else
+      for _, line in ipairs(lines) do
+        ui.info(line)
+      end
     end
   end
 
@@ -704,7 +809,7 @@ function M.ui(opts)
         break
       end
     end
-    if #running == 0 then
+    if not has_spinners() then
       spinner_active = false
       spinner_gen = spinner_gen + 1
     end
@@ -1047,7 +1152,7 @@ function M.ui(opts)
   end
 
   local function format_hint()
-    if #running > 0 or turn_started or reason_buf ~= "" then
+    if #running > 0 or turn_started or reason_buf ~= "" or #get_live_workers() > 0 then
       return is_utf and "working… · Ctrl-C to interrupt" or "working... | Ctrl-C to interrupt"
     end
     return is_utf and "Enter send · Alt+Enter newline · Tab complete · /help"
@@ -1060,6 +1165,7 @@ function M.ui(opts)
   ui._hint = format_hint
   ui._question = build_question_lines
   ui._panel_header = panel_header
+  ui._workers_lines = build_workers_lines
   return ui
 end
 

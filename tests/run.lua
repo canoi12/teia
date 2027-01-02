@@ -18448,6 +18448,100 @@ test("term: hl highlights lua, sh and unknown languages", function()
   eq(hl.line("unknown", "x = 1", th_plain), "x = 1")
 end)
 
+test("term: workers live snapshot and lines", function()
+  local workers = require("teia.term.workers")
+  local now_ms = 10000
+  local snapshot = {
+    [12] = { agent = "aranha", status = "running", seen_model = "m1", started = now_ms - 2000, opts = { mode = "edit", model = "fallback" } },
+    [5] = { agent = "claude", status = "queued", started = nil, opts = { mode = "read", model = "sonnet" } },
+  }
+  local activities = {
+    [12] = {
+      { title = "read_file", detail = "old.lua" },
+      { title = "edit_file", detail = "a.lua" },
+    },
+  }
+  local live = workers.live(snapshot, function(id) return activities[id] end, now_ms)
+  eq(#live, 2)
+  eq(live[1].id, 5)
+  eq(live[1].agent, "claude")
+  eq(live[1].model, "sonnet")
+  eq(live[1].elapsed_s, nil)
+  eq(live[1].last, nil)
+  eq(live[2].id, 12)
+  eq(live[2].model, "m1")
+  assert(live[2].elapsed_s and live[2].elapsed_s > 0, tostring(live[2].elapsed_s))
+  eq(live[2].last, "edit_file a.lua")
+
+  local l_run = workers.line({ id = 12, status = "running", agent = "aranha", model = "fake/m1",
+    started_at = 1000, ended_at = 2200, prompt = "fix\nparser" }, true, 3000)
+  assert(l_run:find("#12", 1, true), l_run)
+  assert(l_run:find("running", 1, true), l_run)
+  assert(l_run:find("1.2s", 1, true), l_run)
+  assert(l_run:find("aranha[fake/m1]", 1, true), l_run)
+  assert(l_run:find('"fix parser"', 1, true), l_run)
+
+  local lbl_queued = workers.label({ status = "queued", agent = "aranha", prompt = "wait" }, 3000)
+  assert(lbl_queued:find("queued", 1, true), lbl_queued)
+  assert(lbl_queued:find(" - ", 1, true) or lbl_queued:find("  -  ", 1, true), lbl_queued)
+  assert(lbl_queued:find("aranha", 1, true) and not lbl_queued:find("[", 1, true), lbl_queued)
+end)
+
+test("term: chat_ui shows live workers in the status line", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local width = require("teia.term.width")
+
+  local live_list = {
+    { id = 7, agent = "aranha", model = "m1", status = "running", mode = "edit", elapsed_s = 1.2, last = "edit a.lua" },
+  }
+  local recent_rows = {
+    { id = 3, status = "succeeded", agent = "aranha", model = "m1", started_at = 1000, ended_at = 2000, prompt = "done task" },
+  }
+  local committed = {}
+  local ui = chat_ui.ui({
+    screen = {
+      commit = function(_, lines) for _, l in ipairs(lines) do committed[#committed + 1] = l end end,
+      live = function() end, touch = function() end, clear = function() end,
+    },
+    editor = { line = function() return "hi" end, on_turn_key = function() end, close = function() end },
+    cols = function() return 80 end,
+    rows = function() return 24 end,
+    color = true,
+    utf = true,
+    git = { branch = "main", dirty = false },
+    provider = function() return { ref = "p/m", context = 1000 } end,
+    session = function() return { cwd = "/tmp/proj", chat_id = 1 } end,
+    workers_live = function() return live_list end,
+    workers_recent = function() return recent_rows end,
+  })
+
+  local st = ui._status(80)
+  assert(width.strip(st):find("1 worker", 1, true), st)
+  assert(st:find("\27[33m1 worker\27[0m", 1, true), st)
+
+  local painted = table.concat(ui:_paint(), "\n")
+  local painted_plain = width.strip(painted)
+  assert(painted_plain:find("#7", 1, true) and painted_plain:find("aranha[m1]", 1, true), painted_plain)
+  assert(painted_plain:find("edit a.lua", 1, true), painted_plain)
+
+  local wlines = ui._workers_lines()
+  eq(#wlines, 2)
+  assert(wlines[1]:find("#7", 1, true), wlines[1])
+  assert(wlines[2]:find("#3", 1, true), wlines[2])
+
+  live_list = {}
+  recent_rows = {}
+  local st_empty = width.strip(ui._status(80))
+  assert(not st_empty:find("worker", 1, true), st_empty)
+  local painted_empty = width.strip(table.concat(ui:_paint(), "\n"))
+  assert(not painted_empty:find("#7", 1, true), painted_empty)
+  eq(#ui._workers_lines(), 0)
+  ui.workers()
+  assert(committed[#committed]:find("no workers", 1, true), committed[#committed])
+
+  ui.close()
+end)
+
 rm_tree(suite_cfg)
 print(count .. " tests ok")
 if #failed > 0 then error(#failed .. " FAILED (one may have broken those after it):\n  " .. table.concat(failed, "\n  "), 0) end
