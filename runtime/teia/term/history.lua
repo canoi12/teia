@@ -5,10 +5,10 @@ local width = require("teia.term.width")
 
 local M = {}
 
-local function printable(s, limit)
+local function printable(s, limit, utf)
   if type(s) ~= "string" then return "" end
   s = util.printable(s)
-  if #s > limit then s = s:sub(1, limit) .. "…" end
+  if #s > limit then s = s:sub(1, limit) .. (utf ~= false and "…" or "...") end
   return s
 end
 
@@ -23,22 +23,22 @@ function M.build(messages, opts)
     if type(m) == "table" and not m.teia_compacted_ack and not m.mico_compacted_ack then
       if m.role == "tool" then
         local entry = calls[m.tool_call_id]
-        if entry then entry.text = printable(m.content, max_result) end
+        if entry then entry.text = printable(m.content, max_result, opts.utf) end
       elseif m.role == "user" then
-        local text = type(m.content) == "string" and printable(m.content, max_text) or ""
+        local text = type(m.content) == "string" and printable(m.content, max_text, opts.utf) or ""
         if text == "" and type(m.teia_images) == "table" and #m.teia_images > 0 then
           text = #m.teia_images == 1 and "[image]" or ("[" .. #m.teia_images .. " images]")
         end
         if text ~= "" then entries[#entries + 1] = { role = "user", text = text } end
       elseif m.role == "assistant" then
-        local text = type(m.content) == "string" and printable(m.content, max_text) or ""
+        local text = type(m.content) == "string" and printable(m.content, max_text, opts.utf) or ""
         if text ~= "" then
           entries[#entries + 1] = { role = (m.teia_compacted or m.mico_compacted) and "summary" or "assistant", text = text }
         end
         for _, call in ipairs(m.tool_calls or {}) do
           local f = type(call) == "table" and call["function"] or nil
           if f then
-            local entry = { role = "tool", id = call.id, name = printable(f.name, 120), args = printable(f.arguments, max_args) }
+            local entry = { role = "tool", id = call.id, name = printable(f.name, 120, opts.utf), args = printable(f.arguments, max_args, opts.utf) }
             entries[#entries + 1] = entry
             if call.id then calls[call.id] = entry end
           end
@@ -83,12 +83,12 @@ function M.render(entries, opts)
       local wrapped = width.wrap(entry.text, cols)
       for _, line in ipairs(wrapped) do lines[#lines + 1] = th.paint("dim", line) end
     elseif entry.role == "tool" then
-      local label = "· " .. (entry.name or "tool")
+      local label = (utf and "· " or "* ") .. (entry.name or "tool")
       if entry.args and entry.args ~= "" then label = label .. " " .. entry.args end
       lines[#lines + 1] = th.paint("code", width.elide(label, cols))
       if entry.text and entry.text ~= "" then
         local first = entry.text:match("([^\n]*)") or ""
-        lines[#lines + 1] = th.paint("dim", width.elide("  — " .. first, cols))
+        lines[#lines + 1] = th.paint("dim", width.elide((utf and "  — " or "  - ") .. first, cols))
       end
     end
     if #lines > 0 then

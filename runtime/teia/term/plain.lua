@@ -16,6 +16,9 @@ function M.ui(opts)
     io.stderr:write(color and "\27[2m" or "", s, color and "\27[0m" or "", "\n")
   end
   local ui = { info = info, notify = info }
+  function ui.panel(_title, lines)
+    for _, line in ipairs(type(lines) == "table" and lines or {}) do info(line) end
+  end
   function ui.banner(data)
     data = data or {}
     local parts = { "teia", tostring(data.version or "") }

@@ -47,16 +47,16 @@ On Windows, the TUI requires a console with VT support (Windows Terminal or mode
 
 ### Slash Commands & Controls
 
-- `/model provider/model` — switches models mid-conversation while keeping history.
+- `/model [provider/model]` — switches models mid-conversation while keeping history (without an argument, `--fullscreen` opens a selectable modal and inline lists configured models).
 - `/compact [focus]` — summarizes the conversation to free context (also available via the
   **Compact context** button in the conversation options of the web chat). When the context window is known
   (see `context` in [CONFIGURATION.md](CONFIGURATION.md)), teia also compacts on its own near the limit, and keeps the
   stored history.
-- `/usage` — inspects token and cache-hit counts.
+- `/usage` — inspects token and cache-hit counts (opens in a modal in `--fullscreen`).
 - `/sessions [all|<id>]` — lists conversations (ID, date, title, model, message count) and opens one (`all` lists across all directories; `--fullscreen` opens a selectable modal, inline uses `/sessions <id>`).
 - `/workers` — lists delegated workers for the current conversation (opens in a modal in `--fullscreen`).
 - `/clear` — starts a fresh conversation.
-- `/effort [level]` — shows or changes the reasoning effort (`default` undoes the change).
+- `/effort [level]` — shows or changes the reasoning effort (`default` undoes the change; without an argument, `--fullscreen` opens a selectable modal).
 - `/quit` or `/exit` — leaves the chat (so does `Ctrl-D`).
 - `/help` — lists the commands, available skills, and tools.
 - `/<skill> ...` / `/<tool> ...` — runs a turn with that skill's instructions or asks the model to use that tool.

@@ -613,6 +613,35 @@ fs_sess.send("/workers\r")
 fs_sess.read_until(r"no workers")
 fs_sess.read_until(r"❯ | > ")
 check("no workers" in fs_sess.all, f"full-screen /workers missing 'no workers': {fs_sess.all!r}")
+
+# /model, /effort, and /usage open modals in full-screen; /model <ref> still switches.
+fs_sess.buf = ""
+fs_sess.all = ""
+fs_sess.send("/model\r")
+fs_sess.read_until(r"Model")
+fs_sess.read_until(r"fake/m1")
+fs_sess.send("\x1b")
+fs_sess.drain(0.2)
+fs_sess.buf = ""
+fs_sess.all = ""
+fs_sess.send("/model fake/m1\r")
+fs_sess.read_until(r"model: fake/m1")
+fs_sess.read_until(r"❯ | > ")
+
+fs_sess.buf = ""
+fs_sess.all = ""
+fs_sess.send("/usage\r")
+fs_sess.read_until(r"Usage")
+fs_sess.send("\x1b")
+fs_sess.drain(0.2)
+
+fs_sess.buf = ""
+fs_sess.all = ""
+fs_sess.send("/effort\r")
+fs_sess.read_until(r"Effort")
+fs_sess.send("\x1b")
+fs_sess.drain(0.2)
+
 fs_sess.send("/quit\r")
 check(fs_sess.close() == 0, "clean full-screen /sessions exit")
 

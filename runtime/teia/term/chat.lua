@@ -83,11 +83,48 @@ local function render_help(ctx)
       lines[#lines + 1] = l
     end
     if #cmds > show then
-      lines[#lines + 1] = "…"
+      lines[#lines + 1] = "..."
     end
   end
   return table.concat(lines, "\n")
 end
+
+local function model_items(providers, current_ref)
+  local out, seen = {}, {}
+  for _, p in ipairs(providers or {}) do
+    if type(p.model) == "string" and p.model ~= "" then
+      local ref = p.name .. "/" .. p.model
+      if not seen[ref] then
+        seen[ref] = true
+        out[#out + 1] = {
+          ref = ref,
+          description = type(p.description) == "string" and p.description or nil,
+          current = ref == current_ref,
+        }
+      end
+    end
+  end
+  if current_ref and current_ref ~= "" and not seen[current_ref] then
+    out[#out + 1] = { ref = current_ref, current = true }
+  end
+  return out
+end
+
+local STANDARD_EFFORTS = { "none", "minimal", "low", "medium", "high", "xhigh", "max" }
+
+local function effort_items(current_effort)
+  local list = {}
+  for _, l in ipairs(STANDARD_EFFORTS) do list[#list + 1] = l end
+  if current_effort and current_effort ~= "" then list[#list + 1] = current_effort end
+  local out = { { level = "default", current = (current_effort == nil or current_effort == "") } }
+  for _, l in ipairs(effort.levels(list)) do
+    out[#out + 1] = { level = l, current = (l == current_effort) }
+  end
+  return out
+end
+
+M._model_items = model_items
+M._effort_items = effort_items
 
 local function load_session(id)
   local saved = store.chat(id)
@@ -245,12 +282,13 @@ function M.main(args)
       if ui.reset_usage then ui.reset_usage() end
     elseif cmd == "usage" then
       local u, t = session.usage, session.totals
+      local lines = {}
       local window = context.cached(provider)
-      if window then ui.info(("context window: %d tokens"):format(window)) end
+      if window then lines[#lines + 1] = ("context window: %d tokens"):format(window) end
       local groups = session.used_groups or session.tool_groups
-      if groups and groups[1] ~= "all" then ui.info("tools: " .. table.concat(groups, ", ")) end
+      if groups and groups[1] ~= "all" then lines[#lines + 1] = "tools: " .. table.concat(groups, ", ") end
       if not u or not u.input then
-        ui.info("no usage data yet")
+        lines[#lines + 1] = "no usage data yet"
       else
         local parts = { ("context: %d input"):format(u.input) }
         if u.output then parts[#parts + 1] = ("%d output"):format(u.output) end
@@ -265,30 +303,99 @@ function M.main(args)
         if u.reasoning and u.reasoning > 0 then
           parts[#parts + 1] = ("reasoning: %d"):format(u.reasoning)
         end
-        ui.info(table.concat(parts, " | "))
+        lines[#lines + 1] = table.concat(parts, " | ")
         if t and t.input > 0 then
           local tp = { ("session total: %d input"):format(t.input), ("%d output"):format(t.output) }
           if t.cache_hit > 0 then
             local pct = math.floor(t.cache_hit * 100 / t.input + 0.5)
             tp[#tp + 1] = ("cache hit: %d (%d%%)"):format(t.cache_hit, pct)
           end
-          ui.info(table.concat(tp, " | "))
+          lines[#lines + 1] = table.concat(tp, " | ")
         end
+      end
+      if ui.panel then
+        ui.panel("Usage", lines)
+      else
+        for _, l in ipairs(lines) do ui.info(l) end
       end
     elseif cmd == "model" then
       if rest ~= "" then
-        local ok, p = pcall(config.model, rest)
-        if ok then p.effort = provider.effort; provider = p; session:set_provider(p); comp_cache_key = nil else ui.info("error: " .. tostring(p)) end
+        local ok_m, p = pcall(config.model, rest)
+        if ok_m then p.effort = provider.effort; provider = p; session:set_provider(p); comp_cache_key = nil else ui.info("error: " .. tostring(p)) end
+        ui.info("model: " .. provider.ref)
+      else
+        local items = model_items(config.providers(), provider.ref)
+        local chosen, ok_modal
+        if ui.select then
+          chosen, ok_modal = ui.select("Model", items, function(list, sel, th, is_utf)
+            local out = {}
+            for idx, item in ipairs(list) do
+              local cur = item.current and "* " or "  "
+              local label = cur .. item.ref
+              if item.description and item.description ~= "" then
+                label = label .. "  " .. util.oneline(item.description, 40)
+              end
+              if idx == sel then
+                local mark = is_utf and "❯ " or "> "
+                out[#out + 1] = th.paint("key", mark .. label)
+              else
+                out[#out + 1] = "  " .. label
+              end
+            end
+            return out
+          end)
+        end
+        if not ok_modal then
+          for _, item in ipairs(items) do
+            ui.info((item.current and "* " or "  ") .. item.ref)
+          end
+          ui.info("use /model <provider/model>")
+        elseif chosen then
+          local ok_m, p = pcall(config.model, chosen.ref)
+          if ok_m then
+            p.effort = provider.effort
+            provider = p
+            session:set_provider(p)
+            comp_cache_key = nil
+          else
+            ui.info("error: " .. tostring(p))
+          end
+        end
       end
-      ui.info("model: " .. provider.ref)
     elseif cmd == "effort" then
       if rest ~= "" then
         if rest == "default" then provider.effort = nil
         elseif effort.valid(rest) then provider.effort = rest
         else ui.info("error: invalid effort") end
+        local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
+        ui.info("effort: " .. (now or "default of the model"))
+      else
+        local items = effort_items(provider.effort)
+        local chosen, ok_modal
+        if ui.select then
+          chosen, ok_modal = ui.select("Effort", items, function(list, sel, th, is_utf)
+            local out = {}
+            for idx, item in ipairs(list) do
+              local cur = item.current and "* " or "  "
+              local label = cur .. item.level
+              if idx == sel then
+                local mark = is_utf and "❯ " or "> "
+                out[#out + 1] = th.paint("key", mark .. label)
+              else
+                out[#out + 1] = "  " .. label
+              end
+            end
+            return out
+          end)
+        end
+        if not ok_modal then
+          local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
+          ui.info("effort: " .. (now or "default of the model"))
+        elseif chosen then
+          if chosen.level == "default" then provider.effort = nil
+          elseif effort.valid(chosen.level) then provider.effort = chosen.level end
+        end
       end
-      local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
-      ui.info("effort: " .. (now or "default of the model"))
     elseif cmd == "sessions" then
       if rest == "" or rest == "all" then
         local filter_cwd = (rest == "all") and nil or cwd

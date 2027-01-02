@@ -18404,6 +18404,87 @@ test("term: chat_ui select returns the chosen item", function()
   ui.close()
 end)
 
+test("term: chat_ui panel prints inline and uses a modal", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local committed = {}
+  local inline_screen = {
+    commit = function(_, lines)
+      for _, l in ipairs(lines) do committed[#committed + 1] = l end
+    end,
+    live = function() end,
+    touch = function() end,
+  }
+  local inline = chat_ui.ui({ screen = inline_screen, editor = { close = function() end },
+    cols = function() return 80 end, rows = function() return 24 end, color = false, utf = true })
+  inline.panel("Usage", { "a", "b" })
+  eq(committed[1], "a")
+  eq(committed[2], "b")
+  inline.close()
+
+  local modal_calls = {}
+  local modal_screen = {
+    commit = function() end,
+    live = function() end,
+    touch = function() end,
+    modal = function(_, lines, opts) modal_calls[#modal_calls + 1] = { lines = lines, opts = opts } end,
+    modal_scroll = function() end,
+    modal_scrolled = function() return 0 end,
+  }
+  local modal_editor = {
+    on_turn_key = function() end,
+    modal_key = function() return "esc" end,
+    close = function() end,
+  }
+  local full = chat_ui.ui({ screen = modal_screen, editor = modal_editor, interactive = true,
+    cols = function() return 80 end, rows = function() return 24 end, color = false, utf = true })
+  full.panel("Usage", { "a", "b" })
+  assert(#modal_calls >= 1)
+  eq(modal_calls[1].opts.title, "Usage")
+  eq(modal_calls[1].lines[1], "a")
+  eq(modal_calls[1].lines[2], "b")
+  full.close()
+end)
+
+test("term: banner uses ASCII separators when utf is off", function()
+  local chat_ui = require("teia.term.chat_ui")
+  local screen = { commit = function() end, live = function() end, touch = function() end,
+    clear = function() end, close = function() end }
+  local ascii = chat_ui.ui({ screen = screen, editor = { close = function() end },
+    cols = function() return 80 end, rows = function() return 24 end, color = false, utf = false })
+  local lines = ascii._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12, resumed = 4 }, 80)
+  local details = lines[#lines - 1]
+  assert(details:find(" | ", 1, true), details)
+  assert(not details:find("·", 1, true), details)
+  ascii.close()
+end)
+
+test("term: chat model_items and effort_items build pick lists", function()
+  local term_chat = require("teia.term.chat")
+  local models = term_chat._model_items({
+    { name = "openrouter", model = "openai/gpt-4o", description = "OR" },
+    { name = "local", description = "no default model" },
+  }, "fake/m1")
+  eq(#models, 2)
+  eq(models[1].ref, "openrouter/openai/gpt-4o")
+  eq(models[1].current, false)
+  eq(models[2].ref, "fake/m1")
+  eq(models[2].current, true)
+
+  local efforts = term_chat._effort_items("high")
+  eq(efforts[1].level, "default")
+  eq(efforts[1].current, false)
+  local saw_high = false
+  for _, e in ipairs(efforts) do
+    if e.level == "high" then
+      eq(e.current, true)
+      saw_high = true
+    end
+  end
+  assert(saw_high)
+  local def_efforts = term_chat._effort_items(nil)
+  eq(def_efforts[1].current, true)
+end)
+
 test("term: hl highlights lua, sh and unknown languages", function()
   local hl = require("teia.term.hl")
   local theme = require("teia.term.theme")

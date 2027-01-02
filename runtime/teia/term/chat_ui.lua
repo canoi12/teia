@@ -274,8 +274,9 @@ function M.ui(opts)
     if info.model then details[#details + 1] = util.printable(info.model) end
     if info.effort and info.effort ~= "" then details[#details + 1] = util.printable(info.effort) end
     if info.cwd and info.cwd ~= "" then details[#details + 1] = shorten_cwd(info.cwd) end
-    if info.id then details[#details + 1] = info.resumed and ("resumed #" .. info.id .. " · " .. info.resumed .. " messages") or ("#" .. info.id) end
-    if #details > 0 then out[#out + 1] = th.paint("dim", width.elide(table.concat(details, " · "), cols)) end
+    local sep = is_utf and " · " or " | "
+    if info.id then details[#details + 1] = info.resumed and ("resumed #" .. info.id .. sep .. info.resumed .. " messages") or ("#" .. info.id) end
+    if #details > 0 then out[#out + 1] = th.paint("dim", width.elide(table.concat(details, sep), cols)) end
     local hint = is_utf and "Enter send · Alt+Enter newline · Tab complete · /help" or "Enter send | Alt+Enter newline | Tab complete | /help"
     out[#out + 1] = th.paint("dim", width.elide(hint, cols))
     return out
@@ -287,7 +288,7 @@ function M.ui(opts)
     local chunk = {}
     for i = skip + 1, #lines do
       if total_committed_lines >= MAX_TURN_LINES then
-        chunk[#chunk + 1] = th.paint("dim", "… output truncated")
+        chunk[#chunk + 1] = th.paint("dim", (is_utf and "… " or "... ") .. "output truncated")
         md_capped = true
         md_view:reset()
         break
@@ -668,6 +669,28 @@ function M.ui(opts)
     end
   end
 
+  function ui.panel(title, lines)
+    lines = type(lines) == "table" and lines or {}
+    if type(screen.modal) == "function" and editor and editor.modal_key then
+      local function modal_lines()
+        local out = {}
+        local cols = math.max(1, get_cols() - 8)
+        for _, line in ipairs(lines) do
+          for _, wrapped in ipairs(width.wrap(util.printable(tostring(line or "")), cols)) do
+            out[#out + 1] = wrapped
+          end
+        end
+        return out
+      end
+      run_modal(modal_lines, title, { ["page-up"] = true, ["page-down"] = true,
+        esc = true, q = true, enter = true }, nil, nil, false)
+    else
+      for _, line in ipairs(lines) do
+        ui.info(line)
+      end
+    end
+  end
+
   function ui.select(title, items, render)
     if type(screen.modal) ~= "function" or not editor or not editor.modal_key then
       return nil, false
@@ -730,7 +753,7 @@ function M.ui(opts)
 
   function ui.history(messages)
     if closed or type(messages) ~= "table" or #messages == 0 then return end
-    local entries, omitted = history.build(messages)
+    local entries, omitted = history.build(messages, { utf = is_utf })
     if #entries == 0 then return end
     screen:commit(history.render(entries, { cols = math.max(1, get_cols() - 1), theme = th, utf = is_utf, omitted = omitted }))
     last_blank = false
@@ -813,7 +836,7 @@ function M.ui(opts)
       spinner_active = false
       spinner_gen = spinner_gen + 1
     end
-    local icon = ok and th.paint("ok", "✓") or th.paint("err", "✗")
+    local icon = ok and th.paint("ok", is_utf and "✓" or "+") or th.paint("err", is_utf and "✗" or "x")
     local ms = dur_ms and (" " .. math.floor(dur_ms + 0.5) .. "ms") or ""
     local line = icon .. " " .. util.printable(name) .. th.paint("dim", ms)
     screen:commit({ width.elide(line, math.max(1, get_cols() - 1)) })
@@ -881,7 +904,8 @@ function M.ui(opts)
       for i = 1, max_lines - 1 do
         capped[i] = raw_lines[i]
       end
-      capped[#capped + 1] = th.paint("dim", ("  … %d more lines"):format(omitted))
+      local ell = is_utf and "… " or "... "
+      capped[#capped + 1] = th.paint("dim", ("  %s%d more lines"):format(ell, omitted))
       return capped
     end
     return raw_lines
