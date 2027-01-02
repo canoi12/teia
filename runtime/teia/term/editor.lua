@@ -228,13 +228,17 @@ function M.new(opts)
   end
 
   dispatch_event = function(ev)
-    if (ev.key == "page-up" or ev.key == "page-down") and screen.scroll_page then
-      screen:scroll_page(ev.key == "page-up" and -1 or 1)
-      return
-    end
     -- Raw Windows consoles deliver Ctrl-C as a key because processed input is disabled.
     if ev.key == "ctrl-c" then
       if interrupt then interrupt() end
+      return
+    end
+    if key_waiter and key_waiter.modal then
+      key_waiter.on_event(ev)
+      return
+    end
+    if (ev.key == "page-up" or ev.key == "page-down") and screen.scroll_page then
+      screen:scroll_page(ev.key == "page-up" and -1 or 1)
       return
     end
     if key_waiter then
@@ -302,6 +306,7 @@ function M.new(opts)
     local comp_items = nil
     local comp_idx = nil
     local comp_prefix = nil
+    local comp_dismissed = false
     local done = future.new()
 
     local function common_prefix(items)
@@ -318,9 +323,9 @@ function M.new(opts)
     end
 
     local function format_completions(items, cols, rows, selected)
-      local max_lines = math.max(1, (rows or 24) - 4)
+      local max_lines = math.max(1, math.min(9, (rows or 24) - 6))
       local more = #items > max_lines
-      local show = more and math.max(1, max_lines - 1) or #items
+      local show = more and math.max(0, math.min(8, max_lines - 1)) or math.min(#items, 8, max_lines)
       local name_w = 0
       for i = 1, show do
         local nw = width.width(items[i].name or "")
@@ -421,12 +426,8 @@ function M.new(opts)
     local function handle_event(ev)
       if done.done then return end
       local k = ev.key
-      local had_comp = comp_items ~= nil
-      if k ~= "tab" and k ~= "shift-tab" then
-        comp_items = nil
-        comp_idx = nil
-        comp_prefix = nil
-      end
+      local had_comp = comp_items ~= nil and #comp_items > 0
+      local changed_buf = false
       if k ~= "up" and k ~= "down" then
         goal_col = nil
       end
@@ -434,17 +435,20 @@ function M.new(opts)
         buf = buf:sub(1, pos - 1) .. ev.text .. buf:sub(pos)
         pos = pos + #ev.text
         hist_idx = nil
+        changed_buf = true
       elseif k == "paste" then
         local clean = util.printable(ev.text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", "  ")
         buf = buf:sub(1, pos - 1) .. clean .. buf:sub(pos)
         pos = pos + #clean
         hist_idx = nil
+        changed_buf = clean ~= ""
       elseif k == "backspace" then
         if pos > 1 then
           local p = utf8_prev(buf, pos)
           buf = buf:sub(1, p - 1) .. buf:sub(pos)
           pos = p
           hist_idx = nil
+          changed_buf = true
         end
       elseif k == "alt-backspace" then
         local p = word_left(buf, pos)
@@ -458,6 +462,7 @@ function M.new(opts)
           local n = utf8_next(buf, pos)
           buf = buf:sub(1, pos - 1) .. buf:sub(n)
           hist_idx = nil
+          changed_buf = true
         end
       elseif k == "left" then
         pos = utf8_prev(buf, pos)
@@ -491,11 +496,29 @@ function M.new(opts)
       elseif k == "ctrl-l" then
         screen:clear()
       elseif k == "tab" then
-        if comp_items and #comp_items > 1 then
-          comp_idx = (comp_idx and (comp_idx % #comp_items) + 1) or 1
-          buf = comp_items[comp_idx].name or ""
+        if comp_items and #comp_items == 1 then
+          buf = (comp_items[1].name or "") .. " "
           pos = #buf + 1
           hist_idx = nil
+          comp_items, comp_idx, comp_prefix = nil, nil, nil
+          comp_dismissed = false
+        elseif comp_items and #comp_items > 1 then
+          if comp_idx == nil then
+            local lcp = common_prefix(comp_items)
+            comp_prefix = buf
+            if #lcp > #buf then
+              buf = lcp
+              pos = #buf + 1
+              hist_idx = nil
+              comp_prefix = lcp
+            end
+            comp_idx = 0
+          else
+            comp_idx = (comp_idx % #comp_items) + 1
+            buf = comp_items[comp_idx].name or ""
+            pos = #buf + 1
+            hist_idx = nil
+          end
         elseif completions_fn and buf:match("^/[^%s]*$") then
           local matches = completions_fn(buf) or {}
           if #matches == 1 then
@@ -505,6 +528,7 @@ function M.new(opts)
             comp_items = nil
             comp_idx = nil
             comp_prefix = nil
+            comp_dismissed = false
           elseif #matches > 1 then
             local lcp = common_prefix(matches)
             comp_prefix = buf
@@ -515,7 +539,7 @@ function M.new(opts)
               comp_prefix = lcp
             end
             comp_items = matches
-            comp_idx = nil
+            comp_idx = 0
           else
             comp_items = nil
             comp_idx = nil
@@ -528,7 +552,8 @@ function M.new(opts)
         end
       elseif k == "shift-tab" then
         if comp_items and #comp_items > 1 then
-          comp_idx = comp_idx and ((comp_idx - 2) % #comp_items + 1) or #comp_items
+          if comp_idx == nil or comp_idx == 0 then comp_idx = #comp_items
+          else comp_idx = (comp_idx - 2) % #comp_items + 1 end
           buf = comp_items[comp_idx].name or ""
           pos = #buf + 1
           hist_idx = nil
@@ -537,6 +562,7 @@ function M.new(opts)
         buf = buf:sub(1, pos - 1) .. "\n" .. buf:sub(pos)
         pos = pos + 1
         hist_idx = nil
+        changed_buf = true
       elseif k == "enter" then
         if pos == #buf + 1 and buf:sub(-1) == "\\" then
           buf = buf:sub(1, -2) .. "\n"
@@ -591,10 +617,14 @@ function M.new(opts)
         end
       -- On POSIX, Ctrl-C arrives as SIGINT via core.on_interrupt (tty keeps ISIG enabled).
       elseif k == "esc" then
-        if not had_comp then
+        if had_comp then
+          comp_items, comp_idx, comp_prefix = nil, nil, nil
+          comp_dismissed = true
+        else
           buf = ""
           pos = 1
           hist_idx = nil
+          changed_buf = true
         end
       elseif k == "ctrl-d" then
         if buf == "" then
@@ -602,6 +632,17 @@ function M.new(opts)
           done:resolve(nil)
           return
         end
+      end
+      if changed_buf then
+        comp_items, comp_idx, comp_prefix = nil, nil, nil
+        comp_dismissed = false
+      end
+      if changed_buf and completions_fn and buf:match("^/[^%s]*$") and not comp_dismissed then
+        comp_items = completions_fn(buf) or {}
+        comp_idx = nil
+      elseif changed_buf and not buf:match("^/[^%s]*$") then
+        comp_items, comp_idx, comp_prefix = nil, nil, nil
+        comp_dismissed = false
       end
       render()
     end
@@ -716,6 +757,45 @@ function M.new(opts)
     if off then off() end
     key_waiter = nil
     return done.value
+  end
+
+  function ed:modal_key(valid, opts)
+    opts = opts or {}
+    if closed or eof or (opts.turn and opts.turn.cancelled) then return nil end
+    local done = future.new()
+    local waiter = {
+      modal = true,
+      on_resize = opts.on_resize,
+      on_event = function(ev)
+        if done.done then return end
+        local k = ev.key
+        if k == "text" then
+          local ch = ev.text
+          if valid[ch] then done:resolve(ch)
+          elseif ch and valid[ch:lower()] then done:resolve(ch:lower()) end
+        elseif valid[k] then
+          done:resolve(k)
+        end
+      end,
+      on_eof = function() if not done.done then done:resolve(nil) end end,
+    }
+    key_waiter = waiter
+    local off = opts.turn and opts.turn:on_cancel(function()
+      if not done.done then done:resolve(nil) end
+    end)
+    waiter.cancel = function() if not done.done then done:resolve(nil) end end
+    done:wait_done()
+    if off then off() end
+    if key_waiter == waiter then key_waiter = nil end
+    return done.value
+  end
+
+  function ed:close_modal_key()
+    if key_waiter and key_waiter.modal then
+      key_waiter.cancel()
+      return true
+    end
+    return false
   end
 
   function ed:close()

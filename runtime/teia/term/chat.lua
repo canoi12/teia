@@ -158,16 +158,22 @@ function M.main(args)
       return out
     end)
   end
-  chat.interrupts(function() return ui.clear_draft and ui.clear_draft() or false end)
-  local banner_info = { version = core.version, model = provider.ref, effort = provider.effort,
-    cwd = cwd, id = session.chat_id, resumed = prev and #session.messages or nil }
-  if ui.banner then
-    ui.banner(banner_info)
-  else
-    ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
-      prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
-    if tty then ui.info("/help lists the commands") end
+  chat.interrupts(function()
+    if ui.close_modal and ui.close_modal() then return true end
+    return ui.clear_draft and ui.clear_draft() or false
+  end)
+  local function show_banner(resumed)
+    local info = { version = core.version, model = provider.ref, effort = provider.effort,
+      cwd = cwd, id = session.chat_id, resumed = resumed }
+    if ui.banner then
+      ui.banner(info)
+    else
+      ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
+        resumed and (" - resuming (%d messages)"):format(resumed) or ""))
+      if tty then ui.info("/help lists the commands") end
+    end
   end
+  show_banner(prev and #session.messages or nil)
   if prev and #session.messages > 0 and ui.history then ui.history(session.messages) end
   local ok, err = xpcall(function()
     while true do
@@ -182,7 +188,8 @@ function M.main(args)
         tool_groups = code_mode and { "lua" } or nil })
       if ui.reset then ui.reset() end
       if ui.reset_usage then ui.reset_usage() end
-      ui.info("new conversation")
+      comp_cache_key = nil
+      show_banner(nil)
     elseif cmd == "compact" then
       chat.compact(session, ui, rest ~= "" and rest or nil)
       if ui.reset_usage then ui.reset_usage() end
@@ -221,7 +228,7 @@ function M.main(args)
     elseif cmd == "model" then
       if rest ~= "" then
         local ok, p = pcall(config.model, rest)
-        if ok then p.effort = provider.effort; provider = p; session:set_provider(p) else ui.info("error: " .. tostring(p)) end
+        if ok then p.effort = provider.effort; provider = p; session:set_provider(p); comp_cache_key = nil else ui.info("error: " .. tostring(p)) end
       end
       ui.info("model: " .. provider.ref)
     elseif cmd == "effort" then
@@ -233,7 +240,7 @@ function M.main(args)
       local now = effort.resolve("aranha", require("teia.agents.aranha"), provider.ref, provider.effort)
       ui.info("effort: " .. (now or "default of the model"))
     elseif cmd == "help" then
-      ui.info(render_help(slash_ctx()))
+      if ui.help then ui.help(render_help(slash_ctx())) else ui.info(render_help(slash_ctx())) end
     else
       local is_command = false
       if cmd ~= "" then
@@ -245,7 +252,7 @@ function M.main(args)
         chat.run_turn(session, line, ui)
       else
         if cmd ~= "" then ui.info("unknown command /" .. cmd) end
-        ui.info(render_help(slash_ctx()))
+        if ui.help then ui.help(render_help(slash_ctx())) else ui.info(render_help(slash_ctx())) end
       end
     end
   end

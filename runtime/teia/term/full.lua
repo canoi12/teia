@@ -48,6 +48,7 @@ function M.new(opts)
     _tail = {},
     _footer = {},
     _cursor = nil,
+    _modal = nil,
     _scroll = 0,
     _last_rows = nil,
     _last_cols = nil,
@@ -106,6 +107,32 @@ end
 function Full:tail(lines)
   self._tail = copy_lines(lines)
   self:paint_now()
+end
+
+function Full:modal(lines, opts)
+  if type(lines) ~= "table" then
+    self._modal = nil
+  else
+    opts = opts or {}
+    self._modal = { lines = copy_lines(lines), title = opts.title, scroll = math.max(0, tonumber(opts.scroll) or 0) }
+  end
+  self._last_rows = nil
+  self:paint_now()
+end
+
+function Full:has_modal()
+  return self._modal ~= nil
+end
+
+function Full:modal_scroll(n)
+  if not self._modal then return end
+  self._modal.scroll = math.max(0, (self._modal.scroll or 0) + (tonumber(n) or 0))
+  self:paint_now()
+end
+
+function Full:modal_scrolled()
+  if not self._modal then return 0 end
+  return self._modal.scroll or 0
 end
 
 local function content_lines(self)
@@ -187,6 +214,62 @@ function Full:paint_now()
   while #frame < rows do frame[#frame + 1] = "" end
   while #frame > rows do table.remove(frame, 1) end
 
+  local modal = self._modal
+  if modal then
+    local raw_max = 0
+    for _, line in ipairs(modal.lines) do raw_max = math.max(raw_max, width.width(line)) end
+    local boxed = cols >= 24 and rows >= 8
+    local indicator = (self._utf and "… " or "... ") .. "999 more · PageUp/PageDown"
+    local desired_w = math.max(raw_max + 4, width.width(indicator) + 4, 20)
+    local box_w = boxed and math.min(cols - 4, desired_w) or cols
+    local box_h = boxed and math.min(#modal.lines + 2, rows - 2) or rows
+    local inner_h = boxed and math.max(0, box_h - 2) or box_h
+    local inner_w = boxed and math.max(1, box_w - 4) or cols
+    local more = #modal.lines > inner_h
+    local visible_body = more and math.max(1, inner_h - 1) or inner_h
+    local max_scroll = math.max(0, #modal.lines - visible_body)
+    modal.scroll = math.max(0, math.min(max_scroll, modal.scroll or 0))
+    local left = math.floor((cols - box_w) / 2)
+    local top = math.floor((rows - box_h) / 2)
+    local tl, tr, bl, br, h, v = "╭", "╮", "╰", "╯", "─", "│"
+    if not self._utf then tl, tr, bl, br, h, v = "+", "+", "+", "+", "-", "|" end
+    local function pad_line(s)
+      s = width.cut(s or "", inner_w)
+      return s .. string.rep(" ", math.max(0, inner_w - width.width(s)))
+    end
+    local top_line, bottom_line
+    if boxed then
+      local title = modal.title and (" " .. tostring(modal.title) .. " ") or ""
+      title = width.cut(title, math.max(0, box_w - 4))
+      local left_dashes = math.max(1, math.floor((box_w - 2 - width.width(title)) / 2))
+      local right_dashes = math.max(0, box_w - 2 - left_dashes - width.width(title))
+      top_line = self._dim(tl .. string.rep(h, left_dashes) .. title .. string.rep(h, right_dashes) .. tr)
+      bottom_line = self._dim(bl .. string.rep(h, box_w - 2) .. br)
+    end
+    local body = {}
+    local last_content = inner_h
+    if more and inner_h > 0 then last_content = inner_h - 1 end
+    for i = 1, last_content do
+      local source = modal.lines[(modal.scroll or 0) + i] or ""
+      if more and i == last_content then
+        source = self._dim((self._utf and "… " or "... ") .. tostring(math.max(0, #modal.lines - modal.scroll - visible_body)) .. " more · PageUp/PageDown")
+      end
+      body[i] = boxed and (self._dim(v .. " ") .. pad_line(source) .. self._dim(" " .. v)) or width.cut(source, cols)
+    end
+    for r = 1, rows do
+      if r > top and r <= top + box_h then
+        local idx = r - top
+        local line
+        if boxed and idx == 1 then line = top_line
+        elseif boxed and idx == box_h then line = bottom_line
+        elseif boxed then line = self._dim(v .. " ") .. pad_line(body[idx - 1] or "") .. self._dim(" " .. v)
+        else line = body[idx] or "" end
+        local used = width.width(line)
+        frame[r] = string.rep(" ", left) .. line .. string.rep(" ", math.max(0, cols - left - used))
+      end
+    end
+  end
+
   local next_rows = {}
   for i = 1, rows do
     local line = width.cut(frame[i] or "", cols)
@@ -197,7 +280,7 @@ function Full:paint_now()
     if not self._last_rows or self._last_rows[i] ~= next_rows[i] then changed[#changed + 1] = i end
   end
   local cursor_row, cursor_col
-  if self._cursor and self._cursor.row then
+  if not modal and self._cursor and self._cursor.row then
     local relative = self._cursor.row - footer_offset
     if relative >= 1 and relative <= footer_h then
       cursor_row = viewport_h + relative

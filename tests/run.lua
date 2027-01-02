@@ -17231,13 +17231,14 @@ test("term: editor Tab cycles completions", function()
     cols = function() return 80 end,
     rows = function() return 24 end,
     completions = function(prefix)
-      if prefix == "/" then
-        return {
-          { name = "/model", description = "switch model" },
-          { name = "/compact", description = "compact history" },
-        }
+      local out = {}
+      for _, item in ipairs({
+        { name = "/model", description = "switch model" },
+        { name = "/compact", description = "compact history" },
+      }) do
+        if item.name:sub(1, #prefix) == prefix then out[#out + 1] = item end
       end
-      return {}
+      return out
     end,
   })
   assert(ed:open())
@@ -17268,16 +17269,77 @@ test("term: editor Tab cycles completions", function()
   assert(width.strip(last_live[2]):find("> /model", 1, true), last_live[2])
   eq(#last_live, 3)
 
-  -- Typing after Tab closes the list.
+  -- Typing after Tab filters the still-open list.
   stdin_cb("\x15/") -- Ctrl-U then "/"
   stdin_cb("\t")
   assert(#last_live >= 5)
   stdin_cb("m")
   assert(width.strip(last_live[2]):find("> /m", 1, true), last_live[2])
+  assert(#last_live >= 4)
+  stdin_cb("\27")
+  t = t + 200
+  timers[#timers]()
   eq(#last_live, 3)
   stdin_cb("\r")
   done:wait_done()
   eq(line, "/m")
+  ed:close()
+end)
+
+test("term: editor shows completions while typing a slash", function()
+  local editor, future = require("teia.term.editor"), require("teia.future")
+  local stdin_cb, live, t, timers = nil, {}, 1000, {}
+  local fake_screen = { enter = function() end, live = function(_, lines) live = lines end,
+    commit = function() end, close = function() end, touch = function() end, clear = function() end }
+  local ed = editor.new({ screen = fake_screen, stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end, timer = function(_, fn) timers[#timers + 1] = fn end, on_resize = function() end,
+    now = function() return t end,
+    cols = function() return 80 end, rows = function() return 24 end,
+    completions = function(prefix)
+      local out = {}
+      for i = 1, 20 do
+        local name = "/item" .. i
+        if name:sub(1, #prefix) == prefix then out[#out + 1] = { name = name } end
+      end
+      return out
+    end })
+  assert(ed:open())
+  local done, line = future.new()
+  future.go(function() line = ed:line("> "); done:resolve(true) end)
+  local tick = future.new(); core.timer(0, function() tick:resolve(true) end); tick:wait_done()
+  stdin_cb("/")
+  assert(#live >= 4, "picker should appear as soon as slash is typed")
+  assert(table.concat(live, "\n"):find("more", 1, true))
+  stdin_cb("i")
+  assert(table.concat(live, "\n"):find("/item", 1, true))
+  stdin_cb("\27"); t = t + 200; timers[#timers]()
+  assert(#live == 3)
+  stdin_cb("\127"); assert(#live >= 4, "editing the slash should reopen the picker")
+  stdin_cb("i")
+  stdin_cb("\r"); done:wait_done(); eq(line, "/i")
+  ed:close()
+end)
+
+test("term: editor modal_key drops unknown keys and skips the guard", function()
+  local editor, future = require("teia.term.editor"), require("teia.future")
+  local stdin_cb, t = nil, 1000
+  local fake_screen = { enter = function() end, live = function() end, commit = function() end,
+    close = function() end, touch = function() end, clear = function() end }
+  local ed = editor.new({ screen = fake_screen, stdin = function(cb) stdin_cb = cb end,
+    raw = function() return true end, timer = function() end, on_resize = function() end,
+    now = function() return t end, cols = function() return 80 end, rows = function() return 24 end })
+  assert(ed:open())
+  local ans, done = nil, future.new()
+  future.go(function() ans = ed:modal_key({ esc = true, enter = true }); done:resolve(true) end)
+  local tick = future.new(); core.timer(0, function() tick:resolve(true) end); tick:wait_done()
+  stdin_cb("x")
+  t = 1001
+  stdin_cb("\r")
+  done:wait_done(); eq(ans, "enter")
+  local line_done, line = future.new()
+  future.go(function() line = ed:line("> "); line_done:resolve(true) end)
+  tick = future.new(); core.timer(0, function() tick:resolve(true) end); tick:wait_done()
+  stdin_cb("\r"); line_done:wait_done(); eq(line, "")
   ed:close()
 end)
 
@@ -17624,6 +17686,51 @@ test("term: full resets the transcript and repaints", function()
   assert(last:find("editor footer", 1, true), last)
   assert(not last:find("old transcript", 1, true), last)
   eq(s:scrolled(), 0)
+end)
+
+test("term: full modal draws a centered box and hides the cursor", function()
+  local full = require("teia.term.full")
+  local chunks = {}
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 50 end, rows = function() return 12 end, utf = true })
+  s:live({ "footer" }, { row = 1, col = 2 })
+  s:modal({ "linha 1", "linha 2" }, { title = "Help" })
+  s:paint_now()
+  local frame = table.concat(chunks)
+  assert(frame:find("╭", 1, true) and frame:find("╰", 1, true), frame)
+  assert(frame:find("Help", 1, true) and frame:find("linha 1", 1, true) and frame:find("linha 2", 1, true), frame)
+  assert(frame:find("│", 1, true) and frame:find("\27[?25l", 1, true), frame)
+  local ascii = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 50 end, rows = function() return 12 end, utf = false })
+  ascii:modal({ "linha 1" }, { title = "Help" })
+  frame = table.concat(chunks)
+  assert(frame:find("+", 1, true) and frame:find("-", 1, true) and frame:find("|", 1, true), frame)
+  s:modal(nil)
+  frame = chunks[#chunks]
+  assert(frame:find("footer", 1, true) and frame:find("\27[?25h", 1, true), frame)
+end)
+
+test("term: full modal scrolls and fits tiny rows", function()
+  local full, width = require("teia.term.full"), require("teia.term.width")
+  local chunks, rows, cols = {}, 10, 40
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return cols end, rows = function() return rows end })
+  local lines = {}; for i = 1, 30 do lines[i] = "content " .. i end
+  s:modal(lines, { title = "Help" })
+  local first = table.concat(chunks)
+  assert(first:find("more", 1, true) and first:find("PageUp", 1, true), first)
+  s:modal_scroll(5)
+  local second = table.concat(chunks):sub(#first + 1)
+  assert(second:find("content 6", 1, true), second)
+  rows, cols = 5, 20
+  s:modal(lines, { title = "Help" })
+  local tiny = chunks[#chunks]
+  local count = 0
+  for line in tiny:gmatch("\27%[%d+;1H\27%[2K(.-)\27%[0m") do
+    count = count + 1
+    assert(width.width(line) <= cols, line)
+  end
+  assert(count <= rows)
 end)
 
 test("term: full shows the scroll indicator only when scrolled", function()
@@ -18113,6 +18220,47 @@ test("term: chat_ui status priority, context warn/err, spinner elapsed, diff wra
   assert(width.strip(ui._panel_header({ { id = "1", label = "One" } }, 40)):find("Choose", 1, true))
 
   ui.close()
+end)
+
+test("term: chat_ui approve uses a modal when the screen has one", function()
+  local chat_ui, width = require("teia.term.chat_ui"), require("teia.term.width")
+  local modal_calls, live, answers, clock = {}, {}, { "y" }, 0
+  local screen = {
+    commit = function() end, live = function(_, lines) live = lines end, touch = function() end,
+    modal = function(_, lines, opts) modal_calls[#modal_calls + 1] = { lines = lines, opts = opts } end,
+    modal_scroll = function() end, modal_scrolled = function() return 0 end,
+  }
+  local editor = {
+    on_turn_key = function() end,
+    modal_key = function() clock = clock + 200; return table.remove(answers, 1) end,
+    close = function() end,
+  }
+  local ui = chat_ui.ui({ screen = screen, editor = editor, interactive = true,
+    now = function() return clock end, cols = function() return 80 end, rows = function() return 24 end,
+    color = false, utf = true })
+  eq(ui.approve("Edit x?", "edit"), true)
+  assert(modal_calls[1].opts.title:find("Approve edit", 1, true))
+  assert(table.concat(modal_calls[1].lines, "\n"):find("Approve edit", 1, true))
+  answers = { "esc" }
+  eq(ui.approve("Edit x?", "edit"), false)
+  answers = { "u" }
+  eq(ui.approve("Limit?", "read", { limit = true }), "unlimited")
+  assert(modal_calls[#modal_calls - 1].lines)
+  ui.close()
+
+  local inline_live, inline_answer, inline_saw_panel = {}, nil, false
+  local inline_screen = { commit = function() end,
+    live = function(_, lines)
+      inline_live = lines
+      for _, line in ipairs(lines) do if line:find("[y]es", 1, true) then inline_saw_panel = true end end
+    end, touch = function() end }
+  local inline_editor = { on_turn_key = function() end, keyseq = function() return "n" end, close = function() end }
+  local inline = chat_ui.ui({ screen = inline_screen, editor = inline_editor, interactive = true,
+    cols = function() return 80 end, rows = function() return 24 end, color = false })
+  inline_answer = inline.approve("Edit x?", "edit")
+  eq(inline_answer, false)
+  assert(inline_saw_panel)
+  inline.close()
 end)
 
 test("term: hl highlights lua, sh and unknown languages", function()

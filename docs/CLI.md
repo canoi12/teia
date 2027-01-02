@@ -34,6 +34,7 @@ The opening screen shows a small text symbol, the teia name and version, model, 
 
 - `Enter` sends the message; `Shift+Enter`, `Alt+Enter`, or `\` at the end of the line followed by `Enter` inserts a newline.
 - `Tab` / `Shift-Tab` on a draft starting with `/` complete internal commands, skills, and tools, or cycle through open matches (`Esc` closes the list without clearing the draft).
+- The `/` command picker appears while you type a slash command. In `--fullscreen`, `/help` and approvals open in a centered modal; inline mode keeps help in scrollback and approvals in the footer.
 - `Up` / `Down` move across lines inside a multi-line draft and navigate session input history at the first / last line (preserving the current draft).
 - `Ctrl-A` / `Ctrl-E` jump to the start / end of the line; `Ctrl-Left` / `Ctrl-Right` (`Alt-Left` / `Alt-Right`, `Alt-B` / `Alt-F`) move by word; `Alt-Backspace` deletes the previous word; `Ctrl-U` / `Ctrl-K` / `Ctrl-W` delete to start, to end, or the previous whitespace word; `Ctrl-L` clears the screen; `Ctrl-R` expands or collapses reasoning during a turn; `Esc` clears the draft.
 - `y` / `n` / `a` / `u` / `Esc` answer approval prompts (`a` remembers `edit` and `cmd` approvals for the session; `u` lifts the step limit when asked; numbered choices accept `1`–`9` or arrows + `Enter`).

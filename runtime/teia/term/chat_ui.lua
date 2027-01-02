@@ -81,6 +81,7 @@ function M.ui(opts)
   local last_context = nil
   local approval_panel = nil
   local closed = false
+  local active_modal = nil
 
   -- Only "edit" and "cmd" may be session-approved with 'a'; other kinds
   -- (read, write, delete, steps, tool, interface, canvas, worker, nil)
@@ -463,6 +464,60 @@ function M.ui(opts)
     end, force)
   end
 
+  local function run_modal(build, title, valid, on_key, turn, guarded)
+    if type(screen.modal) ~= "function" or not editor or not editor.modal_key then return nil end
+    local state = { cancelled = false }
+    local scroll = 0
+    local function redraw()
+      if state.cancelled or closed then return end
+      local lines = type(build) == "function" and build() or build
+      screen:modal(lines or {}, { title = title, scroll = scroll })
+    end
+    state.close = function()
+      if state.cancelled then return false end
+      state.cancelled = true
+      screen:modal(nil)
+      if editor.close_modal_key then editor:close_modal_key() end
+      return true
+    end
+    active_modal = state
+    local result
+    local ok, err = xpcall(function()
+      redraw()
+      local opened_at = now()
+      while not state.cancelled do
+        local key = editor:modal_key(valid, {
+          turn = turn,
+          on_resize = redraw,
+        })
+        if not key then break end
+        if guarded and (now() - opened_at) < 150 then
+          -- Keep approval type-ahead out of the decision, matching keyseq().
+        elseif key == "esc" or key == "q" then break
+        elseif key == "page-up" or key == "page-down" then
+          scroll = math.max(0, scroll + (key == "page-up" and -1 or 1))
+          if screen.modal_scroll then
+            screen:modal_scroll(key == "page-up" and -1 or 1)
+            if screen.modal_scrolled then scroll = screen:modal_scrolled() end
+          else redraw() end
+        elseif on_key then
+          local done, value = on_key(key)
+          if done then result = value; break end
+          redraw()
+        elseif key == "enter" then
+          result = true
+          break
+        end
+      end
+    end, function(e) return e end)
+    screen:modal(nil)
+    screen:touch()
+    if active_modal == state then active_modal = nil end
+    if not ok then error(err, 0) end
+    if state.cancelled then return nil end
+    return result
+  end
+
   if editor and editor.on_turn_key then
     editor:on_turn_key(function(ev)
       if ev.key == "ctrl-r" then
@@ -487,6 +542,29 @@ function M.ui(opts)
     if editor and editor.set_completions then
       editor:set_completions(fn)
     end
+  end
+
+  function ui.help(text)
+    local rendered = type(text) == "table" and table.concat(text, "\n") or tostring(text or "")
+    if type(screen.modal) == "function" then
+      local function help_lines()
+        local out = {}
+        local cols = math.max(1, get_cols() - 8)
+        for line in (rendered .. "\n"):gmatch("(.-)\n") do
+          for _, wrapped in ipairs(width.wrap(line, cols)) do out[#out + 1] = wrapped end
+        end
+        return out
+      end
+      run_modal(help_lines, "Help", { ["page-up"] = true, ["page-down"] = true,
+        esc = true, q = true, enter = true }, nil, nil, false)
+    else
+      ui.info(rendered)
+    end
+  end
+
+  function ui.close_modal()
+    if not active_modal or not active_modal.close then return false end
+    return active_modal.close()
   end
 
   function ui.info(s)
@@ -715,6 +793,67 @@ function M.ui(opts)
     flush_text_to_scrollback()
     local result = false
 
+    if type(screen.modal) == "function" then
+      if type(kind) == "table" and #kind > 0 then
+        local sel = 1
+        local valid = { up = true, down = true, enter = true, esc = true,
+          ["page-up"] = true, ["page-down"] = true, q = true }
+        for idx = 1, math.min(9, #kind) do valid[tostring(idx)] = true end
+        local function modal_lines()
+          local c = math.max(1, get_cols() - 8)
+          local out = { panel_header(kind, c) }
+          for _, line in ipairs(build_question_lines(question, math.max(1, get_rows() - 7), c)) do out[#out + 1] = line end
+          for idx, opt in ipairs(kind) do
+            local mark = idx == sel and th.paint("accent", "> ") or "  "
+            local label = ("%d. %s"):format(idx, util.printable(opt.label or opt.id or ""))
+            if idx == sel then label = th.paint("bold", label) end
+            out[#out + 1] = mark .. label
+          end
+          out[#out + 1] = th.paint("key", "? [1-9 / ↑↓ + Enter / Esc]")
+          return out
+        end
+        result = run_modal(modal_lines, "Choose", valid, function(k)
+          if k == "up" then sel = sel > 1 and sel - 1 or #kind
+          elseif k == "down" then sel = sel < #kind and sel + 1 or 1
+          elseif k == "enter" then return true, kind[sel].id
+          else
+            local idx = tonumber(k)
+            if idx and kind[idx] then return true, kind[idx].id end
+          end
+          return false
+        end, turn, true) or false
+      else
+        local prompt, valid = "? [y]es / [n]o", { y = true, n = true, esc = true, q = true,
+          ["page-up"] = true, ["page-down"] = true }
+        if info and info.limit then
+          prompt, valid = "? [y]es / [n]o / [u]nlimited", { y = true, n = true, u = true, esc = true, q = true,
+            ["page-up"] = true, ["page-down"] = true }
+        elseif kind == "edit" or kind == "cmd" then
+          prompt, valid = "? [y]es / [n]o / [a]lways", { y = true, n = true, a = true, esc = true, q = true,
+            ["page-up"] = true, ["page-down"] = true }
+        end
+        local function modal_lines()
+          local c = math.max(1, get_cols() - 8)
+          local out = { panel_header(kind, c) }
+          for _, line in ipairs(build_question_lines(question, math.max(1, get_rows() - 6), c)) do out[#out + 1] = line end
+          out[#out + 1] = th.paint("key", prompt)
+          return out
+        end
+        local answer = run_modal(modal_lines, panel_header(kind, math.max(1, get_cols() - 8)), valid, function(k)
+          if k == "a" and (kind == "edit" or kind == "cmd") then
+            always_allow[kind] = true
+            return true, true
+          elseif k == "u" and info and info.limit then return true, "unlimited"
+          elseif k == "y" then return true, true
+          elseif k == "n" then return true, false end
+          return false
+        end, turn, true)
+        result = answer or false
+      end
+      mine:resolve(true)
+      return result
+    end
+
     -- Panel layout is rebuilt via on_resize (immediate SIGWINCH repaint while
     -- keyseq waits) and on each loop iteration (per-key recalculation).
     if type(kind) == "table" and #kind > 0 then
@@ -862,6 +1001,7 @@ function M.ui(opts)
 
   function ui.close()
     if closed then return end
+    if active_modal then active_modal.close() end
     closed = true
     spinner_active = false
     spinner_gen = spinner_gen + 1

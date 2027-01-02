@@ -468,6 +468,33 @@ check(h2.close() == 0, "clean exit after h2")
 f = PtyChat(extra_env={"TEIA_TERM": "fullscreen", "NO_COLOR": "1"}, rows=12, cols=50)
 f.read_until(r"\x1b\[\?1049h")
 f.read_until(r"❯ | > ")
+
+# Full-screen help is a modal; Esc closes it and the prompt remains usable.
+f.send("/help\r")
+f.read_until(r"Help")
+f.read_until(r"/clear")
+f.send("\x1b")
+time.sleep(0.2)
+f.drain(0.1)
+f.send("after_help\r")
+f.read_until(r"echo: after_help")
+f.read_until(r"❯ | > ")
+
+# The slash picker is visible without pressing Tab.
+f.send("/")
+f.read_until(r"/clear")
+f.send("\x15")
+f.read_until(r"❯ | > ")
+
+# Ctrl-C closes help, and a later turn still runs.
+f.send("/help\r")
+f.read_until(r"Help")
+f.send("\x03")
+time.sleep(0.1)
+f.drain(0.1)
+f.send("after_ctrl_c_help\r")
+f.read_until(r"echo: after_ctrl_c_help")
+f.read_until(r"❯ | > ")
 f.send("echo_x\r")
 f.read_until(r"echo: echo_x")
 f.read_until(r"❯ | > ")
@@ -491,6 +518,34 @@ check(all(n <= 10 for n in ups), f"full-screen cursor-up exceeded rows=10: {ups}
 f.send("/quit\r")
 check(f.close() == 0, "clean full-screen exit")
 check("\x1b[?1049l" in f.all, "full-screen exit did not restore the main screen")
+
+# Full-screen approvals use a modal and preserve yes/no behavior.
+modal_approval_path = os.path.join(P, "approved.txt")
+if os.path.exists(modal_approval_path):
+    os.unlink(modal_approval_path)
+fa2 = PtyChat(extra_env={"TEIA_TERM": "fullscreen", "NO_COLOR": "1"}, rows=12, cols=50)
+fa2.read_until(r"❯ | > ")
+fa2.send("write_test\r")
+fa2.read_until(r"Approve")
+fa2.read_until(r"\[y\]es.*\[n\]o")
+time.sleep(0.2)
+fa2.send("n")
+fa2.read_until(r"tool_done:")
+check(not os.path.exists(modal_approval_path), "full-screen modal approval created file despite 'n'")
+fa2.send("/quit\r")
+check(fa2.close() == 0, "clean full-screen modal denial exit")
+
+fa3 = PtyChat(extra_env={"TEIA_TERM": "fullscreen", "NO_COLOR": "1"}, rows=12, cols=50)
+fa3.read_until(r"❯ | > ")
+fa3.send("write_test\r")
+fa3.read_until(r"Approve")
+fa3.read_until(r"\[y\]es.*\[n\]o")
+time.sleep(0.2)
+fa3.send("y")
+fa3.read_until(r"tool_done:")
+check(os.path.exists(modal_approval_path), f"full-screen modal approval did not create the file: {fa3.all[-1200:]!r}")
+fa3.send("/quit\r")
+check(fa3.close() == 0, "clean full-screen modal approval exit")
 
 # Both explicit flag spellings select the alternate screen.
 fa = PtyChat(extra_args=["--fullscreen"])
