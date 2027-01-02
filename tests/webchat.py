@@ -978,7 +978,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if d is None: stall.wait(30); continue
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d}]}).encode() + b"\n\n"); self.wfile.flush()
             self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": 1200, "completion_tokens": 50, "prompt_cache_hit_tokens": 900, "prompt_cache_miss_tokens": 300}}).encode() + b"\n\ndata: [DONE]\n\n")
-        except (BrokenPipeError, ConnectionResetError): pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError): pass
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()

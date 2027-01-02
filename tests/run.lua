@@ -2,7 +2,7 @@
 local store = require("teia.store")
 local core = require("teia.core")
 local util = require("teia.util")
-local tmp_root = (util.tmpdir()):gsub("/+$", "")
+local tmp_root = (util.tmpdir()):gsub("\\", "/"):gsub("/+$", "")
 local function rm_tree(p)
   for _, e in ipairs(core.scandir(p) or {}) do
     if e.type == "dir" then rm_tree(p .. "/" .. e.name) else os.remove(p .. "/" .. e.name) end
