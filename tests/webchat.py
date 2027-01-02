@@ -5898,6 +5898,62 @@ try:
         req("/api/bots/%d/remove" % bot_id, {})
 
     @test
+    def background_workers():
+        # 1 & 2: background=True returns at once and delivers the result in an event turn.
+        id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "quick"}], background=True))
+        v = finish(id)
+        tool_item = next(i for i in v["items"] if i["role"] == "tool")
+        check(tool_item["result"].startswith("started task #") and "will arrive later in this conversation" in tool_item["result"], tool_item)
+        tid = int(tool_item["result"].split("#", 1)[1].split(" ", 1)[0])
+
+        v = until(id, lambda v: any(i["role"] == "event" for i in v["items"]) and not v["busy"], "event turn")
+        roles = [i["role"] for i in v["items"]]
+        check("tool" in roles and roles[-2:] == ["event", "assistant"] and roles.index("tool") < roles.index("event"), roles)
+        ev_item = [i for i in v["items"] if i["role"] == "event"][-1]
+        check("[worker report]" in ev_item["text"], ev_item)
+        ans_item = v["items"][-1]
+        check(("#%d" % tid) in ans_item["text"] and "done by the worker" in ans_item["text"], ans_item)
+        last_msg = requests[-1]["messages"][-1]["content"]
+        check("done by the worker" in last_msg and "teia_event" not in json.dumps(requests[-1]["messages"]), requests[-1]["messages"][-1])
+
+        # 3 & 4: user can keep talking and clear_chat refuses 409 while a background worker runs, then succeeds.
+        for p in (PIDFILE + ".opencode_go",):
+            try: os.remove(p)
+            except FileNotFoundError: pass
+        c2 = send(tool("delegate", tasks=[{"agent": "opencode-cli", "prompt": "V2_SUBAGENT"}], background=True))
+        finish(c2)
+        try:
+            check(req("/api/chats/%d/clear" % c2, {})[0] == 409, "cannot clear while background worker runs")
+            v2 = finish(send("still talking", c2))
+            check(v2["items"][-1]["text"] == "echo: still talking", v2["items"][-1])
+        finally:
+            put(PIDFILE + ".opencode_go", "1")
+        v2 = until(c2, lambda v: any(i["role"] == "event" for i in v["items"]) and not v["busy"], "event turn after release")
+        try: os.remove(PIDFILE + ".opencode_go")
+        except FileNotFoundError: pass
+        check(req("/api/chats/%d/clear" % c2, {})[0] == 200, "clear after background worker finished")
+
+        # 5: cancelling a turn stops an automatic event turn from reopening afterwards.
+        c3 = send(tool("delegate", tasks=[{"agent": "opencode-cli", "prompt": "V2_SUBAGENT"}], background=True))
+        finish(c3)
+        was = stall.is_set()
+        stall.clear()
+        try:
+            send("slow", c3)
+            until(c3, lambda v: v.get("busy"), "slow busy")
+            check(req("/api/chats/%d/cancel" % c3, {})[0] == 200, "cancel slow")
+            stall.set()
+            finish(c3)
+            put(PIDFILE + ".opencode_go", "1")
+            time.sleep(0.35)
+            v3 = req("/api/chats/%d" % c3)[1]
+            check(not v3.get("busy") and not any(i["role"] == "event" for i in v3["items"]), v3)
+        finally:
+            stall.set() if was else stall.clear()
+            try: os.remove(PIDFILE + ".opencode_go")
+            except FileNotFoundError: pass
+
+    @test
     def ctrl_c_stops_the_workers():
         id = send(tool("delegate", tasks=[{"agent": "opencode", "prompt": "SLEEP"}]))
         for _ in range(100):

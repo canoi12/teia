@@ -10,6 +10,7 @@ local bots = require("teia.bots")
 local changes = require("teia.changes")
 local config = require("teia.config")
 local effort = require("teia.effort")
+local events = require("teia.events")
 local context = require("teia.context")
 local core = require("teia.core")
 local delegation = require("teia.delegation")
@@ -54,6 +55,11 @@ local MAX_HOME_BOT_CACHE = 100
 local M = {}
 local turns = {} -- chat id -> its current or last turn in this process
 local queues = {} -- chat id -> { items = { { id, place, text, ref, opts }, ... }, steer = nil }
+local watchers = {}      -- chat id -> unsubscribe of its events listener
+local event_timers = {}  -- chat id -> true while a delivery has been scheduled
+local starting = {}      -- chat id -> its queued message is about to start a turn
+local asking_bot = false -- true while M.ask_bot creates a headless workflow conversation
+local EVENT_DELAY_MS = 150
 local queue_seq = 0
 local approvals, run = 0, nil
 local home_cache = {} -- bot id -> { dir, files, docs, seq }
@@ -748,7 +754,7 @@ local function items(id)
       end
     else
       if type(m.content) == "string" and m.content ~= "" then
-        out[#out + 1] = { role = (m.teia_compacted or m.mico_compacted) and "summary" or m.role,
+        out[#out + 1] = { role = m.teia_event and "event" or ((m.teia_compacted or m.mico_compacted) and "summary" or m.role),
           text = (util.cut(m.content, MAX_TEXT)), at = row.at, images = m.teia_images }
       end
       for _, c in ipairs(m.tool_calls or {}) do
@@ -849,11 +855,50 @@ function M.view(id, rev)
   return out
 end
 
+local function push_log(t, s)
+  if #t.log == MAX_LOG then table.remove(t.log, 1) end
+  t.log[#t.log + 1] = util.utf8(util.printable(s))
+end
+
+local deliver_events
+
+local function schedule_event_turn(id)
+  if event_timers[id] then return end
+  event_timers[id] = true
+  core.timer(EVENT_DELAY_MS, function()
+    event_timers[id] = nil
+    deliver_events(id)
+  end)
+end
+
+local function watch(id)
+  if asking_bot or watchers[id] then return end
+  watchers[id] = events.watch(id, function(ev)
+    if ev.kind == "task" then
+      local t = turns[id]
+      if t then push_log(t, ev.text) end
+      schedule_event_turn(id)
+    elseif ev.kind == "notice" then
+      local t = turns[id]
+      if t then push_log(t, ev.text) end
+    end
+  end)
+end
+
+local function unwatch(id)
+  local off = watchers[id]
+  if off then
+    watchers[id] = nil
+    off()
+  end
+  event_timers[id] = nil
+  starting[id] = nil
+end
+
 local function make_ui(t)
   local ui = {}
   function ui.notify(s)
-    if #t.log == MAX_LOG then table.remove(t.log, 1) end
-    t.log[#t.log + 1] = util.utf8(util.printable(s))
+    push_log(t, s)
   end
   function ui.text(s)
     -- A new message in the history means the text so far is already part of it.
@@ -919,9 +964,13 @@ end
 
 -- Sends a queued message. The page no longer has its text, so a failure must give it back.
 local function send_queued(id, item)
-  if not turns[id] then return end -- removed or emptied by /clear: what was queued belongs to the old content
+  if not turns[id] then
+    starting[id] = nil
+    return
+  end -- removed or emptied by /clear: what was queued belongs to the old content
   local prev = turns[id]
   local ok, err = pcall(M.send, id, item.place or {}, item.text, item.ref, item.opts, item.at)
+  starting[id] = nil
   local t = turns[id]
   if ok then
     -- The new turn must not hide what an earlier queued message lost: the page may not have seen it.
@@ -960,7 +1009,10 @@ function drain_queue(id, t)
   if not q.steer and #q.items == 0 then
     queues[id] = nil
   end
-  if next_item then future.go(send_queued, id, next_item) end
+  if next_item then
+    starting[id] = true
+    future.go(send_queued, id, next_item)
+  end
 end
 
 local function finish_turn(id, t, opts)
@@ -976,6 +1028,12 @@ local function finish_turn(id, t, opts)
   t.live_subagents, t.live_subagents_by_id = nil, nil
   if t.ended then t.ended:resolve(true) end
   drain_queue(id, t)
+  -- After an event turn that failed the tasks stay delivered = 0 and must wait for the user's next message,
+  -- never retry in a loop; after a successful event turn they were marked delivered so there is nothing left;
+  -- when the user has something queued, drain_queue set starting[id] and the queued message carries the report.
+  if not opts.is_cancel and not opts.err and not t.event then
+    schedule_event_turn(id)
+  end
 end
 
 local function finish_direct_turn(id, t, f, opts)
@@ -1273,6 +1331,32 @@ local function resolve_delegation(c, opts)
   return preferred(da, dm)
 end
 
+local function create_native_turn(id, session, cwd, pol, approval_mode, prev_log, is_event)
+  ensure_run()
+  local turn = Turn.new()
+  turn.policy = pol
+  if is_event then turn.event = true end
+  local t = {
+    turn = turn,
+    session = session,
+    cwd = cwd,
+    busy = true,
+    text = {},
+    log = prev_log or {},
+    at = -1,
+    approval_mode = approval_mode,
+    policy = pol,
+    event = is_event or nil,
+  }
+  turns[id] = t
+  watch(id)
+  local level, unavailable = effort.resolve("aranha", worker.profile("aranha"), session.provider.ref, session.provider.effort)
+  if unavailable and session.provider.effort then
+    push_log(t, "! " .. effort.unavailable(session.provider.ref, unavailable, level))
+  end
+  return t
+end
+
 local function start_native_turn(id, target, text, req, pol, sent_at)
   local c, b = target.chat, target.bot
   local da, dm = resolve_delegation(c, req.opts)
@@ -1305,24 +1389,7 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
   end
   id = session.chat_id
   local before = #session.messages
-  local turn = Turn.new()
-  turn.policy = pol
-  local t = {
-    turn = turn,
-    session = session,
-    cwd = target.cwd,
-    busy = true,
-    text = {},
-    log = {},
-    at = -1,
-    approval_mode = req.approval_mode,
-    policy = pol,
-  }
-  turns[id] = t
-  local level, unavailable = effort.resolve("aranha", worker.profile("aranha"), provider.ref, provider.effort)
-  if unavailable and provider.effort then
-    make_ui(t).notify("! " .. effort.unavailable(provider.ref, unavailable, level))
-  end
+  local t = create_native_turn(id, session, target.cwd, pol, req.approval_mode)
   future.go(session.run, session, text, t.turn, make_ui(t), sent_at, req.image_ids):on_done(function(f)
     local ok, answer, err = f.value[1], f.value[2], f.value[3]
     if not ok then answer, err = nil, answer end
@@ -1331,6 +1398,65 @@ local function start_native_turn(id, target, text, req, pol, sent_at)
     finish_turn(id, t, { is_cancel = err == "cancelled", err = err, lost = lost, lost_images = req.image_ids })
   end)
   return { id = id }
+end
+
+local function start_event_turn(id)
+  local c = store.chat(id)
+  if not c then return end
+  local b = c.bot and store.bot(c.bot) or nil
+  if c.bot and not b then return end
+  local da, dm = preferred(c.delegate_agent, c.delegate_model)
+  local ok_m, provider = pcall(model, c.model or (b and b.model))
+  if not ok_m then
+    if turns[id] then
+      local msg = type(provider) == "table" and (provider.error or provider.message) or tostring(provider)
+      push_log(turns[id], "! " .. util.oneline(msg, 200))
+    end
+    return
+  end
+  local chat_effort = c.effort or ""
+  provider.effort = chat_effort ~= "" and chat_effort or nil
+  local approval_mode = c.approval_mode or prefs.get("permissions").approval_mode or "ask"
+  local worker_level = c.worker_level or prefs.get("workers").approval_mode
+  local ok_pol, pol = pcall(policy.resolve, { chat = c.policy, bot = b and b.policy, bot_name = b and b.name })
+  if not ok_pol then
+    if turns[id] then
+      local msg = type(pol) == "table" and (pol.error or pol.message) or tostring(pol)
+      push_log(turns[id], "! " .. util.oneline(msg, 200))
+    end
+    return
+  end
+  ensure_run()
+  local session = agent.new({
+    provider = provider,
+    cwd = c.cwd,
+    resume = id,
+    workspace = c.workspace,
+    bot = b,
+    delegate_agent = da,
+    delegate_model = dm,
+    project_cwd = c.project_cwd,
+    approval_mode = approval_mode,
+    worker_level = worker_level,
+  })
+  local prev_log = turns[id] and turns[id].log or {}
+  local t = create_native_turn(id, session, c.cwd, pol, approval_mode, prev_log, true)
+  future.go(session.run, session, "", t.turn, make_ui(t)):on_done(function(f)
+    local ok, answer, err = f.value[1], f.value[2], f.value[3]
+    if not ok then answer, err = nil, answer end
+    finish_turn(id, t, { is_cancel = err == "cancelled", err = err })
+  end)
+end
+
+deliver_events = function(id)
+  if not store.chat(id) then return end
+  local t = turns[id]
+  if t and (t.busy or t.user_cancelled) then return end
+  if starting[id] then return end
+  local q = queues[id]
+  if q and (q.steer or #q.items > 0) then return end
+  if #store.undelivered_tasks(id) == 0 then return end
+  start_event_turn(id)
 end
 
 -- Without id, starts a new conversation, with a bot or in a project of a workspace. Returns its id right away; the turn goes on.
@@ -1382,7 +1508,11 @@ end
 
 -- Sends a prompt to a bot in a new conversation, tells its id, and waits for the answer. Returns it, or nil and why.
 function M.ask_bot(bot_id, prompt, started)
-  local id = M.send(nil, { bot = bot_id }, prompt).id
+  asking_bot = true
+  local ok, res = pcall(M.send, nil, { bot = bot_id }, prompt)
+  asking_bot = false
+  if not ok then error(res, 0) end
+  local id = res.id
   started(id)
   local t = turns[id]
   if t.busy then
@@ -1634,6 +1764,7 @@ function M.remove_chat(id, workers)
       worker.forget(t.id)
     end
   end
+  unwatch(id)
   turns[id] = nil
   queues[id] = nil
   webchat_subagents.forget(id)
@@ -1648,6 +1779,7 @@ function M.discard_empty(id)
   if store.first_message(id) or #store.query("SELECT id FROM tasks WHERE chat_id = ?", id) > 0 then
     return { removed = false }
   end
+  unwatch(id)
   turns[id], queues[id] = nil, nil
   webchat_subagents.forget(id)
   store.delete_chat(id)
@@ -1660,6 +1792,18 @@ function M.clear_chat(id)
   chat(id)
   if turns[id] and turns[id].busy then refuse(409, "this conversation is still working") end
   if queues[id] then refuse(409, "this conversation has queued messages; remove them first") end
+  for _, t in ipairs(store.query("SELECT id, status FROM tasks WHERE chat_id = ?", id)) do
+    if (t.status == "queued" or t.status == "running") and worker.live[t.id] then
+      refuse(409, "this conversation still has workers running")
+    end
+  end
+  unwatch(id)
+  local undelivered = store.undelivered_tasks(id)
+  if #undelivered > 0 then
+    local ids = {}
+    for i, t in ipairs(undelivered) do ids[i] = t.id end
+    store.mark_tasks_delivered(ids)
+  end
   store.clear_chat(id)
   turns[id] = nil
   webchat_subagents.forget(id)

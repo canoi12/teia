@@ -204,6 +204,9 @@ function Item({ item, busy, turnIndex, timed, sender }) {
   if (item.role === "summary") {
     return html`<details class="summary-card"><summary>Compacted context</summary><${Markdown} text=${item.text} /></details>`;
   }
+  if (item.role === "event") {
+    return html`<div class="msg msg-event">${item.text}</div>`;
+  }
   const failed = (item.result || "").startsWith("error: ") || item.status === "failed" || item.status === "error";
   const running = busy && item.result === undefined;
   const kind = toolKind(item);
@@ -232,7 +235,7 @@ function Item({ item, busy, turnIndex, timed, sender }) {
   </details>`;
 }
 
-const isToolItem = item => item && item.role !== "user" && item.role !== "assistant" && item.role !== "summary";
+const isToolItem = item => item && item.role !== "user" && item.role !== "assistant" && item.role !== "summary" && item.role !== "event";
 
 function itemDurMs(item) {
   if (typeof item.duration_ms === "number" && Number.isFinite(item.duration_ms) && item.duration_ms >= 0) return item.duration_ms;
@@ -1012,7 +1015,7 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   const renderedSubagents = new Set();
   const renderItem = (item, key, busy, turnIndex, timed, sender) => {
     let sa = null;
-    if (subagentsList.length > 0 && item.role !== "user" && item.role !== "assistant" && item.role !== "summary") {
+    if (subagentsList.length > 0 && isToolItem(item)) {
       if (item.id && subagentsById.has(item.id)) {
         const cand = subagentsById.get(item.id);
         if (cand && !renderedSubagents.has(cand.id)) sa = cand;
@@ -1042,13 +1045,13 @@ export function Chat({ window: key, id, isBot, bot = null, focus, workspace, cwd
   // One time per answer: the last text of each turn, once the turn is over.
   const timed = new Set();
   for (let i = chat.items.length - 1, open = !chat.busy; i >= 0; i--) {
-    if (chat.items[i].role === "user") open = true;
+    if (chat.items[i].role === "user" || chat.items[i].role === "event") open = true;
     else if (open && chat.items[i].role === "assistant") { timed.add(i); open = false; }
   }
   const headed = new Set();
   let needHead = true;
   for (let i = 0; i < chat.items.length; i++) {
-    if (chat.items[i].role === "user") needHead = true;
+    if (chat.items[i].role === "user" || chat.items[i].role === "event") needHead = true;
     else if (needHead && chat.items[i].role === "assistant") {
       headed.add(i);
       needHead = false;

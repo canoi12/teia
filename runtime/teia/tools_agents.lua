@@ -60,7 +60,7 @@ tools.register({
   description = "Runs tasks on coding agents (not model providers) in parallel; with background, results arrive later. "
     .. "Each agent starts knowing nothing about this conversation: the prompt must be complete.",
   parameters = {
-    background = { type = "boolean", description = "Run in background; results arrive later. Default: true when listening; pass false to wait." },
+    background = { type = "boolean", description = "Run in background; results arrive later in this chat. Default: false (waits)." },
     tasks = {
       type = "array", description = "1 to " .. MAX_TASKS .. " tasks that do not depend on each other",
       items = {

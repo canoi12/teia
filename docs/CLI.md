@@ -71,7 +71,7 @@ On Windows, the TUI requires a console with VT support (Windows Terminal or mode
 | `search_knowledge` | BM25 full-text search (SQLite FTS5) across project files and bot `@me/` knowledge; scope `symbols` finds definitions, `map` lists files with their symbols |
 | `read_pdf` | Reads the text of a `.pdf` page by page through poppler's `pdftotext`; a scanned PDF has no text to read |
 | `edit_file`, `write_file`, `run_command` | Direct file edits (with diff preview), file writes, and shell commands after approval |
-| `delegate` | Up to 8 parallel tasks for `aranha` (teia itself, always available), `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes` |
+| `delegate` | Up to 8 parallel tasks for `aranha` (teia itself, always available), `claude`, `codex`, `opencode`, `pi`, `agy` or `hermes`, or run in the background (`background`) so the result arrives later |
 | `read_task` | Answer, diff, raw output events, or status of a delegated task |
 | `list_tasks` | Lists recent and active delegated tasks with status, duration and changes |
 | `cancel_task` | Cancels a running or queued delegated task by id |

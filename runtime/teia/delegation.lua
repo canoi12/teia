@@ -80,7 +80,7 @@ function M.plan(t, ctx)
       o[k] = v
     end
   end
-  if o.background == nil then o.background = (ctx.chat and events.listening(ctx.chat)) == true or nil end
+  if o.background ~= true then o.background = nil end
   if o.background == true and not (ctx.chat and events.listening(ctx.chat)) then
     error("background tasks need a front end listening for results; call delegate without background", 0)
   end

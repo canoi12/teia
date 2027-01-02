@@ -417,6 +417,7 @@ button:disabled { opacity:.5; cursor:default; }
 .hint { color:var(--muted); }
 .msg { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .msg-user { align-items:flex-end; }
+.msg-event { color:var(--muted); font-size:12px; padding:2px 0; }
 .user { align-self:flex-end; max-width:90%; background:var(--accent-28); border-radius:10px; padding:8px 12px; white-space:pre-wrap; }
 .msg-time { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; user-select:none; opacity:0; transition:opacity .15s ease; }
 .msg:hover .msg-time, .msg:focus-within .msg-time { opacity:1; }
