@@ -16,6 +16,31 @@ function M.ui(opts)
     io.stderr:write(color and "\27[2m" or "", s, color and "\27[0m" or "", "\n")
   end
   local ui = { info = info, notify = info }
+  function ui.banner(data)
+    data = data or {}
+    local parts = { "teia", tostring(data.version or "") }
+    if data.model then parts[#parts + 1] = tostring(data.model) end
+    if data.effort and data.effort ~= "" then parts[#parts + 1] = tostring(data.effort) end
+    if data.cwd then parts[#parts + 1] = tostring(data.cwd) end
+    if data.id then
+      parts[#parts + 1] = data.resumed and ("resumed #" .. data.id .. " · " .. data.resumed .. " messages") or ("#" .. data.id)
+    end
+    info(table.concat(parts, " - "))
+    if opts.interactive then info("Enter send · Alt+Enter newline · Tab complete · /help") end
+  end
+  function ui.history(messages)
+    if type(messages) ~= "table" or #messages == 0 then return end
+    local entries, omitted = require("teia.term.history").build(messages)
+    if omitted > 0 then info("... " .. omitted .. " earlier messages") end
+    for _, entry in ipairs(entries) do
+      if entry.role == "tool" then
+        info("tool: " .. (entry.name or "tool") .. (entry.args ~= "" and (" " .. entry.args) or "") .. (entry.text and (" — " .. entry.text) or ""))
+      else
+        info(entry.role .. ": " .. (entry.text or ""))
+      end
+    end
+  end
+  function ui.reset() end
   function ui.text(s)
     s = util.printable(s)
     if s == "" then return end

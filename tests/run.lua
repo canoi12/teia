@@ -17612,6 +17612,20 @@ test("term: full handles tiny rows and clear()", function()
   end
 end)
 
+test("term: full resets the transcript and repaints", function()
+  local full = require("teia.term.full")
+  local chunks = {}
+  local s = full.new({ out = function(v) chunks[#chunks + 1] = v end,
+    cols = function() return 40 end, rows = function() return 8 end })
+  s:live({ "editor footer" }, { row = 1, col = 2 })
+  s:commit({ "old transcript" })
+  s:reset()
+  local last = chunks[#chunks]
+  assert(last:find("editor footer", 1, true), last)
+  assert(not last:find("old transcript", 1, true), last)
+  eq(s:scrolled(), 0)
+end)
+
 test("term: full shows the scroll indicator only when scrolled", function()
   local full = require("teia.term.full")
   local chunks = {}
@@ -17623,6 +17637,65 @@ test("term: full shows the scroll indicator only when scrolled", function()
   s:scroll_by(-1)
   assert(table.concat(chunks):find("1 lines below", 1, true))
   assert(table.concat(chunks):find("PageDown", 1, true))
+end)
+
+test("term: history.build groups tools and cuts long runs", function()
+  local history = require("teia.term.history")
+  local entries, omitted = history.build({
+    { role = "user", content = "hello" },
+    { role = "assistant", content = "", tool_calls = { { id = "c1", ["function"] = { name = "read_file", arguments = '{"path":"a"}' } } } },
+    { role = "tool", tool_call_id = "c1", content = "file text" },
+    { role = "assistant", content = "hidden", teia_compacted_ack = true },
+    { role = "assistant", content = "# answer" },
+    { role = "user", content = "", teia_images = { "image-id" } },
+    { role = "assistant", tool_calls = { { id = "c2", ["function"] = { name = "write", arguments = "{}" } } } },
+  })
+  eq(omitted, 0); eq(#entries, 5)
+  eq(entries[1].role, "user"); eq(entries[1].text, "hello")
+  eq(entries[2].role, "tool"); eq(entries[2].name, "read_file"); eq(entries[2].text, "file text")
+  eq(entries[3].role, "assistant"); eq(entries[3].text, "# answer")
+  eq(entries[4].text, "[image]")
+  eq(entries[5].role, "tool"); eq(entries[5].text, nil)
+  local cut, n = history.build({ { role = "user", content = "a" }, { role = "assistant", content = "b" },
+    { role = "user", content = "c" } }, { max_entries = 2 })
+  eq(#cut, 2); eq(n, 1); eq(cut[1].text, "b")
+  local long = history.build({ { role = "user", content = string.rep("x", 4100) } })
+  assert(#long[1].text <= 4003)
+end)
+
+test("term: history.render renders markdown and caps the total", function()
+  local history = require("teia.term.history")
+  local theme, width = require("teia.term.theme"), require("teia.term.width")
+  local entries = { { role = "user", text = "a user message that wraps around the terminal" },
+    { role = "assistant", text = "# T\n\n- one\n- two" },
+    { role = "tool", name = "read_file", args = "{}", text = "result" } }
+  local lines = history.render(entries, { cols = 60, theme = theme.new(false), utf = true })
+  assert(lines[1]:find("❯", 1, true), lines[1])
+  assert(table.concat(lines, "\n"):find("T", 1, true))
+  assert(not lines[3]:find("#", 1, true), table.concat(lines, "\n"))
+  assert(width.width(width.strip(lines[#lines])) <= 60)
+  local many = {}; for i = 1, 1500 do many[i] = { role = "assistant", text = "line " .. i .. "\n\nmore" } end
+  local capped = history.render(many, { cols = 60, theme = theme.new(false), utf = false, max_total = 80 })
+  assert(#capped <= 80 and capped[1]:find("earlier lines", 1, true), #capped)
+  local plain = history.render(entries, { cols = 60, theme = theme.new(false), utf = false })
+  assert(not table.concat(plain):find("\27[", 1, true))
+end)
+
+test("term: banner shows name, version and model", function()
+  local chat_ui, width = require("teia.term.chat_ui"), require("teia.term.width")
+  local screen = { commit = function() end, live = function() end, touch = function() end,
+    clear = function() end, close = function() end }
+  local ui = chat_ui.ui({ screen = screen, editor = { close = function() end }, cols = function() return 80 end, rows = function() return 24 end,
+    color = false, utf = true, provider = function() return { ref = "fake/m1" } end,
+    session = function() return { cwd = "/tmp/project" } end })
+  local lines = ui._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 80)
+  local text = table.concat(lines, "\n")
+  assert(text:find("teia", 1, true) and text:find("1.2.3", 1, true) and text:find("fake/m1", 1, true), text)
+  assert(text:find("#12", 1, true), text)
+  local narrow = ui._banner({ version = "1.2.3", model = "fake/m1", cwd = "/tmp/project", id = 12 }, 40)
+  for _, line in ipairs(narrow) do assert(width.width(line) <= 40, line) end
+  assert(not table.concat(narrow):find("\27[", 1, true))
+  ui.close()
 end)
 
 test("term: md renders paragraphs, headings and inline", function()

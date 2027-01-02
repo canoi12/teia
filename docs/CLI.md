@@ -30,6 +30,7 @@ The input prompt uses `❯` (falling back to `>` when UTF-8 is unavailable), and
 The composer is framed in a bordered box above a mode/hint line and the status bar, while finished turns commit to native terminal scrollback.
 Assistant responses are rendered as terminal markdown (headings, lists, blockquotes, aligned tables, fenced code blocks with language labels and syntax highlighting for `lua`, `c`, `sh`, `js`, `py`, and common aliases like `bash` and `console`, bold, inline code, and links).
 When the model emits reasoning, it is shown collapsed (`thinking ... · Ctrl+R`) and is not kept in the scrollback after the turn ends.
+The opening screen shows a small text symbol, the teia name and version, model, directory, and conversation `#id`; resuming with `-c` also shows the saved conversation history.
 
 - `Enter` sends the message; `Shift+Enter`, `Alt+Enter`, or `\` at the end of the line followed by `Enter` inserts a newline.
 - `Tab` / `Shift-Tab` on a draft starting with `/` complete internal commands, skills, and tools, or cycle through open matches (`Esc` closes the list without clearing the draft).

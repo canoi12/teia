@@ -144,6 +144,16 @@ function Full:clear()
   self:paint_now()
 end
 
+function Full:reset()
+  self._transcript = {}
+  self._head = 1
+  self._count = 0
+  self._tail = {}
+  self._scroll = 0
+  self._last_rows = nil
+  self:paint_now()
+end
+
 function Full:paint_now()
   local rows = math.max(1, math.floor(self._rows() or 24))
   local cols = math.max(1, math.floor(self._cols() or 80))

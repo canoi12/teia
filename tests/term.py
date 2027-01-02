@@ -226,6 +226,24 @@ class PtyChat:
 
 
 # 1. Streaming: live updates and single committed scrollback copy.
+resume_db = os.path.realpath(T.name) + "/resume.sqlite"
+resume_env = {"TEIA_DB": resume_db}
+first = PtyChat(extra_env=resume_env)
+first.read_until(PROMPT)
+first.send("remember_me\r")
+first.read_until(r"echo: remember_me")
+first.read_until(PROMPT)
+first.send("\x04")
+check(first.close() == 0, "first resumed-chat session exits")
+second = PtyChat(extra_env=resume_env, extra_args=["-c"])
+# The history draws user messages with the prompt symbol, so read past it before the prompt.
+second.read_until(r"remember_me")
+second.read_until(PROMPT)
+check("teia" in second.all and re.search(r"\d+\.\d+\.\d+", second.all), second.all)
+check("remember_me" in second.all, f"resumed history missing: {second.all!r}")
+second.send("/quit\r")
+check(second.close() == 0, "resumed-chat session exits")
+
 t = PtyChat()
 t.read_until(PROMPT)
 t.all = ""

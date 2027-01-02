@@ -159,9 +159,16 @@ function M.main(args)
     end)
   end
   chat.interrupts(function() return ui.clear_draft and ui.clear_draft() or false end)
-  ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
-    prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
-  if tty then ui.info("/help lists the commands") end
+  local banner_info = { version = core.version, model = provider.ref, effort = provider.effort,
+    cwd = cwd, id = session.chat_id, resumed = prev and #session.messages or nil }
+  if ui.banner then
+    ui.banner(banner_info)
+  else
+    ui.info(("teia %s - %s - %s%s"):format(core.version, provider.ref, cwd,
+      prev and (" - resuming (%d messages)"):format(#session.messages) or ""))
+    if tty then ui.info("/help lists the commands") end
+  end
+  if prev and #session.messages > 0 and ui.history then ui.history(session.messages) end
   local ok, err = xpcall(function()
     while true do
       local line = ui.read_line()
@@ -173,6 +180,7 @@ function M.main(args)
     elseif cmd == "clear" then
       session = agent.new({ provider = provider, cwd = cwd,
         tool_groups = code_mode and { "lua" } or nil })
+      if ui.reset then ui.reset() end
       if ui.reset_usage then ui.reset_usage() end
       ui.info("new conversation")
     elseif cmd == "compact" then

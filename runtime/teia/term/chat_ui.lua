@@ -4,6 +4,7 @@ local core = require("teia.core")
 local effort = require("teia.effort")
 local future = require("teia.future")
 local git = require("teia.term.git")
+local history = require("teia.term.history")
 local md = require("teia.term.md")
 local theme = require("teia.term.theme")
 local util = require("teia.util")
@@ -234,6 +235,32 @@ function M.ui(opts)
     end
     if #out == 0 then return "" end
     return width.elide(table.concat(out, sep_styled), cols)
+  end
+
+  local function banner_lines(info, cols)
+    info = info or {}
+    cols = math.max(1, cols or get_cols())
+    local out = {}
+    local art
+    if cols < 50 then
+      art = { is_utf and " .-o-. " or " .-o-. " }
+    elseif is_utf then
+      art = { "  \\  /", " .-oo-.", "(  ||  )", " `-oo-'", "  /  \\" }
+    else
+      art = { "  \\  /", " .-oo-.", "(  ||  )", " `-oo-'", "  /  \\" }
+    end
+    for _, line in ipairs(art) do out[#out + 1] = th.paint("accent", width.elide(line, cols)) end
+    local name = th.paint("heading", "teia") .. " " .. th.paint("dim", util.printable(info.version or ""))
+    out[#out + 1] = width.elide(name, cols)
+    local details = {}
+    if info.model then details[#details + 1] = util.printable(info.model) end
+    if info.effort and info.effort ~= "" then details[#details + 1] = util.printable(info.effort) end
+    if info.cwd and info.cwd ~= "" then details[#details + 1] = shorten_cwd(info.cwd) end
+    if info.id then details[#details + 1] = info.resumed and ("resumed #" .. info.id .. " · " .. info.resumed .. " messages") or ("#" .. info.id) end
+    if #details > 0 then out[#out + 1] = th.paint("dim", width.elide(table.concat(details, " · "), cols)) end
+    local hint = is_utf and "Enter send · Alt+Enter newline · Tab complete · /help" or "Enter send | Alt+Enter newline | Tab complete | /help"
+    out[#out + 1] = th.paint("dim", width.elide(hint, cols))
+    return out
   end
 
   local function commit_lines(lines, skip)
@@ -471,6 +498,26 @@ function M.ui(opts)
     end
     screen:commit(lines)
     last_blank = #lines > 0 and lines[#lines] == ""
+  end
+
+  function ui.banner(info)
+    if closed then return end
+    local lines = banner_lines(info, math.max(1, get_cols() - 1))
+    screen:commit(lines)
+    last_blank = false
+  end
+
+  function ui.history(messages)
+    if closed or type(messages) ~= "table" or #messages == 0 then return end
+    local entries, omitted = history.build(messages)
+    if #entries == 0 then return end
+    screen:commit(history.render(entries, { cols = math.max(1, get_cols() - 1), theme = th, utf = is_utf, omitted = omitted }))
+    last_blank = false
+  end
+
+  function ui.reset()
+    if screen.reset then screen:reset() end
+    last_blank = false
   end
 
   function ui.notify(s)
@@ -830,6 +877,7 @@ function M.ui(opts)
   end
 
   ui._paint = paint_turn
+  ui._banner = banner_lines
   ui._status = format_status
   ui._hint = format_hint
   ui._question = build_question_lines
